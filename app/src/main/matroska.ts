@@ -153,6 +153,65 @@ export function matroskaSegmentInfo(head: Buffer): { segmentData: number; timest
   return { segmentData: segment.data, timestampScale, videoTracks };
 }
 
+const BLOCK_ADDITION_MAPPING_ID = 0x41e4;
+const BLOCK_ADD_ID_TYPE_ID = 0x41e7;
+const BLOCK_ADD_ID_EXTRA_DATA_ID = 0x41ed;
+// Dolby Vision configuration record types: dvcC (profiles 0-7), dvvC (8-10) and dvwC (11+).
+const DOLBY_VISION_CONFIG_TYPES = new Set([0x64766343, 0x64767643, 0x64767743]);
+
+/**
+ * The Dolby Vision profile of the first video track, from its BlockAdditionMapping configuration
+ * record. `null` when the whole Tracks element was read and that track has no such record;
+ * `undefined` when the header is cut short or not Matroska, so the caller must not assume either.
+ */
+export function matroskaDolbyVisionProfile(head: Buffer): number | null | undefined {
+  const ebml = headerAt(head, 0);
+  if (!ebml || ebml.id !== 0x1a45dfa3 || ebml.size === undefined) return undefined;
+  const segment = headerAt(head, ebml.data + ebml.size);
+  if (!segment || segment.id !== SEGMENT_ID) return undefined;
+  let offset = segment.data;
+  for (let count = 0; count < 32 && offset < head.length; count += 1) {
+    const child = headerAt(head, offset);
+    if (!child || child.size === undefined || child.id === CLUSTER_ID) return undefined;
+    const end = child.data + child.size;
+    if (child.id === TRACKS_ID) {
+      if (end > head.length) return undefined;
+      for (let pos = child.data; pos < end;) {
+        const entry = headerAt(head, pos);
+        if (!entry || entry.size === undefined || entry.data + entry.size > end) return undefined;
+        const entryEnd = entry.data + entry.size;
+        pos = entryEnd;
+        if (entry.id !== TRACK_ENTRY_ID) continue;
+        let video = false;
+        let profile: number | null = null;
+        for (let fieldPos = entry.data; fieldPos < entryEnd;) {
+          const field = headerAt(head, fieldPos);
+          if (!field || field.size === undefined || field.data + field.size > entryEnd) return undefined;
+          if (field.id === TRACK_TYPE_ID) video = readUintBE(head, field.data, field.data + field.size) === 1;
+          if (field.id === BLOCK_ADDITION_MAPPING_ID) {
+            let type: number | undefined;
+            let extra: Buffer | undefined;
+            for (let mapPos = field.data; mapPos < field.data + field.size;) {
+              const item = headerAt(head, mapPos);
+              if (!item || item.size === undefined || item.data + item.size > field.data + field.size) return undefined;
+              if (item.id === BLOCK_ADD_ID_TYPE_ID) type = readUintBE(head, item.data, item.data + item.size);
+              if (item.id === BLOCK_ADD_ID_EXTRA_DATA_ID) extra = head.subarray(item.data, item.data + item.size);
+              mapPos = item.data + item.size;
+            }
+            // Record: version major, version minor, then profile (7 bits) and level.
+            if (type !== undefined && DOLBY_VISION_CONFIG_TYPES.has(type) && extra && extra.length >= 4) profile = extra[2] >> 1;
+          }
+          fieldPos = field.data + field.size;
+        }
+        if (video) return profile;
+      }
+      return null;
+    }
+    offset = end;
+  }
+  return undefined;
+}
+
 /**
  * Resolves the absolute Cluster byte offset and timestamp for `targetSec` using the file's
  * header and cached Cues. Returns the last keyframe cluster at or before `targetSec`

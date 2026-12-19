@@ -2,6 +2,7 @@ import type { IncomingMessage, OutgoingHttpHeaders, ServerResponse } from "node:
 import {
   matroskaAppendedCues,
   matroskaCuesOffset,
+  matroskaDolbyVisionProfile,
   matroskaElementTotalSize,
   matroskaIndexLayout,
   matroskaOffsetForTime,
@@ -309,6 +310,56 @@ export class PlaybackRangeCache {
     this.notify();
   }
 
+  /** Destroys any parked upstream continuations without touching cached RAM buffers or active fills. */
+  dropParkedContinuations(): void {
+    destroyHeld(this.continuation);
+    this.continuation = undefined;
+    if (this.cuesCache) {
+      destroyHeld(this.cuesCache.continuation);
+      this.cuesCache.continuation = undefined;
+    }
+    for (const win of this.windows) {
+      destroyHeld(win.continuation);
+      win.continuation = undefined;
+    }
+  }
+
+  /**
+   * Pre-opens the upstream continuation right after a completed start or resume window for a
+   * confirmed play so the Drive round trip overlaps mpv's file-load, Cues read, seek and first frame.
+   */
+  prepareContinuation(startSec: number): boolean {
+    if (this.disposed || !this.headComplete || this.size === undefined || !this.head) return false;
+    let targetPos = this.headLength;
+    if (startSec > 0) {
+      if (!this.matroska || !this.cuesCache?.data) return false;
+      const lookupSec = Math.max(0, startSec - RESUME_PREROLL_SEC);
+      const clusterOffset = matroskaOffsetForTime(this.head.subarray(0, this.headLength), this.cuesCache.data, lookupSec);
+      if (clusterOffset === undefined || clusterOffset >= this.size) return false;
+      targetPos = clusterOffset < this.headLength ? this.headLength : clusterOffset;
+    }
+    let win = this.findWindowFor(targetPos);
+    if (!win && startSec > 0 && this.matroska && this.cuesCache?.data) {
+      const exactOffset = matroskaOffsetForTime(this.head.subarray(0, this.headLength), this.cuesCache.data, startSec);
+      if (exactOffset !== undefined && exactOffset < this.size) {
+        win = this.findWindowFor(exactOffset < this.headLength ? this.headLength : exactOffset);
+      }
+    }
+    return win ? this.openWindowContinuation(win) : false;
+  }
+
+  private openWindowContinuation(win: CachedWindow): boolean {
+    if (this.disposed || this.size === undefined) return false;
+    if (!win.complete || win.fill || win.continuation || win.start + win.length >= this.size) return false;
+    this.hold(
+      win.start + win.length,
+      `the range after the cached ${win.kind} window`,
+      (held) => { win.continuation = held; },
+      (held) => win.continuation === held,
+    );
+    return true;
+  }
+
   /**
    * Closes live upstream sockets (fills and parked streams) when rclone stops while idle, keeping
    * already-completed RAM buffers so a later play still starts instantly once rclone restarts.
@@ -365,6 +416,12 @@ export class PlaybackRangeCache {
     this.head = undefined;
     this.headLength = 0;
     this.notify();
+  }
+
+  /** See matroskaDolbyVisionProfile; `undefined` until the cached header holds the Tracks element. */
+  dolbyVisionProfile(): number | null | undefined {
+    if (this.disposed || !this.matroska || !this.head || !this.headLength) return undefined;
+    return matroskaDolbyVisionProfile(this.head.subarray(0, this.headLength));
   }
 
   private get headComplete(): boolean {
@@ -1363,24 +1420,35 @@ export class PlaybackRangeCache {
   }
 
   /** Streams bytes from a cached/filling media window starting at `position` up to `end`. */
-  private async streamFromWindow(res: ServerResponse, win: CachedWindow, position: number, end: number, openEnded: boolean): Promise<number> {
+  private async streamFromWindow(
+    res: ServerResponse,
+    win: CachedWindow,
+    position: number,
+    end: number,
+    openEnded: boolean,
+    allowColdSeek = true,
+  ): Promise<number> {
     win.lastUsedAt = Date.now();
     const size = this.size!;
     const windowLimit = win.start + (win.complete ? win.length : win.capacity);
     const stop = Math.min(end + 1, windowLimit);
     const initialPosition = position;
     const remainingFromStart = stop - initialPosition;
+    // Open the continuation past a completed window immediately on an open-ended confirmed play
+    // (reusing any continuation already opened at Play confirmation or by an earlier read) so the
+    // Drive round trip overlaps decode/startup instead of waiting for bytes to drain first.
+    if (allowColdSeek && openEnded) this.openWindowContinuation(win);
     // Open-ended plays that will continue past a completed RAM window burst at full RAM speed so
     // startup decode + the 3 s hold buffer fill immediately, then pace the tail at ~14 MiB/s until
     // the Drive continuation responds. Resume windows burst past their 5 s preroll (up to 48 MiB,
-    // keeping a 16 MiB tail cushion) while still opening the continuation at 20 MiB.
-    const willContinue = openEnded && win.complete && win.start + win.length < size && remainingFromStart > WINDOW_BURST_BYTES;
-    const continuationTrigger = willContinue ? Math.min(WINDOW_BURST_BYTES, Math.floor(remainingFromStart / 2)) : Math.floor(win.length / 2);
+    // keeping a 16 MiB tail cushion).
+    const willContinue = allowColdSeek && openEnded && win.complete && win.start + win.length < size && remainingFromStart > WINDOW_BURST_BYTES;
+    const baseBurst = Math.min(WINDOW_BURST_BYTES, Math.floor(remainingFromStart / 2));
     const burstBytes = !willContinue
       ? Infinity
       : win.kind === "resume"
-        ? Math.min(RESUME_WINDOW_BURST_BYTES, Math.max(continuationTrigger, remainingFromStart - RESUME_TAIL_CUSHION_BYTES))
-        : continuationTrigger;
+        ? Math.min(RESUME_WINDOW_BURST_BYTES, Math.max(baseBurst, remainingFromStart - RESUME_TAIL_CUSHION_BYTES))
+        : baseBurst;
     while (position < stop) {
       await this.waitUntil(() => win.start + win.length > position || !win.fill);
       if (this.disposed || res.destroyed) return position;
@@ -1389,17 +1457,8 @@ export class PlaybackRangeCache {
       const slice = win.data.subarray(position - win.start, next - win.start);
       position = next;
       const streamed = position - initialPosition;
-      // Open the continuation past a completed window once the player passes the early trigger
-      // (or halfway for smaller windows), reusing any continuation already opening from an earlier read.
-      if (openEnded && win.complete && win.start + win.length < size &&
-          !win.continuation && !win.fill && streamed >= continuationTrigger) {
-        this.hold(
-          win.start + win.length,
-          `the range after the cached ${win.kind} window`,
-          (held) => { win.continuation = held; },
-          (held) => win.continuation === held,
-        );
-      }
+      // Also open the continuation as soon as an in-flight window finishes mid-stream.
+      if (allowColdSeek && openEnded) this.openWindowContinuation(win);
       if (!(await this.writeAndDrain(res, slice, position <= end))) return position;
       if (willContinue && streamed >= burstBytes && position < stop && win.continuation && !win.continuation.ready) {
         await new Promise<void>((resolve) => {
@@ -1493,7 +1552,7 @@ export class PlaybackRangeCache {
       const nextWin = this.findWindowFor(position);
       if (nextWin) {
         tracePlayback(`stream cache: continuing bytes=${position}- from cached ${nextWin.kind} window`);
-        position = await this.streamFromWindow(res, nextWin, position, end, openEnded);
+        position = await this.streamFromWindow(res, nextWin, position, end, openEnded, allowColdSeek);
         if (res.destroyed) return true;
         if (position > end) { res.end(); return true; }
         const winHeld = openEnded
@@ -1551,7 +1610,7 @@ export class PlaybackRangeCache {
         if (end < start) return false;
         this.writeHeaders(res, start, end);
         tracePlayback(`stream cache: serving ${win.kind} window bytes=${start}-${openEnded ? "" : end} from memory`);
-        const position = await this.streamFromWindow(res, win, start, end, openEnded);
+        const position = await this.streamFromWindow(res, win, start, end, openEnded, allowColdSeek);
         if (res.destroyed) return true;
         if (position > end) { res.end(); return true; }
         const winHeld = openEnded
@@ -1584,6 +1643,9 @@ export class PlaybackRangeCache {
       // in-flight speculative window prefetch so it doesn't compete with the player's live Drive
       // stream, then capture the first 16 MiB so an immediate drop-buffers + re-seek hits RAM.
       if (!allowColdSeek) return false;
+      // The player sought outside all cached windows and held continuations: drop any unused
+      // parked continuations so they don't hold upstream sockets open for PARKED_STREAM_MS.
+      this.dropParkedContinuations();
       let droppedSpeculative = false;
       this.windows = this.windows.filter((win) => {
         if (!win.fill?.bounded) return true;

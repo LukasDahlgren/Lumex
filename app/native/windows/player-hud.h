@@ -894,7 +894,11 @@ public:
 
         if (!visible) allDirty = true;
         flush();
-        if (!visible && IsWindowVisible(window) == FALSE) ShowWindow(window, SW_SHOWNOACTIVATE);
+        if (!visible && IsWindowVisible(window) == FALSE) {
+            const ULONGLONG showStart = GetTickCount64();
+            ShowWindow(window, SW_SHOWNOACTIVATE);
+            lastShowMs = GetTickCount64() - showStart;
+        }
         return needsFrames();
     }
 
@@ -2461,9 +2465,13 @@ private:
         const bool pending = allDirty || hasDirty;
         const BYTE alpha = glass::alphaByte(glass::smoothstep(hudT));
         if (pending && IsWindowVisible(window)) {
+            const ULONGLONG renderStart = GetTickCount64();
             render();
+            lastRenderMs = GetTickCount64() - renderStart;
             const RECT* rect = allDirty ? nullptr : &lastRegion;
+            const ULONGLONG presentStart = GetTickCount64();
             surface.present(window, rect, alpha, true);
+            lastPresentMs = GetTickCount64() - presentStart;
             allDirty = false;
             hasDirty = false;
             presentedAlpha = alpha;
@@ -2471,8 +2479,12 @@ private:
         }
         if (!IsWindowVisible(window)) {
             if (pending) {
+                const ULONGLONG renderStart = GetTickCount64();
                 render();
+                lastRenderMs = GetTickCount64() - renderStart;
+                const ULONGLONG presentStart = GetTickCount64();
                 surface.present(window, nullptr, alpha, true);
+                lastPresentMs = GetTickCount64() - presentStart;
                 allDirty = false;
                 hasDirty = false;
                 presentedAlpha = alpha;
@@ -2485,6 +2497,19 @@ private:
         }
     }
     BYTE presentedAlpha = 255;
+public:
+    // Diagnostics: the last visible repaint's GDI+ render and layered-window present times.
+    ULONGLONG lastRenderMs = 0, lastPresentMs = 0, lastShowMs = 0;
+    // Paints the controls into their hidden surface once, so fonts and glyphs are ready before
+    // they first appear. Returns the time it took.
+    ULONGLONG warmPaint() {
+        if (!window || !surface.ready() || IsWindowVisible(window)) return 0;
+        const ULONGLONG start = GetTickCount64();
+        allDirty = true;
+        render();
+        return GetTickCount64() - start;
+    }
+private:
 
     // --- input -----------------------------------------------------------------------------
     double sliderFractionAt(const RECT& r, int x) const {

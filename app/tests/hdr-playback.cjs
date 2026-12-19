@@ -405,6 +405,7 @@ test("Windows HDR status query caches results, deduplicates concurrent calls, an
           pendingCallbacks.push(cb);
         },
       };
+      if (request === "./playback-trace") return { tracePlayback: () => {} };
       return require(request);
     },
   }, { filename: winHdrPath });
@@ -432,6 +433,97 @@ test("Windows HDR status query caches results, deduplicates concurrent calls, an
   assert.equal((await afterInvalidate).enabled, false);
 });
 
+test("Windows HDR cache serves stale enabled status while revalidating, blocks when off/cold, and guards hard invalidation", async () => {
+  const winHdrPath = path.join(distRoot, "main/windows-hdr.js");
+  let now = 1_000_000;
+  let spawns = 0;
+  const pendingCallbacks = [];
+  const mod = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(winHdrPath, "utf8"), {
+    exports: mod.exports, module: mod, process: { platform: "win32", env: { SystemRoot: "C:\\Windows" } }, Buffer,
+    Date: { now: () => now },
+    require: (request) => {
+      if (request === "node:child_process") return {
+        execFile: (_bin, _args, _opts, cb) => {
+          spawns += 1;
+          pendingCallbacks.push(cb);
+        },
+      };
+      if (request === "./playback-trace") return { tracePlayback: () => {} };
+      return require(request);
+    },
+  }, { filename: winHdrPath });
+
+  const handle = Buffer.alloc(8);
+  handle.writeBigUInt64LE(99n);
+  const oledOn = JSON.stringify({ name: "OLED", target: "1:0:2", supported: true, enabled: true });
+  const oledOff = JSON.stringify({ name: "OLED", target: "1:0:2", supported: true, enabled: false });
+  const secondOff = JSON.stringify({ name: "Side monitor", target: "1:0:3", supported: false, enabled: false });
+
+  // Focus on a cold cache warms it in the background.
+  mod.exports.invalidateWindowsHdrCache(handle, { fromFocus: true });
+  assert.equal(spawns, 1, "cold focus triggers background prewarm");
+  pendingCallbacks.shift()(null, oledOn);
+  await new Promise(setImmediate);
+
+  // Focus after the minimum interval refreshes in the background without blocking an immediate HDR Play.
+  now += 10_000;
+  mod.exports.invalidateWindowsHdrCache(handle, { fromFocus: true });
+  assert.equal(spawns, 2, "focus after 5 s starts background refresh");
+  const playDuringFocusRefresh = await mod.exports.windowsHdr(handle, undefined, undefined, { allowStaleEnabled: true });
+  assert.equal(playDuringFocusRefresh.enabled, true, "Play returns cached enabled status immediately");
+  assert.equal(spawns, 2, "Play deduplicates with the in-flight focus refresh");
+  pendingCallbacks.shift()(null, oledOn);
+  await new Promise(setImmediate);
+
+  // After the 30 s fresh TTL expires, HDR Play still returns cached enabled status immediately and revalidates.
+  now += 120_000;
+  const playAfterTtl = await mod.exports.windowsHdr(handle, undefined, undefined, { allowStaleEnabled: true });
+  assert.equal(playAfterTtl.enabled, true, "stale enabled cache still avoids blocking Play");
+  assert.equal(spawns, 3, "stale hit kicks off background revalidation");
+  // Revalidation discovers HDR is now off; subsequent Play sees off and prompts.
+  pendingCallbacks.shift()(null, oledOff);
+  await new Promise(setImmediate);
+  const afterRevalidate = await mod.exports.windowsHdr(handle, undefined, undefined, { allowStaleEnabled: true });
+  assert.equal(afterRevalidate.enabled, false, "background revalidation updates cache to off");
+  assert.equal(spawns, 3);
+
+  // When cached status is off and stale (> 5 s), Play blocks on a fresh query rather than returning stale off.
+  now += 10_000;
+  let resolved = false;
+  const playWhenStaleOff = mod.exports.windowsHdr(handle, undefined, undefined, { allowStaleEnabled: true }).then((value) => {
+    resolved = true;
+    return value;
+  });
+  await new Promise(setImmediate);
+  assert.equal(resolved, false, "stale disabled status blocks Play to check current state");
+  assert.equal(spawns, 4);
+  pendingCallbacks.shift()(null, oledOn);
+  assert.equal((await playWhenStaleOff).enabled, true);
+
+  // Hard invalidation (display change / monitor move) drops the cache, starts a fresh query, and ignores late replies.
+  now += 10_000;
+  mod.exports.invalidateWindowsHdrCache(handle, { fromFocus: true });
+  assert.equal(spawns, 5);
+  const oldReply = pendingCallbacks.shift();
+  mod.exports.invalidateWindowsHdrCache(handle);
+  assert.equal(spawns, 6, "hard invalidation immediately prewarms the new display");
+  const newReply = pendingCallbacks.shift();
+  // Late reply from the pre-invalidation query must not repopulate the cache.
+  oldReply(null, oledOn);
+  await new Promise(setImmediate);
+  let movedResolved = false;
+  const playAfterMove = mod.exports.windowsHdr(handle, undefined, undefined, { allowStaleEnabled: true }).then((value) => {
+    movedResolved = true;
+    return value;
+  });
+  await new Promise(setImmediate);
+  assert.equal(movedResolved, false, "Play blocks after hard invalidation until the new display responds");
+  newReply(null, secondOff);
+  assert.equal((await playAfterMove).name, "Side monitor");
+  assert.equal((await playAfterMove).enabled, false);
+});
+
 test("macOS HDR status query caches results, deduplicates concurrent calls, and invalidates cleanly", async () => {
   const macHdrPath = path.join(distRoot, "main/mac-hdr.js");
   let spawns = 0;
@@ -446,6 +538,7 @@ test("macOS HDR status query caches results, deduplicates concurrent calls, and 
           pendingCallbacks.push(cb);
         },
       };
+      if (request === "./playback-trace") return { tracePlayback: () => {} };
       if (request === "electron") return {
         screen: {
           getDisplayMatching: () => ({ id: 7 }),

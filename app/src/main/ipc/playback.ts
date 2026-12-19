@@ -136,6 +136,7 @@ async function playMovieCore(
       const { title, year } = resolveDisplay(cleanPath, file.name);
       const start = await choosePlaybackStart(getMainWindow(), cleanPath, title, resumeDirectly || skipPrompts);
       if (start === null) return { ok: false, cancelled: true };
+      timing("resume choice (including any prompt)");
       if (!skipPrompts) {
         const ready = await prepareHdrPlayback(current.name, file.meta, getMainWindow(), "hdr-capable");
         timing("HDR preparation (including any user prompt)");
@@ -180,6 +181,7 @@ async function playMovieCore(
     const start = await choosePlaybackStart(getMainWindow(), cleanPath, title, resumeDirectly || skipPrompts);
     if (start === null) return { ok: false, cancelled: true };
     if (start !== predictedStart) requestMoviePrefetch?.(cleanPath, "play", start);
+    timing("resume choice (including any prompt)");
     if (!skipPrompts) {
       const ready = await prepareHdrPlayback(updatedItem.Name, file.meta, getMainWindow(), "hdr-capable");
       timing("HDR preparation (including any user prompt)");
@@ -325,6 +327,8 @@ export function registerPlaybackIpcHandlers(ctx: IpcContext): void {
       if (movieHdr?.(item.Name, file.meta)) {
         prewarmWindowsHdr?.(win.getNativeWindowHandle());
         prewarmMacHdr?.(win);
+      } else if (file.meta?.hdr === "SDR") {
+        prewarmWindowsHdr?.(win.getNativeWindowHandle());
       }
     }
   });
@@ -346,6 +350,7 @@ export function registerPlaybackIpcHandlers(ctx: IpcContext): void {
     scheduleContinueWatchingPrefetch?.();
     const win = getMainWindow();
     if (win && !win.isDestroyed()) {
+      prewarmWindowsHdr?.(win.getNativeWindowHandle());
       const files = getLibrarySnapshot().files;
       const hasContinueHdr = files.some((item) => {
         if (getLocalLibraryEntry(item.Path) || getResumeStart(getProgress(item.Path)) <= 0) return false;
@@ -353,7 +358,6 @@ export function registerPlaybackIpcHandlers(ctx: IpcContext): void {
         return Boolean(movieHdr?.(item.Name, file.meta));
       });
       if (hasContinueHdr) {
-        prewarmWindowsHdr?.(win.getNativeWindowHandle());
         prewarmMacHdr?.(win);
       }
     }

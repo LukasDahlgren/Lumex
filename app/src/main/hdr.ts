@@ -114,7 +114,7 @@ export async function prepareHdrPlayback(name: string, meta: MediaMeta | null | 
     })) === 0;
   }
   const handle = window && !window.isDestroyed() ? window.getNativeWindowHandle() : Buffer.alloc(8);
-  const status = await windowsHdr(handle);
+  const status = await windowsHdr(handle, undefined, undefined, { allowStaleEnabled: true });
   if (status?.enabled) return true;
   const canEnable = Boolean(status?.supported);
   const display = status ? ` on ${status.name}` : "";

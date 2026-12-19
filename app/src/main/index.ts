@@ -76,9 +76,15 @@ function ensureDisplayHdrListeners(): void {
   if (displayHdrListenersRegistered) return;
   displayHdrListenersRegistered = true;
   if (process.platform === "win32") {
-    screen.on("display-added", () => invalidateWindowsHdrCache());
-    screen.on("display-removed", () => invalidateWindowsHdrCache());
-    screen.on("display-metrics-changed", () => invalidateWindowsHdrCache());
+    const mainWindowHandle = (): Buffer | undefined =>
+      mainWindow && !mainWindow.isDestroyed() ? mainWindow.getNativeWindowHandle() : undefined;
+    screen.on("display-added", () => invalidateWindowsHdrCache(mainWindowHandle()));
+    screen.on("display-removed", () => invalidateWindowsHdrCache(mainWindowHandle()));
+    screen.on("display-metrics-changed", (_event, _display, changedMetrics) => {
+      if (changedMetrics.length === 1 && changedMetrics[0] === "workArea") return;
+      invalidateWindowsHdrCache(mainWindowHandle());
+    });
+    powerMonitor.on("resume", () => invalidateWindowsHdrCache(mainWindowHandle()));
   } else if (process.platform === "darwin") {
     prewarmDarwinMetalCacheDir();
     screen.on("display-added", () => invalidateMacHdrCache());
@@ -806,12 +812,26 @@ function createMainWindow(initialHtml?: string): BrowserWindow {
         // Ignore if unsupported
       }
     };
+    const currentDisplayId = (): number | null => {
+      try {
+        return win.isDestroyed() ? null : screen.getDisplayMatching(win.getBounds()).id;
+      } catch {
+        return null;
+      }
+    };
+    let lastDisplayId = currentDisplayId();
     win.on("focus", () => {
       setOverlaySymbolColor("#a8a8a8");
       if (!win.isDestroyed()) invalidateWindowsHdrCache(win.getNativeWindowHandle(), { fromFocus: true });
     });
     win.on("blur", () => setOverlaySymbolColor("#555555"));
-    win.on("moved", () => invalidateWindowsHdrCache());
+    win.on("moved", () => {
+      if (win.isDestroyed()) return;
+      const nextDisplayId = currentDisplayId();
+      if (nextDisplayId !== null && nextDisplayId === lastDisplayId) return;
+      lastDisplayId = nextDisplayId;
+      invalidateWindowsHdrCache(win.getNativeWindowHandle());
+    });
   } else if (process.platform === "darwin") {
     win.on("focus", () => {
       if (!win.isDestroyed()) invalidateMacHdrCache(win, { fromFocus: true });

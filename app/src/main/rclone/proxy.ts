@@ -22,6 +22,7 @@ import {
 import {
   allowPlaybackPrefetch,
   disposeRangeCache,
+  dropParkedRangeContinuations,
   getCachedSidecar,
   hasRangeCache,
   isConfirmedPlayback,
@@ -67,6 +68,7 @@ function revokeToken(token: string): void {
   tokens?.delete(token);
   if (!tokens?.size) streamState.pathToTokens.delete(target.relPath);
   target.responses?.forEach(response => response.destroy());
+  if (!tokens?.size) dropParkedRangeContinuations(target.relPath);
 }
 
 /** Fresh URLs for one play, independent of concurrent launches and the RAM cache. */

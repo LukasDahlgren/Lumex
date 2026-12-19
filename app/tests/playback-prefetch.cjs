@@ -14,7 +14,7 @@ function fixture(t, opts = {}) {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const calls = [];
   const warm = new Set();
-  const state = { playing: false, backedOff: false };
+  const state = { playing: false, backedOff: false, playStarts: [], playStartsCleared: 0 };
   const names = ["B.mkv", "A.mkv", "A.en.srt", "C.mkv", "Resume.mkv", "Page.mkv", "Local.mkv", "Archived.mkv", "Show.S01E01.mkv"];
   const files = names.map((Path, i) => ({ Path, Name: Path, Size: 1000 + i, ModTime: "2026-12-01T00:00:00Z" }));
   const mocks = {
@@ -34,6 +34,8 @@ function fixture(t, opts = {}) {
       isPlaybackBackedOff: () => state.backedOff,
       updatePrefetchPriorities: (continuing, favorites) => Object.assign(state, { continuing, favorites }),
       hasCachedPrefetchTarget: (p, start, bytes) => warm.has(p + ":" + bytes),
+      notePlayPrefetchStart: (p, startSec) => { state.playStarts.push([p, startSec]); },
+      clearPendingPlayStart: () => { state.playStartsCleared += 1; },
       seedPlaybackTarget: (p, options) => new Promise((resolve) => {
         calls.push({ path: p, seed: true, ...options, finish(result = "stored") { resolve(result); } });
         options.signal.addEventListener("abort", () => resolve("skipped"));
@@ -348,4 +350,19 @@ test("background library seeding pauses on battery power while Continue Watching
   f.advance(1500);
   assert.equal(f.calls.length, 4);
   assert.equal(f.calls[3].seed, true);
+});
+
+test("Play records its start offset even when the window is already warm, updates on Start from beginning, and clears on cancel", (t) => {
+  const f = fixture(t);
+  f.warm.add("Resume.mkv:" + 48 * 1024 ** 2);
+  f.requestMoviePrefetch("Resume.mkv", "page");
+  assert.deepEqual(f.state.playStarts, [], "speculative prefetches do not record a Play start");
+  f.requestMoviePrefetch("Resume.mkv", "play");
+  assert.deepEqual(f.state.playStarts, [["Resume.mkv", 110]], "warm resume Play still records startSec for early continuation");
+  f.requestMoviePrefetch("Resume.mkv", "play", 0);
+  assert.deepEqual(f.state.playStarts, [["Resume.mkv", 110], ["Resume.mkv", 0]], "Start from beginning overrides the predicted resume offset");
+  f.cancelAllSpeculativePrefetches(false);
+  assert.equal(f.state.playStartsCleared, 0);
+  f.cancelAllSpeculativePrefetches(true);
+  assert.equal(f.state.playStartsCleared, 1);
 });

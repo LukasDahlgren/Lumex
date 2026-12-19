@@ -37,6 +37,38 @@ const sidecarCache = new Map<string, { data: Buffer; contentType: string; movieR
 let sidecarCacheBytes = 0;
 let idleCacheEvictTimer: NodeJS.Timeout | null = null;
 const prefetchAllowedUntil = new Map<string, number>();
+const pendingPlayStart = new Map<string, number>();
+
+/**
+ * Records the expected start offset for a pending Play and, when its start or resume window is
+ * already in RAM, opens the Drive range after it right away: that round trip (often 1-1.5 s) then
+ * overlaps the HDR check and resume prompt as well as mpv's load. Confirmation tries again for a
+ * window that was still filling. An unused parked range closes itself after 15 s.
+ */
+export function notePlayPrefetchStart(relPath: string, startSec: number): void {
+  const clean = normalizePlaybackRelPath(relPath);
+  if (!clean) return;
+  pendingPlayStart.set(clean, Math.max(0, startSec));
+  rangeCaches.get(clean)?.prepareContinuation(Math.max(0, startSec));
+}
+
+/** Clears recorded Play start offsets (e.g. when a play is cancelled before confirmation). */
+export function clearPendingPlayStart(relPath?: string): void {
+  if (relPath === undefined) {
+    pendingPlayStart.clear();
+    return;
+  }
+  const clean = normalizePlaybackRelPath(relPath);
+  if (clean) pendingPlayStart.delete(clean);
+}
+
+/** Destroys unused parked continuations on `relPath` once no active reader or token remains. */
+export function dropParkedRangeContinuations(relPath: string): void {
+  const clean = normalizePlaybackRelPath(relPath);
+  if (!clean) return;
+  const cache = rangeCaches.get(clean);
+  if (cache && !cache.inUse) cache.dropParkedContinuations();
+}
 
 export function getCachedSidecar(relPath: string): { data: Buffer; contentType: string; movieRelPath: string } | undefined {
   return sidecarCache.get(relPath);
@@ -188,6 +220,11 @@ export function allowPlaybackPrefetch(relPath: string): void {
   if (!clean) return;
   prefetchAllowedUntil.set(clean, Date.now() + PLAYBACK_PREFETCH_WINDOW_MS);
   evictOtherMediaWindows(clean);
+  const startSec = pendingPlayStart.get(clean);
+  if (startSec !== undefined) {
+    pendingPlayStart.delete(clean);
+    rangeCaches.get(clean)?.prepareContinuation(startSec);
+  }
 }
 
 export function isConfirmedPlayback(relPath: string): boolean {
@@ -214,6 +251,12 @@ export function updatePrefetchPriorities(
     }
   }
   libraryVersions = next;
+}
+
+/** The Dolby Vision profile from a movie's cached header, when its Tracks element is in RAM (see matroskaDolbyVisionProfile). */
+export function cachedDolbyVisionProfile(relPath: string): number | null | undefined {
+  const clean = normalizePlaybackRelPath(relPath);
+  return clean ? rangeCaches.get(clean)?.dolbyVisionProfile() : undefined;
 }
 
 export function hasRangeCache(relPath: string): boolean {
@@ -274,11 +317,13 @@ export function disposeRangeCache(relPath?: string): void {
   }
   if (relPath === undefined) {
     prefetchAllowedUntil.clear();
+    pendingPlayStart.clear();
     sidecarCache.clear();
     sidecarCacheBytes = 0;
     if (idleCacheEvictTimer) { clearTimeout(idleCacheEvictTimer); idleCacheEvictTimer = null; }
   } else {
     prefetchAllowedUntil.delete(relPath);
+    pendingPlayStart.delete(relPath);
     for (const [subPath, sidecar] of [...sidecarCache]) {
       if (subPath === relPath || sidecar.movieRelPath === relPath) {
         sidecarCache.delete(subPath);

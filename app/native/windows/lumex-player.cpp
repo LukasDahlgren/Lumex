@@ -547,11 +547,29 @@ struct Player {
         // of jumping ahead by the whole gap.
         if (!chromeAnimating) dt = std::min(dt, 1.0f / 120.0f);
         lastFrame = now;
+        const bool timing = watchingStart();
+        ULONGLONG mark = GetTickCount64();
+        const auto lap = [&](const char* what) {
+            const ULONGLONG at = GetTickCount64();
+            if (timing && at - mark >= 40) noteSlowStep(what, at - mark);
+            mark = at;
+        };
+        hud.lastRenderMs = hud.lastPresentMs = hud.lastShowMs = 0;
         bool more = hud.tick(dt);
+        if (timing && GetTickCount64() - mark >= 40) {
+            char what[96]{};
+            std::snprintf(what, sizeof(what), "controls (render %llums, present %llums, show %llums)",
+                static_cast<unsigned long long>(hud.lastRenderMs), static_cast<unsigned long long>(hud.lastPresentMs),
+                static_cast<unsigned long long>(hud.lastShowMs));
+            lap(what);
+        } else mark = GetTickCount64();
         caption.setFade(hud.fade());
         more |= caption.tick(dt);
+        lap("caption");
         more |= tickInspector(dt);
+        lap("inspector");
         more |= tickLoading(dt);
+        lap("loading screen");
         chromeAnimating = more;
         if (more) driver.request(); else driver.idle();
     }
@@ -561,16 +579,76 @@ struct Player {
 
     void onFrame() {
         driver.handled();
+        const ULONGLONG previousFrame = lastDriverFrame;
         lastDriverFrame = GetTickCount64();
+        // The spinner steps on these frames. A gap while the UI thread kept running means the
+        // compositor (DwmFlush) held them back; reported once frames resume. A window that was
+        // just shown has no previous loading frame to compare with.
+        if (previousFrame && loadingFrameSeen) watchLoadingStall("spinner frames", lastDriverFrame - previousFrame);
+        // Only while loading: once the movie plays full screen, Windows can hand the screen to the
+        // video and stop composing, which pauses these frames without anything being wrong.
+        loadingFrameSeen = startupLoading && IsWindowVisible(window);
+        watchCompositor();
         if (!closing) animate();
+    }
+
+    // Diagnostics for a frozen loading spinner, in Lumex's playback trace as "player hold: ...".
+    bool loadingFrameSeen = false;
+    DWM_FRAME_COUNT lastComposed = 0;
+    ULONGLONG composedAt = 0;
+
+    // DWM's count of composed desktop frames: when it stops while the spinner is still being
+    // drawn, Windows is not putting the new spinner frames on screen.
+    void watchCompositor() {
+        if (!startupLoading || !IsWindowVisible(window)) { lastComposed = 0; return; }
+        DWM_TIMING_INFO timing{};
+        timing.cbSize = sizeof(timing);
+        if (FAILED(DwmGetCompositionTimingInfo(nullptr, &timing))) return;
+        const ULONGLONG now = GetTickCount64();
+        if (timing.cFrame != lastComposed) {
+            if (lastComposed) watchLoadingStall("desktop composition", now - composedAt);
+            lastComposed = timing.cFrame;
+            composedAt = now;
+        }
+    }
+
+    ULONGLONG lastUiTick = 0;
+    int loadingStallReports = 0;
+
+    // The start watch also runs for a while after the release: the picture can stall as the
+    // loading screen fades and the movie unpauses.
+    ULONGLONG watchUntil = 0;
+    bool watchingStart() const { return startupLoading || GetTickCount64() < watchUntil; }
+
+    void watchLoadingStall(const char* what, ULONGLONG gap) {
+        if (!watchingStart() || gap < 120 || loadingStallReports >= 12 || !IsWindowVisible(window)) return;
+        ++loadingStallReports;
+        char text[200]{};
+        std::snprintf(text, sizeof(text), "loading stall: %s paused %llums (%s, %s)", what,
+            static_cast<unsigned long long>(gap), startupHold ? "hold" : startupLoading ? "no hold" : "after release",
+            !firstFrameAt ? "before first frame" : renderSynced ? "frame drawn" : "drawing first frame");
+        report(text);
+    }
+
+    // Called on every controls-timer tick: a gap here means the UI thread itself was blocked.
+    void noteUiTick() {
+        const ULONGLONG now = GetTickCount64();
+        if (lastUiTick && controlsTimerMs == controlsActiveMs) watchLoadingStall("ui thread", now - lastUiTick);
+        lastUiTick = now;
     }
 
     bool tickLoading(float dt) {
         bool more = false;
         if (loadingFade.step(dt, 11.0f)) {
+            const ULONGLONG start = GetTickCount64();
             SetLayeredWindowAttributes(loadingScreen, 0, glass::alphaByte(loadingFade.v), LWA_ALPHA);
+            if (watchingStart() && GetTickCount64() - start >= 40) noteSlowStep("loading fade alpha", GetTickCount64() - start);
             more = true;
-            if (loadingFade.v <= 0.0f) ShowWindow(loadingScreen, SW_HIDE);
+            if (loadingFade.v <= 0.0f) {
+                const ULONGLONG hideStart = GetTickCount64();
+                ShowWindow(loadingScreen, SW_HIDE);
+                if (watchingStart() && GetTickCount64() - hideStart >= 40) noteSlowStep("loading hide", GetTickCount64() - hideStart);
+            }
         }
         if (IsWindowVisible(loadingScreen)) {
             spinnerClock += dt;
@@ -618,6 +696,7 @@ struct Player {
     void setControlsTimer(UINT ms) {
         if (closing || ms == controlsTimerMs) return;
         controlsTimerMs = ms;
+        lastUiTick = 0;  // a rate change is not a stall
         if (ms) SetTimer(window, controlsTimer, ms, nullptr);
         else KillTimer(window, controlsTimer);
     }
@@ -631,7 +710,7 @@ struct Player {
             setControlsTimer(loaded ? controlsCalmMs : 0);
             return;
         }
-        const bool busy = startupLoading || transportLoading || buffering || seekPendingSince || resizing
+        const bool busy = startupLoading || GetTickCount64() < watchUntil || transportLoading || buffering || seekPendingSince || resizing
             || hud.isHudTargetVisible() || hud.fade() > 0.0f || hud.isPopupOpen() || hud.isDragging()
             || hud.isUpNextVisible() || pointerDown;
         setControlsTimer(busy ? controlsActiveMs : controlsCalmMs);
@@ -855,6 +934,30 @@ struct Player {
         mpv.command(handle, 0, args);
     }
 
+    void noteSlowStep(const char* what, ULONGLONG took) {
+        if (loadingStallReports >= 12) return;
+        ++loadingStallReports;
+        char text[200]{};
+        std::snprintf(text, sizeof(text), "loading stall: %s took %llums (%s)", what, static_cast<unsigned long long>(took),
+            startupHold ? "hold" : startupLoading ? "no hold" : "after release");
+        report(text);
+    }
+
+    // A single message that holds the UI thread around the start, by window class and message.
+    void noteSlowMessage(const MSG& message, ULONGLONG took) {
+        if (took < 50 || !watchingStart() || loadingStallReports >= 12) return;
+        ++loadingStallReports;
+        wchar_t type[64]{};
+        if (message.hwnd) GetClassNameW(message.hwnd, type, 64);
+        char name[64]{};
+        WideCharToMultiByte(CP_UTF8, 0, type, -1, name, sizeof(name) - 1, nullptr, nullptr);
+        char text[200]{};
+        std::snprintf(text, sizeof(text), "loading stall: message 0x%04x to %s took %llums (%s)", message.message,
+            name[0] ? name : "thread", static_cast<unsigned long long>(took),
+            startupHold ? "hold" : startupLoading ? "no hold" : "after release");
+        report(text);
+    }
+
     void report(const char* text) {
         if (!handle) return;
         const char* args[] = {"script-message", "lumex-hold", text, nullptr};
@@ -921,6 +1024,7 @@ struct Player {
 
     void beginStartupHold() {
         startupHold = true;
+        loadingStallReports = 0;
         holdVideoReady = false;
         cacheSeconds = 0;
         cacheIdle = false;
@@ -953,6 +1057,7 @@ struct Player {
         }
         setStarting(false);
         report(text);
+        watchUntil = GetTickCount64() + 2500;
         if (startupLoading && loaded) showLoadingScreen(false);
     }
 
@@ -1887,6 +1992,7 @@ LRESULT CALLBACK windowProc(HWND window, UINT msg, WPARAM wParam, LPARAM lParam)
     case WM_TIMER:
         if (wParam == inspectorTimer) player->sampleInspector();
         if (wParam == controlsTimer) {
+            player->noteUiTick();
             if (player->startupHold || player->resizeHold) player->tickHolds();
             player->updateControls();
             if (player->hud.activePopup() == PlayerHud::PopupKind::Info && player->loaded) {
@@ -2209,6 +2315,14 @@ int wmain(int argc, wchar_t** argv) {
     SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &player.animateSpinner, 0);
     player.hud.setReduceMotion(!player.animateSpinner);
     player.caption.setReduceMotion(!player.animateSpinner);
+    // The controls' first paint at full-screen size takes most of a second (GDI+ sets up its fonts).
+    // Done on the UI thread when it ran after Play, it froze the loading spinner and then the first
+    // second of the movie. Pay it now, before the window shows and normally long before Play.
+    if (const ULONGLONG warm = player.hud.warmPaint(); warm >= 20) {
+        char text[96]{};
+        std::snprintf(text, sizeof(text), "controls first paint done at startup in %llums", static_cast<unsigned long long>(warm));
+        player.report(text);
+    }
     player.showLoadingScreen(true);
     if (!player.startHidden) ShowWindow(player.window, SW_SHOW);
     GetCursorPos(&player.lastPointer);
@@ -2222,7 +2336,9 @@ int wmain(int argc, wchar_t** argv) {
         if (message.message >= WM_KEYFIRST && message.message <= WM_KEYLAST
             && IsDialogMessageW(player.window, &message)) continue;
         TranslateMessage(&message);
+        const ULONGLONG dispatchStart = GetTickCount64();
         DispatchMessageW(&message);
+        player.noteSlowMessage(message, GetTickCount64() - dispatchStart);
     }
     return result < 0 ? 1 : 0;
 }

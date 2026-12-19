@@ -675,3 +675,107 @@ test("a startup seek back to the cached start reuses the continuation the closed
   assert.deepEqual(ranges.filter(range => range === `bytes=${cachedLength}-`), [`bytes=${cachedLength}-`],
     "one Drive GET for the continuation after the cached start");
 });
+
+test("prepareContinuation opens the resume continuation before the player seeks and reuses it without double-requesting", ffmpegOnly, async (t) => {
+  const { seekable } = remuxedFixture(t);
+  const cuesOffset = matroskaCuesOffset(seekable.subarray(0, 64 * 1024));
+  const cuesSize = matroskaElementTotalSize(seekable.subarray(cuesOffset), 0x1c53bb6b);
+  const startSec = 20;
+  const clusterOffset = matroskaOffsetForTime(seekable.subarray(0, 64 * 1024), seekable.subarray(cuesOffset, cuesOffset + cuesSize), startSec - 5);
+  const resumeOffset = matroskaOffsetForTime(seekable.subarray(0, 64 * 1024), seekable.subarray(cuesOffset, cuesOffset + cuesSize), startSec);
+  const windowBytes = Math.min(256 * 1024, Math.max(64 * 1024, Math.floor((seekable.length - clusterOffset) / 2)));
+  assert.ok(clusterOffset + windowBytes < seekable.length, "resume window ends before EOF");
+
+  const { open, ranges } = await backend(t, seekable);
+  const cache = new PlaybackRangeCache(open, "movie.mkv", undefined, undefined, 64 * 1024);
+  t.after(() => cache.dispose());
+  assert.equal(await cache.prefetch({ startSec, windowBytes }), true);
+  ranges.length = 0;
+
+  // Confirmed Play pre-opens the continuation right after the resume window before mpv seeks.
+  const continuationOffset = clusterOffset + windowBytes;
+  assert.equal(cache.prepareContinuation(startSec), true);
+  assert.equal(cache.prepareContinuation(startSec), false, "second prepareContinuation must not double-request");
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.deepEqual(ranges, [`bytes=${continuationOffset}-`], "continuation started before the player read the resume window");
+
+  // mpv reads the resume window open-ended and streams straight into the held continuation.
+  const readStart = resumeOffset >= clusterOffset && resumeOffset < continuationOffset ? resumeOffset : clusterOffset;
+  const body = await readRange(t, cache, readStart, undefined);
+  assert.ok(body.equals(seekable.subarray(readStart)), "resume window + held continuation are byte-identical");
+  assert.deepEqual(ranges, [`bytes=${continuationOffset}-`], "no duplicate upstream GET for the continuation");
+
+  // Starting from 0 when only a resume window is cached does not pre-open the resume continuation.
+  ranges.length = 0;
+  assert.equal(cache.prepareContinuation(0), false);
+  assert.deepEqual(ranges, []);
+});
+
+test("streamFromWindow opens the continuation immediately on open-ended reads, not on closed or unconfirmed reads, and drops it on cold seek", { timeout: 10_000 }, async (t) => {
+  const head = 64 * 1024;
+  const data = Buffer.alloc(12 * head);
+  for (let i = 0; i < data.length; i++) data[i] = (i * 13 + 7) % 251;
+  const cachedLength = 6 * head;
+  const opened = [];
+  const destroyed = [];
+  const { PassThrough } = require("node:stream");
+  const open = async (start, end) => {
+    opened.push([start, end]);
+    const response = new PassThrough();
+    response.statusCode = 206;
+    const actualEnd = end ?? data.length - 1;
+    response.headers = { "content-range": `bytes ${start}-${actualEnd}/${data.length}` };
+    response.once("close", () => destroyed.push([start, end]));
+    response.end(data.subarray(start, actualEnd + 1));
+    return response;
+  };
+  const cache = new PlaybackRangeCache(open, "fixture.mp4", undefined, undefined, head);
+  t.after(() => cache.dispose());
+  assert.equal(await cache.prefetch({ startSec: 0, windowBytes: cachedLength }), true);
+  opened.length = 0;
+  destroyed.length = 0;
+
+  // Closed range and unconfirmed open-ended reads never pre-open a continuation.
+  assert.deepEqual(await readRange(t, cache, head, head + 4095), data.subarray(head, head + 4096));
+  const pausedRes = (onFirstWrite) => {
+    const res = new PassThrough({ highWaterMark: 1 });
+    res.writeHead = () => res;
+    res.flushHeaders = () => {};
+    const origWrite = res.write.bind(res);
+    let wrote = false;
+    res.write = (chunk) => {
+      if (!wrote) {
+        wrote = true;
+        onFirstWrite(res, chunk);
+      }
+      return origWrite(chunk);
+    };
+    return res;
+  };
+  let openedOnUnconfirmedFirstWrite;
+  await cache.serve(pausedRes((res) => {
+    openedOnUnconfirmedFirstWrite = [...opened];
+    res.destroy();
+  }), head, undefined, false);
+  assert.deepEqual(openedOnUnconfirmedFirstWrite, [], "unconfirmed reads must not pre-open continuations");
+  assert.deepEqual(opened, [], "closed and unconfirmed reads must not pre-open continuations");
+
+  // Confirmed open-ended read of the start window opens the continuation before the first chunk is even written.
+  let openedOnConfirmedFirstWrite;
+  let firstChunkLength = 0;
+  await cache.serve(pausedRes((res, chunk) => {
+    openedOnConfirmedFirstWrite = [...opened];
+    firstChunkLength = chunk.length;
+    res.destroy();
+  }), head, undefined, true);
+  assert.ok(firstChunkLength > 0 && firstChunkLength < cachedLength - head);
+  assert.deepEqual(openedOnConfirmedFirstWrite, [[cachedLength, undefined]],
+    "continuation opened immediately before draining the window");
+  await new Promise(resolve => setTimeout(resolve, 30));
+
+  // A cold seek outside the window drops the unused parked continuation cleanly.
+  const coldStart = 9 * head;
+  const coldBody = await readRange(t, cache, coldStart, undefined);
+  assert.ok(coldBody.equals(data.subarray(coldStart)));
+  assert.ok(destroyed.some(([s, e]) => s === cachedLength && e === undefined), "parked continuation was destroyed on cold seek");
+});

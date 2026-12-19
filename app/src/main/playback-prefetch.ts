@@ -7,7 +7,7 @@ import { prefetchMemoryPlan } from "./playback-memory";
 import { HEAD_CACHE_BYTES, MAX_CUES_CACHE_BYTES } from "./playback-range-cache";
 import { tracePlayback } from "./playback-trace";
 import { hasActivePlayers } from "./player";
-import { hasCachedPrefetchTarget, isPlaybackBackedOff, prefetchPlaybackTarget, seedPlaybackTarget, updatePrefetchPriorities } from "./rclone";
+import { clearPendingPlayStart, hasCachedPrefetchTarget, isPlaybackBackedOff, notePlayPrefetchStart, prefetchPlaybackTarget, seedPlaybackTarget, updatePrefetchPriorities } from "./rclone";
 import { isSharedCacheEnabled } from "./shared-cache";
 import { sharingActivity } from "./sharing-activity";
 import { getResumePoint, getResumeStart } from "./resume-position";
@@ -61,6 +61,7 @@ interface ActiveJob {
 }
 
 let activeJob: ActiveJob | null = null;
+let hasPendingPlayStart = false;
 let backgroundQueue: Array<{ path: string; priority: BackgroundPriority }> = [];
 /** Movies whose header and start window are already in the shared cache this session. */
 const seeded = new Set<string>();
@@ -207,6 +208,10 @@ function hasActivePlayback(): boolean {
 
 function runPrefetch(relPath: string, startSec: number, priority: PrefetchPriority, sidecars: string[]): void {
   if (isPlaybackBackedOff() || (priority !== "play" && (hasActivePlayback() || isCoolingDown(relPath)))) return;
+  if (priority === "play") {
+    hasPendingPlayStart = true;
+    notePlayPrefetchStart?.(relPath, startSec);
+  }
   let windowBytes = priority === "favorite" ? 0 : prefetchMemoryPlan().windowMiB * 1024 * 1024;
 
   // Take ownership BEFORE testing coverage. Even if the window looks warm, a pending fill
@@ -418,6 +423,10 @@ export function cancelAllSpeculativePrefetches(includePlay = false): void {
   clearBackgroundTimer();
   backgroundQueue = [];
   if (seedSaveTimer) flushPersistedSeeds();
+  if (includePlay && hasPendingPlayStart) {
+    hasPendingPlayStart = false;
+    clearPendingPlayStart?.();
+  }
   if (activeJob && (includePlay || activeJob.priority !== "play")) {
     activeJob.abort.abort();
     activeJob = null;
@@ -431,6 +440,7 @@ export function resetPrefetchCoordinator(): void {
     seedSaveTimer = null;
   }
   cancelAllSpeculativePrefetches(true);
+  hasPendingPlayStart = false;
   attemptedContinue.clear();
   failedUntil.clear();
   lastSpeculativeStartAt.clear();

@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import path from "node:path";
+import { tracePlayback } from "./playback-trace";
 
 export interface HdrDisplay {
   name: string;
@@ -125,22 +126,63 @@ public static class LumexHdr {
 }
 `;
 
+export interface WindowsHdrOptions {
+  /** Return a cached `enabled: true` status immediately even if stale, refreshing in the background. */
+  allowStaleEnabled?: boolean;
+}
+
 const HDR_ENABLED_CACHE_MS = 30_000;
 const HDR_DISABLED_CACHE_MS = 5_000;
 const FOCUS_REPREWARM_MIN_MS = 5_000;
-let cachedHdr: { hwnd: string; status: HdrDisplay; checkedAt: number } | null = null;
-let inFlightQuery: { hwnd: string; promise: Promise<HdrDisplay | null> } | null = null;
+let cacheGeneration = 0;
+let cachedHdr: { hwnd: string; status: HdrDisplay; checkedAt: number; stale: boolean } | null = null;
+let inFlightQuery: { hwnd: string; generation: number; promise: Promise<HdrDisplay | null> } | null = null;
 
 function parseHwnd(handle: Buffer): string {
   return handle.length >= 8 ? handle.readBigUInt64LE().toString() : handle.readUInt32LE().toString();
 }
 
-/** Drops the cached Windows display HDR state; optionally refreshes it in the background if one was warm. */
+function startWindowsHdrQuery(hwnd: string, reason: string): Promise<HdrDisplay | null> {
+  if (inFlightQuery && inFlightQuery.hwnd === hwnd && inFlightQuery.generation === cacheGeneration) {
+    return inFlightQuery.promise;
+  }
+  const generation = cacheGeneration;
+  const started = Date.now();
+  tracePlayback(`windows HDR: query started (${reason})`);
+  const promise = runWindowsHdrScript(hwnd).then((status) => {
+    tracePlayback(`windows HDR: query ${status ? (status.enabled ? "says on" : "says off") : "failed"} after ${Date.now() - started}ms${generation === cacheGeneration ? "" : " (discarded: display changed)"}`);
+    if (status && generation === cacheGeneration) {
+      cachedHdr = { hwnd, status, checkedAt: Date.now(), stale: false };
+    }
+    return status;
+  }).finally(() => {
+    if (inFlightQuery?.promise === promise) inFlightQuery = null;
+  });
+  inFlightQuery = { hwnd, generation, promise };
+  return promise;
+}
+
+/**
+ * Refreshes or drops the cached Windows display HDR state.
+ * Focus events keep the last known status while refreshing in the background so a click
+ * straight onto Play does not block on PowerShell. Display and monitor changes drop the
+ * cached status first and immediately refresh in the background when a handle is given.
+ */
 export function invalidateWindowsHdrCache(reprewarmHandle?: Buffer, options?: { fromFocus?: boolean }): void {
-  const prev = cachedHdr;
-  if (options?.fromFocus && prev && Date.now() - prev.checkedAt < FOCUS_REPREWARM_MIN_MS) return;
+  if (options?.fromFocus) {
+    if (cachedHdr && !cachedHdr.stale && Date.now() - cachedHdr.checkedAt < FOCUS_REPREWARM_MIN_MS) return;
+    tracePlayback("windows HDR: window focused, refreshing in the background");
+    if (cachedHdr) cachedHdr.stale = true;
+    if (reprewarmHandle && process.platform === "win32") {
+      prewarmWindowsHdr(reprewarmHandle);
+    }
+    return;
+  }
+  cacheGeneration += 1;
+  tracePlayback(`windows HDR: cache dropped (display or monitor change)${cachedHdr ? "" : ", was empty"}`);
   cachedHdr = null;
-  if (prev && reprewarmHandle && process.platform === "win32") {
+  inFlightQuery = null;
+  if (reprewarmHandle && process.platform === "win32") {
     prewarmWindowsHdr(reprewarmHandle);
   }
 }
@@ -170,15 +212,25 @@ function runWindowsHdrScript(hwnd: string, target?: string, mode: "enable" | "di
 }
 
 /** Query the display containing Lumex, or enable/disable HDR on the previously selected target. */
-export function windowsHdr(handle: Buffer, target?: string, mode: "enable" | "disable" = "enable"): Promise<HdrDisplay | null> {
+export function windowsHdr(
+  handle: Buffer,
+  target?: string,
+  mode: "enable" | "disable" = "enable",
+  options?: WindowsHdrOptions,
+): Promise<HdrDisplay | null> {
   if (process.platform !== "win32") return Promise.resolve(null);
   if (target !== undefined && !/^\d+:-?\d+:\d+$/.test(target)) return Promise.resolve(null);
   const hwnd = parseHwnd(handle);
 
   if (target !== undefined) {
+    cacheGeneration += 1;
+    const generation = cacheGeneration;
     cachedHdr = null;
+    inFlightQuery = null;
     return runWindowsHdrScript(hwnd, target, mode).then((status) => {
-      if (status) cachedHdr = { hwnd, status, checkedAt: Date.now() };
+      if (status && generation === cacheGeneration) {
+        cachedHdr = { hwnd, status, checkedAt: Date.now(), stale: false };
+      }
       return status;
     });
   }
@@ -186,17 +238,19 @@ export function windowsHdr(handle: Buffer, target?: string, mode: "enable" | "di
   const now = Date.now();
   if (cachedHdr && cachedHdr.hwnd === hwnd) {
     const ttl = cachedHdr.status.enabled ? HDR_ENABLED_CACHE_MS : HDR_DISABLED_CACHE_MS;
-    if (now - cachedHdr.checkedAt < ttl) return Promise.resolve(cachedHdr.status);
+    const fresh = !cachedHdr.stale && now - cachedHdr.checkedAt < ttl;
+    if (fresh) return Promise.resolve(cachedHdr.status);
+    if (options?.allowStaleEnabled && cachedHdr.status.enabled) {
+      tracePlayback(`windows HDR: using the stored answer (on, ${Math.round((now - cachedHdr.checkedAt) / 1000)} s old), refreshing in the background`);
+      void startWindowsHdrQuery(hwnd, "stale on play");
+      return Promise.resolve(cachedHdr.status);
+    }
   }
-
-  if (inFlightQuery && inFlightQuery.hwnd === hwnd) return inFlightQuery.promise;
-
-  const promise = runWindowsHdrScript(hwnd).then((status) => {
-    if (status) cachedHdr = { hwnd, status, checkedAt: Date.now() };
-    return status;
-  }).finally(() => {
-    if (inFlightQuery?.promise === promise) inFlightQuery = null;
-  });
-  inFlightQuery = { hwnd, promise };
-  return promise;
+  const why = !cachedHdr ? "nothing stored" : cachedHdr.hwnd !== hwnd ? "stored for another window"
+    : `stored answer ${cachedHdr.status.enabled ? "on" : "off"}${cachedHdr.stale ? ", stale" : ""}, ${Math.round((now - cachedHdr.checkedAt) / 1000)} s old`;
+  if (inFlightQuery?.hwnd === hwnd && inFlightQuery.generation === cacheGeneration) {
+    if (options?.allowStaleEnabled) tracePlayback(`windows HDR: joining a query already running (${why})`);
+    return inFlightQuery.promise;
+  }
+  return startWindowsHdrQuery(hwnd, options?.allowStaleEnabled ? `play: ${why}` : "background");
 }

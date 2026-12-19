@@ -28,6 +28,7 @@ import { debugLaunchArgs, readDebugOptions } from "./video-debug-options";
 import { observePlayback, parseMpvTrackList } from "./playback-ipc";
 import { holdDownloadsForPlayback } from "./playback-bandwidth";
 import { launchWindowsPlayer, nativeWindowsPlayer, usesWindowsPlayerSandbox } from "./windows-player";
+import { cachedDolbyVisionProfile } from "./rclone/prefetch";
 import { focusPlayerWindow } from "./player-focus";
 import { NativePlayerSession, usesNativeMacPlayer, nativeMacPlayerPath } from "./native-mac-player";
 import { canonicalizePath, createShortSocketDir, extractLoopbackPort } from "./sandbox";
@@ -298,9 +299,17 @@ async function prepareRendering(player: Player, relPath: string | undefined): Pr
     applyPicture(player, { ...NEUTRAL_PICTURE }).catch(() => {}),
     syncDebugOptions(player).catch(() => {}),
   ]);
-  // A reused player must not drop the next movie's metadata before its profile is known.
-  if (player.dolbyVisionDropped && !player.debugOptions?.has("vf")) {
-    await sendPlayerCommand(player, ["set", "vf", ""]).then(() => { player.dolbyVisionDropped = false; }, () => {});
+  // Windows: when the cached header already names the Dolby Vision profile, set the filter before
+  // loadfile. Setting it after load (syncWindowsDolbyVision) reconfigures the video and re-reads the
+  // start, about 0.5 s more on every profile 7 or 8 movie. Without a profile, a reused player must
+  // not drop the next movie's metadata before mpv reports it.
+  const profile = player.windows && relPath ? cachedDolbyVisionProfile(relPath) : undefined;
+  const drop = profile === 7 || profile === 8;
+  if (drop !== Boolean(player.dolbyVisionDropped) && !player.debugOptions?.has("vf")) {
+    await sendPlayerCommand(player, ["set", "vf", drop ? DROP_DOLBY_VISION : ""]).then(() => {
+      player.dolbyVisionDropped = drop;
+      if (drop) tracePlayback(`Dolby Vision profile ${profile} from the cached header: base layer set before load`);
+    }, () => {});
   }
   // The Windows player keeps the movie paused until this is cleared (or 8 s pass), so restoring
   // the remembered audio track or the Dolby Vision filter after load cannot interrupt playback.
@@ -712,6 +721,18 @@ function trackPlayback(
       // macOS keeps holding through the subtitle restore: its player reads sidecars directly from the
       // loopback stream, and switching to a subtitle track after the start refetches media while the
       // picture waits for it, so the first subtitle would otherwise stall playback.
+      // Windows: an embedded remembered subtitle that is in neither of the player's subtitle slots
+      // makes it drop its buffer and re-read from the current position. Do that inside the startup
+      // hold; after the release it would freeze the picture that has just started (about 1 s on Drive).
+      let restoredSid: string | undefined;
+      if (!macHelper && !settings.subtitle?.external) {
+        const early = resolveTrackChoice(knownTracks(), "sub", settings.subtitle);
+        if (early !== undefined && early !== "auto") {
+          await setTrack("sub", early);
+          restoredSid = early;
+        }
+        if (!observing) return;
+      }
       if (!macHelper) releaseStart();
       if (subtitles.length) {
         await addSidecars();
@@ -725,7 +746,7 @@ function trackPlayback(
       const sid = resolveTrackChoice(knownTracks(), "sub", settings.subtitle)
         ?? (!settings.subtitle && legacy && (legacy === "no" || tracks.some((t) => t.type === "sub" && String(t.id) === legacy)) ? legacy : "auto");
       // Setting sid also resets a choice a reused player carried over from the previous movie.
-      await setTrack("sub", sid);
+      if (sid !== restoredSid) await setTrack("sub", sid);
       settingsReady = observing;
       trackMemoryFrom = Date.now() + TRACK_MEMORY_GRACE_MS;
     } catch { /* Leave saved preferences intact if restoration fails. */ } finally {
