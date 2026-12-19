@@ -35,7 +35,7 @@ import {
   restoreActivePlayerWindows,
 } from "./player";
 import { closePlaybackProxy, getPrefetchCacheMemoryBytes, getStreamPid, getStreamPort, sampleStreamDriveReads, startStreamIdleWatchdog, stopStreamIdleWatchdog, stopStreamServer, setPlaybackStreamErrorListener, setStreamServerStartedListener, setUnindexedPlaybackListener } from "./rclone";
-import { cancelAllSpeculativePrefetches, scheduleContinueWatchingPrefetch } from "./playback-prefetch";
+import { cancelAllSpeculativePrefetches, scheduleContinueWatchingPrefetch, setPrefetchBatteryCheck } from "./playback-prefetch";
 import { invalidateWindowsHdrCache } from "./windows-hdr";
 import { invalidateMacHdrCache } from "./mac-hdr";
 import { prewarmDarwinMetalCacheDir } from "./native-mac-player";
@@ -624,30 +624,65 @@ function setupSmokeScreenshot(win: BrowserWindow, outPath: string): void {
 function trackTitlebarHover(win: BrowserWindow, headerHeight: number): void {
   let hovered = false;
   let timer: NodeJS.Timeout | undefined;
+  let lastCursorX = Number.NaN;
+  let lastCursorY = Number.NaN;
+  let lastMovedAt = 0;
+  let active = false;
 
-  const updateHover = (force = false): void => {
+  const stop = (): void => {
+    active = false;
+    if (timer) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+  };
+
+  const poll = (force = false): void => {
+    if (win.isDestroyed()) { stop(); return; }
     // Electron's native drag regions do not deliver DOM pointer events.
     const cursor = screen.getCursorScreenPoint();
+    const now = performance.now();
+    if (cursor.x !== lastCursorX || cursor.y !== lastCursorY) {
+      lastCursorX = cursor.x;
+      lastCursorY = cursor.y;
+      lastMovedAt = now;
+    }
     const { x, y, width } = win.getContentBounds();
-    const next = win.isFocused() && cursor.x >= x && cursor.x < x + width &&
+    const focused = win.isFocused() && win.isVisible() && !win.isMinimized();
+    const next = focused && cursor.x >= x && cursor.x < x + width &&
       cursor.y >= y && cursor.y < y + headerHeight;
     if (force || next !== hovered) {
       hovered = next;
       win.webContents.send("lumex:titlebar-hover", hovered);
     }
+    if (!active || !focused) return;
+    // Fast 50ms polling while hovered or moving near the top strip; back off to 250ms while
+    // moving elsewhere and 1s once the pointer is stationary so focused idle stays quiet.
+    const movedRecently = now - lastMovedAt < 400;
+    const nearTop = cursor.y >= y - 40 && cursor.y < y + headerHeight + 72;
+    const delayMs = hovered || (movedRecently && nearTop) ? 50 : movedRecently ? 250 : 1000;
+    timer = setTimeout(() => poll(false), delayMs);
+    timer.unref();
   };
 
-  win.on("focus", () => {
-    clearInterval(timer);
-    updateHover();
-    timer = setInterval(updateHover, 50);
-  });
-  win.on("blur", () => {
-    clearInterval(timer);
-    updateHover();
-  });
-  win.on("closed", () => clearInterval(timer));
-  win.webContents.on("did-finish-load", () => updateHover(true));
+  const start = (): void => {
+    stop();
+    if (win.isDestroyed() || !win.isFocused() || !win.isVisible() || win.isMinimized()) return;
+    active = true;
+    lastMovedAt = performance.now();
+    poll(false);
+  };
+
+  win.on("focus", start);
+  win.on("show", start);
+  win.on("restore", start);
+  win.on("move", start);
+  win.on("resize", start);
+  win.on("blur", () => { stop(); poll(false); });
+  win.on("hide", () => { stop(); poll(false); });
+  win.on("minimize", () => { stop(); poll(false); });
+  win.on("closed", stop);
+  win.webContents.on("did-finish-load", () => poll(true));
 }
 
 // A load superseded by another navigation (e.g. the splash replaced by the library) rejects
@@ -715,8 +750,8 @@ function createMainWindow(initialHtml?: string): BrowserWindow {
   win.on("minimize", () => refreshTrayMenu());
   win.on("restore", () => refreshTrayMenu());
 
-  // Matches the drag strip: --drag-strip-height (28px) on macOS; Windows uses the 54px header space.
-  trackTitlebarHover(win, isWin ? 54 : 28);
+  // Only macOS styles .titlebar-hovered (.pane-drag-fade over the 28px drag strip).
+  if (isMac) trackTitlebarHover(win, 28);
   ensureDisplayHdrListeners();
   if (isWin) {
     const setOverlaySymbolColor = (symbolColor: string): void => {
@@ -904,6 +939,10 @@ if (!gotSingleInstanceLock) {
         if (port > 0 && !isQuitting) prewarmNativePlayer(port);
       });
       startStreamIdleWatchdog(hasActivePlayers);
+      setPrefetchBatteryCheck(() => powerMonitor.isOnBatteryPower());
+      powerMonitor.on("on-ac", () => {
+        if (!isQuitting && !hasActivePlayers()) scheduleContinueWatchingPrefetch();
+      });
       driveReadTimer = setInterval(() => void sampleStreamDriveReads(), 2000);
       if (macProfileEnabled() && !cleanedUp) {
         stopMacProfile = startMacProfile(() => ({

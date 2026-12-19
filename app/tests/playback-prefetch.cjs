@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const Module = require("node:module");
+const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
 const { moduleSource } = require("./helpers/renderer-app.cjs");
@@ -9,20 +10,20 @@ const main = path.join(process.env.LUMEX_TEST_DIST || path.resolve(__dirname, ".
 const tick = () => new Promise(setImmediate);
 
 // Control completion independently of the clock so navigation can interrupt any job.
-function fixture(t) {
+function fixture(t, opts = {}) {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const calls = [];
   const warm = new Set();
   const state = { playing: false, backedOff: false };
   const names = ["B.mkv", "A.mkv", "A.en.srt", "C.mkv", "Resume.mkv", "Page.mkv", "Local.mkv", "Archived.mkv", "Show.S01E01.mkv"];
-  const files = names.map((Path) => ({ Path, Name: Path }));
+  const files = names.map((Path, i) => ({ Path, Name: Path, Size: 1000 + i, ModTime: "2026-12-01T00:00:00Z" }));
   const mocks = {
     "./store": {
       getLibrarySnapshot: () => ({ files }),
       getLocalLibraryEntry: (p) => p === "Local.mkv",
       getOverride: (p) => ({ favorite: p !== "Page.mkv", archived: p === "Archived.mkv" }),
     },
-    "./config": { VIDEO_EXTS: new Set([".mkv"]) },
+    "./config": { VIDEO_EXTS: new Set([".mkv"]), ...(opts.dataDir ? { getDataDir: () => opts.dataDir } : {}) },
     "./cloud-sync": { getProgress: (p) => state.progress?.[p] ?? (p === "Resume.mkv" ? { positionSec: 120, durationSec: 600 } : null) },
     "./playback-memory": { prefetchMemoryPlan: () => ({ windowMiB: 48, continueCount: 1, favoriteCount: 2 }) },
     "./playback-trace": { tracePlayback() {} },
@@ -52,10 +53,10 @@ function fixture(t) {
   const filename = path.join(main, "playback-prefetch.js");
   const instance = new Module(filename, module);
   instance.filename = filename;
-  instance.require = (id) => mocks[id] ?? require(path.resolve(main, id));
+  instance.require = (id) => mocks[id] ?? (id.startsWith(".") ? require(path.resolve(main, id)) : require(id));
   instance._compile(fs.readFileSync(filename, "utf8"), filename);
   t.after(() => instance.exports.resetPrefetchCoordinator());
-  return { ...instance.exports, calls, state, warm, advance: (ms) => t.mock.timers.tick(ms) };
+  return { ...instance.exports, calls, state, warm, files, advance: (ms) => t.mock.timers.tick(ms) };
 }
 
 test("Continue Watching goes first, then compact Favorites without episodes, locals, duplicates or sidecars", async (t) => {
@@ -277,4 +278,74 @@ test("speculative prefetches pause while a Web Sharing / TV stream is active", a
   f.requestMoviePrefetch("A.mkv", "page");
   assert.equal(f.calls.length, 2);
   assert.equal(f.calls[1].path, "A.mkv");
+});
+
+test("persisted seed cache skips already-seeded movies across restarts and re-seeds on version change or TTL", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-seed-cache-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const f = fixture(t, { dataDir: dir });
+  f.state.shared = true;
+  f.scheduleContinueWatchingPrefetch();
+  f.advance(1500);
+  const next = async (result = "present") => {
+    f.calls.at(-1).finish(result);
+    await tick();
+    f.advance(900);
+  };
+  // Continue Watching (1) + Favorites (2) + Seeds (B, A, C, Page = 4).
+  for (let i = 0; i < 3; i++) await next();
+  for (let i = 0; i < 4; i++) await next("present");
+  // Flush debounced seed cache write.
+  f.advance(2000);
+  assert.equal(f.calls.filter((c) => c.seed).length, 4);
+
+  // Simulate relaunch: reset in-memory session state, keep persisted disk cache.
+  f.resetPrefetchCoordinator();
+  f.warm.clear();
+  f.calls.length = 0;
+  f.scheduleContinueWatchingPrefetch();
+  f.advance(1500);
+  for (let i = 0; i < 3; i++) await next();
+  assert.equal(f.calls.filter((c) => c.seed).length, 0, "persisted seeds are skipped on relaunch");
+
+  // Mutating a movie's Size forces re-seeding only that movie.
+  f.files.find((item) => item.Path === "Page.mkv").Size += 1;
+  f.scheduleContinueWatchingPrefetch();
+  f.advance(1500);
+  assert.deepEqual(f.calls.filter((c) => c.seed).map((c) => c.path), ["Page.mkv"]);
+  await next("stored");
+  f.advance(2000);
+
+  // Advancing past the 7-day TTL re-verifies seeds.
+  f.resetPrefetchCoordinator();
+  f.warm.clear();
+  f.advance(8 * 24 * 60 * 60 * 1000);
+  f.calls.length = 0;
+  f.scheduleContinueWatchingPrefetch();
+  f.advance(1500);
+  for (let i = 0; i < 3; i++) await next();
+  assert.equal(f.calls.filter((c) => c.seed).length, 1, "expired seeds resume after 7 days");
+});
+
+test("background library seeding pauses on battery power while Continue Watching and Favorites still run", async (t) => {
+  const f = fixture(t);
+  f.state.shared = true;
+  let onBattery = true;
+  f.setPrefetchBatteryCheck(() => onBattery);
+  f.scheduleContinueWatchingPrefetch();
+  f.advance(1500);
+  for (let i = 0; i < 3; i++) {
+    f.calls[i].finish();
+    await tick();
+    f.advance(900);
+  }
+  assert.equal(f.calls.length, 3);
+  assert.ok(f.calls.every((c) => !c.seed), "no seed checks run on battery");
+
+  // Plugging back into AC allows seeding to proceed on the next schedule.
+  onBattery = false;
+  f.scheduleContinueWatchingPrefetch();
+  f.advance(1500);
+  assert.equal(f.calls.length, 4);
+  assert.equal(f.calls[3].seed, true);
 });

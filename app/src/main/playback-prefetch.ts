@@ -1,6 +1,8 @@
+import path from "node:path";
 import { resolveEpisode } from "../shared/episodes";
 import { getProgress } from "./cloud-sync";
-import { VIDEO_EXTS } from "./config";
+import { getDataDir, VIDEO_EXTS } from "./config";
+import { readJsonFile, writeJsonAtomic } from "./json-file";
 import { prefetchMemoryPlan } from "./playback-memory";
 import { HEAD_CACHE_BYTES, MAX_CUES_CACHE_BYTES } from "./playback-range-cache";
 import { tracePlayback } from "./playback-trace";
@@ -37,6 +39,15 @@ const MAX_SPECULATIVE_STARTS_PER_WINDOW = 12;
 const MAX_SPECULATIVE_BYTES_PER_WINDOW = 512 * 1024 * 1024;
 /** Minimum gap before re-starting a speculative prefetch for the same movie (blocks hover ping-pong). */
 const SPECULATIVE_REPREFETCH_MIN_MS = 30_000;
+/** Re-verify persisted shared-cache seed entries after this long in case the bucket LRU evicted them. */
+const SEED_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const SEED_CACHE_SAVE_DEBOUNCE_MS = 1_500;
+const SEED_CACHE_FILENAME = "shared-seed-cache.json";
+
+interface SeedCacheRecord {
+  key: string;
+  at: number;
+}
 
 interface ActiveJob {
   relPath: string;
@@ -53,7 +64,85 @@ let activeJob: ActiveJob | null = null;
 let backgroundQueue: Array<{ path: string; priority: BackgroundPriority }> = [];
 /** Movies whose header and start window are already in the shared cache this session. */
 const seeded = new Set<string>();
+let persistedSeeds: Map<string, SeedCacheRecord> | null = null;
+let seedSaveTimer: NodeJS.Timeout | null = null;
+let batteryChecker: () => boolean = () => false;
 let backgroundTimer: NodeJS.Timeout | null = null;
+
+/** Lets Electron main pause background library-wide seeding while on battery power. */
+export function setPrefetchBatteryCheck(checker?: () => boolean): void {
+  batteryChecker = checker ?? (() => false);
+}
+
+function isOnBattery(): boolean {
+  try { return batteryChecker(); } catch { return false; }
+}
+
+function seedCachePath(): string | null {
+  try {
+    if (typeof getDataDir !== "function") return null;
+    const dir = getDataDir();
+    return dir ? path.join(dir, SEED_CACHE_FILENAME) : null;
+  } catch {
+    return null;
+  }
+}
+
+function seedVersionKey(item: { Size?: number; ModTime?: string } | undefined): string {
+  return `${Number(item?.Size) || 0}:${String(item?.ModTime || "")}`;
+}
+
+function loadPersistedSeeds(): Map<string, SeedCacheRecord> {
+  if (persistedSeeds) return persistedSeeds;
+  persistedSeeds = new Map();
+  const filePath = seedCachePath();
+  if (!filePath) return persistedSeeds;
+  const raw = readJsonFile<Record<string, SeedCacheRecord>>(filePath);
+  if (!raw || typeof raw !== "object") return persistedSeeds;
+  const now = Date.now();
+  for (const [relPath, entry] of Object.entries(raw)) {
+    if (!entry || typeof entry.key !== "string" || typeof entry.at !== "number") continue;
+    if (now - entry.at < SEED_CACHE_TTL_MS) persistedSeeds.set(relPath, { key: entry.key, at: entry.at });
+  }
+  return persistedSeeds;
+}
+
+function isMovieSeeded(item: { Path: string; Size?: number; ModTime?: string }): boolean {
+  if (seeded.has(item.Path)) return true;
+  const entry = loadPersistedSeeds().get(item.Path);
+  if (!entry) return false;
+  if (entry.key !== seedVersionKey(item) || Date.now() - entry.at >= SEED_CACHE_TTL_MS) {
+    loadPersistedSeeds().delete(item.Path);
+    return false;
+  }
+  return true;
+}
+
+function flushPersistedSeeds(): void {
+  if (seedSaveTimer) {
+    clearTimeout(seedSaveTimer);
+    seedSaveTimer = null;
+  }
+  const filePath = seedCachePath();
+  if (!filePath || !persistedSeeds) return;
+  const now = Date.now();
+  const out: Record<string, SeedCacheRecord> = {};
+  for (const [relPath, entry] of persistedSeeds) {
+    if (now - entry.at < SEED_CACHE_TTL_MS) out[relPath] = entry;
+  }
+  writeJsonAtomic(filePath, out);
+}
+
+function recordSeededMovie(relPath: string): void {
+  seeded.add(relPath);
+  if (!seedCachePath()) return;
+  const item = getLibrarySnapshot().files.find((entry) => entry.Path === relPath);
+  if (!item) return;
+  loadPersistedSeeds().set(relPath, { key: seedVersionKey(item), at: Date.now() });
+  if (seedSaveTimer) clearTimeout(seedSaveTimer);
+  seedSaveTimer = setTimeout(flushPersistedSeeds, SEED_CACHE_SAVE_DEBOUNCE_MS);
+  seedSaveTimer.unref();
+}
 /** Background Continue Watching paths already attempted this session (prevents looping). */
 const attemptedContinue = new Set<string>();
 const failedUntil = new Map<string, number>();
@@ -183,7 +272,7 @@ function runPrefetch(relPath: string, startSec: number, priority: PrefetchPriori
   const run = priority === "seed"
     ? seedPlaybackTarget(relPath, { windowBytes, signal: abort.signal }).then((result) => {
       tracePlayback(`prefetch (seed): ${result} ${relPath}`);
-      if (result !== "skipped") seeded.add(relPath);
+      if (result !== "skipped") recordSeededMovie(relPath);
       return result !== "skipped";
     })
     : prefetchPlaybackTarget(relPath, { startSec, windowBytes, sidecars, signal: abort.signal });
@@ -216,7 +305,7 @@ function scheduleNextBackground(delayMs: number): void {
       const override = getOverride(path);
       if (!item || getLocalLibraryEntry(path) || override?.archived || isCoolingDown(path)) continue;
       if (priority === "seed") {
-        if (!seeded.has(path)) runPrefetch(path, 0, priority, []);
+        if (!isOnBattery() && !isMovieSeeded(item)) runPrefetch(path, 0, priority, []);
       } else if (priority === "favorite") {
         if (override?.favorite) runPrefetch(path, 0, priority, []);
       } else {
@@ -292,10 +381,11 @@ export function scheduleContinueWatchingPrefetch(): void {
     backgroundQueue.push({ path, priority: "favorite" });
   }
   // Then store every other movie's start in the shared cache, newest first, so any cold Play
-  // can start from the bucket. Episodes stay out, like Favorites.
-  if (isSharedCacheEnabled()) {
+  // can start from the bucket. Episodes stay out, like Favorites. Skip while on battery power
+  // and skip movies already confirmed in the persisted 7-day seed cache.
+  if (isSharedCacheEnabled() && !isOnBattery()) {
     const seeds = files.filter((item) => isVideoName(item.Name) && !getLocalLibraryEntry(item.Path) &&
-      !continuing.has(item.Path) && !seeded.has(item.Path) && !getOverride(item.Path)?.archived &&
+      !continuing.has(item.Path) && !isMovieSeeded(item) && !getOverride(item.Path)?.archived &&
       !resolveEpisode(item.Path, getOverride(item.Path)?.media));
     seeds.sort((a, b) => String(b.ModTime || "").localeCompare(String(a.ModTime || "")));
     for (const item of seeds) backgroundQueue.push({ path: item.Path, priority: "seed" });
@@ -327,6 +417,7 @@ export function cancelSpeculativeMoviePrefetch(relPath?: string): void {
 export function cancelAllSpeculativePrefetches(includePlay = false): void {
   clearBackgroundTimer();
   backgroundQueue = [];
+  if (seedSaveTimer) flushPersistedSeeds();
   if (activeJob && (includePlay || activeJob.priority !== "play")) {
     activeJob.abort.abort();
     activeJob = null;
@@ -335,10 +426,16 @@ export function cancelAllSpeculativePrefetches(includePlay = false): void {
 
 /** Resets session state (for tests). */
 export function resetPrefetchCoordinator(): void {
+  if (seedSaveTimer) {
+    clearTimeout(seedSaveTimer);
+    seedSaveTimer = null;
+  }
   cancelAllSpeculativePrefetches(true);
   attemptedContinue.clear();
   failedUntil.clear();
   lastSpeculativeStartAt.clear();
   speculativeHistory.length = 0;
   seeded.clear();
+  persistedSeeds = null;
+  batteryChecker = () => false;
 }
