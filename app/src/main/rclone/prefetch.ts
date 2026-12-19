@@ -129,7 +129,28 @@ export function getPrefetchCacheMemoryBytes(): number {
   return total;
 }
 
+/**
+ * Drops heavy media windows from other movies (preserving their compact header + Cues indexes
+ * and any actively streaming cache) so active playback doesn't share RAM with idle prefetch windows.
+ */
+function evictOtherMediaWindows(protectRelPath?: string): number {
+  let freed = 0;
+  for (const [relPath, cache] of rangeCaches) {
+    if (relPath === protectRelPath || cache.inUse) continue;
+    freed += cache.evictMediaWindows();
+  }
+  if (freed > 0) {
+    tracePlayback(`stream cache: evicted ${Math.round(freed / (1024 * 1024))} MiB of other movies' prefetch windows for active playback`);
+  }
+  return freed;
+}
+
 function enforceRangeCacheBudget(protectRelPath?: string): void {
+  // While a player is actively running, keep other movies down to their compact header + Cues
+  // so Electron RAM stays lean beside the player's own demuxer and video buffers.
+  if (streamState.activePlayersChecker()) {
+    evictOtherMediaWindows(protectRelPath);
+  }
   const budgetBytes = prefetchMemoryPlan().budgetMiB * 1024 * 1024;
   let total = getPrefetchCacheMemoryBytes();
   // Pass 1a: evict large media windows from non-pinned (browsed page/hover) entries first so
@@ -164,7 +185,9 @@ function enforceRangeCacheBudget(protectRelPath?: string): void {
 /** Lets the proxy cache the start of `relPath` and prefetch its index for a play that was just confirmed. */
 export function allowPlaybackPrefetch(relPath: string): void {
   const clean = normalizePlaybackRelPath(relPath);
-  if (clean) prefetchAllowedUntil.set(clean, Date.now() + PLAYBACK_PREFETCH_WINDOW_MS);
+  if (!clean) return;
+  prefetchAllowedUntil.set(clean, Date.now() + PLAYBACK_PREFETCH_WINDOW_MS);
+  evictOtherMediaWindows(clean);
 }
 
 export function isConfirmedPlayback(relPath: string): boolean {

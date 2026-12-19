@@ -180,6 +180,26 @@ app.whenReady().then(async () => {
     fs.copyFileSync(path.resolve(__dirname, "../build/icons/icon.png"), path.join(rendererDir, "icon.png"));
     await win.loadFile(path.join(rendererDir, "index.html"));
     await until("document.querySelectorAll('.movie-card').length === 3");
+    // Keep an image pending without a network request. Clipping it must stop
+    // the actual pseudo-element animation, even before the image settles.
+    await run(`(() => {
+      const strip = document.createElement("div");
+      strip.id = "shimmerTest";
+      strip.style.cssText = "width:100px;height:150px;overflow:auto";
+      strip.innerHTML = '<div class="card-poster"><img class="poster-img" loading="lazy"></div><div style="height:300px"></div>';
+      document.getElementById("movieList").prepend(strip);
+    })()`);
+    const shimmering = `getComputedStyle(document.querySelector("#shimmerTest .card-poster"), "::after").animationName === "shimmer"`;
+    const motion = await run("matchMedia('(prefers-reduced-motion: no-preference)').matches");
+    await until("document.querySelector('#shimmerTest img').classList.contains('poster-visible')");
+    assert.equal(await run(shimmering), motion);
+    await run("document.getElementById('shimmerTest').scrollTop = 260");
+    await until(`!(${shimmering})`);
+    await run("document.getElementById('shimmerTest').scrollTop = 0");
+    if (motion) await until(shimmering);
+    await run("document.querySelector('#shimmerTest img').dispatchEvent(new Event('load'))");
+    assert.equal(await run(shimmering), false);
+    await run("document.getElementById('shimmerTest').remove()");
     const sourceSizeJob = { id: "size", status: "running", sourceBytes: 64 * 1024 ** 3, log: "Remuxing and uploading..." };
     assert.match((await run(`window.testSidebarJobDetails(${JSON.stringify(sourceSizeJob)})`)).size, /Source 64/);
     const streamingSizeJob = { ...sourceSizeJob, stats: { bytes: 1024 ** 2, totalBytes: null, percentage: null, speed: 1024 ** 2, eta: null } };
@@ -1036,6 +1056,8 @@ app.whenReady().then(async () => {
     await win.loadFile(path.join(rendererDir, "index.html"));
     await until("document.querySelectorAll('[data-home-row=favorites] .movie-card').length === 1");
     assert.deepEqual(await run("Array.from(document.querySelectorAll('#movieList [data-home-row]'), el => el.dataset.homeRow)"), ["continue", "favorites", "all"]);
+    assert.equal(await run("document.getElementById('ambientGlow').getAnimations({ subtree: true }).some(a => a.effect.getTiming().iterations === Infinity)"),
+      false, "Home's background glow must stay still between artwork changes");
     assert.equal(await run("document.querySelectorAll('[data-home-row=continue] .movie-card').length"), 1);
     assert.equal(await run("document.querySelectorAll('[data-home-row=favorites] .movie-card').length"), 1);
     assert.equal(await run("document.querySelectorAll('[data-home-row=all] .movie-card').length"), 3);

@@ -1127,7 +1127,7 @@ const {
 } = moviePageUi;
 /* Backdrop rotation and ambient glow (app/ambient.js) */
 const { reducedMotion, scheduleBackdropRotation, showBackdrop, updateAmbientGlow } = window.LumexAmbient.init({
-  $, lumex, renderMovies,
+  $, renderMovies,
   get moviePage() { return moviePage; },
   get activeFilter() { return activeFilter; },
   get activeFolder() { return activeFolder; },

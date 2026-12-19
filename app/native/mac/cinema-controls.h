@@ -340,7 +340,9 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         @"health-display-fps": numVal(@"display-fps", 2, @" Hz"),
     };
     for (NSString *key in values) {
-        self.valueLabels[key].stringValue = values[key];
+        NSTextField *label = self.valueLabels[key];
+        NSString *val = values[key];
+        if (![label.stringValue isEqualToString:val]) label.stringValue = val;
     }
 }
 @end

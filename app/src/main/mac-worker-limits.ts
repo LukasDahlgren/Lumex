@@ -103,7 +103,7 @@ function schedulePoll(): void {
   });
 }
 
-function parsePsBatchOutput(stdout: string): Map<number, PsSample> {
+export function parsePsBatchOutput(stdout: string): Map<number, PsSample> {
   const result = new Map<number, PsSample>();
   for (const line of stdout.split(/\r?\n/)) {
     const parts = line.trim().split(/\s+/).filter(Boolean);

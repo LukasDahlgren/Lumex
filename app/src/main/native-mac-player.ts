@@ -95,7 +95,7 @@ function resolveDarwinMetalCacheDir(): string | undefined {
   );
 }
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-const ALLOWED_EVENT_TYPES = new Set(["start-file", "file-loaded", "end-file", "quit-requested", "toggle-stats", "user-activity", "trace",
+const ALLOWED_EVENT_TYPES = new Set(["start-file", "file-loaded", "end-file", "quit-requested", "toggle-stats", "trace",
   "skip", "mark", "up-next-select", "up-next-dismiss", "up-next-close"]);
 const ALLOWED_SKIP_KINDS = new Set(["intro", "credits", "up-next"]);
 const ALLOWED_MARK_KINDS = new Set(["intro-end", "credits-start"]);
@@ -153,7 +153,7 @@ export interface HelperWindowState {
 export type ValidatedHelperMessage =
   | { kind: "response"; id: number; result?: Record<string, unknown>; error?: { code: number; message: string } }
   | { kind: "ready"; pid: number }
-  | { kind: "event"; type: "start-file" | "file-loaded" | "end-file" | "quit-requested" | "toggle-stats" | "user-activity"; reason?: string; error?: string }
+  | { kind: "event"; type: "start-file" | "file-loaded" | "end-file" | "quit-requested" | "toggle-stats"; reason?: string; error?: string }
   /** A line for --trace-playback: the player's hold timings and dropped frames. */
   | { kind: "event"; type: "trace"; detail: string }
   /** The viewer pressed Skip Intro / Skip Credits / Up Next (button or key). */
@@ -406,7 +406,7 @@ export function validateHelperMessage(rawLine: string): ValidatedHelperMessage |
       return { kind: "event", type: "up-next-select", id: params.id };
     }
     if (type === "up-next-dismiss" || type === "up-next-close") return { kind: "event", type };
-    return { kind: "event", type: type as "start-file" | "file-loaded" | "quit-requested" | "toggle-stats" | "user-activity" };
+    return { kind: "event", type: type as "start-file" | "file-loaded" | "quit-requested" | "toggle-stats" };
   }
 
   if (method === "status") {
@@ -740,8 +740,6 @@ export class NativePlayerSession extends EventEmitter {
         this.emit("quit-requested");
       } else if (msg.type === "toggle-stats") {
         this.emit("toggle-stats");
-      } else if (msg.type === "user-activity") {
-        this.emit("user-activity");
       } else if (msg.type === "skip") {
         try { this.observer?.skip?.(msg.skip); } catch { /* UI must not interrupt playback. */ }
       } else if (msg.type === "mark") {

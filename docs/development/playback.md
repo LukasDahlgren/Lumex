@@ -2,6 +2,19 @@
 
 Leave installed app instances and active transfers running during source verification. For configuration and OAuth troubleshooting, see [Encrypted cloud storage setup](../setup/rclone-setup.md).
 
+## macOS performance profile
+
+From `app/`, run `npm run dev -- --profile-mac` on macOS. Leave the library idle for a minute, play the same local fixture twice, pause, then close playback and leave the library idle again. Quit Lumex normally for a summary of mean CPU and peak RSS by state. For a Drive comparison, repeat with the same remote movie. The flag is off by default and ignored on Windows.
+
+The local JSON Lines log is `.lumex-dev/diagnostics/mac-profile.log` at the repo root. It rotates at 5 MiB and retains one previous file. Group records by `session`. Add `--trace-playback` or `--trace-drive-requests` separately for detailed traces that can include media paths.
+
+- Use `sincePlayMs` on `released` for Play to startup hold release, including time in prompts. For Drive, subtract the `confirmed` timestamp to exclude prompts. Release is the player's unpause request. Actual screen presentation can occur later.
+- Samples every two seconds cover Electron processes, the native player including prewarm, and the streaming rclone process. CPU is per logical core (100% for one busy core). RSS sums can count shared pages more than once. Wakeups are Electron-only. Mean CPU excludes missing baselines, changes of state and intervals with missing player stats.
+- When `missingStats` is true the player did not supply usable video data for the sample. The phase can be stale during a hang. Check `video-params/gamma` and `video-target-params/gamma` for the source and render target, plus `sub-hdr-peak` and `image-subs-hdr-peak` for subtitle brightness. The target alone cannot confirm the display's HDR mode.
+- `systemGpuPct` includes other apps and is empty when unavailable. `driveReadBytesPerSec` is the app's five-second Drive read rate, including preloads. Player input can also come from memory. Look at `video` for decoder, buffer, FPS, A/V sync, `vo-passes-avg-ms` / `vo-passes-summary` shader render times, and frame counters, and `frames` events for late frames. For exact GPU attribution or frame presentation timing, use Instruments.
+
+## Playback behavior
+
 - Run `npm run test:stream` from `app/` for a real `rclone` test against a local encrypted HTTP fixture. Use a local video for UI and `mpv` smoke tests that do not need cloud access.
 - Playback uses authenticated, read-only loopback `rclone serve http` in packaged builds and `npm run dev`. Playback uses a 16 MiB memory buffer, zero additional read-ahead, and sequential VFS chunks that start at 128 MiB and grow to 2 GiB.
 - Windows and macOS playback buffer media in memory with the VFS disk cache disabled. Keep preloading bounded and in memory. mpv's in-memory buffers stay lean (`playback-memory.ts`) so total app RAM stays steady near ~1 GiB while reserving budget for multi-movie preloading: 30 s / 192 MiB ahead and 96 MiB back under 14 GB, and 35 s / 256 MiB ahead and 128 MiB back from 16 GB on both Windows and macOS. TV Sharing uses a separate route and still uses a VFS disk cache on Windows.

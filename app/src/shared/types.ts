@@ -904,7 +904,6 @@ export interface SetupState {
 }
 
 export interface LumexBridge {
-  onWindowMoving: (cb: (moving: boolean) => void) => () => void;
   getDlnaState: () => Promise<DlnaState>;
   setDlnaRunning: (running: boolean, options?: string | DlnaStartOptions) => Promise<void>;
   onDlnaState: (cb: (state: DlnaState) => void) => () => void;

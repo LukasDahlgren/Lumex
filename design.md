@@ -9,7 +9,7 @@ Exact tokens, sizes, and breakpoints live in [styles.css](app/src/renderer/style
 - Surfaces: `--bg`, `--surface`, `--surface-2`, `--surface-hover`, `--surface-active`. Borders are faint white overlays (`--border`, `--border-strong`, `--divider`).
 - Text: `--text`, `--text-2`, `--muted`. Don't use muted text for essential actions.
 - Primary actions use the light neutral `--accent` with `--on-accent` text; secondary controls are dark surfaces with subtle borders.
-- Color is for status only: `--green` ok, `--yellow` attention, `--red` errors/destructive. Pair it with text or an icon. No new brand accent, no colorful gradients (the ambient base glow is the single exception and stays subtle and off the pane card).
+- Color is for status only: `--green` ok, `--yellow` attention, `--red` errors/destructive. Pair it with text or an icon. No new brand accent, no colorful gradients (the ambient base glow is the single exception and stays stationary, subtle and off the pane card).
 - Type: system stack (`-apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", …`), compact — ~12–13px body/controls, 11–12px metadata, 14–15px section headings.
 - Radii: `--radius-sm` / `--radius-md` / `--radius-lg`. Pills for small badges and status labels.
 

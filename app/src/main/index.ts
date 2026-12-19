@@ -6,6 +6,7 @@ import {
   BrowserWindow,
   Menu,
   nativeTheme,
+  powerMonitor,
   powerSaveBlocker,
   screen,
   shell,
@@ -18,12 +19,14 @@ import { setDriveThroughputBusyCheck } from "./drive-throughput";
 import { stopDlnaServer } from "./dlna";
 import { stopWebShare } from "./web-share";
 import { notifyWebShareCloudChange, stopWebShareHostMdns } from "./web-share-host";
-import { flushDriveActivity } from "./drive-activity";
+import { flushDriveActivity, getDriveActivity } from "./drive-activity";
+import { macProfileEnabled, startMacProfile } from "./mac-profile";
 import { getMergedJobs, hasActiveJobs, hasRunningTransfers, setJobsChangeListener, startCleanRecovery, startDeepCleanQueue, stopAllJobs } from "./jobs";
 import {
   setPlayerQuitHandler,
   setPlayerWindowHandlers,
   hasActivePlayers,
+  macProfilePlayers,
   stopAllPlayers,
   stopFailedPlayback,
   stopResumedPlayback,
@@ -31,7 +34,7 @@ import {
   prewarmWindowsPlayer,
   restoreActivePlayerWindows,
 } from "./player";
-import { closePlaybackProxy, getStreamPort, sampleStreamDriveReads, startStreamIdleWatchdog, stopStreamIdleWatchdog, stopStreamServer, setPlaybackStreamErrorListener, setStreamServerStartedListener, setUnindexedPlaybackListener } from "./rclone";
+import { closePlaybackProxy, getPrefetchCacheMemoryBytes, getStreamPid, getStreamPort, sampleStreamDriveReads, startStreamIdleWatchdog, stopStreamIdleWatchdog, stopStreamServer, setPlaybackStreamErrorListener, setStreamServerStartedListener, setUnindexedPlaybackListener } from "./rclone";
 import { cancelAllSpeculativePrefetches, scheduleContinueWatchingPrefetch } from "./playback-prefetch";
 import { invalidateWindowsHdrCache } from "./windows-hdr";
 import { invalidateMacHdrCache } from "./mac-hdr";
@@ -370,6 +373,7 @@ async function confirmCloseDuringTransfers(windowToClose?: BrowserWindow): Promi
 }
 
 let driveReadTimer: NodeJS.Timeout | undefined;
+let stopMacProfile: (() => void) | undefined;
 let playbackPowerSaveBlockerId: number | null = null;
 
 function startPlaybackPowerSaveBlocker(): void {
@@ -389,6 +393,7 @@ function cleanupBeforeQuit(): void {
   if (cleanedUp) return;
   cleanedUp = true;
   clearInterval(driveReadTimer);
+  stopMacProfile?.();
   stopPlaybackPowerSaveBlocker();
   stopSharingPowerSaveBlocker();
   flushDriveActivity();
@@ -740,23 +745,6 @@ function createMainWindow(initialHtml?: string): BrowserWindow {
   win.on("maximize", () => scheduleSaveWindowState(win));
   win.on("unmaximize", () => scheduleSaveWindowState(win));
 
-  // Tell the renderer while the window is being dragged or resized so it can pause the
-  // ambient glow: on Windows acrylic, frames submitted mid-drag leave colored trails.
-  let movingTimer: ReturnType<typeof setTimeout> | undefined;
-  const markMoving = () => {
-    if (win.isDestroyed()) return;
-    if (!movingTimer) win.webContents.send("lumex:window-moving", true);
-    clearTimeout(movingTimer);
-    movingTimer = setTimeout(() => {
-      movingTimer = undefined;
-      if (!win.isDestroyed()) win.webContents.send("lumex:window-moving", false);
-    }, 300);
-  };
-  win.on("will-move", markMoving);
-  win.on("move", markMoving);
-  win.on("will-resize", markMoving);
-  win.on("resize", markMoving);
-
   win.on("close", (event) => {
     if (!SMOKE_SCREENSHOT_PATH) {
       saveWindowState(win);
@@ -917,6 +905,18 @@ if (!gotSingleInstanceLock) {
       });
       startStreamIdleWatchdog(hasActivePlayers);
       driveReadTimer = setInterval(() => void sampleStreamDriveReads(), 2000);
+      if (macProfileEnabled() && !cleanedUp) {
+        stopMacProfile = startMacProfile(() => ({
+          electron: app.getAppMetrics(),
+          players: macProfilePlayers(),
+          streamPid: getStreamPid(),
+          thermal: powerMonitor.getCurrentThermalState(),
+          onBattery: powerMonitor.isOnBatteryPower(),
+          driveReadBytesPerSec: getDriveActivity().readPerSecond,
+          prefetchBytes: getPrefetchCacheMemoryBytes(),
+        }));
+        console.info("[profile-mac] Sampling every 2 seconds in", path.join(getDataDir(), "diagnostics", "mac-profile.log"));
+      }
 
       setPlayerQuitHandler(requestQuit);
       setPlayerWindowHandlers({

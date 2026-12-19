@@ -41,6 +41,7 @@ static const uint64_t SubTracksReply = 53;
 static const uint64_t FrameNumberReply = 60;
 static const uint64_t SnapshotCommand = 61;
 static const uint64_t VideoParamsReply = 62;
+static const uint64_t StatsReply = 63;
 
 // "en" or "sv" for the two languages kept ready, from mpv's track language ("eng", "sv-SE", ...).
 static NSString *SubtitleLanguage(NSString *lang) {
@@ -67,11 +68,11 @@ static const NSTimeInterval RenderSyncFallbackSeconds = 0.6;
 static const NSTimeInterval ResizeQuietSeconds = 0.12;
 static const NSTimeInterval FullscreenExitHoldMaxSeconds = 3.0;
 
-// "High quality video": mpv's high-quality profile (v0.42) plus debanding, with the defaults it
-// returns to when turned off. Keep in step with HIGH_QUALITY_OPTIONS in src/main/video-picture.ts.
+// "High quality video": separable spline36 luma scaling + antiring, HDR peak/contrast recovery,
+// and debanding. Avoids non-separable 2D polar ewa_lanczossharp over MoltenVK on Apple Silicon.
 // The defaults are fixed because reading option-info here would wait on the mpv core.
 static const char *const HighQualityOptions[][3] = {
-    { "scale", "ewa_lanczossharp", "lanczos" },
+    { "scale", "spline36", "lanczos" },
     { "scale-antiring", "0.6", "0" },
     { "hdr-peak-percentile", "99.995", "0" },
     { "hdr-contrast-recovery", "0.30", "0" },
@@ -236,11 +237,11 @@ static void disableScriptOption(mpv_handle *mpv, const char *option, const char 
 // Keep the window open on EOF when Lumex has Up Next suggestions ready to display.
 @property BOOL upNextArmedForEof;
 // Subtitle chooser. Selecting an embedded subtitle track makes mpv's demuxer drop its whole
-// read-ahead and re-read the movie from 10 s back, a stall of seconds on Drive. So the English
-// track stays selected in the primary slot (sid) and the Swedish one in the secondary slot
-// (secondary-sid) from load on, and choosing English, Swedish or Off only changes which slot is
-// visible. Any other track still goes through the primary slot, with an exact seek. Mirrors
-// selectSubtitle in the Windows player.
+// read-ahead and re-read the movie from 10 s back, a stall of seconds on Drive. At load we keep
+// mpv's chosen primary slot untouched so the warm start/resume buffer is never discarded; if the
+// viewer picks Swedish, it goes into secondary-sid while English stays hot in sid, so switching
+// between English, Swedish and Off only changes visibility from then on. Any other track still
+// goes through the primary slot, with an exact seek.
 @property NSString *visibleSub;        // what the viewer sees; reported as subtitleTrack
 @property NSString *requestedSub;      // a choice that arrived before the slots were read
 @property NSString *primarySlot;       // sid, as last read or set
@@ -248,7 +249,6 @@ static void disableScriptOption(mpv_handle *mpv, const char *option, const char 
 @property NSInteger subSlotReads;
 @property BOOL subSlotsKnown;
 @property BOOL subResync;              // re-reading the slots after a rejected change
-@property BOOL hotAssigned;            // the English and Swedish tracks have been placed
 @property NSString *originalLanguage;
 @property NSTimeInterval lastWindowStateSentAt;
 // Dropped and late frames, observed (never read synchronously) and reported when they change.
@@ -256,8 +256,12 @@ static void disableScriptOption(mpv_handle *mpv, const char *option, const char 
 @property int64_t decoderFrameDrops;
 @property int64_t delayedFrames;
 @property NSString *lastFrameReport;
+// The inspector and the profiler share one batch. Only the main queue handles replies.
+@property NSUInteger statsPending;
+@property NSMutableDictionary *collectingStats;
+@property NSDictionary *lastStats;
+@property id statsRequestId;
 @property NSTimeInterval lastFrameReportAt;
-@property NSTimeInterval lastActivitySentAt;
 @property BOOL windowMoving;
 @property (weak) NSWindow *observedWindow;
 - (NSDictionary *)currentStatsDictionary;
@@ -399,18 +403,30 @@ static void mpvWakeup(void *ctx);
 // served from the cache without them, so the subtitles stay blank for up to 50 s. Dropping the
 // buffers and seeking to the current position works for both: one read from the keyframe before it
 // plus the 4 s subtitle preroll, and the current line still shows.
+//
+// Do not eagerly populate secondary-sid at load when Swedish is not visible: doing so would force
+// a buffer drop + re-read on every launch (discarding the warm start/resume window). Swedish is
+// loaded into secondary-sid lazily on first selection while keeping English hot in primary-sid.
 - (void)syncSubtitles {
     if (!self.mpv || self.stopping || !self.subSlotsKnown) return;
     NSArray<NSString *> *hot = [self hotSubtitles];
     NSString *english = hot[0], *swedish = hot[1];
-    BOOL initial = !self.hotAssigned;
     NSString *visible = self.visibleSub ?: @"no";
-    NSString *wantPrimary;
-    if (![visible isEqualToString:@"no"] && ![visible isEqualToString:swedish]) wantPrimary = visible;
-    // Off or Swedish keep whatever the primary slot holds: replacing it would re-read the movie.
-    else if (initial || [self.primarySlot isEqualToString:swedish]) wantPrimary = english;
-    else wantPrimary = self.primarySlot;
-    NSString *wantSecondary = ![swedish isEqualToString:wantPrimary] ? swedish : @"no";
+    NSString *wantPrimary = self.primarySlot ?: @"no";
+    NSString *wantSecondary = self.secondarySlot ?: @"no";
+    if ([visible isEqualToString:@"no"]) {
+        // Off keeps the loaded slots untouched: changing them would re-read the movie.
+    } else if ([visible isEqualToString:self.primarySlot] || [visible isEqualToString:self.secondarySlot]) {
+        // Already loaded in one of the two slots: switching visibility is instant.
+    } else if ([visible isEqualToString:swedish]) {
+        // Keep English hot in primary-sid and place Swedish in secondary-sid so toggling between
+        // English, Swedish and Off stays instant afterwards.
+        if ([wantPrimary isEqualToString:@"no"] || [wantPrimary isEqualToString:swedish]) wantPrimary = english;
+        wantSecondary = ![swedish isEqualToString:wantPrimary] ? swedish : @"no";
+    } else {
+        wantPrimary = visible;
+        if ([wantSecondary isEqualToString:wantPrimary]) wantSecondary = @"no";
+    }
     BOOL refresh = [self newlySelectedSubtitle:wantPrimary] || [self newlySelectedSubtitle:wantSecondary];
     // A track can be in only one slot, so free it before moving it to the other.
     if (![wantPrimary isEqualToString:@"no"] && [self.secondarySlot isEqualToString:wantPrimary])
@@ -419,7 +435,6 @@ static void mpvWakeup(void *ctx);
     if (![self.secondarySlot isEqualToString:wantSecondary]) [self setSubtitleSlot:"secondary-sid" track:wantSecondary];
     [self setSubtitleFlag:"sub-visibility" on:![visible isEqualToString:@"no"] && [visible isEqualToString:self.primarySlot]];
     [self setSubtitleFlag:"secondary-sub-visibility" on:![visible isEqualToString:@"no"] && [visible isEqualToString:self.secondarySlot]];
-    if (self.trackList.count) self.hotAssigned = YES;
     [self publishSubtitle];
     if (refresh) {
         // During the startup hold the picture would otherwise wait on the subtitle packets after the start.
@@ -428,8 +443,9 @@ static void mpvWakeup(void *ctx);
         const char *dropArgs[] = { "drop-buffers", NULL };
         mpv_command_async(self.mpv, 0, dropArgs);
         // After drop-buffers a relative seek lands on 0 once playback has run, so seek to the
-        // position; before this file has reported one (at load), a relative seek keeps the start.
-        BOOL known = self.hasPosition && isfinite(self.position) && self.position >= 0;
+        // position; on a resumed movie before playback-time has arrived, self.position already
+        // holds the requested start time so we stay on the resume window instead of seeking to 0.
+        BOOL known = (self.hasPosition || self.position > 0) && isfinite(self.position) && self.position >= 0;
         NSString *target = known ? [NSString stringWithFormat:@"%.3f", self.position] : @"0";
         const char *seekArgs[] = { "seek", target.UTF8String, known ? "absolute+exact" : "relative+exact", NULL };
         mpv_command_async(self.mpv, 0, seekArgs);
@@ -449,8 +465,8 @@ static void mpvWakeup(void *ctx);
         self.requestedSub = trackId;
         return;
     }
-    if ([trackId isEqualToString:self.visibleSub]) return;
-    if (![trackId isEqualToString:@"auto"]) self.visibleSub = trackId;
+    if ([trackId isEqualToString:@"auto"] || [trackId isEqualToString:self.visibleSub]) return;
+    self.visibleSub = trackId;
     [self syncSubtitles];
 }
 
@@ -597,15 +613,22 @@ static void mpvWakeup(void *ctx);
     return status;
 }
 
+- (NSTimeInterval)statusThrottleInterval {
+    return self.paused ? 0.2 : 0.5;
+}
+
 - (void)sendStatusForce:(BOOL)force {
     if (!self.hosted || self.rpcFd < 0) return;
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     // A throttled update is sent from tick: once the window passes. Dropping it would leave Lumex
     // with a stale position after a paused seek, when no later update follows.
-    if (!force && (now - self.lastStatusSentAt) < 0.06) { self.statusPending = YES; [self updateTickRate]; return; }
+    if (!force && (now - self.lastStatusSentAt) < [self statusThrottleInterval]) {
+        self.statusPending = YES;
+        return;
+    }
     self.lastStatusSentAt = now;
     self.statusPending = NO;
-    // Serializing every track each ~60 ms is wasted work; Lumex keeps the last list it was sent.
+    // Serializing every track on routine status updates is wasted work; Lumex keeps the last list it was sent.
     BOOL tracksChanged = self.trackListRevision != self.sentTrackListRevision;
     self.sentTrackListRevision = self.trackListRevision;
     BOOL chaptersChanged = self.chapterListRevision != self.sentChapterListRevision;
@@ -802,31 +825,105 @@ static void mpvWakeup(void *ctx);
     return tracks;
 }
 
-- (NSString *)mpvStringProperty:(const char *)name {
-    if (!self.mpv) return nil;
-    char *val = mpv_get_property_string(self.mpv, name);
-    if (!val) return nil;
-    NSString *str = [NSString stringWithUTF8String:val];
-    mpv_free(val);
-    return str.length ? str : nil;
+- (void)completeStats {
+    self.lastStats = self.collectingStats;
+    self.collectingStats = nil;
+    if (self.statsRequestId) {
+        [self sendRpcResult:self.statsRequestId result:self.lastStats ?: @{}];
+        self.statsRequestId = nil;
+    }
+    if (self.lastStats && self.hud) {
+        if (!self.hud.inspector.hidden) [self.hud.inspector updateWithStats:self.lastStats];
+        if (self.hud.popover.shown) [self.hud.popoverInspector updateWithStats:self.lastStats];
+    }
 }
 
-- (NSNumber *)mpvDoubleProperty:(const char *)name {
-    if (!self.mpv) return nil;
-    double val = 0;
-    if (mpv_get_property(self.mpv, name, MPV_FORMAT_DOUBLE, &val) < 0 || !isfinite(val)) return nil;
-    return @(val);
+- (void)parseVoPassesNode:(const mpv_node *)node into:(NSMutableDictionary *)target {
+    if (!node || node->format != MPV_FORMAT_NODE_MAP || !node->u.list) return;
+    const mpv_node *listNode = NULL;
+    for (int i = 0; i < node->u.list->num; i++) {
+        const char *k = node->u.list->keys[i];
+        if (!k) continue;
+        if (!strcmp(k, "fresh") && node->u.list->values[i].format == MPV_FORMAT_NODE_ARRAY) {
+            listNode = &node->u.list->values[i];
+            break;
+        }
+        if (!strcmp(k, "frame") && node->u.list->values[i].format == MPV_FORMAT_NODE_ARRAY) {
+            listNode = &node->u.list->values[i];
+        }
+    }
+    if (!listNode || !listNode->u.list || listNode->u.list->num <= 0) return;
+    double totalNs = 0;
+    NSMutableArray<NSDictionary *> *passes = [NSMutableArray array];
+    for (int i = 0; i < listNode->u.list->num; i++) {
+        const mpv_node *pass = &listNode->u.list->values[i];
+        if (pass->format != MPV_FORMAT_NODE_MAP || !pass->u.list) continue;
+        NSString *desc = nil;
+        double avgNs = -1, lastNs = -1;
+        for (int j = 0; j < pass->u.list->num; j++) {
+            const char *k = pass->u.list->keys[j];
+            const mpv_node *v = &pass->u.list->values[j];
+            if (!k) continue;
+            if (!strcmp(k, "desc") && v->format == MPV_FORMAT_STRING && v->u.string)
+                desc = [NSString stringWithUTF8String:v->u.string];
+            else if (!strcmp(k, "avg") && v->format == MPV_FORMAT_INT64)
+                avgNs = (double)v->u.int64;
+            else if (!strcmp(k, "last") && v->format == MPV_FORMAT_INT64)
+                lastNs = (double)v->u.int64;
+        }
+        double ns = avgNs >= 0 ? avgNs : lastNs;
+        if (ns < 0) continue;
+        totalNs += ns;
+        if (desc.length) [passes addObject:@{ @"desc": desc, @"ns": @(ns) }];
+    }
+    target[@"vo-passes-avg-ms"] = @(round(totalNs / 1e4) / 100.0);
+    [passes sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        return [b[@"ns"] compare:a[@"ns"]];
+    }];
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:
+        @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 _.:()-+%,"];
+    for (NSUInteger i = 0; i < MIN((NSUInteger)6, passes.count); i++) {
+        NSString *raw = passes[i][@"desc"];
+        NSString *clean = [[raw componentsSeparatedByCharactersInSet:allowed.invertedSet] componentsJoinedByString:@""];
+        if (clean.length > 28) clean = [clean substringToIndex:28];
+        if (!clean.length) continue;
+        double ms = [passes[i][@"ns"] doubleValue] / 1e6;
+        [parts addObject:[NSString stringWithFormat:@"%@:%.2fms", clean, ms]];
+    }
+    if (parts.count) {
+        NSString *summary = [parts componentsJoinedByString:@", "];
+        if (summary.length > 240) summary = [summary substringToIndex:240];
+        target[@"vo-passes-summary"] = summary;
+    }
 }
 
-- (NSNumber *)mpvIntProperty:(const char *)name {
-    if (!self.mpv) return nil;
-    int64_t val = 0;
-    if (mpv_get_property(self.mpv, name, MPV_FORMAT_INT64, &val) < 0) return nil;
-    return @(val);
+- (void)receiveStat:(mpv_event *)event {
+    if (!self.statsPending) return;
+    mpv_event_property *p = event->data;
+    if (self.collectingStats && event->error >= 0 && p && p->data && p->name) {
+        NSString *key = [NSString stringWithUTF8String:p->name];
+        if (p->format == MPV_FORMAT_STRING) {
+            const char *value = *(char **)p->data;
+            if (value && *value) self.collectingStats[key] = [NSString stringWithUTF8String:value];
+        } else if (p->format == MPV_FORMAT_DOUBLE) {
+            double value = *(double *)p->data;
+            if (isfinite(value)) self.collectingStats[key] = @(value);
+        } else if (p->format == MPV_FORMAT_NODE && [key isEqualToString:@"vo-passes"]) {
+            [self parseVoPassesNode:(const mpv_node *)p->data into:self.collectingStats];
+        }
+    }
+    // Unavailable properties also produce replies and must drain the batch.
+    self.statsPending--;
+    if (!self.statsPending) [self completeStats];
 }
 
-- (NSDictionary *)currentStatsDictionary {
-    NSMutableDictionary *stats = [NSMutableDictionary dictionary];
+// Neither RPC nor an open inspector may wait for mpv on Cocoa's main queue.
+// The video thread can be waiting on that same queue during reconfiguration.
+- (void)requestStats {
+    if (self.statsPending) return;
+    if (!self.mpv || self.stopping) { [self completeStats]; return; }
+    self.collectingStats = [NSMutableDictionary dictionary];
     NSArray<NSString *> *strProps = @[
         @"video-format", @"video-params/pixelformat", @"hwdec-current",
         @"video-params/gamma", @"video-params/primaries",
@@ -836,22 +933,31 @@ static void mpvWakeup(void *ctx);
         @"paused-for-cache",
     ];
     for (NSString *prop in strProps) {
-        NSString *v = [self mpvStringProperty:prop.UTF8String];
-        if (v) stats[prop] = v;
+        if (mpv_get_property_async(self.mpv, StatsReply, prop.UTF8String, MPV_FORMAT_STRING) >= 0)
+            self.statsPending++;
     }
     NSArray<NSString *> *numProps = @[
-        @"video-params/w", @"video-params/h", @"container-fps", @"video-bitrate",
+        @"video-params/w", @"video-params/h", @"osd-width", @"osd-height", @"container-fps", @"video-bitrate",
         @"current-tracks/video/dolby-vision-profile", @"video-params/max-cll",
-        @"video-params/max-fall", @"video-target-params/max-luma",
+        @"video-params/max-fall", @"video-params/sig-peak",
+        @"video-target-params/max-luma", @"video-target-params/sig-peak",
         @"audio-params/samplerate", @"audio-bitrate", @"demuxer-cache-duration",
         @"demuxer-cache-state/total-bytes", @"demuxer-cache-state/raw-input-rate",
         @"frame-drop-count", @"decoder-frame-drop-count", @"avsync", @"display-fps",
+        @"sub-hdr-peak", @"image-subs-hdr-peak",
     ];
     for (NSString *prop in numProps) {
-        NSNumber *v = [self mpvDoubleProperty:prop.UTF8String];
-        if (v) stats[prop] = v;
+        if (mpv_get_property_async(self.mpv, StatsReply, prop.UTF8String, MPV_FORMAT_DOUBLE) >= 0)
+            self.statsPending++;
     }
-    return stats;
+    if (mpv_get_property_async(self.mpv, StatsReply, "vo-passes", MPV_FORMAT_NODE) >= 0)
+        self.statsPending++;
+    if (!self.statsPending) [self completeStats];
+}
+
+- (NSDictionary *)currentStatsDictionary {
+    [self requestStats];
+    return self.lastStats ?: @{};
 }
 
 - (BOOL)connectRpcSocket:(NSString *)socketPath {
@@ -1379,7 +1485,12 @@ static void mpvWakeup(void *ctx);
     }
 
     if ([method isEqualToString:@"getStats"]) {
-        [self sendRpcResult:requestId result:[self currentStatsDictionary]];
+        if (self.statsRequestId) {
+            [self sendRpcError:requestId code:-32000 message:@"Stats request already pending"];
+            return;
+        }
+        self.statsRequestId = requestId;
+        [self requestStats];
         return;
     }
 
@@ -1832,6 +1943,10 @@ static void mpvWakeup(void *ctx);
     check(mpv_set_option_string(self.mpv, "input-vo-keyboard", "yes"), "enable VO keyboard input");
     check(mpv_set_option_string(self.mpv, "title", " "), "blank window title");
     check(mpv_set_option_string(self.mpv, "hwdec", "auto-safe"), "hardware decoder");
+    // gpu-next inherits `scale` for chroma upscaling (cscale) when unset, which runs full-cost
+    // luma scalers on 4:2:0 chroma even for native 4K->4K playback (~27 ms/frame with EWA on M3).
+    // Hardware bilinear chroma filtering eliminates that pass with negligible visual difference.
+    check(mpv_set_option_string(self.mpv, "cscale", "bilinear"), "chroma scaler");
     // Set before the first load: changing these while video shows makes mpv rebuild its shaders.
     const char *highQuality = self.hosted ? getenv("LUMEX_HIGH_QUALITY_VIDEO") : NULL;
     if (highQuality && strcmp(highQuality, "1") == 0) applyVideoQuality(self.mpv, YES, YES);
@@ -1891,11 +2006,6 @@ static void mpvWakeup(void *ctx);
         [NSEvent addLocalMonitorForEventsMatchingMask:(NSEventMaskMouseMoved | NSEventMaskLeftMouseDown) handler:^NSEvent *(NSEvent *event) {
             weakKeySelf.hud.pointerActivity = YES;
             [weakKeySelf.hud wake];
-            NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
-            if (event.type == NSEventTypeLeftMouseDown || (now - weakKeySelf.lastActivitySentAt) >= 0.1) {
-                weakKeySelf.lastActivitySentAt = now;
-                [weakKeySelf sendNotification:@"event" params:@{ @"type": @"user-activity" }];
-            }
             return event;
         }];
     }
@@ -1946,6 +2056,9 @@ static void mpvWakeup(void *ctx);
     // multi-second stall to every cold seek.
     check(mpv_set_option_string(self.mpv, "demuxer-mkv-subtitle-preroll", "yes"), "subtitle preroll");
     check(mpv_set_option_string(self.mpv, "demuxer-mkv-subtitle-preroll-secs", "4"), "subtitle preroll secs");
+    // MKVs with indexed subtitle Cues otherwise walk back 10 s (mpv's default), jumping before
+    // Lumex's 5 s resume preroll window and forcing a cold Drive round trip on resume.
+    check(mpv_set_option_string(self.mpv, "demuxer-mkv-subtitle-preroll-secs-index", "4"), "subtitle preroll secs index");
     if (self.hosted) {
         check(mpv_set_option_string(self.mpv, "idle", "yes"), "reuse core");
         check(mpv_set_option_string(self.mpv, "keep-open", "no"), "report EOF");
@@ -1976,7 +2089,6 @@ static void mpvWakeup(void *ctx);
         check(mpv_observe_property(self.mpv, 16, "cache-buffering-state", MPV_FORMAT_INT64), "observe buffer percent");
         check(mpv_observe_property(self.mpv, 17, "user-data/lumex-sub-brightness", MPV_FORMAT_DOUBLE), "observe sub brightness");
         check(mpv_observe_property(self.mpv, 18, "demuxer-cache-duration", MPV_FORMAT_DOUBLE), "observe cache duration");
-        check(mpv_observe_property(self.mpv, 19, "demuxer-cache-state", MPV_FORMAT_NODE), "observe cache state");
         check(mpv_observe_property(self.mpv, 30, "osd-dimensions", MPV_FORMAT_NODE), "observe render size");
         check(mpv_observe_property(self.mpv, 31, "frame-drop-count", MPV_FORMAT_INT64), "observe dropped frames");
         check(mpv_observe_property(self.mpv, 32, "decoder-frame-drop-count", MPV_FORMAT_INT64), "observe decoder drops");
@@ -2092,11 +2204,11 @@ static void mpvWakeup(void *ctx);
     });
 }
 /**
- * Startup and fullscreen holds, an owed status update, the self-test and the pre-macOS 14 HUD
- * need ~30 Hz checks; otherwise a slow timer is enough for frame-health reports.
+ * Startup and fullscreen holds, the self-test and the pre-macOS 14 HUD need ~30 Hz checks;
+ * otherwise the 0.25 s timer is enough for throttled status flushes and frame-health reports.
  */
 - (BOOL)needsFastTick {
-    if (self.statusPending || self.fsExitAwaitingRender || self.testing || self.video.snapshotPath.length) return YES;
+    if (self.fsExitAwaitingRender || self.testing || self.video.snapshotPath.length) return YES;
     if (self.hosted && self.startupTransition) return YES;
     if (@available(macOS 14.0, *)) return NO;
     return self.hud != nil;
@@ -2123,13 +2235,22 @@ static void mpvWakeup(void *ctx);
 - (void)pump {
     if (@available(macOS 14.0, *)) { } else [self.hud refresh];
     if (self.stopping) return;
-    if (self.statusPending && NSProcessInfo.processInfo.systemUptime - self.lastStatusSentAt >= 0.06) [self sendStatusForce:YES];
+    if (self.statusPending && NSProcessInfo.processInfo.systemUptime - self.lastStatusSentAt >= [self statusThrottleInterval]) [self sendStatusForce:YES];
     for (;;) {
         mpv_event *event = mpv_wait_event(self.mpv, 0);
         if (event->event_id == MPV_EVENT_NONE) break;
         if (event->event_id == MPV_EVENT_LOG_MESSAGE) {
             mpv_event_log_message *log = event->data;
             fprintf(stderr, "[%s] %s", log->prefix, log->text);
+        }
+        if (event->event_id == MPV_EVENT_GET_PROPERTY_REPLY && event->reply_userdata == StatsReply) {
+            [self receiveStat:event];
+            continue;
+        }
+        if (event->event_id == MPV_EVENT_START_FILE || event->event_id == MPV_EVENT_END_FILE) {
+            // Drain outstanding replies without carrying stats across a movie switch.
+            self.lastStats = nil;
+            self.collectingStats = nil;
         }
         if (self.hosted && event->event_id == MPV_EVENT_START_FILE) {
             [self clearPendingSeek];
@@ -2167,7 +2288,6 @@ static void mpvWakeup(void *ctx);
             self.subSlotsKnown = NO;
             self.subSlotReads = 0;
             self.subResync = NO;
-            self.hotAssigned = NO;
             self.requestedSub = nil;
             self.visibleSub = @"no";
             [self sendNotification:@"event" params:@{ @"type": @"start-file" }];

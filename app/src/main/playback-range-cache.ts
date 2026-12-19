@@ -38,8 +38,12 @@ const CACHE_WRITE_CHUNK_BYTES = 256 * 1024;
  * Initial full-speed burst from a cached media window before pacing the remainder while the
  * continuation opens from Drive. Prevents mpv's demuxer from draining the whole RAM window in
  * ~40 ms and blocking FFmpeg's HTTP read on Drive before track/subtitle restore can run.
+ * Resume windows prepend ~5 s of subtitle preroll (~25-35 MiB on a 4K UHD remux) before startSec,
+ * so they burst further while still opening the continuation early and leaving a paced tail cushion.
  */
 const WINDOW_BURST_BYTES = 20 * 1024 * 1024;
+const RESUME_WINDOW_BURST_BYTES = 48 * 1024 * 1024;
+const RESUME_TAIL_CUSHION_BYTES = 16 * 1024 * 1024;
 /** Pacing interval per 256 KiB slice while waiting on the continuation (~14 MiB/s = 112 Mbps). */
 const WINDOW_PACE_MS = 18;
 /** How far ahead of a held or filling stream a request may start and still reuse it. */
@@ -1366,11 +1370,17 @@ export class PlaybackRangeCache {
     const stop = Math.min(end + 1, windowLimit);
     const initialPosition = position;
     const remainingFromStart = stop - initialPosition;
-    // Open-ended plays that will continue past this completed RAM window burst the first 24 MiB
-    // at full RAM speed (plenty for startup decode + 3 s buffer), then pace the remainder at
-    // ~16 MiB/s (128 Mbps) until the continuation from Drive responds.
+    // Open-ended plays that will continue past a completed RAM window burst at full RAM speed so
+    // startup decode + the 3 s hold buffer fill immediately, then pace the tail at ~14 MiB/s until
+    // the Drive continuation responds. Resume windows burst past their 5 s preroll (up to 48 MiB,
+    // keeping a 16 MiB tail cushion) while still opening the continuation at 20 MiB.
     const willContinue = openEnded && win.complete && win.start + win.length < size && remainingFromStart > WINDOW_BURST_BYTES;
-    const burstBytes = willContinue ? Math.min(WINDOW_BURST_BYTES, Math.floor(remainingFromStart / 2)) : Infinity;
+    const continuationTrigger = willContinue ? Math.min(WINDOW_BURST_BYTES, Math.floor(remainingFromStart / 2)) : Math.floor(win.length / 2);
+    const burstBytes = !willContinue
+      ? Infinity
+      : win.kind === "resume"
+        ? Math.min(RESUME_WINDOW_BURST_BYTES, Math.max(continuationTrigger, remainingFromStart - RESUME_TAIL_CUSHION_BYTES))
+        : continuationTrigger;
     while (position < stop) {
       await this.waitUntil(() => win.start + win.length > position || !win.fill);
       if (this.disposed || res.destroyed) return position;
@@ -1379,11 +1389,10 @@ export class PlaybackRangeCache {
       const slice = win.data.subarray(position - win.start, next - win.start);
       position = next;
       const streamed = position - initialPosition;
-      // Open the continuation past a completed window once the player passes the burst (or halfway
-      // for smaller windows), reusing any continuation already opening from an earlier read.
-      const triggerAt = willContinue ? burstBytes : Math.floor(win.length / 2);
+      // Open the continuation past a completed window once the player passes the early trigger
+      // (or halfway for smaller windows), reusing any continuation already opening from an earlier read.
       if (openEnded && win.complete && win.start + win.length < size &&
-          !win.continuation && !win.fill && streamed >= triggerAt) {
+          !win.continuation && !win.fill && streamed >= continuationTrigger) {
         this.hold(
           win.start + win.length,
           `the range after the cached ${win.kind} window`,

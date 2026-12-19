@@ -781,6 +781,25 @@ test("Favorite headers outlive browsing and another play, but not a changed libr
   assert.equal(rclone.hasCachedPrefetchTarget("C.mp4", 0, 0), true);
 });
 
+test("confirming playback evicts other movies' media windows while keeping their headers and the playing movie's window", { timeout: 15_000 }, async (t) => {
+  const { HEAD_CACHE_BYTES } = require(path.join(dist, "main/playback-range-cache.js"));
+  const size = HEAD_CACHE_BYTES + 4 * 1024 ** 2;
+  const { rclone } = loadRcloneWithFakeBackend(t, "lumex-evict-other-windows-", size, () => ["ok"]);
+  const memory = require(path.join(dist, "main/playback-memory.js"));
+  t.mock.method(memory, "prefetchMemoryPlan", () => ({ budgetMiB: 64, windowMiB: 8 }));
+  const files = ["A.mp4", "B.mp4"].map((Path) => ({ Path, Size: size, ModTime: "v1" }));
+  rclone.updatePrefetchPriorities(new Set(["A.mp4"]), new Set(), files);
+  assert.equal(await rclone.prefetchPlaybackTarget("A.mp4", { windowBytes: size }), true);
+  assert.equal(await rclone.prefetchPlaybackTarget("B.mp4", { windowBytes: size }), true);
+  assert.equal(rclone.getPrefetchCacheMemoryBytes(), 2 * size);
+
+  rclone.allowPlaybackPrefetch("B.mp4");
+  assert.equal(rclone.hasCachedPrefetchTarget("A.mp4", 0, size), false, "other movie's media window is evicted");
+  assert.equal(rclone.hasCachedPrefetchTarget("A.mp4", 0, 0), true, "other movie's compact header stays warm");
+  assert.equal(rclone.hasCachedPrefetchTarget("B.mp4", 0, size), true, "playing movie's own media window stays warm");
+  assert.equal(rclone.getPrefetchCacheMemoryBytes(), HEAD_CACHE_BYTES + size);
+});
+
 test("rclone exiting mid-range is restarted behind the same proxy and the response resumes", { timeout: 30_000 }, async (t) => {
   const size = 3 * 1024 * 1024;
   const { rclone, payload, spawnMock } = loadRcloneWithFakeBackend(t, "lumex-backend-crash-", size,

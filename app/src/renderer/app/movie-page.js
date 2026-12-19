@@ -59,9 +59,13 @@ function openMoviePage(movie, returnIdx = -1, transfer = null, discover = null, 
     fileDetailsExpanded: false,
     castExpanded: false,
     studiosExpanded: false,
-    markup: "",
+    baseKey: "",
+    renderedImdbRating: null,
+    renderedBandwidthHtml: "",
+    renderedSimilarHtml: "",
     backdropIndex: 0,
     backdrops: [],
+    loadedBackdrops: new Set(),
     backdropPaused: false,
     backdropTimer: 0,
   };
@@ -145,8 +149,12 @@ function refreshDriveThroughput() {
     const prev = driveThroughput?.bitsPerSecond ?? null;
     driveThroughput = estimate || null;
     if ($("downloadDialog").open) $("downloadCloudSpeed").dispatchEvent(new Event("input"));
-    if ((driveThroughput?.bitsPerSecond ?? null) !== prev && host.moviePage) renderMoviePage();
+    if ((driveThroughput?.bitsPerSecond ?? null) !== prev && host.moviePage) patchMoviePageBandwidth(host.moviePage);
   }).catch(() => {});
+}
+
+function shouldShowBandwidthWarning(page, movie) {
+  return Boolean(movie && !isLocalMovie(movie) && !isMovieMissing(movie) && !movie.transfer && !page.discover && movie.isVideo);
 }
 
 function movieAverageBitrate(movie) {
@@ -184,16 +192,17 @@ function castInitials(name) {
   return ((words[0]?.[0] || "") + (words.length > 1 ? words.at(-1)[0] : "")).toUpperCase();
 }
 
-function renderMovieCast(roles, expanded) {
+function renderMovieCast(roles, expanded, { includeLoadedClass = true } = {}) {
   const shown = expanded ? roles : roles.slice(0, MOVIE_CAST_PREVIEW);
   const people = shown.map(({ name, character, photoUrl }) => {
     const photo = safeImageUrl(photoUrl);
     const role = splitCastCharacter(character);
+    const loadedClass = includeLoadedClass ? imageLoadedClass(photo).trim() : "";
     return `<li class="movie-cast-person">
       <button class="movie-cast-link" type="button" data-page-action="search-person" data-person="${escapeHtml(name)}" title="Find ${escapeHtml(name)} in your library">
         <span class="movie-cast-photo" aria-hidden="true">
           <span class="movie-cast-initials">${escapeHtml(castInitials(name))}</span>
-          ${photo ? `<img class="${imageLoadedClass(photo).trim()}" src="${escapeHtml(photo)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ""}
+          ${photo ? `<img class="${loadedClass}" src="${escapeHtml(photo)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ""}
         </span>
         <span class="movie-cast-name">${escapeHtml(name)}</span>
         ${role.name ? `<span class="movie-cast-role">${escapeHtml(role.name)}</span>` : ""}
@@ -210,7 +219,7 @@ function renderMovieCast(roles, expanded) {
   </div>`;
 }
 
-function renderMovieAbout(description, imdbRating, reveal = "", { castExpanded = false, studiosExpanded = false } = {}) {
+function renderMovieAboutParts(description, imdbRating, { studiosExpanded = false } = {}) {
   const { directors, writers, roles, releaseDate, swedishCertification, studios, originalLanguage } = description?.details || {};
   const hasImdbRating = Number.isFinite(imdbRating);
   const language = originalLanguage && new Intl.DisplayNames(undefined, { type: "language", fallback: "none" }).of(originalLanguage);
@@ -235,16 +244,25 @@ function renderMovieAbout(description, imdbRating, reveal = "", { castExpanded =
     ["Original language", escapeHtml(language || "")],
     [studioList.length > 1 ? "Studios" : "Studio", studiosValue],
   ].filter(([, html]) => html);
-  if (!castRoles.length && !facts.length) return "";
   const attribution = [
     hasImdbRating ? "Information courtesy of IMDb (https://www.imdb.com). Used with permission." : "",
     description?.source === "TMDB" ? "Cast, credits and photos from TMDB. This product uses the TMDB API but is not endorsed or certified by TMDB." : "",
   ].filter(Boolean);
+  return {
+    castRoles,
+    factsHtml: facts.length ? `<dl class="movie-about-facts">${facts.map(([label, html]) => `<div class="movie-about-fact"><dt>${label}</dt><dd>${html}</dd></div>`).join("")}</dl>` : "",
+    attributionHtml: attribution.map((line) => `<p class="movie-page-attribution">${line}</p>`).join(""),
+  };
+}
+
+function renderMovieAbout(description, imdbRating, reveal = "", { castExpanded = false, studiosExpanded = false } = {}, { includeLoadedClass = true } = {}) {
+  const { castRoles, factsHtml, attributionHtml } = renderMovieAboutParts(description, imdbRating, { studiosExpanded });
+  if (!castRoles.length && !factsHtml) return "";
   return `<section class="movie-page-about movie-page-detail-section${reveal}" aria-labelledby="moviePageAboutTitle">
     <div class="movie-page-detail-heading"><h2 id="moviePageAboutTitle">About the movie</h2></div>
-    ${castRoles.length ? renderMovieCast(castRoles, castExpanded) : ""}
-    ${facts.length ? `<dl class="movie-about-facts">${facts.map(([label, html]) => `<div class="movie-about-fact"><dt>${label}</dt><dd>${html}</dd></div>`).join("")}</dl>` : ""}
-    ${attribution.map((line) => `<p class="movie-page-attribution">${line}</p>`).join("")}
+    ${castRoles.length ? renderMovieCast(castRoles, castExpanded, { includeLoadedClass }) : ""}
+    ${factsHtml}
+    ${attributionHtml}
   </section>`;
 }
 
@@ -256,7 +274,7 @@ function loadSimilarMovies(page, tmdbId) {
   lumex.getSimilarMovies?.(tmdbId).then((res) => {
     if (host.moviePage !== page || page.similarFor !== tmdbId) return;
     page.similar = res?.ok ? res.items : [];
-    if (page.similar.length) renderMoviePage();
+    if (page.similar.length) patchMoviePageSimilar(page);
   }).catch(() => {});
 }
 
@@ -387,6 +405,115 @@ function closeMoviePage(restoreFocus = true) {
   mainPane.scrollTo(libraryScrollX, libraryScrollY);
 }
 
+function renderHeroFacts(movie, description, imdbRating) {
+  const { year } = movie._parsed;
+  const duration = movie.meta?.duration || description?.runtime;
+  const resolution = movieResolutionLabel(movie);
+  const hdr = movie.meta?.error ? "" : movie.meta?.hdr;
+  const dynamicRange = hdr && (isDv(movie)
+    ? '<img class="movie-page-format-logo" src="format-logos/dolby-vision.png" alt="Dolby Vision">'
+    : /^(HDR|HLG)/i.test(hdr) ? '<img class="movie-page-format-logo" src="format-logos/hdr.svg" alt="HDR">' : "");
+  const resolutionText = resolution === "4K" ? '<span class="movie-page-uhd">4K</span>' : resolution;
+  const certification = description?.details?.swedishCertification;
+  const heroRating = Number.isFinite(imdbRating)
+    ? `<span class="movie-page-imdb" title="IMDb rating"><span class="movie-rating-star" aria-hidden="true">★</span> ${imdbRating.toFixed(1)} <span class="movie-page-imdb-label">IMDb</span></span>`
+    : "";
+  return [heroRating, escapeHtml(year || description?.year || ""), formatDuration(duration),
+    certification ? `<span class="movie-age-rating" title="Age rating (Sweden)">${escapeHtml(certification)}</span>` : "",
+    resolutionText, dynamicRange]
+    .filter(Boolean).join(" · ");
+}
+
+function wireSimilarStrip(content) {
+  const similarStrip = content.querySelector(".movie-page-similar .home-row-strip");
+  if (similarStrip) {
+    similarStrip.addEventListener("scroll", syncHomeRowScrollButtons, { passive: true });
+    queueMicrotask(syncHomeRowScrollButtons);
+  }
+}
+
+/** Updates only the IMDb rating slots so hero artwork, poster, and cast stay in place. */
+function patchMoviePageImdb(page) {
+  if (host.moviePage !== page) return;
+  const movie = host.moviePageMovie(page);
+  const content = $("moviePageContent");
+  const overview = content.querySelector(".movie-page-overview");
+  if (!movie || !overview) return renderMoviePage();
+  const factsHtml = renderHeroFacts(movie, page.description, page.imdbRating);
+  const summary = overview.querySelector(".movie-page-summary");
+  if (summary) {
+    const factsEl = summary.querySelector(".movie-page-facts");
+    if (factsHtml) {
+      if (factsEl) factsEl.innerHTML = factsHtml;
+      else {
+        const actions = summary.querySelector(".movie-page-hero-actions");
+        if (actions) actions.insertAdjacentHTML("beforebegin", `<p class="movie-page-facts">${factsHtml}</p>`);
+        else summary.insertAdjacentHTML("beforeend", `<p class="movie-page-facts">${factsHtml}</p>`);
+      }
+    } else if (factsEl) {
+      factsEl.remove();
+    }
+  }
+  const aboutEl = overview.querySelector(".movie-page-about");
+  if (aboutEl) {
+    const { factsHtml: aboutFactsHtml, attributionHtml } = renderMovieAboutParts(page.description, page.imdbRating, page);
+    const existingFacts = aboutEl.querySelector(".movie-about-facts");
+    if (aboutFactsHtml) {
+      if (existingFacts) existingFacts.outerHTML = aboutFactsHtml;
+      else {
+        const anchor = aboutEl.querySelector(".movie-about-cast") || aboutEl.querySelector(".movie-page-detail-heading");
+        if (anchor) anchor.insertAdjacentHTML("afterend", aboutFactsHtml);
+        else aboutEl.insertAdjacentHTML("beforeend", aboutFactsHtml);
+      }
+    } else if (existingFacts) {
+      existingFacts.remove();
+    }
+    aboutEl.querySelectorAll(".movie-page-attribution").forEach((el) => el.remove());
+    if (attributionHtml) aboutEl.insertAdjacentHTML("beforeend", attributionHtml);
+  } else {
+    const aboutHtml = renderMovieAbout(page.description, page.imdbRating, "", page);
+    if (aboutHtml) overview.insertAdjacentHTML("beforeend", aboutHtml);
+  }
+  page.renderedImdbRating = page.imdbRating;
+}
+
+/** Appends or replaces "More like this" in place without tearing down the rest of the page. */
+function patchMoviePageSimilar(page) {
+  if (host.moviePage !== page) return;
+  const content = $("moviePageContent");
+  if (!content.querySelector(".movie-page-overview")) return renderMoviePage();
+  const similarHtml = renderSimilarMovies(page.similar);
+  if (similarHtml === page.renderedSimilarHtml && Boolean(content.querySelector(".movie-page-similar")) === Boolean(similarHtml)) return;
+  content.querySelector(".movie-page-similar")?.remove();
+  if (similarHtml) {
+    content.insertAdjacentHTML("beforeend", similarHtml);
+    wireSimilarStrip(content);
+  }
+  page.renderedSimilarHtml = similarHtml;
+}
+
+/** Inserts, updates, or removes the Drive bandwidth warning in place. */
+function patchMoviePageBandwidth(page) {
+  if (host.moviePage !== page) return;
+  const movie = host.moviePageMovie(page);
+  const content = $("moviePageContent");
+  const summary = content.querySelector(".movie-page-summary");
+  if (!movie || !summary) return renderMoviePage();
+  const bandwidthHtml = shouldShowBandwidthWarning(page, movie) ? renderBandwidthWarning(movie) : "";
+  const existing = summary.querySelector(".movie-page-bandwidth-warning");
+  if (bandwidthHtml === page.renderedBandwidthHtml && Boolean(existing) === Boolean(bandwidthHtml)) return;
+  if (!bandwidthHtml) {
+    existing?.remove();
+  } else if (existing) {
+    existing.outerHTML = bandwidthHtml;
+  } else {
+    const anchor = summary.querySelector("#moviePageTransfer") || summary.querySelector(".movie-page-hero-actions");
+    if (anchor) anchor.insertAdjacentHTML("afterend", bandwidthHtml);
+    else summary.insertAdjacentHTML("beforeend", bandwidthHtml);
+  }
+  page.renderedBandwidthHtml = bandwidthHtml;
+}
+
 function renderMoviePage() {
   const page = host.moviePage;
   if (!page) return;
@@ -404,6 +531,7 @@ function renderMoviePage() {
     page.description = null;
     page.imdbRating = null;
     page.backdrops = [];
+    page.loadedBackdrops = new Set();
     page.backdropIndex = 0;
     page.similar = null;
     page.similarFor = null;
@@ -458,7 +586,7 @@ function renderMoviePage() {
         lumex.getImdbRating?.(description.imdbId, Boolean(page.discover)).then((rating) => {
           if (host.moviePage !== page || page.metadataKey !== metadataKey) return;
           page.imdbRating = rating;
-          renderMoviePage();
+          patchMoviePageImdb(page);
         }).catch(() => {});
       }
     }).catch(() => {});
@@ -472,27 +600,14 @@ function renderMoviePage() {
     ? `<div class="movie-page-skeleton" aria-hidden="true"><span class="skel skel-genres"></span><span class="skel skel-line"></span><span class="skel skel-line"></span><span class="skel skel-line skel-short"></span></div>`
     : "";
   const useBackdropLayout = page.descriptionPending || backdrops.length > 0;
-  const duration = movie.meta?.duration || description?.runtime;
   const genres = description?.genres.join(" · ");
   const overview = description?.overview.trim() || "";
   const excerptLimit = 235;
   const hasMore = overview.length > excerptLimit;
   const excerpt = hasMore ? overview.slice(0, excerptLimit).replace(/\s+\S*$/, "").trimEnd() + "…" : overview;
   const synopsis = page.synopsisExpanded ? overview : excerpt;
-  const resolution = movieResolutionLabel(movie);
-  const hdr = movie.meta?.error ? "" : movie.meta?.hdr;
-  const dynamicRange = hdr && (isDv(movie)
-    ? '<img class="movie-page-format-logo" src="format-logos/dolby-vision.png" alt="Dolby Vision">'
-    : /^(HDR|HLG)/i.test(hdr) ? '<img class="movie-page-format-logo" src="format-logos/hdr.svg" alt="HDR">' : "");
-  const resolutionText = resolution === "4K" ? '<span class="movie-page-uhd">4K</span>' : resolution;
-  const certification = description?.details?.swedishCertification;
-  const heroRating = Number.isFinite(page.imdbRating)
-    ? `<span class="movie-page-imdb" title="IMDb rating"><span class="movie-rating-star" aria-hidden="true">★</span> ${page.imdbRating.toFixed(1)} <span class="movie-page-imdb-label">IMDb</span></span>`
-    : "";
-  const facts = [heroRating, escapeHtml(year || description?.year || ""), formatDuration(duration),
-    certification ? `<span class="movie-age-rating" title="Age rating (Sweden)">${escapeHtml(certification)}</span>` : "",
-    resolutionText, dynamicRange]
-    .filter(Boolean).join(" · ");
+  const baseFacts = renderHeroFacts(movie, description, null);
+  const facts = renderHeroFacts(movie, description, page.imdbRating);
   const played = Boolean(movie.progress?.watched);
   const favorite = Boolean(movie.favorite);
   const inWatchlist = Boolean(window.LumexDiscoverWatchlist?.isMovieInWatchlist?.(movie));
@@ -516,10 +631,54 @@ function renderMoviePage() {
     ["delete", local ? "Remove local movie" : "Delete from cloud storage", ICONS.trash],
     ...(missing ? [["remove-cache", "Remove missing entry", ICONS.trash]] : []),
   ];
+  const fileDetailsHtml = page.discover ? "" : renderMovieFileDetails(movie, page.fileDetailsExpanded, action);
+  const bandwidthHtml = shouldShowBandwidthWarning(page, movie) ? renderBandwidthWarning(movie) : "";
+  const similarHtml = renderSimilarMovies(page.similar);
+  const baseKey = JSON.stringify([
+    useBackdropLayout,
+    Boolean(page.descriptionPending),
+    backdrops,
+    Boolean(transfer),
+    Boolean(page.discover),
+    options.map(([name, label]) => [name, label]),
+    played,
+    poster,
+    description?.originalTitle || movie.originalTitle || title,
+    genres || "",
+    overview,
+    Boolean(page.synopsisExpanded),
+    baseFacts,
+    Boolean(movie.isVideo && !missing),
+    hasResumeTimestamp(movie) ? playbackLabel(movie) : "Play",
+    favorite,
+    inWatchlist,
+    Boolean(dwSvg),
+    local,
+    missing,
+    description?.imdbUrl || "",
+    movie.progress?.lastPlayedAt || 0,
+    description?.cast || [],
+    renderMovieAbout(description, null, "", page, { includeLoadedClass: false }),
+    fileDetailsHtml,
+  ]);
+  host.updateAmbientGlow();
+  const content = $("moviePageContent");
+  if (baseKey === page.baseKey && content.querySelector(".movie-page-overview")) {
+    if (page.imdbRating !== page.renderedImdbRating) patchMoviePageImdb(page);
+    if (bandwidthHtml !== page.renderedBandwidthHtml) patchMoviePageBandwidth(page);
+    if (similarHtml !== page.renderedSimilarHtml) patchMoviePageSimilar(page);
+    host.patchMoviePageTransfer();
+    host.updatePlaybackIndicators();
+    return;
+  }
   const markup = `
     <div class="movie-page-overview">
     <div class="movie-page-hero${useBackdropLayout ? " has-backdrop" : ""}${page.descriptionPending ? " is-pending" : ""}" aria-busy="${Boolean(page.descriptionPending)}">
-      ${backdrops.map((url, i) => `<img class="movie-page-backdrop${i === page.backdropIndex ? " is-active" : ""}${imageLoadedClass(url)}" src="${escapeHtml(url)}" alt="" referrerpolicy="no-referrer">`).join("")}
+      ${backdrops.map((url, i) => {
+        const shouldLoad = i === page.backdropIndex || page.loadedBackdrops?.has(url) || Boolean(imageLoadedClass(url));
+        if (shouldLoad) page.loadedBackdrops?.add(url);
+        return `<img class="movie-page-backdrop${i === page.backdropIndex ? " is-active" : ""}${imageLoadedClass(url)}"${shouldLoad ? ` src="${escapeHtml(url)}"` : ` data-src="${escapeHtml(url)}"`} alt="" decoding="async" referrerpolicy="no-referrer">`;
+      }).join("")}
       ${backdrops.length > 1 ? `<div class="movie-page-backdrop-nav" role="group" aria-label="Backdrops">${backdrops.map((_, i) => `<button class="movie-page-backdrop-dot${i === page.backdropIndex ? " is-active" : ""}" type="button" data-page-action="backdrop-go" data-index="${i}" aria-label="Show backdrop ${i + 1} of ${backdrops.length}"${i === page.backdropIndex ? ' aria-current="true"' : ""}></button>`).join("")}</div>` : ""}
       <button class="btn movie-page-back-button" type="button" data-page-action="back" aria-label="Back to library" title="Back to library">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
@@ -553,7 +712,7 @@ function renderMoviePage() {
               <div class="movie-page-transfer-rest"></div>
               <div class="movie-page-actions movie-page-transfer-actions"></div>
             </section>` : ""}
-            ${!local && !missing && !transfer && !page.discover && movie.isVideo ? renderBandwidthWarning(movie) : ""}
+            ${bandwidthHtml}
             ${page.discover ? '<p class="movie-page-meta">Not in your library</p>' : ""}
             ${missing ? '<p class="movie-page-meta">This file is missing.</p>' : ""}
             ${movie.progress?.lastPlayedAt ? `<p class="movie-page-meta movie-page-last-played">Last played ${escapeHtml(formatDate(movie.progress.lastPlayedAt))}</p>` : ""}
@@ -564,21 +723,18 @@ function renderMoviePage() {
     </div>
     ${renderMovieAbout(description, page.imdbRating, reveal, page)}
     </div>
-    ${page.discover ? "" : renderMovieFileDetails(movie, page.fileDetailsExpanded, action)}
-    ${renderSimilarMovies(page.similar)}`;
-  host.updateAmbientGlow();
-  if (markup === page.markup) {
-    host.patchMoviePageTransfer();
-    return;
-  }
-  const content = $("moviePageContent");
+    ${fileDetailsHtml}
+    ${similarHtml}`;
   const focused = document.activeElement;
   const focusedAction = focused?.dataset.pageAction;
   const focusedDetails = focused?.id === "moviePageDetailsTitle";
   const focusedOptionsButton = focused?.id === "moviePageOptionsButton";
   const optionsOpen = $("moviePageOptions")?.matches(":popover-open");
   const restoreFocus = content.contains(focused);
-  page.markup = markup;
+  page.baseKey = baseKey;
+  page.renderedImdbRating = page.imdbRating;
+  page.renderedBandwidthHtml = bandwidthHtml;
+  page.renderedSimilarHtml = similarHtml;
   content.innerHTML = markup;
   host.patchMoviePageTransfer();
   if (optionsOpen) {
@@ -602,11 +758,7 @@ function renderMoviePage() {
   }
   host.updatePlaybackIndicators();
   host.scheduleBackdropRotation(page);
-  const similarStrip = content.querySelector(".movie-page-similar .home-row-strip");
-  if (similarStrip) {
-    similarStrip.addEventListener("scroll", syncHomeRowScrollButtons, { passive: true });
-    queueMicrotask(syncHomeRowScrollButtons);
-  }
+  wireSimilarStrip(content);
 }
 
 

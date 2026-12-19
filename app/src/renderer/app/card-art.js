@@ -8,6 +8,36 @@
 function initCardArt(host) {
 const { $, lumex, ICONS, LumexShows, escapeHtml, imageLoadedClass, safeImageUrl } = host;
 
+// Lazy posters can wait indefinitely below the fold or beyond a shelf's edge.
+// Only gate the shimmer here. Chromium still decides when to fetch each image.
+function watchPosterShimmer(root) {
+  const visibility = new IntersectionObserver(entries => {
+    for (const { target, isIntersecting } of entries) {
+      target.classList.toggle("poster-visible", isIntersecting);
+    }
+  });
+  function watchPending() {
+    visibility.disconnect();
+    root.querySelectorAll(".card-poster.is-loading, .card-poster > .poster-img:not(.is-loaded, .is-failed, [hidden])")
+      .forEach(el => visibility.observe(el));
+  }
+  // These containers replace their children on render. Release the old cards
+  // without rescanning the list on progress updates inside individual cards.
+  new MutationObserver(watchPending).observe(root, { childList: true });
+  watchPending();
+  for (const event of ["load", "error"]) {
+    root.addEventListener(event, ({ target }) => {
+      if (!target.matches(".poster-img")) return;
+      visibility.unobserve(target);
+      target.classList.remove("poster-visible");
+    }, true);
+  }
+}
+
+if (window.IntersectionObserver) {
+  for (const id of ["movieList", "discoverResults", "moviePageContent"]) watchPosterShimmer($(id));
+}
+
 /* Landscape card art for the Home shelves: TMDB's 16:9 card backdrop and title logo.
    Lookups are queued (a few at a time) and patch the card in place when they finish,
    so a strip keeps its scroll position and focus. */

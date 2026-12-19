@@ -290,10 +290,12 @@ async function syncWindowsDolbyVision(player: Player): Promise<void> {
 
 /** Sets everything about how the next movie is drawn, before it loads. Failures are cosmetic. */
 async function prepareRendering(player: Player, relPath: string | undefined): Promise<void> {
-  await syncVideoQuality(player).catch(() => {});
   const saved = relPath ? readMoviePlaybackSettings(relPath).picture : undefined;
-  await applyPicture(player, { ...NEUTRAL_PICTURE, ...saved }).catch(() => {});
-  await syncDebugOptions(player).catch(() => {});
+  await Promise.all([
+    syncVideoQuality(player).catch(() => {}),
+    applyPicture(player, { ...NEUTRAL_PICTURE, ...saved }).catch(() => {}),
+    syncDebugOptions(player).catch(() => {}),
+  ]);
   // A reused player must not drop the next movie's metadata before its profile is known.
   if (player.dolbyVisionDropped && !player.debugOptions?.has("vf")) {
     await sendPlayerCommand(player, ["set", "vf", ""]).then(() => { player.dolbyVisionDropped = false; }, () => {});
@@ -658,21 +660,25 @@ function trackPlayback(
       if (!observing) return;
       // Usually already applied before loadfile; this covers players that load from their argv.
       // Rendering preferences are cosmetic: a player that rejects them still restores tracks.
-      await syncVideoQuality(player).catch(() => {});
-      if (!observing) return;
-      await applyPicture(player, picture).catch(() => {});
-      await syncDebugOptions(player).catch(() => {});
-      if (player.proc instanceof NativePlayerSession) {
-        if (!observing) return;
-        await player.proc.setSubtitleAppearance(style.yellow, style.background).catch(() => {});
-        if (!observing) return;
-        await player.proc.setSubScale(style.scale);
-        if (!observing) return;
-        await player.proc.setSubPos(subPos).catch(() => {});
-        if (!observing) return;
-        // The macOS slider spans 10-500 nits; a value saved on Windows may be higher.
-        await player.proc.setSubBrightness(Math.min(500, Math.max(10, settings.subBrightness ?? 100)));
+      if (macHelper) {
+        const signal = player.abort.signal;
+        // Independent pre-track RPCs run concurrently to avoid serial round trips during the startup hold.
+        await Promise.all([
+          syncVideoQuality(player).catch(() => {}),
+          applyPicture(player, picture).catch(() => {}),
+          syncDebugOptions(player).catch(() => {}),
+          macHelper.setSubtitleAppearance(style.yellow, style.background, signal).catch(() => {}),
+          macHelper.setSubScale(style.scale, signal),
+          macHelper.setSubPos(subPos, signal).catch(() => {}),
+          // The macOS slider spans 10-500 nits; a value saved on Windows may be higher.
+          macHelper.setSubBrightness(Math.min(500, Math.max(10, settings.subBrightness ?? 100)), signal),
+          refreshTracks(),
+        ]);
       } else {
+        await syncVideoQuality(player).catch(() => {});
+        if (!observing) return;
+        await applyPicture(player, picture).catch(() => {});
+        await syncDebugOptions(player).catch(() => {});
         if (!observing) return;
         // The Windows player turns these into mpv's subtitle colors (see applySubtitleStyle).
         for (const [property, value] of [["user-data/lumex-sub-yellow", style.yellow], ["user-data/lumex-sub-background", style.background]] as const) {
@@ -686,8 +692,9 @@ function trackPlayback(
         // Setting it also resets a value a reused player carried over from the previous movie.
         await sendPlayerCommand(player, ["set_property", "user-data/lumex-sub-brightness",
           Math.min(1000, Math.max(80, settings.subBrightness ?? 200))], { timeoutMs: FIRST_FRAME_TIMEOUT_MS }).catch(() => {});
+        await refreshTracks();
       }
-      await refreshTracks();
+      if (!observing) return;
       await waitForTracks((list) => list.length > 0, 2000);
       if (!observing) return;
       await syncWindowsDolbyVision(player).catch((error) => {
@@ -1007,7 +1014,7 @@ function buildPlayerLaunch({ title, start, hidden, audioLanguage = "en" }: Playe
   // (mpv puts it at the top and strips its styling by default).
   // Subtitle placement is per movie; restoreSettings sets sub-pos once the movie is known.
   const subtitleArgs = ["--secondary-sub-pos=100", "--secondary-sub-ass-override=scale"];
-  const args = [...MPV_SAFETY_ARGS, `--alang=${audioLanguage}`, "--aid=auto", ...SUBTITLE_STYLE_ARGS, `--sub-fonts-dir=${path.join(assetRoot, "assets", "fonts")}`, ...volumeArgs, "--hwdec=auto-safe", ...bufferArgs, ...subtitleArgs, ...debugArgs, "--idle=yes", ...titleArgs, ...hiddenArgs, ...(start > 0 ? [`--start=${start}`] : []), "--resume-playback=no", "--demuxer-mkv-subtitle-preroll=yes", "--demuxer-mkv-subtitle-preroll-secs=4"];
+  const args = [...MPV_SAFETY_ARGS, `--alang=${audioLanguage}`, "--aid=auto", ...SUBTITLE_STYLE_ARGS, `--sub-fonts-dir=${path.join(assetRoot, "assets", "fonts")}`, ...volumeArgs, "--hwdec=auto-safe", ...bufferArgs, ...subtitleArgs, ...debugArgs, "--idle=yes", ...titleArgs, ...hiddenArgs, ...(start > 0 ? [`--start=${start}`] : []), "--resume-playback=no", "--demuxer-mkv-subtitle-preroll=yes", "--demuxer-mkv-subtitle-preroll-secs=4", "--demuxer-mkv-subtitle-preroll-secs-index=4"];
   return { args, assetDir: path.join(assetRoot, "assets") };
 }
 
@@ -1268,6 +1275,25 @@ export function hasActivePlayers(): boolean {
 export function getActivePlayback(): ActivePlayback[] {
   hasActivePlayers();
   return [...activePlayers].filter((player) => player.playback && !player.ended).map((player) => ({ ...player.playback! }));
+}
+
+/** Keep paths, titles, and helper-reported PIDs out of the profiler. */
+export function macProfilePlayers() {
+  const players = [...activePlayers];
+  if (prewarmedPlayer) players.push(prewarmedPlayer);
+  return players.flatMap((player) => {
+    const proc = player.proc;
+    if (!(proc instanceof NativePlayerSession) || !isAlive(player) || !proc.pid) return [];
+    const playback = player.ended ? undefined : player.playback;
+    const phase: ActivePlayback["status"] | "idle" = playback?.status ?? "idle";
+    return [{
+      pid: proc.pid, phase,
+      getStats: playback?.controllable && phase !== "opening" ? async (signal: AbortSignal) => {
+        const stats = await proc.getStats(signal);
+        return player.playback === playback && !player.ended && isAlive(player) ? stats : null;
+      } : undefined,
+    }];
+  });
 }
 
 /** Reopening Lumex also brings back its current movie, without starting playback. */

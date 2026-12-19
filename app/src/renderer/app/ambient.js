@@ -1,30 +1,55 @@
 /**
  * Movie page backdrop rotation, the ambient glow and grain behind the window, and window-level
- * visual state (hidden, moving, Home's hourly refresh). Extracted from app.js; app.js calls
+ * visual state (visibility and Home's hourly refresh). Extracted from app.js; app.js calls
  * `window.LumexAmbient.init(host)` where this code used to run, so its listeners keep their order.
  */
 (() => {
 "use strict";
 
 function initAmbient(host) {
-const { $, lumex, renderMovies } = host;
+const { $, renderMovies } = host;
 
 const BACKDROP_INTERVAL_MS = 8000;
+const BACKDROP_PRELOAD_LEAD_MS = 1500;
 const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+let playbackActive = false;
+
+/** Lazily populates `src` on a backdrop image right before it is shown. */
+function ensureBackdropSrc(page, index) {
+  const imgs = $("moviePageContent").querySelectorAll(".movie-page-backdrop");
+  const img = imgs[index];
+  if (!img || img.getAttribute("src") || !img.dataset.src) return;
+  img.src = img.dataset.src;
+  page.loadedBackdrops?.add(img.dataset.src);
+}
 
 /** Rotates on a timer that restarts after every change, so a manual step gets a full interval. */
 function scheduleBackdropRotation(page) {
   clearTimeout(page.backdropTimer);
-  if (host.moviePage !== page || page.backdrops.length < 2 || page.backdropPaused || document.hidden || reducedMotion?.matches) return;
+  page.backdropTimer = 0;
+  if (host.moviePage !== page || page.backdrops.length < 2 || page.backdropPaused || playbackActive || document.hidden || reducedMotion?.matches) return;
+  const waitMs = Math.max(0, BACKDROP_INTERVAL_MS - BACKDROP_PRELOAD_LEAD_MS);
   page.backdropTimer = setTimeout(() => {
-    if (host.moviePage === page) showBackdrop(page, page.backdropIndex + 1);
-  }, BACKDROP_INTERVAL_MS);
+    if (host.moviePage !== page) return;
+    ensureBackdropSrc(page, (page.backdropIndex + 1) % page.backdrops.length);
+    page.backdropTimer = setTimeout(() => {
+      if (host.moviePage === page) showBackdrop(page, page.backdropIndex + 1);
+    }, BACKDROP_PRELOAD_LEAD_MS);
+  }, waitMs);
+}
+
+function setPlaybackActive(active) {
+  const next = Boolean(active);
+  if (playbackActive === next) return;
+  playbackActive = next;
+  if (host.moviePage) scheduleBackdropRotation(host.moviePage);
 }
 
 function showBackdrop(page, index) {
   const count = page.backdrops.length;
   if (count < 2) return false;
   page.backdropIndex = ((index % count) + count) % count;
+  ensureBackdropSrc(page, page.backdropIndex);
   const content = $("moviePageContent");
   content.querySelectorAll(".movie-page-backdrop").forEach((img, i) => img.classList.toggle("is-active", i === page.backdropIndex));
   content.querySelectorAll(".movie-page-backdrop-dot").forEach((dot, i) => {
@@ -130,8 +155,6 @@ function paintAmbientGrain() {
 }
 paintAmbientGrain();
 
-document.addEventListener("visibilitychange", () => document.body.classList.toggle("window-hidden", document.hidden));
-
 // Home's Spotlight shelf changes theme every hour. Rather than swapping a row while someone is browsing,
 // refresh Home when the window comes back (focus or unhide) in a new hour.
 let homeHourKey = window.LumexShelves?.localHourKey(Date.now());
@@ -143,7 +166,6 @@ function refreshHomeForNewHour() {
 }
 window.addEventListener("focus", refreshHomeForNewHour);
 document.addEventListener("visibilitychange", refreshHomeForNewHour);
-lumex.onWindowMoving?.((moving) => document.body.classList.toggle("window-moving", moving));
 
 function setBackdropPaused(paused) {
   if (!host.moviePage || host.moviePage.backdropPaused === paused) return;
@@ -160,7 +182,8 @@ $("moviePageContent").addEventListener("focusout", (event) => {
 document.addEventListener("visibilitychange", () => { if (host.moviePage) scheduleBackdropRotation(host.moviePage); });
 
 
-return { reducedMotion, scheduleBackdropRotation, showBackdrop, updateAmbientGlow };
+window.LumexAmbient.setPlaybackActive = setPlaybackActive;
+return { reducedMotion, scheduleBackdropRotation, setPlaybackActive, showBackdrop, updateAmbientGlow };
 }
 
 window.LumexAmbient = { init: initAmbient };

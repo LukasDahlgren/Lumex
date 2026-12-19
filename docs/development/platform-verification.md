@@ -13,6 +13,7 @@ Open platform checks for work verified on only one OS. When a change can only be
 
 | Area (date) | Check |
 | --- | --- |
+| Profiled HDR subtitle adjustment (2026-12-19) | On Apple Silicon the headless libmpv test passed with null video output. With HDR enabled on the display, play a local SDR clip using `npm run dev -- --profile-mac`. Drag subtitle HDR brightness to 500, down to 10 and back up. Confirm motion, stats and controls continue, also with the inspector open. Repeat on HDR video. |
 | Native player build (2026-12-14 – 12-16) | Unbuilt `main.m`/`native-hud.h` changes: Up Next row, Skip Intro/Credits, subtitle position and settings, subtitle font, startup/fullscreen-exit holds, native-player-only playback. Run `node scripts/build-mac-player.mjs` and `npm run test:mac-player`, then play `Chapters Test.mkv` and confirm the Up Next row appears at the credits. |
 | Native-player-only playback | Without Homebrew `mpv` on `PATH`, play the fixture in `npm run dev`: HUD controls, resume and remembered audio/subtitle tracks work, no overlay window appears, footer reads "mpv ready". |
 | Startup and fullscreen-exit holds | With `npm run dev -- --trace-playback`, play a Drive movie with a remembered subtitle: expect `player hold: startup released (ready)`, no `frames dropped=` jump at the first subtitle, and `player hold: fullscreen exit released (drawn)` on Esc. |
@@ -37,6 +38,10 @@ Open platform checks for work verified on only one OS. When a change can only be
 
 | Area (date) | Check |
 | --- | --- |
+| Movie page, windowed playback & warm resume (2026-12-19) | Verified on macOS arm64 (headless suites + live `--profile-mac --trace-playback`). On Windows, open a movie page, resume a Drive MKV with indexed subtitles, and test windowed playback: confirm IMDb rating / More like this / bandwidth warning appear without hero flicker, backdrop rotation pauses during playback and resumes on stop, live card bars/mini-player stay stationary, and resume hits RAM without a cold `-10s` subtitle preroll seek. |
+| Poster shimmer (2026-12-19) | On macOS arm64, profiled Home and checked vertical and horizontal clipping, image load and failure, and reduced motion in headless Chromium. On Windows, run `npm run test:folders-ui` and scroll a shelf with pending posters. Confirm only visible placeholders shimmer and completed posters fade in. |
+| Stationary desktop glow (2026-12-19) | On macOS arm64, reloaded Home and verified fixed positions and artwork tint changes in headless Chromium. On Windows, drag and resize the acrylic window on Home and on a movie page. Check for color trails and confirm the glow stays still when idle. |
+| macOS profiler (2026-12-19) | Headless macOS arm64 sampling and simulated Windows flag handling passed. On Windows, launch with `npm run dev -- --profile-mac` and confirm no profiler banner or new `mac-profile.log` appears during local playback. |
 | Lighter Web Sharing host (2026-12-16) | **Start Sharing** without `rclone serve dlna`; resume mid-movie on an under-cap MKV with TrueHD/DTS and PGS: `-c:v copy` (no GPU encoder), synced subtitles, bounded rclone connections. Over-cap MKV still GPU-transcodes; toggle DLNA and Stop Sharing cleanly. |
 | Web Sharing always-transcode (2026-12-16) | Set Max stream bitrate above a test MKV's bitrate and to Original (0); in browser and Tizen it transcodes (NVENC `-cq 23 -b:v 0` uncapped, VBR `min(cap, source)` below cap; `libx265` on QSV/AMF uncapped). |
 | Web Sharing custom domain (2026-12-15) | Set `customDomain`, start sharing, accept the Defender prompt, and confirm both `https://<customDomain>/` and `http://<lanIp>:47100/` connect. |

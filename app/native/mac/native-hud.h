@@ -118,11 +118,15 @@
     self.subtitleLabel.textColor = [NSColor colorWithWhite:highlighted ? 0.84 : 0.66 alpha:1];
 }
 - (void)setCountdownFraction:(double)fraction visible:(BOOL)visible {
-    self.countdownTrack.hidden = !visible;
+    if (self.countdownTrack.hidden != !visible) self.countdownTrack.hidden = !visible;
     if (!visible) return;
     CGFloat w = self.countdownTrack.bounds.size.width;
     CGFloat h = self.countdownTrack.bounds.size.height;
-    self.countdownFill.frame = NSMakeRect(0, 0, round(w * MIN(1.0, MAX(0.0, fraction))), h);
+    CGFloat fillW = round(w * MIN(1.0, MAX(0.0, fraction)));
+    NSRect nextFrame = NSMakeRect(0, 0, fillW, h);
+    if (!NSEqualRects(self.countdownFill.frame, nextFrame)) {
+        self.countdownFill.frame = nextFrame;
+    }
 }
 - (void)layout {
     [super layout];
@@ -209,6 +213,20 @@
 @property BOOL ownsHiddenCursor;
 @property NSTimeInterval statsUpdated;
 @property CADisplayLink *displayLink API_AVAILABLE(macos(14.0));
+@property BOOL displayLinkHighRate;
+@property BOOL displayLinkRateConfigured;
+@property BOOL hudFading;
+@property NSImage *iconMute;
+@property NSImage *iconUnmute;
+@property NSImage *iconPlay;
+@property NSImage *iconPause;
+@property NSInteger lastMutedState;
+@property NSInteger lastPausedState;
+@property NSInteger lastClockSec;
+@property NSInteger lastRemainingSec;
+@property (copy) NSString *lastMediaTitle;
+@property BOOL lastScrubHover;
+@property BOOL lastVolumeHover;
 // Skip Intro / Skip Credits / Up Next, or a short notice from Lumex. Lumex decides when it applies;
 // the pill shows for a few seconds, then only with the rest of the HUD. S activates it.
 @property CinemaMaterialPanel *skipPanel;
@@ -303,8 +321,19 @@
             setGlassEffectInteractive(glass, YES);
         }
         [self.trackPanel.content addSubview:self.trackHighlight];
+        self.iconMute = [NSImage imageWithSystemSymbolName:@"speaker.slash" accessibilityDescription:@"Unmute"];
+        self.iconUnmute = [NSImage imageWithSystemSymbolName:@"speaker.wave.2" accessibilityDescription:@"Mute"];
+        self.iconPlay = [NSImage imageWithSystemSymbolName:@"play.fill" accessibilityDescription:@"Play"];
+        self.iconPause = [NSImage imageWithSystemSymbolName:@"pause.fill" accessibilityDescription:@"Pause"];
+        self.lastMutedState = -1;
+        self.lastPausedState = -1;
+        self.lastClockSec = -1;
+        self.lastRemainingSec = -2;
+        self.lastMediaTitle = @"";
         [self button:@"Back 10 seconds" symbol:@"gobackward.10" action:@selector(back:) in:self.transport].frame = NSMakeRect(5, 5, 44, 40);
-        self.play = [self button:@"Play / Pause" symbol:@"pause.fill" action:@selector(pause:) in:self.transport];
+        self.play = [self button:@"Play / Pause" symbol:nil action:@selector(pause:) in:self.transport];
+        self.play.image = self.iconPause;
+        self.play.imagePosition = NSImageOnly;
         self.play.frame = NSMakeRect(52, 5, 58, 40);
         [self button:@"Forward 10 seconds" symbol:@"goforward.10" action:@selector(forward:) in:self.transport].frame = NSMakeRect(113, 5, 44, 40);
         self.transportButtons = (NSArray<NSButton *> *)self.transport.subviews.copy;
@@ -349,7 +378,9 @@
         self.clock = [NSTextField labelWithString:@"0:00 / 0:00"]; self.clock.font = [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightRegular]; [self.seekPanel.content addSubview:self.clock];
         // Volume is a speaker circle left of the track pill; hovering it stretches the circle right over
         // the pill and reveals the slider.
-        self.muteButton = [self button:@"Mute" symbol:@"speaker.wave.2" action:@selector(mute:) in:self.volumePanel.content];
+        self.muteButton = [self button:@"Mute" symbol:nil action:@selector(mute:) in:self.volumePanel.content];
+        self.muteButton.image = self.iconUnmute;
+        self.muteButton.imagePosition = NSImageOnly;
         self.volumeSlider = [CinemaSlider sliderWithValue:15 minValue:0 maxValue:100 target:self action:@selector(volume:)];
         self.volumeSlider.cell = [CinemaSliderCell new];
         self.volumeSlider.target = self; self.volumeSlider.action = @selector(volume:); self.volumeSlider.minValue = 0; self.volumeSlider.maxValue = 1; self.volumeSlider.continuous = YES;
@@ -418,18 +449,50 @@
 }
 - (void)viewDidMoveToWindow {
     [super viewDidMoveToWindow];
-    if (!self.window) [self setPlaybackCursorHidden:NO];
+    if (!self.window) {
+        [self setPlaybackCursorHidden:NO];
+        [self.volumeTimer invalidate];
+        self.volumeTimer = nil;
+    }
     if (@available(macOS 14.0, *)) {
         [self.displayLink invalidate]; self.displayLink = nil;
+        self.displayLinkRateConfigured = NO;
         if (self.window) {
             self.displayLink = [self displayLinkWithTarget:self selector:@selector(displayFrame:)];
-            self.displayLink.preferredFrameRateRange = CAFrameRateRangeMake(30, 144, 144);
+            [self applyDisplayLinkHighRate:[self needsHighFrameRateAtNow:NSProcessInfo.processInfo.systemUptime]];
             [self.displayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
         }
     }
 }
-- (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; if (_ownsHiddenCursor) [NSCursor unhide]; }
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+    [_volumeTimer invalidate];
+    if (_ownsHiddenCursor) [NSCursor unhide];
+}
 - (void)displayFrame:(id)sender { [self refresh]; }
+- (void)applyDisplayLinkHighRate:(BOOL)highRate {
+    if (@available(macOS 14.0, *)) {
+        if (!self.displayLink) return;
+        if (self.displayLinkRateConfigured && highRate == self.displayLinkHighRate) return;
+        self.displayLinkHighRate = highRate;
+        self.displayLinkRateConfigured = YES;
+        self.displayLink.preferredFrameRateRange = highRate
+            ? CAFrameRateRangeMake(30, 144, 144)
+            : CAFrameRateRangeMake(10, 30, 20);
+    }
+}
+- (BOOL)needsHighFrameRateAtNow:(NSTimeInterval)now {
+    if (self.dropProgress > 0 || self.transportLoading || self.springOutPending) return YES;
+    if (self.scrub.userTracking || self.volumeSlider.userTracking || self.volumeTimer != nil) return YES;
+    if (self.upNextVisible && self.upNextAutoplay && !self.upNextFired) return YES;
+    Prototype *p = self.player;
+    if (p.buffering || p.startupTransition || p.fullscreenTransition || p.seekLoading) return YES;
+    if (!self.bottom.hidden && !self.upNextVisible) {
+        if (self.hudFading) return YES;
+        if (self.pointerActivity && (now - self.activity) < 0.25) return YES;
+    }
+    return NO;
+}
 /** The display link pauses once the HUD is hidden and idle; any activity or loading resumes it. */
 - (void)resumeDisplay {
     if (@available(macOS 14.0, *)) { if (self.displayLink.paused) self.displayLink.paused = NO; }
@@ -440,7 +503,8 @@
     if (!self.transport.hidden || self.transportLoading || self.dropProgress > 0) return NO;
     if (p.buffering || p.startupTransition || p.fullscreenTransition || p.seekLoading) return NO;
     if (!self.skipPanel.hidden) return NO;
-    return self.inspector.hidden && !self.popover.shown && !self.scrub.userTracking;
+    return self.inspector.hidden && !self.popover.shown && !self.scrub.userTracking
+        && !self.volumeSlider.userTracking && self.volumeTimer == nil;
 }
 - (NSRect)transportRestFrame:(NSButton *)button {
     CGFloat scale = self.hudScale;
@@ -475,6 +539,7 @@
     self.loadingChangedAt = NSProcessInfo.processInfo.systemUptime;
     [self.play setAccessibilityLabel:loading ? @"Loading" : @"Play / Pause"];
     self.springOutPending = NO;
+    if (loading) { [self resumeDisplay]; [self applyDisplayLinkHighRate:YES]; }
     if (!animated || self.transport.hidden) { self.dropProgress = 0; [self applyTransportState:NO]; return; }
     // The drops gather back first; tickDrops springs the buttons out when they're in.
     if (!loading && self.dropProgress > 0) { self.springOutPending = YES; return; }
@@ -521,8 +586,11 @@
     }
 }
 // Driven every display frame from refresh: drops burst out of the centre, orbit, and wobble.
-- (void)tickDrops {
-    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+- (void)tickDropsAtNow:(NSTimeInterval)now {
+    if (!self.transportLoading && self.dropProgress <= 0 && self.loadingDrops.firstObject.hidden) {
+        self.dropTickAt = now;
+        return;
+    }
     double dt = MIN(0.05, MAX(0, now - self.dropTickAt)); self.dropTickAt = now;
     // Wait for the skip buttons to finish sliding in before the glass dissolves.
     BOOL out = self.transportLoading && now - self.loadingChangedAt > 0.12;
@@ -748,6 +816,7 @@
             self.volumeTimer = [NSTimer timerWithTimeInterval:1.0/120 repeats:YES block:^(NSTimer *t) { [weakSelf stepVolumePanel]; }];
             [NSRunLoop.mainRunLoop addTimer:self.volumeTimer forMode:NSRunLoopCommonModes];
         }
+        [self applyDisplayLinkHighRate:YES];
         [self stepVolumePanel];
     }
     // Opening: the track pill is gone before the volume pill grows into its space.
@@ -779,6 +848,7 @@
 /** Hovering the speaker opens the slider; it stays open while the pointer is on the pill or dragging. */
 - (void)updateVolumeHoverAtPoint:(NSPoint)point now:(NSTimeInterval)now {
     if (self.bottom.hidden) { [self setVolumeExpanded:NO animated:NO]; return; }
+    if (!self.pointerActivity && !self.volumeExpanded) return;
     NSRect speaker = [self convertRect:self.muteButton.bounds fromView:self.muteButton];
     NSRect pill = [self convertRect:self.volumePanel.bounds fromView:self.volumePanel];
     BOOL hover = self.pointerActivity && (NSPointInRect(point,speaker) || (self.volumeExpanded && NSPointInRect(point,pill)));
@@ -802,30 +872,60 @@
     [CATransaction commit];
 }
 - (void)setHUDOpacity:(CGFloat)opacity {
-    self.transport.alphaValue = opacity; self.bottom.alphaValue = opacity;
-    [CATransaction begin]; [CATransaction setDisableActions:YES]; self.fade.opacity = opacity; [CATransaction commit];
+    if (fabs(self.transport.alphaValue - opacity) > 0.0005) self.transport.alphaValue = opacity;
+    if (fabs(self.bottom.alphaValue - opacity) > 0.0005) self.bottom.alphaValue = opacity;
+    if (fabs((CGFloat)self.fade.opacity - opacity) > 0.0005) {
+        [CATransaction begin]; [CATransaction setDisableActions:YES]; self.fade.opacity = opacity; [CATransaction commit];
+    }
 }
 - (void)wake {
     [self resumeDisplay]; [self setPlaybackCursorHidden:NO];
-    self.activity = NSProcessInfo.processInfo.systemUptime;
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    self.activity = now;
+    self.hudFading = NO;
     if (self.upNextVisible) {
-        self.transport.hidden = YES; self.bottom.hidden = YES; self.skipPanel.hidden = YES;
-        self.fade.hidden = NO;
-        [CATransaction begin]; [CATransaction setDisableActions:YES]; self.fade.opacity = 1; [CATransaction commit];
-        self.upNextPanel.hidden = NO;
+        if (!self.transport.hidden) self.transport.hidden = YES;
+        if (!self.bottom.hidden) self.bottom.hidden = YES;
+        if (!self.skipPanel.hidden) self.skipPanel.hidden = YES;
+        if (self.fade.hidden) self.fade.hidden = NO;
+        if (self.fade.opacity != 1) {
+            [CATransaction begin]; [CATransaction setDisableActions:YES]; self.fade.opacity = 1; [CATransaction commit];
+        }
+        if (self.upNextPanel.hidden) self.upNextPanel.hidden = NO;
+        [self applyDisplayLinkHighRate:[self needsHighFrameRateAtNow:now]];
         return;
     }
     [self setHUDOpacity:1];
-    self.transport.hidden = NO; self.bottom.hidden = NO; self.fade.hidden = NO;
-    self.upNextPanel.hidden = YES;
+    if (self.transport.hidden) self.transport.hidden = NO;
+    if (self.bottom.hidden) self.bottom.hidden = NO;
+    if (self.fade.hidden) self.fade.hidden = NO;
+    if (!self.upNextPanel.hidden) self.upNextPanel.hidden = YES;
+    [self applyDisplayLinkHighRate:[self needsHighFrameRateAtNow:now]];
 }
 - (NSString *)time:(double)t { NSInteger n = MAX(0,(NSInteger)t); return n >= 3600 ? [NSString stringWithFormat:@"%ld:%02ld:%02ld",(long)(n/3600),(long)(n/60%60),(long)(n%60)] : [NSString stringWithFormat:@"%ld:%02ld",(long)(n/60),(long)(n%60)]; }
+- (void)updateClockForPosition:(double)position duration:(double)duration {
+    NSInteger posSec = MAX(0, (NSInteger)position);
+    if (posSec != self.lastClockSec) {
+        self.lastClockSec = posSec;
+        self.clock.stringValue = [self time:posSec];
+    }
+    NSInteger remSec = duration > 0 ? MAX(0, (NSInteger)MAX(0, duration - position)) : -1;
+    if (remSec != self.lastRemainingSec) {
+        self.lastRemainingSec = remSec;
+        self.remaining.stringValue = remSec >= 0 ? [@"-" stringByAppendingString:[self time:remSec]] : @"--:--";
+    }
+}
 - (void)updateVisibilityAtPoint:(NSPoint)point now:(NSTimeInterval)now {
     if (self.upNextVisible) {
-        self.transport.hidden = YES; self.bottom.hidden = YES; self.skipPanel.hidden = YES;
-        self.fade.hidden = NO;
-        [CATransaction begin]; [CATransaction setDisableActions:YES]; self.fade.opacity = 1; [CATransaction commit];
-        self.upNextPanel.hidden = NO;
+        self.hudFading = NO;
+        if (!self.transport.hidden) self.transport.hidden = YES;
+        if (!self.bottom.hidden) self.bottom.hidden = YES;
+        if (!self.skipPanel.hidden) self.skipPanel.hidden = YES;
+        if (self.fade.hidden) self.fade.hidden = NO;
+        if (self.fade.opacity != 1) {
+            [CATransaction begin]; [CATransaction setDisableActions:YES]; self.fade.opacity = 1; [CATransaction commit];
+        }
+        if (self.upNextPanel.hidden) self.upNextPanel.hidden = NO;
         [self setPlaybackCursorHidden:NO];
         if (self.pointerActivity) {
             BOOL moved = self.upNextLastMouse.x >= 0 && (fabs(point.x - self.upNextLastMouse.x) > 0.5 || fabs(point.y - self.upNextLastMouse.y) > 0.5);
@@ -854,13 +954,17 @@
     BOOL hover = self.popover.shown || (self.pointerActivity && !self.bottom.hidden &&
         (NSPointInRect(point,self.bottom.frame) || NSPointInRect(point,self.transport.frame) || NSPointInRect(point,self.skipPanel.frame)));
     NSTimeInterval idle = now-self.activity;
+    BOOL reduceMotion = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
     CGFloat progress = hover ? 0 : MIN(1, MAX(0, (idle-2.25)/0.25));
-    if (NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) progress = idle >= 2.5 && !hover ? 1 : 0;
+    if (reduceMotion) progress = idle >= 2.5 && !hover ? 1 : 0;
+    self.hudFading = !hover && !reduceMotion && idle >= 2.15 && idle < 2.55;
     [self setHUDOpacity:1-progress*progress*(3-2*progress)];
     BOOL hide = !hover && idle >= 2.5;
     [self setPlaybackCursorHidden:hide && NSApp.isActive && self.window.keyWindow && NSPointInRect(point,self.bounds)];
     if (hide) {
-        self.transport.hidden = YES; self.bottom.hidden = YES; self.fade.hidden = YES;
+        if (!self.transport.hidden) self.transport.hidden = YES;
+        if (!self.bottom.hidden) self.bottom.hidden = YES;
+        if (!self.fade.hidden) self.fade.hidden = YES;
     }
 }
 /** The pill shows for a few seconds after it appears, then only while the rest of the HUD does. */
@@ -939,15 +1043,22 @@
     }
 }
 - (void)updateUpNextHeaderWithRemaining:(NSTimeInterval)remaining {
+    NSString *text;
     if (self.upNextAutoplay && self.upNextAutoplayTotal > 0) {
         NSInteger secs = MAX(1, (NSInteger)ceil(remaining));
-        self.upNextHeaderLabel.stringValue = [NSString stringWithFormat:@"Up Next  ·  Playing in %lds", (long)secs];
+        text = [NSString stringWithFormat:@"Up Next  ·  Playing in %lds", (long)secs];
     } else if (!self.upNextEnded) {
-        self.upNextHeaderLabel.stringValue = @"Up Next  ·  Esc to hide";
+        text = @"Up Next  ·  Esc to hide";
     } else {
-        self.upNextHeaderLabel.stringValue = @"Up Next";
+        text = @"Up Next";
     }
-    self.upNextCancelButton.hidden = !self.upNextAutoplay;
+    if (![self.upNextHeaderLabel.stringValue isEqualToString:text]) {
+        self.upNextHeaderLabel.stringValue = text;
+    }
+    BOOL hideCancel = !self.upNextAutoplay;
+    if (self.upNextCancelButton.hidden != hideCancel) {
+        self.upNextCancelButton.hidden = hideCancel;
+    }
 }
 - (void)setUpNextItems:(NSArray<NSDictionary *> *)items ended:(BOOL)ended autoplaySec:(NSInteger)autoplaySec {
     if (items.count == 0) { [self hideUpNext]; return; }
@@ -1074,26 +1185,59 @@
 - (void)upNextClosePressed:(id)sender { [self.player sendNotification:@"event" params:@{ @"type": @"up-next-close" }]; }
 - (void)refresh {
     Prototype *p = self.player;
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     NSPoint point = [self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil];
-    [self updateVisibilityAtPoint:point now:NSProcessInfo.processInfo.systemUptime];
-    [self updateSkipVisibility:NSProcessInfo.processInfo.systemUptime];
-    [self updateVolumeHoverAtPoint:point now:NSProcessInfo.processInfo.systemUptime];
-    // While dragging the scrubber, preview the dragged clock; while a seek is pending, show where it is going.
-    double position = self.scrub.userTracking && p.duration > 0
-        ? MIN(MAX(0, self.scrub.doubleValue * p.duration), p.duration)
-        : (p.seekPendingSince > 0 && isfinite(p.seekTarget) ? MIN(MAX(0, p.seekTarget), MAX(0, p.duration)) : p.position);
-    if ([self.scrub acceptsPlaybackFeedback]) self.scrub.doubleValue = p.duration > 0 ? position/p.duration : 0;
-    self.scrub.enabled = p.seekable && p.duration > 0;
-    if ([self.volumeSlider acceptsPlaybackFeedback]) self.volumeSlider.doubleValue = p.muted ? 0 : 1-sqrt(1-MIN(1,MAX(0,p.volume/100)));
-    self.clock.stringValue = [self time:position];
-    self.remaining.stringValue = p.duration > 0 ? [@"-" stringByAppendingString:[self time:MAX(0,p.duration-position)]] : @"--:--";
-    self.mediaLabel.stringValue = p.mediaTitle ?: @"";
-    self.muteButton.image = [NSImage imageWithSystemSymbolName:p.muted ? @"speaker.slash" : @"speaker.wave.2" accessibilityDescription:p.muted ? @"Unmute" : @"Mute"];
-    self.scrub.needsDisplay = YES; self.volumeSlider.needsDisplay = YES;
-    self.play.image = [NSImage imageWithSystemSymbolName:p.paused ? @"play.fill" : @"pause.fill" accessibilityDescription:p.paused ? @"Play" : @"Pause"];
+    [self updateVisibilityAtPoint:point now:now];
+    [self updateSkipVisibility:now];
+    [self updateVolumeHoverAtPoint:point now:now];
+    if (!self.bottom.hidden) {
+        // While dragging the scrubber, preview the dragged clock; while a seek is pending, show where it is going.
+        double position = self.scrub.userTracking && p.duration > 0
+            ? MIN(MAX(0, self.scrub.doubleValue * p.duration), p.duration)
+            : (p.seekPendingSince > 0 && isfinite(p.seekTarget) ? MIN(MAX(0, p.seekTarget), MAX(0, p.duration)) : p.position);
+        if ([self.scrub acceptsPlaybackFeedback]) {
+            double nextScrub = p.duration > 0 ? position / p.duration : 0;
+            if (fabs(nextScrub - self.scrub.doubleValue) > 0.0002 || (nextScrub == 0 && self.scrub.doubleValue != 0) || (nextScrub >= 1 && self.scrub.doubleValue < 1)) {
+                self.scrub.doubleValue = nextScrub;
+            }
+        }
+        BOOL seekEnabled = p.seekable && p.duration > 0;
+        if (self.scrub.enabled != seekEnabled) self.scrub.enabled = seekEnabled;
+        BOOL scrubHover = NSPointInRect([self.scrub convertPoint:point fromView:self], self.scrub.bounds);
+        if (scrubHover != self.lastScrubHover) {
+            self.lastScrubHover = scrubHover;
+            self.scrub.needsDisplay = YES;
+        }
+        if ([self.volumeSlider acceptsPlaybackFeedback]) {
+            double nextVol = p.muted ? 0 : 1 - sqrt(1 - MIN(1, MAX(0, p.volume / 100)));
+            if (fabs(nextVol - self.volumeSlider.doubleValue) > 0.0005 || (nextVol == 0 && self.volumeSlider.doubleValue != 0) || (nextVol >= 1 && self.volumeSlider.doubleValue < 1)) {
+                self.volumeSlider.doubleValue = nextVol;
+            }
+        }
+        BOOL volumeHover = !self.volumeSlider.hidden && NSPointInRect([self.volumeSlider convertPoint:point fromView:self], self.volumeSlider.bounds);
+        if (volumeHover != self.lastVolumeHover) {
+            self.lastVolumeHover = volumeHover;
+            self.volumeSlider.needsDisplay = YES;
+        }
+        [self updateClockForPosition:position duration:p.duration];
+        NSString *title = p.mediaTitle ?: @"";
+        if (![title isEqualToString:self.lastMediaTitle]) {
+            self.lastMediaTitle = title;
+            self.mediaLabel.stringValue = title;
+        }
+        NSInteger mutedState = p.muted ? 1 : 0;
+        if (mutedState != self.lastMutedState) {
+            self.lastMutedState = mutedState;
+            self.muteButton.image = p.muted ? self.iconMute : self.iconUnmute;
+        }
+        NSInteger pausedState = p.paused ? 1 : 0;
+        if (pausedState != self.lastPausedState) {
+            self.lastPausedState = pausedState;
+            self.play.image = p.paused ? self.iconPlay : self.iconPause;
+        }
+    }
     // Short gaps (a seek landing just before paused-for-cache turns on) keep the merged state
     // instead of springing the buttons out and straight back in.
-    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     if (self.upNextVisible && self.upNextAutoplay && !self.upNextFired && self.upNextAutoplayTotal > 0) {
         NSTimeInterval elapsed = MAX(0, now - self.upNextAutoplayStartedAt);
         NSTimeInterval left = MAX(0, self.upNextAutoplayTotal - elapsed);
@@ -1110,15 +1254,18 @@
     if (loading) self.loadingSeenAt = now;
     [self setTransportLoading:loading || (self.transportLoading && now - self.loadingSeenAt < 0.15) animated:YES];
     [self updateVideoCover];
-    [self tickDrops];
+    [self tickDropsAtNow:now];
     BOOL liveInspector = !self.inspector.hidden || (self.popover.shown && self.popoverInspector != nil);
-    if (liveInspector && NSProcessInfo.processInfo.systemUptime - self.statsUpdated > 0.5) {
-        self.statsUpdated = NSProcessInfo.processInfo.systemUptime;
+    if (liveInspector && now - self.statsUpdated > 0.5) {
+        self.statsUpdated = now;
         NSDictionary *stats = [p currentStatsDictionary];
         if (!self.inspector.hidden) [self.inspector updateWithStats:stats];
         if (self.popover.shown && self.popoverInspector) [self.popoverInspector updateWithStats:stats];
     }
-    if (@available(macOS 14.0, *)) { if ([self displaySettled]) self.displayLink.paused = YES; }
+    if (@available(macOS 14.0, *)) {
+        if ([self displaySettled]) self.displayLink.paused = YES;
+        else [self applyDisplayLinkHighRate:[self needsHighFrameRateAtNow:now]];
+    }
 }
 - (void)toggleInspector {
     if (self.popover.shown && self.popoverInspector) {
@@ -1129,6 +1276,7 @@
     if (!self.inspector.hidden) {
         self.statsUpdated = NSProcessInfo.processInfo.systemUptime;
         [self.inspector updateWithStats:[self.player currentStatsDictionary]];
+        [self resumeDisplay];
     }
 }
 - (void)showInspectorPopover:(NSButton *)sender {
@@ -1165,8 +1313,7 @@
     double target = s.doubleValue * self.player.duration;
     // Preview the clock while dragging; send one keyframe seek on mouse-up (or keyboard adjustment).
     if (s.userTracking) {
-        self.clock.stringValue = [self time:target];
-        self.remaining.stringValue = self.player.duration > 0 ? [@"-" stringByAppendingString:[self time:MAX(0, self.player.duration - target)]] : @"--:--";
+        [self updateClockForPosition:target duration:self.player.duration];
         return;
     }
     s.feedbackAfter = NSProcessInfo.processInfo.systemUptime + 0.5;

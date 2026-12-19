@@ -215,8 +215,9 @@ function syncLiveCard(el, movie, session) {
     const meta = block.querySelector(".card-art-meta");
     if (meta.textContent !== text) meta.textContent = text;
     const bar = block.querySelector(".card-art-progress");
-    bar.setAttribute("aria-valuenow", String(Math.round(progress * 100)));
-    bar.firstElementChild.style.width = width;
+    const valueNow = String(Math.round(progress * 100));
+    if (bar.getAttribute("aria-valuenow") !== valueNow) bar.setAttribute("aria-valuenow", valueNow);
+    if (bar.firstElementChild.style.width !== width) bar.firstElementChild.style.width = width;
     return;
   }
   if (!live) {
@@ -229,8 +230,9 @@ function syncLiveCard(el, movie, session) {
     live.innerHTML = "<span></span>";
     frame.appendChild(live);
   }
-  live.setAttribute("aria-valuenow", String(Math.round(progress * 100)));
-  live.firstElementChild.style.width = width;
+  const valueNow = String(Math.round(progress * 100));
+  if (live.getAttribute("aria-valuenow") !== valueNow) live.setAttribute("aria-valuenow", valueNow);
+  if (live.firstElementChild.style.width !== width) live.firstElementChild.style.width = width;
 }
 
 function renderMiniPlayer() {
@@ -238,6 +240,7 @@ function renderMiniPlayer() {
   const card = $("miniPlayer");
   card.hidden = !item;
   document.body.classList.toggle("has-now-playing", Boolean(item));
+  globalThis.LumexAmbient?.setPlaybackActive?.(Boolean(item));
   const railLabel = item ? "Show sidebar (movie playing)" : "Show sidebar";
   if ($("sidebarOpenBtn").title !== railLabel) {
     $("sidebarOpenBtn").title = railLabel;
@@ -278,9 +281,13 @@ function renderMiniPlayer() {
   pauseBtn.disabled = playbackControlInFlight || !controllable || item.status === "opening";
   $("miniPlayerStopBtn").disabled = playbackControlInFlight || !controllable;
   const progress = item.durationSec > 0 ? item.positionSec / item.durationSec : 0;
-  $("miniPlayerProgress").style.width = `${Math.min(1, Math.max(0, progress || 0)) * 100}%`;
-  $("miniPlayerElapsed").textContent = playbackTime(item.positionSec);
-  $("miniPlayerDuration").textContent = item.durationSec ? playbackTime(item.durationSec) : "--:--";
+  const width = `${(Math.min(1, Math.max(0, progress || 0)) * 100).toFixed(1)}%`;
+  const progressBar = $("miniPlayerProgress");
+  if (progressBar.style.width !== width) progressBar.style.width = width;
+  const elapsed = playbackTime(item.positionSec);
+  if ($("miniPlayerElapsed").textContent !== elapsed) $("miniPlayerElapsed").textContent = elapsed;
+  const duration = item.durationSec ? playbackTime(item.durationSec) : "--:--";
+  if ($("miniPlayerDuration").textContent !== duration) $("miniPlayerDuration").textContent = duration;
 }
 
 async function refreshPlayback() {
@@ -290,6 +297,7 @@ async function refreshPlayback() {
   try {
     activePlayback = await lumex.getActivePlayback();
     LumexShows.onPlaybackSessions(activePlayback);
+    globalThis.LumexAmbient?.setPlaybackActive?.(activePlayback.length > 0);
     renderMiniPlayer();
     const liveKey = [...new Set(activePlayback.map((session) => session.path))].sort().join("|");
     const liveChanged = liveKey !== livePlaybackKey;

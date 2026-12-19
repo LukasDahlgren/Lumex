@@ -113,7 +113,7 @@ test("starts no player until playback is requested", async (t) => {
   for (const option of ["--hwdec=auto-safe", "--cache=yes", "--cache-on-disk=no", `--cache-secs=${memory.readaheadSecs}`,
     `--demuxer-max-bytes=${memory.forwardMiB}MiB`, `--demuxer-max-back-bytes=${memory.backMiB}MiB`, "--demuxer-donate-buffer=no",
     `--demuxer-readahead-secs=${memory.readaheadSecs}`,
-    "--demuxer-mkv-subtitle-preroll=yes", "--demuxer-mkv-subtitle-preroll-secs=4", "--sub-font=Lumex Subtitles",
+    "--demuxer-mkv-subtitle-preroll=yes", "--demuxer-mkv-subtitle-preroll-secs=4", "--demuxer-mkv-subtitle-preroll-secs-index=4", "--sub-font=Lumex Subtitles",
     "--secondary-sub-pos=100", "--secondary-sub-ass-override=scale"]) {
     assert.ok(args.includes(option), option);
   }
@@ -206,7 +206,8 @@ test("the macOS helper keeps URLs across a warm-load retry and retires them on r
       queueMicrotask(() => this.emit("spawn"));
     }
     unref() {}
-    observe(observer) { observer.ready(); return () => {}; }
+    observe(observer) { this.observer = observer; observer.ready(); return () => {}; }
+    async getStats() { return { "hwdec-current": "videotoolbox" }; }
     async setVideoQuality() {}
     async setSkipPrompt() {}
     async setUpNext() {}
@@ -224,15 +225,78 @@ test("the macOS helper keeps URLs across a warm-load retry and retires them on r
   assert.ok(first.ok, first.error);
   assert.equal(sessions.length, 2);
   assert.deepEqual(released, []);
+  const opening = player.macProfilePlayers()[0];
+  assert.equal(opening.pid, sessions[1].pid);
+  assert.equal(opening.phase, "opening");
+  assert.equal(opening.getStats, undefined);
+  sessions[1].observer.state({ positionSec: 1, durationSec: 90, paused: false, connected: true, loaded: true, ended: false });
+  const playing = player.macProfilePlayers()[0];
+  assert.equal(playing.phase, "playing");
+  assert.deepEqual(await playing.getStats(), { "hwdec-current": "videotoolbox" });
   assert.ok((await open("second")).ok);
+  assert.equal(await playing.getStats(), null, "stale statistics are discarded on player reuse");
   assert.equal(sessions.length, 2);
   assert.deepEqual(released, ["first"]);
   player.prewarmNativePlayer(41234);
+  assert.equal(player.macProfilePlayers().find(p => p.pid === sessions[2].pid).phase, "idle");
   assert.ok((await open("third")).ok);
   assert.equal(sessions.length, 3);
   assert.deepEqual(released, ["first", "second"]);
   sessions[2].kill();
   assert.deepEqual(released, ["first", "second", "third"]);
+});
+
+test("macOS restoreSettings dispatches pre-track RPCs in parallel before startupSettingsReady", {
+  skip: process.platform === "win32",
+}, async t => {
+  const started = [];
+  const pending = [];
+  let settingsReady = 0;
+  let subTrack = null;
+  const defer = (name, value) => new Promise((resolve) => {
+    started.push(name);
+    pending.push(() => resolve(value));
+  });
+  let activeSession = null;
+  class Session extends require("node:events").EventEmitter {
+    exitCode = null;
+    signalCode = null;
+    highQuality = false;
+    constructor() {
+      super();
+      this.pid = 777;
+      activeSession = this;
+      queueMicrotask(() => this.emit("spawn"));
+    }
+    unref() {}
+    observe(observer) { this.observer = observer; observer.ready(); return () => {}; }
+    async focus() {}
+    async setVideoQuality() {}
+    async setSkipPrompt() {}
+    async setUpNext() {}
+    async setUpNextPoster() {}
+    setSubtitleAppearance() { return defer("appearance"); }
+    setSubScale() { return defer("scale"); }
+    setSubPos() { return defer("pos"); }
+    setSubBrightness() { return defer("brightness"); }
+    getStatus() { return defer("status", { tracks: [{ id: 1, type: "audio", selected: true }, { id: 2, type: "sub", lang: "en" }] }); }
+    async setSubtitleTrack(id) { subTrack = id; }
+    async startupSettingsReady() { settingsReady++; }
+    kill() { this.exitCode = 0; this.emit("exit", 0, null); }
+  }
+  const { player } = fixture(t, { native: {
+    usesNativeMacPlayer: () => true, nativeMacPlayerPath: () => process.execPath, NativePlayerSession: Session,
+  } });
+  assert.ok((await player.launchPlayer("http://127.0.0.1:41234/stream/tok/movie.mkv", "movie", "Movie")).ok);
+  await until(() => Boolean(activeSession?.observer));
+  activeSession.observer.loaded();
+  await until(() => started.length === 5);
+  assert.deepEqual(started.sort(), ["appearance", "brightness", "pos", "scale", "status"],
+    "all independent pre-track RPCs must be in flight simultaneously");
+  assert.equal(settingsReady, 0);
+  for (const finish of pending.splice(0)) finish();
+  await until(() => settingsReady === 1);
+  assert.equal(subTrack, "auto");
 });
 
 test("reports player spawn failure", async (t) => {
