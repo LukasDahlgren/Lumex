@@ -317,6 +317,20 @@ int main(void) {
         require([hud.popoverInspector.valueLabels[@"video-codec"].stringValue isEqualToString:@"hevc"], @"Popover inspector must populate live stats");
         [hud showInspectorPopover:hud.infoButton];
         require(hud.activeTrackButton == nil, @"Second click on info button must dismiss popover");
+        // Cmd+W closes the player on macOS (ignoring Caps Lock, rejecting other modifiers/keys).
+        NSEvent *(^keyEvent)(NSString *, NSEventModifierFlags) = ^(NSString *chars, NSEventModifierFlags flags) {
+            return [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:flags
+                timestamp:0 windowNumber:0 context:nil characters:chars charactersIgnoringModifiers:chars
+                isARepeat:NO keyCode:13];
+        };
+        require(isClosePlayerShortcut(keyEvent(@"w", NSEventModifierFlagCommand)), @"Cmd+W must match close shortcut");
+        require(isClosePlayerShortcut(keyEvent(@"W", NSEventModifierFlagCommand | NSEventModifierFlagCapsLock)), @"Cmd+W with Caps Lock must match close shortcut");
+        require(!isClosePlayerShortcut(keyEvent(@"w", 0)), @"Plain W must not match close shortcut");
+        require(!isClosePlayerShortcut(keyEvent(@"w", NSEventModifierFlagControl)), @"Ctrl+W must not match macOS close shortcut");
+        require(!isClosePlayerShortcut(keyEvent(@"w", NSEventModifierFlagCommand | NSEventModifierFlagShift)), @"Cmd+Shift+W must not match close shortcut");
+        require(!isClosePlayerShortcut(keyEvent(@"w", NSEventModifierFlagCommand | NSEventModifierFlagOption)), @"Cmd+Opt+W must not match close shortcut");
+        require(!isClosePlayerShortcut(keyEvent(@"q", NSEventModifierFlagCommand)), @"Cmd+Q must not match close shortcut");
+        require([player respondsToSelector:@selector(closePlayer:)], @"Player must implement closePlayer:");
         puts("PASS: native HUD seek/volume dispatch, drag feedback protection and fullscreen button removal");
     }
     return 0;

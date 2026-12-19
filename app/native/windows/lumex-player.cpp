@@ -854,9 +854,15 @@ struct Player {
             return true;
         }
         if (!handle || (message.message != WM_KEYDOWN && message.message != WM_KEYUP)) return false;
-        if (message.message == WM_KEYDOWN) wakeControls();
-        if ((GetKeyState(VK_CONTROL) | GetKeyState(VK_MENU)) & 0x8000) return false;
+        const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+        const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
         const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+        if (ctrl && !alt && !shift && message.wParam == 'W') {
+            if (message.message == WM_KEYDOWN && !(message.lParam & (1L << 30))) PostMessageW(window, WM_CLOSE, 0, 0);
+            return true;
+        }
+        if (message.message == WM_KEYDOWN) wakeControls();
+        if (ctrl || alt) return false;
         if (hud.isUpNextVisible() && !shift) {
             const bool isDown = message.message == WM_KEYDOWN;
             const bool repeat = (message.lParam & (1L << 30)) != 0;

@@ -1867,6 +1867,19 @@ static void mpvWakeup(void *ctx);
     if (!self.fullscreenTransition && self.desiredFullscreen != !!(self.window.styleMask & NSWindowStyleMaskFullScreen))
         [self.window toggleFullScreen:nil];
 }
+static BOOL isClosePlayerShortcut(NSEvent *event) {
+    NSEventModifierFlags mods = event.modifierFlags &
+        (NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption | NSEventModifierFlagShift);
+    return mods == NSEventModifierFlagCommand &&
+        [event.charactersIgnoringModifiers.lowercaseString isEqualToString:@"w"];
+}
+- (void)closePlayer:(id)sender {
+    if (self.stopping) return;
+    [self.hud.popover close];
+    [self sendStatusForce:YES];
+    [[self activeWindow] orderOut:nil];
+    [self finish];
+}
 - (void)quitLumex:(id)sender {
     [self sendNotification:@"event" params:@{ @"type": @"quit-requested" }];
 }
@@ -1902,6 +1915,7 @@ static void mpvWakeup(void *ctx);
         NSMenu *menu = [NSMenu new];
         NSMenuItem *appItem = [menu addItemWithTitle:@"Lumex" action:nil keyEquivalent:@""];
         appItem.submenu = [NSMenu new];
+        [appItem.submenu addItemWithTitle:@"Close Player" action:@selector(closePlayer:) keyEquivalent:@"w"].target = self;
         [appItem.submenu addItemWithTitle:@"Quit Lumex" action:@selector(quitLumex:) keyEquivalent:@"q"].target = self;
         NSApp.mainMenu = menu;
     } else {
@@ -1911,6 +1925,7 @@ static void mpvWakeup(void *ctx);
         [appItem.submenu addItemWithTitle:@"Open Local Video…" action:@selector(openFile:) keyEquivalent:@"o"].target = self;
         [appItem.submenu addItemWithTitle:@"Play / Pause" action:@selector(pause:) keyEquivalent:@" "].target = self;
         [appItem.submenu addItemWithTitle:@"Fullscreen" action:@selector(fullscreen:) keyEquivalent:@"f"].target = self;
+        [appItem.submenu addItemWithTitle:@"Close Window" action:@selector(closePlayer:) keyEquivalent:@"w"].target = self;
         [appItem.submenu addItem:[NSMenuItem separatorItem]];
         [appItem.submenu addItemWithTitle:@"Quit Prototype" action:@selector(terminate:) keyEquivalent:@"q"];
         NSApp.mainMenu = menu;
@@ -1958,6 +1973,10 @@ static void mpvWakeup(void *ctx);
     if (highQuality && strcmp(highQuality, "1") == 0) applyVideoQuality(self.mpv, YES, YES);
     __weak typeof(self) weakKeySelf = self;
     [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
+        if (isClosePlayerShortcut(event)) {
+            if (!event.isARepeat) [weakKeySelf closePlayer:nil];
+            return nil;
+        }
         if (event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) return event;
         NSDictionary *keys = @{@123:@"LEFT", @124:@"RIGHT", @125:@"DOWN", @126:@"UP", @53:@"ESC", @36:@"ENTER", @49:@"SPACE"};
         NSString *key = keys[@(event.keyCode)] ?: event.characters;
