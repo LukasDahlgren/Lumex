@@ -439,6 +439,7 @@
 
   function start(startSec) {
     var mine = s;
+    if (s.upNext && s.upNext.ended) cancelUpNext();
     endSeek();
     setStatus("loading");
     s.loading = true;
@@ -543,6 +544,7 @@
 
   function showError(message) {
     if (s) {
+      if (s.upNext && !el.upNext.hidden) cancelUpNext();
       s.loading = false;
       s.buffering = false;
       s.awaitingPlayback = false;
@@ -1062,6 +1064,7 @@
     if (s.error) body.error = String(s.error).slice(0, 200);
     if (s.audio) body.audioTrackId = s.audio.id;
     body.subtitleTrackId = s.subtitleId || null;
+    if (s.started && (s.status === "paused" || s.status === "ended")) s.progressReports[s.movie.id] = body;
     s.reportedKey = stateKey();
     var p = api.reportState(body).catch(function () {});
     s.lastReport = p;
@@ -1074,6 +1077,7 @@
     if (!s || !s.next || s.upNext) return;
     var next = s.next;
     s.upNext = { left: UP_NEXT_COUNTDOWN, cancelled: false };
+    api.warmStreamToken(next.id).catch(function () {});
     el.upNextTitle.textContent = next.episode
       ? "S" + next.episode.season + " E" + next.episode.episode + (next.episode.title ? " · " + next.episode.title : "")
       : next.title;
@@ -1087,11 +1091,19 @@
   function cancelUpNext() {
     if (!s || !s.upNext || el.upNext.hidden) return false;
     s.upNext.cancelled = true;
+    cancelNextPrefetch(s);
     el.upNext.hidden = true;
     clearInterval(s.upNext.timer);
     nav.focus(s.upNextReturn && document.body.contains(s.upNextReturn) ? s.upNextReturn : el.seek);
     restartHudTimer();
     return true;
+  }
+
+  function cancelNextPrefetch(session) {
+    var warm = session.nextPrefetch;
+    if (!warm) return;
+    session.nextPrefetch = null;
+    api.cancelPrefetch(warm.id, warm.server, "episode").catch(function () {});
   }
 
   function playNext() {
@@ -1102,8 +1114,10 @@
     s.status = "ended";
     s.position = s.duration || s.position;
     reportState();
+    var progressReports = s.progressReports;
+    s.nextPrefetch = null; // Hand the host RAM window to playback.
     close(true);
-    open(next, 0, onExit, resolveNext);
+    open(next, 0, onExit, resolveNext, { progressReports: progressReports });
   }
 
   function reducedMotion() {
@@ -1130,7 +1144,20 @@
     if (!s.upNext) showUpNext();
     if (s.upNext.cancelled) return false;
     var u = s.upNext;
+    if (u.ended) return true;
     u.ended = true;
+    var session = s;
+    var warm = { id: s.next.id, server: api.server };
+    session.nextPrefetch = warm;
+    api.prefetch(warm.id, "episode").then(function (result) {
+      if (session.nextPrefetch !== warm) return;
+      session.nextPrefetch = null;
+      if (result && result.ready === true && s === session && api.server === warm.server) {
+        return api.warmMovie(warm.id);
+      }
+    }).catch(function () {
+      if (session.nextPrefetch === warm) session.nextPrefetch = null;
+    });
     el.upNextCount.textContent = "Starts in " + u.left;
     drawUpNextBar(true);
     u.timer = setInterval(function () {
@@ -1434,10 +1461,17 @@
       lastAdvanceAt: Date.now(),
       paused: false,
       lastReport: null,
-      engine: L.createEngine(listener),
+      progressReports: opts.progressReports || Object.create(null),
     };
     applySubtitlePosition();
     var mine = s;
+    var sessionListener = {};
+    Object.keys(listener).forEach(function (name) {
+      sessionListener[name] = function () {
+        if (s === mine) listener[name].apply(null, arguments);
+      };
+    });
+    mine.engine = L.createEngine(sessionListener);
     el.title.textContent = movie.title + (movie.year ? " (" + movie.year + ")" : "");
     el.error.hidden = true;
     el.menu.hidden = true;
@@ -1511,6 +1545,7 @@
     if (done.scrub) clearTimeout(done.scrub.timer);
     clearTimeout(done.seekSpinnerTimer);
     if (done.upNext) clearInterval(done.upNext.timer);
+    cancelNextPrefetch(done);
     el.upNext.hidden = true;
     var flush = null;
     if (done.status !== "ended" && done.started) {
@@ -1537,7 +1572,7 @@
         .catch(function () {});
     };
     var settled = flush ? flush.then(sendIdle, sendIdle) : sendIdle();
-    if (!silent && done.onExit) done.onExit(at, done.status === "ended", flush || settled);
+    if (!silent && done.onExit) done.onExit(at, done.status === "ended", flush || settled, done.progressReports);
   }
 
   function onVisibility() {

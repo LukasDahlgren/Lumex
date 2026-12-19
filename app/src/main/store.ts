@@ -335,6 +335,11 @@ export function getLibrarySnapshot(): LibraryCacheFile {
   };
 }
 
+export function getDriveLibraryEntry(relPath: string): LibraryRawItem | null {
+  const item = libraryCache.files.find((file) => file.Path === relPath);
+  return item ? { ...item } : null;
+}
+
 export function setLibrarySnapshot(
   files: LibraryRawItem[],
   space: SpaceInfo | null,
@@ -811,14 +816,23 @@ export function renameLocalLibraryItem(
   return { ...existing };
 }
 
+/** Check the raw sanitization marker for this exact Drive file version. */
+export function isSanitizedDriveEntry(
+  relPath: string,
+  size: number,
+  modTime: string,
+  deepCleanedOnly = false,
+): boolean {
+  if (!relPath || relPath.startsWith("@local/")) return false;
+  const marker = metaCache[`${relPath}|${size}|${modTime}`]?.sanitized;
+  return typeof marker?.cleanedAt === "string" && (!deepCleanedOnly || marker.mode === "reencode");
+}
+
 /** Return Drive movie relative paths whose current MediaMeta is marked sanitized. */
 export function getSanitizedDrivePaths(deepCleanedOnly = false): string[] {
   const out: string[] = [];
   for (const item of libraryCache.files) {
-    if (!item.Path || item.Path.startsWith("@local/")) continue;
-    const cacheKey = `${item.Path}|${item.Size}|${item.ModTime}`;
-    const meta = metaCache[cacheKey];
-    if (meta?.sanitized && typeof meta.sanitized.cleanedAt === "string" && (!deepCleanedOnly || meta.sanitized.mode === "reencode")) {
+    if (isSanitizedDriveEntry(item.Path, item.Size, item.ModTime, deepCleanedOnly)) {
       out.push(item.Path);
     }
   }

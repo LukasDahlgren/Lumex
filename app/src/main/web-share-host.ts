@@ -33,6 +33,7 @@ import {
 } from "./media";
 import {
   cancelSpeculativeMoviePrefetch,
+  cancelTvEpisodePrefetch,
   requestMoviePrefetch,
   scheduleContinueWatchingPrefetch,
 } from "./playback-prefetch";
@@ -42,11 +43,13 @@ import { findSidecarSubtitles, MAX_SIDECAR_SUBTITLE_BYTES } from "./sidecar-subt
 import {
   getDlnaSettings,
   getLibrarySnapshot,
+  getDriveLibraryEntry,
   getLocalLibraryEntry,
   getLocalLibraryItemsWithStatus,
   getOverride,
   getPosterEntry,
   getSanitizedDrivePaths,
+  isSanitizedDriveEntry,
   isVideoItem,
   lookupMetaCached,
   readJsonFile,
@@ -231,9 +234,8 @@ function isEntryStillAllowed(entry: SharedEntry, dlna: ShareRestrictionSettings)
   }
   if (getOverride(entry.relPath)?.archived) return false;
   if (dlna.cleanedOnly === true || dlna.deepCleanedOnly === true) {
-    const meta = lookupMetaCached(`${entry.relPath}|${entry.size}|${entry.modTime ?? ""}`);
-    if (!meta?.sanitized || typeof meta.sanitized.cleanedAt !== "string") return false;
-    if (dlna.deepCleanedOnly === true && meta.sanitized.mode !== "reencode") return false;
+    return sanitizeMediaRelPath(entry.relPath) !== null &&
+      isSanitizedDriveEntry(entry.relPath, entry.size, entry.modTime ?? "", dlna.deepCleanedOnly === true);
   }
   return true;
 }
@@ -560,6 +562,36 @@ function buildSharedHomeShelves(items: ShelfItem[], exclude: string[]): WebShare
   }
 }
 
+function classifySharedEntry(movieId: string, entry: SharedEntry, cachedMedia: MediaMeta | null | undefined) {
+  const fileName = entry.localPath ? path.basename(entry.localPath) : entry.title;
+  return classifyForListing(activeHls, movieId, fileName, cachedMedia ?? undefined);
+}
+
+export function isSharedMoviePlayable(movieId: string): boolean {
+  const candidate = sharedEntry(movieId);
+  if (!candidate) return false;
+
+  let entry: SharedEntry;
+  if (candidate.localPath) {
+    const current = getLocalLibraryEntry(candidate.relPath);
+    if (!current || !isVideoItem(current.path, current.size, current.mimeType)) return false;
+    entry = { relPath: current.path, title: current.name, size: current.size, modTime: current.modTime, localPath: current.localPath };
+  } else {
+    const current = getDriveLibraryEntry(candidate.relPath);
+    if (!current || getOverride(current.Path)?.archived || !isVideoItem(current.Path, current.Size, current.MimeType)) return false;
+    entry = { relPath: current.Path, title: current.Name, size: current.Size, modTime: current.ModTime };
+  }
+
+  const settings = getDlnaSettings();
+  const cachedMedia = lookupMetaCached(`${entry.relPath}|${entry.size}|${entry.modTime ?? ""}`);
+  const requiresSanitized = settings.cleanedOnly === true || settings.deepCleanedOnly === true;
+  const sanitizedPaths = requiresSanitized &&
+    isSanitizedDriveEntry(entry.relPath, entry.size, entry.modTime ?? "", settings.deepCleanedOnly === true)
+    ? [entry.relPath] : [];
+  return applyShareRestrictions([entry], settings, sanitizedPaths).length > 0 &&
+    classifySharedEntry(movieId, entry, cachedMedia).playable;
+}
+
 async function buildLibrary(): Promise<WebShareLibrary> {
   const movies: WebShareMovie[] = [];
   const recent: Array<{ id: string; at: string }> = [];
@@ -575,8 +607,7 @@ async function buildLibrary(): Promise<WebShareLibrary> {
     const meta = resolveMovieMetadata(entry);
     const hasPoster = meta.remotePosterUrl !== null && findCachedPosterFile(cacheDir, meta.remotePosterUrl) !== null;
     const cachedMedia = lookupMetaCached(`${entry.relPath}|${entry.size}|${entry.modTime ?? ""}`);
-    const fileName = entry.localPath ? path.basename(entry.localPath) : entry.title;
-    const cls = classifyForListing(activeHls, id, fileName, cachedMedia ?? undefined);
+    const cls = classifySharedEntry(id, entry, cachedMedia);
     const durationSec = progress?.durationSec ?? (cachedMedia?.duration && cachedMedia.duration > 0 ? cachedMedia.duration : undefined);
     const resumePoint = resumeSecForEntry(entry, progress, durationSec);
     const resume = resumePoint > 0 ? resumePoint : undefined;
@@ -1075,6 +1106,7 @@ export async function startWebShareHost(
     pagesDir: path.join(__dirname, "..", "web-share"),
     trustStore,
     library: buildLibrary,
+    isMoviePlayable: isSharedMoviePlayable,
     openMedia,
     openOriginal,
     openPoster,
@@ -1090,6 +1122,9 @@ export async function startWebShareHost(
     setWatchlist,
     prefetch(movieId, reason, live, client, hlsPrewarm) {
       const entry = sharedEntry(movieId);
+      if (reason === "episode") {
+        return entry ? Boolean(entry.localPath) || requestMoviePrefetch(entry.relPath, "tv-episode") : false;
+      }
       if (!entry) return;
       if (!entry.localPath) requestMoviePrefetch(entry.relPath, reason);
       // On Windows, prewarming a capped live transcode spawns 4 AppContainer workers (and copies
@@ -1102,7 +1137,12 @@ export async function startWebShareHost(
       // resume point. prewarmHls ignores "hover" on every platform.
       if (hlsPrewarm && activeHls) activeHls.prewarmHls(movieId, hlsPrewarm, client, reason);
     },
-    cancelPrefetch(movieId, client) {
+    cancelPrefetch(movieId, client, reason) {
+      if (reason === "episode") {
+        const entry = movieId === undefined ? undefined : sharedEntry(movieId);
+        if (entry && !entry.localPath) cancelTvEpisodePrefetch(entry.relPath);
+        return;
+      }
       activeHls?.cancelPrewarmLive(movieId, client);
       activeHls?.cancelPrewarmHls(movieId, client);
       if (movieId !== undefined) {

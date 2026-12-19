@@ -1517,7 +1517,7 @@ function createMultiHostAppHarness(stored, hostAnswers) {
           },
         };
       }
-      const json = answer(reqPath, body);
+      const json = await answer(reqPath, body);
       return { ok: true, status: 200, headers: { get: () => null }, text: async () => JSON.stringify(json), blob: async () => ({}) };
     },
   };
@@ -1966,7 +1966,9 @@ test("TV player: resume rewinds 10s with anchor, ignores pre-seek 0, and flushes
 
   // Click Continue Watching card -> resumes at 1200 - 10 = 1190s with anchor at 1200s.
   eventOrder.length = 0;
-  app.doc.querySelector('[data-shelf="continue"]').querySelector(".wide-card").click();
+  const card = app.doc.querySelector('[data-shelf="continue"]').querySelector(".wide-card");
+  card.focus();
+  card.click();
   await app.flushMicrotasks();
   assert.deepEqual(openedAt, [1190], "resume starts 10s before saved point");
 
@@ -1975,7 +1977,9 @@ test("TV player: resume rewinds 10s with anchor, ignores pre-seek 0, and flushes
   // Playback reaches 1193s (inside the 10s rewind window) and user closes the player.
   listener.time(1193);
   L.player.close();
-  await app.advance(10);
+  assert.equal(app.byId("home").hidden, false, "Back restores the screen synchronously");
+  assert.equal(app.doc.activeElement, card);
+  await app.advance(300);
 
   // Paused state persisted anchored 1200 (not 1193), BEFORE idle and BEFORE library reload.
   const pausedIdx = eventOrder.indexOf("state:paused:1200");
@@ -1984,6 +1988,19 @@ test("TV player: resume rewinds 10s with anchor, ignores pre-seek 0, and flushes
   assert.ok(pausedIdx >= 0, `expected anchored paused:1200 in ${JSON.stringify(eventOrder)}`);
   assert.ok(idleIdx > pausedIdx, `idle must follow paused in ${JSON.stringify(eventOrder)}`);
   assert.ok(libIdx > pausedIdx, `library reload must wait for paused flush in ${JSON.stringify(eventOrder)}`);
+
+  // Replay uses the existing movie and token caches. A live delta avoids the fallback.
+  const movieRequests = () => app.requests.filter((r) => r.path === "/api/movie/m1").length;
+  const beforeReplay = movieRequests();
+  app.doc.querySelector('[data-shelf="continue"]').querySelector(".wide-card").click();
+  await app.flushMicrotasks();
+  assert.equal(movieRequests(), beforeReplay);
+  listener.time(1300);
+  eventOrder.length = 0;
+  L.player.close();
+  app.emitSse("progress", { updates: [{ movieId: "m1", resumeSec: 1300, durationSec: 7000 }], continueWatching: ["m1"] });
+  await app.advance(300);
+  assert.ok(!eventOrder.some((event) => event.startsWith("library:")), "live progress avoids a library request");
 
   // Pure createResumeAnchor check: passing resumePoint releases anchor; seeking back before start releases anchor.
   const anchor = L.player.createResumeAnchor(1190, 1200);
@@ -2695,4 +2712,141 @@ test("Tizen deploy helper parses sdb devices and reconnects stale SDB targets", 
       /showed up as "offline" \(<unknown>\) in "sdb devices".*sdb kill-server/
     );
   }
+});
+
+
+test("TV Up Next waits for episode readiness, cancels promptly, and hands warm media off", async () => {
+  const first = { id: "ep1", title: "First", durationSec: 3600, playable: true };
+  const next = { id: "ep2", title: "Next", durationSec: 3600, playable: true };
+  let resolvePrefetch;
+  const app = createMultiHostAppHarness(
+    { hosts: [{ server: PC, credential: "pc" }], activeServer: PC },
+    { [PC]: (path, body) => {
+      if (path === "/api/prefetch") {
+        if (body.cancel) return { ok: true };
+        return new Promise((resolve) => { resolvePrefetch = resolve; });
+      }
+      if (path.startsWith("/api/movie/")) return { delivery: "original", audioTracks: [], subtitleTracks: [] };
+      if (path.startsWith("/api/stream/")) return { token: "token" };
+      return sharingHost("PC", [first, next])(path);
+    } }
+  );
+  await app.advance(10);
+  let listener;
+  let engines = 0;
+  let warmCalls = 0;
+  const warmMovie = app.L.api.warmMovie;
+  app.L.api.warmMovie = (id) => {
+    warmCalls += 1;
+    return warmMovie(id);
+  };
+  const createEngine = app.L.createEngine;
+  app.L.createEngine = (events) => {
+    listener = events;
+    engines += 1;
+    return createEngine();
+  };
+  const prefetches = () => app.requests.filter((r) => r.path === "/api/prefetch" && r.body.movieId === next.id);
+  const movieRequests = () => app.requests.filter((r) => r.path === "/api/movie/ep2");
+  const openFirst = async () => {
+    app.L.player.open(first, 0, null, (movie) => movie === first ? next : null);
+    await app.flushMicrotasks();
+    listener.time(3595);
+    await app.flushMicrotasks();
+  };
+
+  await openFirst();
+  assert.equal(app.byId("upNext").hidden, false);
+  assert.equal(prefetches().length, 0);
+  assert.equal(app.requests.filter((r) => r.path === "/api/stream/ep2").length, 1);
+  listener.ended();
+  await app.flushMicrotasks();
+  assert.equal(prefetches()[0].body.reason, "episode");
+  assert.equal(engines, 1);
+  assert.equal(movieRequests().length, 0, "metadata waits for the RAM fill");
+  app.byId("upNextCancel").click();
+  await app.flushMicrotasks();
+  assert.equal(prefetches()[1].body.cancel, true, "cancel arrives while the POST is pending");
+  assert.equal(prefetches()[1].body.reason, "episode");
+  assert.equal(prefetches()[1].server, PC);
+  resolvePrefetch({ ok: true, ready: true });
+  await app.flushMicrotasks();
+  assert.equal(movieRequests().length, 0, "late readiness cannot warm an abandoned episode");
+
+  await openFirst();
+  listener.ended();
+  await app.flushMicrotasks();
+  resolvePrefetch({ ok: true, ready: false });
+  await app.flushMicrotasks();
+  assert.equal(movieRequests().length, 0, "a skipped fill cannot trigger metadata warming");
+
+  const beforeClose = prefetches().length;
+  app.L.player.close();
+  await app.flushMicrotasks();
+  assert.equal(prefetches().length, beforeClose, "a refused fill sends no cancellation");
+  await openFirst();
+  listener.ended();
+  await app.flushMicrotasks();
+  const oldListener = listener;
+  const beforePlay = prefetches().length;
+  app.byId("upNextPlay").click();
+  await app.flushMicrotasks();
+  assert.equal(app.L.player.movieId, next.id);
+  assert.equal(engines, 4, "Play starts while the POST is pending");
+  assert.equal(prefetches().length, beforePlay, "handoff sends no cancellation");
+  resolvePrefetch({ ok: true, ready: true });
+  await app.flushMicrotasks();
+  oldListener.ended();
+  assert.equal(warmCalls, 0, "handoff invalidates late readiness");
+  assert.equal(engines, 4);
+  assert.equal(movieRequests().length, 1);
+  app.L.player.close();
+  app.L.api.clearMovieCache();
+
+  await openFirst();
+  listener.ended();
+  await app.flushMicrotasks();
+  resolvePrefetch({ ok: true, ready: true });
+  await app.flushMicrotasks();
+  assert.equal(warmCalls, 1);
+  assert.equal(movieRequests().length, 2, "readiness warms metadata during the countdown");
+  const beforeWarmHandoff = prefetches().length;
+  const tokensBeforeHandoff = app.requests.filter((r) => r.path === "/api/stream/ep2").length;
+  app.byId("upNextPlay").click();
+  await app.flushMicrotasks();
+  assert.equal(app.L.player.movieId, next.id);
+  assert.equal(engines, 6);
+  assert.equal(prefetches().length, beforeWarmHandoff);
+  assert.equal(movieRequests().length, 2, "Play reuses warmed metadata");
+  assert.equal(app.requests.filter((r) => r.path === "/api/stream/ep2").length, tokensBeforeHandoff);
+  app.L.player.close();
+});
+
+
+test("TV movie cache waits for pending track changes before replay", async () => {
+  let track = "original";
+  let release;
+  const host = sharingHost("PC", []);
+  const app = createMultiHostAppHarness(
+    { hosts: [{ server: PC, credential: "pc" }], activeServer: PC },
+    { [PC]: (path, body) => {
+      if (path === "/api/movie/m1") return { audioTrackId: track };
+      if (path === "/api/tracks") return new Promise((resolve) => {
+        release = () => {
+          track = body.audioTrackId;
+          resolve({ ok: true });
+        };
+      });
+      return host(path);
+    } }
+  );
+  await app.advance(10);
+  assert.equal((await app.L.api.movie("m1")).audioTrackId, "original");
+  const save = app.L.api.saveTracks("m1", { audioTrackId: "alternate" });
+  const replay = app.L.api.movie("m1");
+  await app.flushMicrotasks();
+  assert.equal(app.requests.filter((r) => r.path === "/api/movie/m1").length, 1);
+  release();
+  await save;
+  assert.equal((await replay).audioTrackId, "alternate");
 });

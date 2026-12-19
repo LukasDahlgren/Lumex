@@ -438,8 +438,11 @@ test("Play on a Player device opens a fullscreen frame inside the click", () => 
   assert.ok(fn.length > 0, "openEmbeddedPlayer exists");
   assert.doesNotMatch(fn, /\bawait\b/, "no await before requesting fullscreen");
   assert.match(fn, /frame\.allow = "autoplay; fullscreen"/);
+  assert.ok(fn.indexOf("frame.lumexInitialMovie = movie;") < fn.indexOf("document.body.append(frame);"));
+  assert.match(fn, /searchParams\.set\("movieId", movie\.id\)/);
+  assert.deepEqual([...fn.matchAll(/searchParams\.set\("([^"]+)"/g)].map((match) => match[1]), ["movieId", "startSec"]);
   assert.match(fn, /frame\.requestFullscreen\?\.\(\)/);
-  assert.match(glue, /state\.session\?\.role === "player"\) \{\s*openEmbeddedPlayer\(item\.id, startSec\);/);
+  assert.match(glue, /state\.session\?\.role === "player"\) \{\s*openEmbeddedPlayer\(item, startSec\);/);
 });
 
 test("iPhone Play hands the tap to a preloaded player frame, which plays inline in our HUD", () => {
@@ -448,7 +451,7 @@ test("iPhone Play hands the tap to a preloaded player frame, which plays inline 
   const fn = glue.slice(glue.indexOf("function startStandbyPlayer"), glue.indexOf("function closeEmbeddedPlayer"));
   assert.ok(fn.length > 0, "startStandbyPlayer exists");
   assert.doesNotMatch(fn, /\bawait\b/, "the standby player starts synchronously inside the tap");
-  assert.match(fn, /start\(movieId, /);
+  assert.match(fn, /frame\.lumexInitialMovie = movie;\s*start\(movie\.id, /);
   const player = read("web-share/assets/player.js");
   const unlock = player.slice(player.indexOf("function unlockInlinePlayback"), player.indexOf("async function beginPlayback"));
   assert.ok(unlock.length > 0, "unlockInlinePlayback exists");

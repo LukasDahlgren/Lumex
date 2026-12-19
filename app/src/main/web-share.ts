@@ -104,6 +104,8 @@ export interface WebShareProgressMeta {
 export interface WebShareDependencies {
   /** The approved share. Called per request; only whitelisted WebShareMovie fields reach the browser. */
   library(): Promise<WebShareLibrary>;
+  /** Check current share membership and listing playability for one movie. */
+  isMoviePlayable?(movieId: string): boolean | Promise<boolean>;
   /**
    * Resolve an opaque movie id to a source. Called on every /media request, so the integrator can
    * recheck that the movie is still shared. Return null when it is not (404).
@@ -139,13 +141,13 @@ export interface WebShareDependencies {
    */
   prefetch?(
     movieId: string,
-    reason: "page" | "hover",
+    reason: "page" | "hover" | "episode",
     live?: { start?: number; audio?: string; subtitle?: string },
     client?: string,
     hls?: HlsPrewarmParams,
-  ): void;
+  ): void | boolean | Promise<boolean>;
   /** Optional: POST /api/prefetch { cancel: true }. Cancels speculative prefetch. */
-  cancelPrefetch?(movieId?: string, client?: string): void;
+  cancelPrefetch?(movieId?: string, client?: string, reason?: "episode"): void;
 }
 
 /** One generated HLS/WebVTT response. web-share.ts only accepts the content types below. */
@@ -995,6 +997,12 @@ class WebShareServer {
 
   // ----- Stream tokens -----
 
+  private async isMoviePlayable(movieId: string): Promise<boolean> {
+    if (this.opts.isMoviePlayable) return (await this.opts.isMoviePlayable(movieId)) === true;
+    const library = sanitizeLibrary(await this.opts.library());
+    return library.movies.find((movie) => movie.id === movieId)?.playable === true;
+  }
+
   /**
    * GET /api/stream/:movieId (player role): a short-lived token for this device and movie. Media,
    * HLS and subtitle URLs carry it as /s/:token/..., so a copied URL works only for the device that
@@ -1003,9 +1011,7 @@ class WebShareServer {
   private async issueStreamToken(ctx: RequestContext, movieId: string): Promise<void> {
     const device = this.requireDevice(ctx, "player");
     if (!MOVIE_ID_RE.test(movieId)) return sendJson(ctx.res, 404, { error: "not_found" });
-    const lib = sanitizeLibrary(await this.opts.library());
-    const movie = lib.movies.find((m) => m.id === movieId);
-    if (!movie || !movie.playable) return sendJson(ctx.res, 404, { error: "not_found" });
+    if (!(await this.isMoviePlayable(movieId))) return sendJson(ctx.res, 404, { error: "not_found" });
     if (this.closed || !this.pairing.getDevice(device.deviceId)) throw new HttpError(401, { error: "unpaired" });
     this.pruneStreamTokens();
     const mine = [...this.streamTokens].filter(([, t]) => t.deviceId === device.deviceId);
@@ -1524,9 +1530,7 @@ class WebShareServer {
       return sendJson(ctx.res, 403, { error: "forbidden" });
     }
     if (cmd.type === "play") {
-      const lib = sanitizeLibrary(await this.opts.library());
-      const movie = lib.movies.find((m) => m.id === cmd.movieId);
-      if (!movie || !movie.playable) return sendJson(ctx.res, 404, { ok: false, error: "not_found" });
+      if (!(await this.isMoviePlayable(cmd.movieId))) return sendJson(ctx.res, 404, { ok: false, error: "not_found" });
       if (!this.pairing.getDevice(device.deviceId)) throw new HttpError(401, { error: "unpaired" });
     }
     const targets = this.sse.get(cmd.screenId);
@@ -1536,7 +1540,7 @@ class WebShareServer {
     sendJson(ctx.res, 200, { ok: true });
   }
 
-  private handlePrefetch(ctx: RequestContext, device: AuthenticatedDevice, body: unknown): void {
+  private async handlePrefetch(ctx: RequestContext, device: AuthenticatedDevice, body: unknown): Promise<void> {
     if (!this.opts.prefetch && !this.opts.cancelPrefetch) return sendJson(ctx.res, 404, { error: "not_found" });
     if (device.role !== "player") return sendJson(ctx.res, 403, { error: "forbidden" });
     const b = (body && typeof body === "object" && !Array.isArray(body) ? body : {}) as Record<string, unknown>;
@@ -1544,14 +1548,22 @@ class WebShareServer {
       if (b.movieId !== undefined && (typeof b.movieId !== "string" || !MOVIE_ID_RE.test(b.movieId))) {
         return sendJson(ctx.res, 400, { error: "invalid_request" });
       }
-      this.opts.cancelPrefetch?.(typeof b.movieId === "string" ? b.movieId : undefined, device.deviceId);
+      if (b.reason === "episode") {
+        if (typeof b.movieId !== "string") return sendJson(ctx.res, 400, { error: "invalid_request" });
+        this.opts.cancelPrefetch?.(b.movieId, device.deviceId, "episode");
+      } else {
+        this.opts.cancelPrefetch?.(typeof b.movieId === "string" ? b.movieId : undefined, device.deviceId);
+      }
       return sendJson(ctx.res, 200, { ok: true });
     }
     if (typeof b.movieId !== "string" || !MOVIE_ID_RE.test(b.movieId)) {
       return sendJson(ctx.res, 400, { error: "invalid_request" });
     }
     const reason = b.reason === undefined ? "page" : b.reason;
-    if (reason !== "page" && reason !== "hover") {
+    if (reason !== "page" && reason !== "hover" && reason !== "episode") {
+      return sendJson(ctx.res, 400, { error: "invalid_request" });
+    }
+    if (reason === "episode" && (b.live !== undefined || b.hls !== undefined)) {
       return sendJson(ctx.res, 400, { error: "invalid_request" });
     }
     let live: { start?: number; audio?: string; subtitle?: string } | undefined;
@@ -1582,7 +1594,11 @@ class WebShareServer {
       if (!parsed) return sendJson(ctx.res, 400, { error: "invalid_request" });
       hls = { ...parsed, ...(ctx.bearer || (b.hls as Record<string, unknown>).aacOnly === true ? { preferAac: true } : {}) };
     }
-    this.opts.prefetch?.(b.movieId, reason, live, device.deviceId, hls);
+    const started = this.opts.prefetch?.(b.movieId, reason, live, device.deviceId, hls);
+    if (reason === "episode") {
+      const ready = (await started) === true;
+      return sendJson(ctx.res, 200, { ok: true, ready });
+    }
     return sendJson(ctx.res, 200, { ok: true });
   }
 

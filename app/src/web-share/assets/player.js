@@ -2144,16 +2144,21 @@ function unlockInlinePlayback() {
 
 async function beginPlayback(session, initialMovieId, initialStartSec) {
   state.session = session;
-  // Ask for the movie's info and stream token now, alongside the library, instead of after it.
+  // Start the authorized movie-info and token requests before any metadata lookup.
   primeStart(initialMovieId);
 
-  try {
-    const library = await getLibrary();
-    for (const movie of (library && library.movies) || []) {
-      state.moviesById.set(movie.id, movie);
+  const initialMovie = hostFrame?.lumexInitialMovie;
+  if (initialMovie && initialMovie.id === initialMovieId) {
+    state.moviesById.set(initialMovieId, initialMovie);
+  } else {
+    try {
+      const library = await getLibrary();
+      for (const movie of (library && library.movies) || []) {
+        state.moviesById.set(movie.id, movie);
+      }
+    } catch (err) {
+      if (err && err.status === 401) return;
     }
-  } catch (err) {
-    if (err && err.status === 401) return;
   }
 
   state.events = connectEvents({

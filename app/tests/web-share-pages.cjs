@@ -406,3 +406,45 @@ it("sandboxed preload requires only electron and mirrors WEB_SHARE_IPC", () => {
   const proto = fs.readFileSync(path.join(__dirname, "../src/shared/web-share-protocol.ts"), "utf8");
   for (const channel of proto.matchAll(/"(lumex:[\w-]+)"/g)) assert.ok(src.includes(`"${channel[1]}"`), `preload missing ${channel[1]}`);
 });
+
+it("starts from the matching frame movie and looks up other movies on demand", async () => {
+  const vm = require("node:vm");
+  const source = readText(path.join(assetsDir, "player.js"));
+  const ensure = source.slice(source.indexOf("async function ensureMovieKnown"), source.indexOf("function teardownHls"));
+  const begin = source.slice(source.indexOf("async function beginPlayback"), source.lastIndexOf("init();"));
+  const selected = { id: "selected", title: "Selected", delivery: "hls" };
+  const remote = { id: "remote", title: "Remote" };
+
+  for (const hostFrame of [{ lumexInitialMovie: selected }, { lumexInitialMovie: remote }, {}, null]) {
+    const calls = [];
+    const state = { moviesById: new Map() };
+    const vmContext = vm.createContext({
+      state, hostFrame,
+      primeStart: (id) => calls.push(["prime", id]),
+      getLibrary: async () => {
+        calls.push(["library"]);
+        return { movies: [selected, remote] };
+      },
+      connectEvents: () => calls.push(["events"]),
+      updateVolumeUi() {},
+      startMovie: async (id, seconds) => {
+        await vmContext.ensureMovieKnown(id);
+        calls.push(["play", state.moviesById.get(id), seconds]);
+      },
+    });
+    vm.runInContext(ensure + begin, vmContext);
+    const session = { paired: true, role: "player" };
+    await vmContext.beginPlayback(session, selected.id, 12);
+    assert.equal(state.session, session);
+    const matching = hostFrame?.lumexInitialMovie === selected;
+    assert.deepEqual(calls, [
+      ["prime", selected.id],
+      ...(matching ? [] : [["library"]]),
+      ["events"],
+      ["play", selected, 12],
+    ]);
+    calls.length = 0;
+    await vmContext.startMovie(remote.id, 0);
+    assert.deepEqual(calls, [...(matching ? [["library"]] : []), ["play", remote, 0]]);
+  }
+});

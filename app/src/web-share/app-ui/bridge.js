@@ -103,6 +103,7 @@ export function toLibraryItem(movie) {
       ? { positionSec: resumeSec, durationSec: durationSec || undefined }
       : null,
     playable: movie.playable === true,
+    delivery: movie.delivery === "hls" || movie.delivery === "original" ? movie.delivery : undefined,
     unplayableReason: shortString(movie.unplayableReason, 200),
     overview: shortString(movie.overview, 4000),
     badges: Array.isArray(movie.badges)

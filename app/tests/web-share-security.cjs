@@ -760,6 +760,37 @@ test("HTTP: media byte ranges", async (t) => {
   assert.equal(web[0].delivery, "direct");
 });
 
+test("HTTP: stream tokens and remote Play use the current narrow movie check", async (t) => {
+  let allowed = true;
+  let libraryCalls = 0;
+  const { port } = await startTestServer({ opts: {
+    async library() { libraryCalls += 1; return library; },
+    async isMoviePlayable(id) {
+      if (id === "broken") throw new Error("lookup failed");
+      return allowed && id === "movie1";
+    },
+  } });
+  t.after(() => stopWebShare({ silent: true }));
+  const player = await pairDevice(port, "player");
+  const remote = await pairDevice(port, "remote");
+  const events = await openSse(port, player);
+  const issue = (id) => request(port, { reqPath: `/api/stream/${id}`, headers: { Cookie: player.cookie } });
+  const play = (id) => request(port, {
+    method: "POST", reqPath: "/api/command", headers: authed(remote),
+    body: { type: "play", screenId: player.session.deviceId, movieId: id },
+  });
+
+  assert.equal((await issue("movie1")).status, 200);
+  assert.equal((await play("movie1")).status, 200);
+  await events.waitFor("command");
+  allowed = false;
+  assert.equal((await issue("movie1")).status, 404);
+  assert.equal((await play("movie1")).status, 404);
+  assert.equal((await issue("broken")).status, 500);
+  assert.equal((await play("broken")).status, 500);
+  assert.equal(libraryCalls, 0);
+});
+
 test("SSE: command routing, state reports, stale sessionSeq and progress", async (t) => {
   const { port } = await startTestServer();
   t.after(() => stopWebShare({ silent: true }));
@@ -1355,6 +1386,21 @@ test("POST /api/prefetch validates the optional hls prewarm object and passes it
   const player = await pairDevice(port, "player");
   const post = (body) => request(port, { method: "POST", reqPath: "/api/prefetch", headers: authed(player), body });
 
+  for (const extra of [{ live: {} }, { hls: {} }]) {
+    const res = await post({ movieId: "movie1", reason: "episode", ...extra });
+    assert.equal(res.status, 400);
+    assert.deepEqual(res.json, { error: "invalid_request" });
+  }
+  assert.equal(calls.length, 0);
+  const episode = await post({ movieId: "movie1", reason: "episode" });
+  assert.equal(episode.status, 200);
+  assert.deepEqual(episode.json, { ok: true, ready: false });
+  const episodeCall = calls.shift();
+  assert.equal(episodeCall.movieId, "movie1");
+  assert.equal(episodeCall.reason, "episode");
+  assert.equal(episodeCall.live, undefined);
+  assert.equal(episodeCall.hls, undefined);
+
   for (const hls of [
     null,
     "auto",
@@ -1465,4 +1511,44 @@ test("/live/:id.ts HEAD exposes X-Lumex-Start-Sec and CORS allows HEAD + exposes
   assert.equal(getRes.status, 200);
   assert.equal(getRes.headers["x-lumex-start-sec"], "1000.000");
   assert.match(getRes.headers["access-control-expose-headers"], /X-Lumex-Start-Sec/);
+});
+
+test("episode readiness waits for completion while its cancel request can finish", async (t) => {
+  let resolveEpisode;
+  let entered;
+  const started = new Promise((resolve) => { entered = resolve; });
+  const { port } = await startTestServer({
+    opts: {
+      prefetch(movieId, reason) {
+        if (reason !== "episode") return;
+        return new Promise((resolve) => {
+          resolveEpisode = resolve;
+          entered();
+        });
+      },
+      cancelPrefetch(movieId, client, reason) {
+        assert.equal(movieId, "movie1");
+        assert.ok(client);
+        assert.equal(reason, "episode");
+        resolveEpisode(false);
+      },
+    },
+  });
+  t.after(() => stopWebShare({ silent: true }));
+  const player = await pairDevice(port, "player");
+  const post = (body) => request(port, { method: "POST", reqPath: "/api/prefetch", headers: authed(player), body });
+
+  const pending = post({ movieId: "movie1", reason: "episode" });
+  await started;
+  assert.deepEqual((await post({ movieId: "movie1", reason: "hover" })).json, { ok: true });
+  assert.equal((await post({ cancel: true, reason: "episode" })).status, 400);
+  assert.equal((await post({ movieId: "bad/id", cancel: true, reason: "episode" })).status, 400);
+  assert.deepEqual((await post({ movieId: "movie1", cancel: true, reason: "episode" })).json, { ok: true });
+  assert.deepEqual((await pending).json, { ok: true, ready: false });
+
+  const restarted = new Promise((resolve) => { entered = resolve; });
+  const completed = post({ movieId: "movie1", reason: "episode" });
+  await restarted;
+  resolveEpisode(true);
+  assert.deepEqual((await completed).json, { ok: true, ready: true });
 });

@@ -138,9 +138,13 @@ export interface MatroskaLayout {
  * SeekHead (possibly via a second SeekHead), before the first cluster, or appended by Lumex's
  * streaming upload (see matroska-index.ts).
  */
-export async function readMatroskaLayout(source: WebShareSource, durationSec: number | undefined): Promise<MatroskaLayout> {
+export async function readMatroskaLayout(
+  source: WebShareSource,
+  durationSec: number | undefined,
+  read: (start: number, end: number) => Promise<Buffer> = (start, end) => readRange(source, start, end),
+): Promise<MatroskaLayout> {
   const size = source.size;
-  const head = await readRange(source, 0, Math.min(size, HEAD_BYTES) - 1);
+  const head = await read(0, Math.min(size, HEAD_BYTES) - 1);
   const ebml = elementAt(head, 0);
   if (!ebml || ebml.id !== EBML_ID || ebml.end === undefined) throw new Error("Not a Matroska file");
   const segment = elementAt(head, ebml.end);
@@ -149,7 +153,7 @@ export async function readMatroskaLayout(source: WebShareSource, durationSec: nu
 
   const at = async (offset: number, length: number): Promise<{ buf: Buffer; base: number }> => {
     if (offset + length <= head.length) return { buf: head, base: 0 };
-    return { buf: await readRange(source, offset, Math.min(size, offset + length) - 1), base: offset };
+    return { buf: await read(offset, Math.min(size, offset + length) - 1), base: offset };
   };
 
   let info: Buffer | undefined;
@@ -195,18 +199,18 @@ export async function readMatroskaLayout(source: WebShareSource, durationSec: nu
     const layout = matroskaIndexLayout(head, true);
     if (layout) {
       const tailStart = Math.max(0, size - TAIL_BYTES);
-      const tail = await readRange(source, tailStart, size - 1);
+      const tail = await read(tailStart, size - 1);
       const rel = matroskaAppendedCues(tail, tailStart, layout.segmentData);
       if (rel !== undefined) cuesOffset = segmentData + rel;
     }
   }
   if (cuesOffset === undefined || cuesOffset >= size) throw new Error("No seek index (Cues)");
 
-  const cuesHead = await readRange(source, cuesOffset, Math.min(size, cuesOffset + 16) - 1);
+  const cuesHead = await read(cuesOffset, Math.min(size, cuesOffset + 16) - 1);
   const cuesEl = elementAt(cuesHead, 0, cuesOffset);
   if (!cuesEl || cuesEl.id !== CUES_ID || cuesEl.end === undefined) throw new Error("Invalid seek index");
   if (cuesEl.end - cuesEl.offset > MAX_CUES_BYTES || cuesEl.end > size) throw new Error("Seek index too large");
-  const cuesBytes = await readRange(source, cuesOffset, cuesEl.end - 1);
+  const cuesBytes = await read(cuesOffset, cuesEl.end - 1);
 
   // Segment header with unknown size: workers only see the header and their own clusters.
   const segmentHeader = Buffer.from([0x18, 0x53, 0x80, 0x67, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]);

@@ -593,6 +593,7 @@
   var movieCacheOrder = [];
   var tokenCache = Object.create(null);
   var tokenCacheOrder = [];
+  var pendingTrackSaves = Object.create(null);
 
   function evictMovieCacheEntry(id) {
     delete movieCache[id];
@@ -611,6 +612,7 @@
     movieCacheOrder = [];
     tokenCache = Object.create(null);
     tokenCacheOrder = [];
+    pendingTrackSaves = Object.create(null);
   }
 
   function fetchStreamToken(id) {
@@ -643,6 +645,15 @@
   }
 
   function fetchMovie(id) {
+    var pending = pendingTrackSaves[id];
+    if (pending) {
+      var server = config.activeServer;
+      var saves = pendingTrackSaves;
+      return pending.then(function () {
+        if (config.activeServer !== server || pendingTrackSaves !== saves) throw ApiError(0, "stale");
+        return fetchMovie(id);
+      });
+    }
     var now = Date.now();
     var entry = movieCache[id];
     if (entry && now - entry.at < MOVIE_CACHE_TTL_MS) {
@@ -917,8 +928,10 @@
       if (opts && opts.live) body.live = opts.live;
       return request("/api/prefetch", { method: "POST", body: body });
     },
-    cancelPrefetch: function (id) {
-      return request("/api/prefetch", { method: "POST", body: id ? { movieId: id, cancel: true } : { cancel: true } });
+    cancelPrefetch: function (id, server, reason) {
+      var body = id ? { movieId: id, cancel: true } : { cancel: true };
+      if (reason) body.reason = reason;
+      return request("/api/prefetch", { server: server, method: "POST", body: body });
     },
     streamToken: function (id) {
       return fetchStreamToken(id);
@@ -937,7 +950,16 @@
       var body = { movieId: id };
       if (choice.audioTrackId !== undefined) body.audioTrackId = choice.audioTrackId;
       if (choice.subtitleTrackId !== undefined) body.subtitleTrackId = choice.subtitleTrackId;
-      return request("/api/tracks", { method: "POST", body: body });
+      var saves = pendingTrackSaves;
+      var server = config.activeServer;
+      var send = function () { return request("/api/tracks", { server: server, method: "POST", body: body }); };
+      var save = saves[id] ? saves[id].then(send) : send();
+      var settled = save.then(finish, finish);
+      saves[id] = settled;
+      function finish() {
+        if (saves[id] === settled) delete saves[id];
+      }
+      return save;
     },
     invite: function (cancel) {
       return request("/api/invite", { method: "POST", body: cancel ? { cancel: true } : {} });

@@ -1092,6 +1092,52 @@ describe("FFmpeg integration", { skip: canIntegrate ? false : "ffmpeg/ffprobe or
     assert.equal(lossless, undefined);
   });
 
+  test("cold cloud movieInfo shares the Matroska probe and Cues ranges", async (t) => {
+    const srt = path.join(tmpRoot, "inspection.srt");
+    const mkv = path.join(tmpRoot, "inspection.mkv");
+    fs.writeFileSync(srt, "1\n00:00:01,000 --> 00:00:02,500\nHello\n");
+    const args = ["-v", "error", "-y", "-stream_loop", "3", "-i", fixture, "-i", srt,
+      "-map", "0", "-map", "1", "-c", "copy", "-c:s", "srt", mkv];
+    if (![ffmpeg, "ffmpeg"].some((bin) => spawnSync(bin, args).status === 0)) {
+      return t.skip("no FFmpeg with an SRT demuxer to build the subtitle fixture");
+    }
+    const source = localSource(mkv);
+    const reads = [];
+    let version = "1";
+    const host = new hls.WebShareHls({
+      openSource: async () => ({
+        ...source, local: false, version,
+        createStream(start, end) {
+          reads.push([start, end]);
+          return source.createStream(start, end);
+        },
+      }),
+      ffmpegPath: ffmpeg, ffprobePath: ffprobe, launch: testLaunch(),
+    });
+    try {
+      const probeBytes = 8 * 1024 * 1024;
+      for (const currentVersion of ["1", "2"]) {
+        version = currentVersion;
+        reads.length = 0;
+        const movie = await host.movieInfo("fx");
+        assert.equal(movie.delivery, "hls");
+        assert.doesNotMatch(movie.playback.reason ?? "", /Cannot stream/);
+        assert.equal(movie.subtitleTracks[0].available, true);
+        assert.equal(movie.subtitleTracks[0].pageSeconds, 30);
+        assert.equal(reads.length, 3, JSON.stringify(reads));
+        const [prefix, cuesHeader, cues] = reads;
+        assert.deepEqual(prefix, [0, probeBytes - 1]);
+        assert.ok(cues[0] >= probeBytes, "Cues must be outside the probe prefix");
+        assert.deepEqual(cuesHeader, [cues[0], cues[0] + 15]);
+        assert.ok(cues[1] > cuesHeader[1]);
+        await host.movieInfo("fx");
+        assert.equal(reads.length, 3, "warm inspection performs no source reads");
+      }
+    } finally {
+      host.close();
+    }
+  });
+
   test("text subtitles extract to WebVTT; cancelled segments free their worker slots", async (t) => {
     const srtFile = path.join(tmpRoot, "subs.srt");
     fs.writeFileSync(srtFile, "1\n00:00:01,000 --> 00:00:02,500\nHello <i>world</i>\n\n2\n00:00:30,000 --> 00:00:31,000\nSecond\n");

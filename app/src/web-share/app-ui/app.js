@@ -563,11 +563,21 @@ async function toggleList(item, kind) {
  * inside the click: a page navigation would drop the click's user activation, so the browser would
  * block fullscreen and audible autoplay and the player would open paused behind its "Play" prompt.
  */
-function openEmbeddedPlayer(movieId, startSec) {
-  if (startStandbyPlayer(movieId, startSec)) return;
+function openEmbeddedPlayer(item, startSec) {
+  // The same-origin player can read this snapshot from its frame after checking its session.
+  const movie = {
+    id: item.id,
+    title: item.name,
+    year: Number(item._parsed.year) || undefined,
+    durationSec: item.meta?.duration,
+    posterUrl: item.poster,
+    delivery: item.delivery,
+    badges: [...item.badges],
+  };
+  if (startStandbyPlayer(movie, startSec)) return;
   closeEmbeddedPlayer();
   const target = new URL("/player", window.location.origin);
-  target.searchParams.set("movieId", movieId);
+  target.searchParams.set("movieId", movie.id);
   if (startSec > 0) target.searchParams.set("startSec", String(Math.floor(startSec)));
 
   // The player keeps its own event stream for this device while it is open.
@@ -580,6 +590,7 @@ function openEmbeddedPlayer(movieId, startSec) {
   frame.title = "Player";
   frame.allow = "autoplay; fullscreen";
   frame.allowFullscreen = true;
+  frame.lumexInitialMovie = movie;
   frame.src = target.pathname + target.search;
   // If the frame did not end up on the player (blocked, or redirected to pairing), play the old way.
   frame.addEventListener("load", () => {
@@ -628,7 +639,7 @@ function prepareStandbyPlayer() {
   document.body.append(frame);
 }
 
-function startStandbyPlayer(movieId, startSec) {
+function startStandbyPlayer(movie, startSec) {
   const frame = $("standbyPlayerFrame");
   let start = null;
   try { start = frame?.contentWindow?.lumexStartFromHost; } catch { /* not loaded yet */ }
@@ -641,7 +652,8 @@ function startStandbyPlayer(movieId, startSec) {
   document.body.classList.add("player-open");
   state.events?.close();
   state.events = null;
-  start(movieId, startSec > 0 ? Math.floor(startSec) : 0);
+  frame.lumexInitialMovie = movie;
+  start(movie.id, startSec > 0 ? Math.floor(startSec) : 0);
   return true;
 }
 
@@ -700,7 +712,7 @@ async function play(item, fromStart) {
   prefetcher.playing(item); // the host keeps warming this movie for the player
 
   if (state.session?.role === "player") {
-    openEmbeddedPlayer(item.id, startSec);
+    openEmbeddedPlayer(item, startSec);
     return;
   }
 

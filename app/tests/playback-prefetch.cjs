@@ -409,3 +409,59 @@ test("credits may preload one episode during playback, yielding to sharing, canc
   assert.equal(f.calls.length, 2);
   assert.equal(f.calls[1].signal.aborted, false, "Play owns the matching in-flight job");
 });
+
+test("TV episode prefetch is bounded, starts at zero and respects playback and speculation guards", t => {
+  const f = fixture(t);
+  const episode = "Show.S01E01.mkv";
+  f.state.progress = { [episode]: { positionSec: 120, durationSec: 600 } };
+  const prefetch = () => f.requestMoviePrefetch(episode, "tv-episode");
+  for (const guard of ["playing", "sharingActive", "backedOff"]) {
+    f.state[guard] = true;
+    prefetch();
+    assert.equal(f.calls.length, 0, guard);
+    f.state[guard] = false;
+  }
+  prefetch();
+  const [job] = f.calls;
+  assert.equal(job.windowBytes, 8 * 1024 ** 2);
+  assert.equal(job.startSec, 0);
+  assert.equal(job.memoryOnly, true);
+  assert.equal(job.nextEpisode, false);
+  assert.deepEqual(job.sidecars, []);
+  f.cancelSpeculativeMoviePrefetch(episode);
+  assert.equal(job.signal.aborted, true);
+  prefetch();
+  assert.equal(f.calls.length, 1, "same-episode cooldown applies after cancellation");
+  f.advance(31_000);
+  prefetch();
+  f.requestMoviePrefetch(episode, "play", 0);
+  assert.equal(f.calls.length, 3);
+  assert.equal(f.calls[1].signal.aborted, true);
+  assert.equal(f.calls[2].windowBytes, 48 * 1024 ** 2);
+});
+
+test("TV episode readiness follows only its own RAM job", async (t) => {
+  const f = fixture(t);
+  const episode = "Show.S01E01.mkv";
+  assert.equal(await f.requestMoviePrefetch("missing.mkv", "tv-episode"), false);
+
+  f.requestMoviePrefetch("Page.mkv", "page");
+  assert.equal(await f.requestMoviePrefetch("Page.mkv", "tv-episode"), false);
+  f.cancelTvEpisodePrefetch("Page.mkv");
+  assert.equal(f.calls[0].signal.aborted, false);
+  f.calls[0].finish();
+  await tick();
+
+  const ready = f.requestMoviePrefetch(episode, "tv-episode");
+  assert.equal(f.requestMoviePrefetch(episode, "tv-episode"), ready);
+  f.calls[1].finish();
+  assert.equal(await ready, true);
+  assert.equal(await f.requestMoviePrefetch(episode, "tv-episode"), true);
+
+  const cancelled = f.requestMoviePrefetch("C.mkv", "tv-episode");
+  f.cancelTvEpisodePrefetch(episode);
+  assert.equal(f.calls[2].signal.aborted, false);
+  f.cancelTvEpisodePrefetch("C.mkv");
+  assert.equal(await cancelled, false);
+  assert.equal(f.calls[2].signal.aborted, true);
+});

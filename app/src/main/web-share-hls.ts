@@ -222,6 +222,9 @@ export interface WebShareHlsOptions {
 
 // ---------- Constants ----------
 
+type InspectionRead = (start: number, end: number) => Promise<Buffer>;
+const MAX_INSPECTION_RANGE_BYTES = 25 * 1024 * 1024;
+
 const MAX_PROBE_OUTPUT = 2 * 1024 * 1024;
 const INIT_INPUT_BYTES = 8 * 1024 * 1024;
 const MAX_INIT_BYTES = 4 * 1024 * 1024;
@@ -485,10 +488,35 @@ export class WebShareHls implements WebShareStreaming {
   async movieInfo(movieId: string, call: HlsCallOptions = {}): Promise<WebShareMovieInfo | null> {
     const source = await this.opts.openSource(movieId);
     if (!source) return null;
-    const entry = this.entry(movieId, source);
+    if (source.local || !/\.(mkv|webm)$/i.test(source.name)) return this.inspectMovie(movieId, source, call);
+
+    // Share complete ranges only within this inspection. The cached plan and indexes
+    // retain their parsed results, without retaining the raw probe and Cues buffers.
+    const ranges: { start: number; end: number; bytes: Buffer }[] = [];
+    let remaining = MAX_INSPECTION_RANGE_BYTES;
+    const read: InspectionRead = async (start, end) => {
+      const hit = ranges.find((range) => range.start <= start && range.end >= end);
+      if (hit) return hit.bytes.subarray(start - hit.start, end - hit.start + 1);
+      const bytes = await readRange(source, start, end);
+      if (bytes.length > 0 && bytes.length === end - start + 1 && bytes.length <= remaining) {
+        ranges.push({ start, end, bytes });
+        remaining -= bytes.length;
+      }
+      return bytes;
+    };
+    try {
+      return await this.inspectMovie(movieId, source, call, read);
+    } finally {
+      remaining = 0;
+      ranges.length = 0;
+    }
+  }
+
+  private async inspectMovie(movieId: string, source: WebShareSource, call: HlsCallOptions, read?: InspectionRead): Promise<WebShareMovieInfo> {
+    const entry = this.entry(movieId, source, read);
     const plan = await entry.plan;
     const sidecars = await this.sidecars(movieId);
-    const { text: readable, pgs: readablePgs } = await this.readableSubtitleOrdinals(entry, source, plan, call.signal);
+    const { text: readable, pgs: readablePgs } = await this.readableSubtitleOrdinals(entry, source, plan, call.signal, read);
     call.signal?.throwIfAborted();
     const delivery = plan.classification.delivery ?? (plan.container === "MP4" || plan.container === "M4V" ? "original" : "hls");
     const flac = delivery === "hls" && plan.audio.some((a) => a.lossless) && await this.flacSupported();
@@ -556,7 +584,7 @@ export class WebShareHls implements WebShareStreaming {
         };
       }
       try {
-        await this.layout(entry, source, plan, call.signal, movieId);
+        await this.layout(entry, source, plan, call.signal, movieId, read);
       } catch (err) {
         if ((err as Error).name === "AbortError") throw err;
         const message = (err as Error).message;
@@ -1518,7 +1546,7 @@ export class WebShareHls implements WebShareStreaming {
     }
   }
 
-  private entry(movieId: string, source: WebShareSource): MovieEntry {
+  private entry(movieId: string, source: WebShareSource, read?: InspectionRead): MovieEntry {
     const key = entryKeyFor(movieId, source);
     const existing = this.movies.get(movieId);
     if (existing && existing.key === key) {
@@ -1528,7 +1556,7 @@ export class WebShareHls implements WebShareStreaming {
     }
     if (existing) this.evictMovieEntry(existing);
     const profile = new Map<number, string>();
-    const plan = this.probe(source, profile).then((p) => {
+    const plan = this.probe(source, profile, read).then((p) => {
       this.remember(movieId, p.classification);
       return p;
     });
@@ -1565,10 +1593,10 @@ export class WebShareHls implements WebShareStreaming {
   }
 
   /** The Matroska subtitle index of a movie, read once per movie version; null when it has none. */
-  private subtitleIndex(entry: MovieEntry, source: WebShareSource, signal?: AbortSignal): Promise<MatroskaSubtitleIndex | null> {
+  private subtitleIndex(entry: MovieEntry, source: WebShareSource, signal?: AbortSignal, read?: InspectionRead): Promise<MatroskaSubtitleIndex | null> {
     if (!/\.(mkv|webm)$/i.test(source.name)) return Promise.resolve(null);
     if (!entry.subIndex) {
-      entry.subIndex = readMatroskaSubtitleIndex((start, end) => readRange(source, start, end), source.size).catch((err) => {
+      entry.subIndex = readMatroskaSubtitleIndex(read ?? ((start, end) => readRange(source, start, end)), source.size).catch((err) => {
         diagnosticLog("app", `[WebShare] Subtitle index unavailable: ${(err as Error).message}`);
         return null;
       });
@@ -1577,9 +1605,9 @@ export class WebShareHls implements WebShareStreaming {
   }
 
   /** Embedded subtitle ordinals that can be read without the whole file (indexed Matroska text & PGS). */
-  private async readableSubtitleOrdinals(entry: MovieEntry, source: WebShareSource, plan: MoviePlan, signal?: AbortSignal): Promise<{ text: Set<number>; pgs: Set<number> }> {
+  private async readableSubtitleOrdinals(entry: MovieEntry, source: WebShareSource, plan: MoviePlan, signal?: AbortSignal, read?: InspectionRead): Promise<{ text: Set<number>; pgs: Set<number> }> {
     if (!plan.subtitles.some((s) => !s.available)) return { text: new Set(), pgs: new Set() };
-    const index = await this.subtitleIndex(entry, source, signal);
+    const index = await this.subtitleIndex(entry, source, signal, read);
     return index
       ? { text: indexedTextOrdinals(index), pgs: indexedPgsOrdinals(index) }
       : { text: new Set(), pgs: new Set() };
@@ -1604,9 +1632,9 @@ export class WebShareHls implements WebShareStreaming {
     return (this.opts.launch ?? defaultLaunch)(bin, args, kind, nvdec);
   }
 
-  private async probe(source: WebShareSource, profiles: Map<number, string>): Promise<MoviePlan> {
+  private async probe(source: WebShareSource, profiles: Map<number, string>, read?: InspectionRead): Promise<MoviePlan> {
     try {
-      return await this.runProbe(source, profiles);
+      return await this.runProbe(source, profiles, read);
     } catch (err) {
       // MP4 with its index (moov) at the end cannot be probed from a prefix; it still plays as Original.
       if (/\.(mp4|m4v)$/i.test(source.name) && !/blocked/i.test((err as Error).message)) {
@@ -1617,10 +1645,11 @@ export class WebShareHls implements WebShareStreaming {
     }
   }
 
-  private async runProbe(source: WebShareSource, profiles: Map<number, string>): Promise<MoviePlan> {
+  private async runProbe(source: WebShareSource, profiles: Map<number, string>, read?: InspectionRead): Promise<MoviePlan> {
     const bin = this.opts.ffprobePath ?? findFfprobe();
     if (!bin) throw new Error("FFprobe is not available");
-    const prefix = await readRange(source, 0, Math.min(source.size, PROBE_PREFIX_BYTES) - 1);
+    const prefixEnd = Math.min(source.size, PROBE_PREFIX_BYTES) - 1;
+    const prefix = await (read ? read(0, prefixEnd) : readRange(source, 0, prefixEnd));
     // The same passive header gate as playback, before any parser sees the bytes.
     assertVideoHeader(prefix.subarray(0, HEADER_BYTES), source.name);
     const release = await this.acquireGlobal();
@@ -1652,10 +1681,10 @@ export class WebShareHls implements WebShareStreaming {
     }
   }
 
-  private layout(entry: MovieEntry, source: WebShareSource, plan: MoviePlan, signal?: AbortSignal, movieId?: string): Promise<MatroskaLayout> {
+  private layout(entry: MovieEntry, source: WebShareSource, plan: MoviePlan, signal?: AbortSignal, movieId?: string, read?: InspectionRead): Promise<MatroskaLayout> {
     if (!entry.layout) {
       const startedAt = performance.now();
-      entry.layout = readMatroskaLayout(source, plan.durationSec);
+      entry.layout = readMatroskaLayout(source, plan.durationSec, read);
       entry.layout.then((layout) => {
         webHlsLog(`index-ready${movieId ? ` movie=${movieId}` : ""} ms=${Math.round(performance.now() - startedAt)} segments=${layout.segments.length} local=${source.local}`);
       }, () => {});

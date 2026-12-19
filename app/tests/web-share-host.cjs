@@ -887,6 +887,58 @@ test("movieIdFor is deterministic and cached, and sharedEntries caches while inv
   host.invalidateSharedEntriesCache();
 });
 
+test("single-movie playability checks current Drive membership and restrictions on a warm cache", (t) => {
+  const store = require(path.join(distMain, "store.js"));
+  const file = { Path: "Movies/Current.mp4", Name: "Current.mp4", Size: 1024, MimeType: "video/mp4", ModTime: "" };
+  let current = file;
+  let archived = false;
+  let settings = {};
+  const snapshot = t.mock.method(store, "getLibrarySnapshot", () => ({ files: current ? [current] : [] }));
+  t.mock.method(store, "getDriveLibraryEntry", () => current);
+  t.mock.method(store, "getLocalLibraryItemsWithStatus", () => []);
+  t.mock.method(store, "getOverride", () => ({ archived }));
+  t.mock.method(store, "getDlnaSettings", () => settings);
+  t.mock.method(store, "getSanitizedDrivePaths", (deepCleanedOnly) =>
+    current && store.isSanitizedDriveEntry(current.Path, current.Size, current.ModTime, deepCleanedOnly)
+      ? [current.Path] : []);
+  host.invalidateSharedEntriesCache();
+  t.after(() => host.invalidateSharedEntriesCache());
+
+  const id = host.movieIdFor(file.Path);
+  assert.equal(host.isSharedMoviePlayable(id), true);
+  current = null;
+  assert.equal(host.isSharedMoviePlayable(id), false);
+  assert.equal(snapshot.mock.callCount(), 1);
+  current = file;
+  settings = { selectedOnly: true, selectedPaths: ["Movies/Other.mp4"] };
+  assert.equal(host.isSharedMoviePlayable(id), false);
+  const cacheKey = `${file.Path}|${file.Size}|${file.ModTime}`;
+  const sanitized = { version: 1, mode: "remux", cleanedAt: "2026-12-01T00:00:00Z" };
+  store.setMetaEntry(cacheKey, { sanitized }, false, false);
+  assert.equal(store.lookupMetaCached(cacheKey), null);
+  settings = { cleanedOnly: true };
+  assert.equal(host.isSharedMoviePlayable(id), true);
+  const snapshotReads = snapshot.mock.callCount();
+  assert.equal(host.isSharedMoviePlayable(id), true);
+  assert.equal(snapshot.mock.callCount(), snapshotReads);
+
+  settings = { deepCleanedOnly: true };
+  assert.equal(host.isSharedMoviePlayable(id), false);
+  store.setMetaEntry(cacheKey, {
+    sanitized: { ...sanitized, mode: "reencode" },
+    error: "cloud-unavailable",
+    probedAt: 1,
+  }, false, false);
+  assert.equal(store.lookupMetaCached(cacheKey), null);
+  host.invalidateSharedEntriesCache();
+  assert.equal(host.isSharedMoviePlayable(id), true);
+  current = { ...file, ModTime: "2026-12-02T00:00:00Z" };
+  assert.equal(host.isSharedMoviePlayable(id), false);
+  settings = {};
+  archived = true;
+  assert.equal(host.isSharedMoviePlayable(id), false);
+});
+
 test("openPlaybackRangeStream readOnlyCache serves RAM hits, skips uncached fills, caps bounded sockets, and recovers after destroyBackendAgents", async (t) => {
   const http = require("node:http");
   const { spawn } = require("node:child_process");

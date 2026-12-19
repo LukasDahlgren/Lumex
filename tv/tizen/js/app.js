@@ -538,6 +538,12 @@
   }
 
   /** Applies a live "progress" SSE event (from desktop playback or another synced device). */
+  var progressRevisions = Object.create(null);
+  var progressRevision = 0;
+  var deferredProgress = Object.create(null);
+  var deferredContinue = false;
+  var playbackGeneration = 0;
+
   function applyProgressUpdate(data) {
     if (!state.library || !data || !Array.isArray(data.updates)) return;
     var detailChanged = false;
@@ -552,15 +558,25 @@
       if (u.durationSec > 0) m.durationSec = u.durationSec;
       if (u.watched) m.watched = true;
       else delete m.watched;
+      progressRevisions[m.id] = ++progressRevision;
       changed.push(m);
       if (state.detailId === m.id) detailChanged = true;
       if (m.episode) showsChanged = true;
     });
     if (Array.isArray(data.continueWatching)) {
       state.library.continueWatching = data.continueWatching;
+      progressRevision += 1;
     }
     if (!changed.length && !Array.isArray(data.continueWatching)) return;
-    if (L.player.movieId) return;
+    if (L.player.movieId) {
+      changed.forEach(function (m) { deferredProgress[m.id] = true; });
+      deferredContinue = deferredContinue || Array.isArray(data.continueWatching);
+      return;
+    }
+    renderProgress(changed, detailChanged, showsChanged);
+  }
+
+  function renderProgress(changed, detailChanged, showsChanged) {
     changed.forEach(updateCardsForMovie);
     state.homeStale.continue = true;
     if (showsChanged) state.homeStale.shows = true;
@@ -579,7 +595,7 @@
         }
       } else {
         var nextBtns = actions ? Array.prototype.slice.call(actions.querySelectorAll("[data-focus]")) : [];
-        if (nextBtns.length) nav.focus(nextBtns[focusIdx >= 0 && focusIdx < nextBtns.length ? focusIdx : 0]);
+        if (focusIdx >= 0 && nextBtns.length) nav.focus(nextBtns[focusIdx] || nextBtns[0]);
       }
     } else if (!$("home").hidden && state.tab === "home") {
       refreshStaleShelves();
@@ -1355,27 +1371,9 @@
 
   // ---------- Playback ----------
 
-  function waitBriefly(promise, ms) {
-    if (!promise || typeof promise.then !== "function") return Promise.resolve();
-    return new Promise(function (resolve) {
-      var done = false;
-      var timer = setTimeout(function () {
-        if (!done) {
-          done = true;
-          resolve();
-        }
-      }, ms);
-      function finish() {
-        if (done) return;
-        done = true;
-        clearTimeout(timer);
-        resolve();
-      }
-      promise.then(finish, finish);
-    });
-  }
-
   function play(m, startSec, isResume) {
+    var generation = ++playbackGeneration;
+    var hostEpoch = epoch;
     cancelContinuePrewarm();
     cancelDetailPrefetchTimer();
     cancelFocusPrefetchTimer(m && m.id);
@@ -1386,10 +1384,12 @@
       // The event stream can lag a reconnect by a few seconds, so ask the host before refusing.
       api.session().then(
         function () {
+          if (hostEpoch !== epoch || generation !== playbackGeneration) return;
           setOffline(false);
           play(m, startSec, isResume);
         },
         function () {
+          if (hostEpoch !== epoch || generation !== playbackGeneration) return;
           var alt = altHost();
           L.toast(
             alt
@@ -1403,44 +1403,73 @@
     cancelActiveDetailPrefetch(m.id);
     if (prefetchedDetailId === m.id) prefetchedDetailId = null;
     var from = state.detailId ? "detail" : "home";
-    var returnKey = from === "home" && nav.current() ? nav.current().getAttribute("data-key") : state.detailReturn;
+    var focus = L.player.movieId ? playbackReturnFocus : nav.current();
+    playbackReturnFocus = focus;
+    var returnKey = focus && focus.getAttribute("data-key");
     var useResume = Boolean(isResume && startSec > 0);
+    var baseline = progressRevision;
     L.player.open(
       m,
       useResume ? null : startSec || 0,
-      function (_at, _ended, flushed) {
-        // Positions, Continue Watching and watched marks come back from the host's history.
-        afterPlayback(from, returnKey, flushed);
+      function (_at, _ended, flushed, reports) {
+        if (hostEpoch !== epoch || generation !== playbackGeneration) return;
+        L.showScreen(from);
+        if (focus && $(from).contains(focus) && focus.offsetParent !== null) nav.focus(focus);
+        else if (from === "detail") nav.focus($("detailActions").querySelector("[data-focus]"));
+        else restoreFocus(returnKey);
+        if (from === "detail") scheduleDetailBackdropRotation();
+
+        var changed = Object.keys(deferredProgress).map(function (id) { return state.byId[id]; }).filter(Boolean);
+        if (changed.length || deferredContinue) {
+          renderProgress(changed, changed.some(function (item) { return item.id === state.detailId; }),
+            changed.some(function (item) { return Boolean(item.episode); }));
+        }
+        deferredProgress = Object.create(null);
+        deferredContinue = false;
+
+        // A missing progress event can mean a disconnected SSE stream or an unchanged host record.
+        // Fall back to the snapshot's progress fields only, preserving cached metadata and the UI.
+        function current() {
+          return hostEpoch === epoch && generation === playbackGeneration && !L.player.movieId && !state.offline;
+        }
+        function missingProgress() {
+          return Object.keys(reports || {}).filter(function (id) {
+            var item = state.byId[id];
+            var report = reports[id];
+            if (!item || !(progressRevisions[id] > baseline)) return true;
+            if (report.status === "ended") return !item.watched || item.resumeSec > 0;
+            if (report.positionSec <= 5 && !item.resumeSec) return false;
+            return Math.abs((item.resumeSec || 0) - report.positionSec) > 1;
+          });
+        }
+        Promise.resolve(flushed).then(function () {
+          if (!current() || !missingProgress().length) return;
+          // SSE and the state POST use separate connections and can arrive in either order.
+          return new Promise(function (resolve) { setTimeout(resolve, 250); });
+        }).then(function () {
+          if (!current()) return;
+          var missing = missingProgress();
+          if (!missing.length) return;
+          var revision = progressRevision;
+          return api.library().then(function (lib) {
+            if (!current()) return;
+            applyProgressUpdate({
+              updates: lib.movies.filter(function (item) {
+                return missing.indexOf(item.id) >= 0 && !(progressRevisions[item.id] > revision);
+              }).map(function (item) {
+                return { movieId: item.id, resumeSec: item.resumeSec, durationSec: item.durationSec, watched: item.watched };
+              }),
+              continueWatching: revision === progressRevision ? lib.continueWatching : undefined,
+            });
+          });
+        }).catch(function () {});
       },
       nextEpisode,
       useResume ? { resumePoint: startSec } : undefined
     );
   }
 
-  function afterPlayback(from, returnKey, flushed) {
-    waitBriefly(flushed, 2000)
-      .then(function () {
-        return loadLibrary();
-      })
-      .catch(function () {
-        return state.library;
-      })
-      .then(function () {
-        renderHome();
-        if (state.tab === "movies") renderMovies();
-        if (state.tab === "search") renderSearch();
-        if (from === "detail" && state.detailId && state.byId[state.detailId]) {
-          renderDetail(state.byId[state.detailId], false);
-          L.showScreen("detail");
-          scheduleDetailBackdropRotation();
-          nav.focus($("detailActions").querySelector("[data-focus]"));
-        } else {
-          state.detailId = null;
-          L.showScreen("home");
-          restoreFocus(returnKey);
-        }
-      });
-  }
+  var playbackReturnFocus = null;
 
   /** Reloads library metadata and resume points after reconnect or TV wake, updating the visible screen. */
   function refreshSyncedLibrary() {
@@ -1660,6 +1689,7 @@
   function startEvents() {
     if (state.events) state.events.close();
     var server = api.server;
+    var eventEpoch = epoch;
     state.events = api.events({
       open: function () {
         setOffline(false);
@@ -1684,7 +1714,7 @@
         L.player.command(cmd);
       },
       progress: function (data) {
-        applyProgressUpdate(data);
+        if (eventEpoch === epoch) applyProgressUpdate(data);
       },
       phoneConnected: function (data) {
         closePhoneQr(false);
@@ -1731,6 +1761,9 @@
   /** Forgets everything loaded from the current computer before connecting to another one (or none). */
   function resetSession() {
     epoch += 1;
+    deferredProgress = Object.create(null);
+    deferredContinue = false;
+    progressRevisions = Object.create(null);
     stopConnection();
     stopDetailBackdropRotation();
     closePlayDialog(false);
@@ -2136,12 +2169,12 @@
     });
     $("playDialogResume").addEventListener("click", function () {
       var m = playDialogMovie;
-      closePlayDialog(false);
+      closePlayDialog(true);
       if (m) play(m, m.resumeSec || 0, Boolean(m.resumeSec > 0));
     });
     $("playDialogRestart").addEventListener("click", function () {
       var m = playDialogMovie;
-      closePlayDialog(false);
+      closePlayDialog(true);
       if (m) play(m, 0, false);
     });
     Array.prototype.forEach.call(document.querySelectorAll("[data-sort]"), function (b) {
