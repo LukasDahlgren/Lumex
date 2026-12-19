@@ -1,3 +1,4 @@
+import type { InitialTracks } from "./movie-playback-settings";
 import {
   watchMacWorkerMemory,
   type MacWorkerWatchHandle,
@@ -477,7 +478,7 @@ export class NativePlayerSession extends EventEmitter {
   readonly highQuality = readHighQualityVideo();
 
   private readonly socketPath: string;
-  private readonly initialLoad: { url: string; title: string; start: number; audioLanguage: string };
+  private readonly initialLoad: InitialTracks & { url: string; title: string; start: number; audioLanguage: string };
   private readonly prewarmOnly: boolean;
   private watchIdle: boolean;
   private workerWatch: MacWorkerWatchHandle | null = null;
@@ -511,10 +512,10 @@ export class NativePlayerSession extends EventEmitter {
   private lastSave = 0;
   private observer: NativeObserveCallbacks | null = null;
 
-  constructor(socketPath: string, url: string, title: string, start: number, options?: { prewarm?: boolean; audioLanguage?: string }) {
+  constructor(socketPath: string, url: string, title: string, start: number, options?: { prewarm?: boolean; audioLanguage?: string; tracks?: InitialTracks }) {
     super();
     this.socketPath = socketPath;
-    this.initialLoad = { url, title, start, audioLanguage: options?.audioLanguage ?? "en" };
+    this.initialLoad = { url, title, start, audioLanguage: options?.audioLanguage ?? "en", ...options?.tracks };
     this.prewarmOnly = Boolean(options?.prewarm);
     this.watchIdle = this.prewarmOnly;
     const isLoopback = isLoopbackHttpUrl(url);
@@ -946,7 +947,7 @@ export class NativePlayerSession extends EventEmitter {
     this.workerWatch?.setIdle(idle);
   }
 
-  async load(url: string, title: string, start: number, signal?: AbortSignal, audioLanguage = "en"): Promise<void> {
+  async load(url: string, title: string, start: number, signal?: AbortSignal, audioLanguage = "en", tracks?: InitialTracks): Promise<void> {
     this.setWatchIdle(false);
     this.openingFocusPending = true;
     this.loaded = false;
@@ -955,7 +956,7 @@ export class NativePlayerSession extends EventEmitter {
     this.finished = false;
     this.position = null;
     this.duration = null;
-    await this.callRpc("load", { url, title, start, audioLanguage }, 5000, signal);
+    await this.callRpc("load", { url, title, start, audioLanguage, ...tracks }, 5000, signal);
     this.focusOpeningWindow();
   }
 

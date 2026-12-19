@@ -166,3 +166,57 @@ test("episode titles and codes", () => {
   assert.equal(shows.episodeCode({ season: 2024, episode: 315, airDate: "2024-03-15" }), "2024-03-15");
   assert.equal(shows.episodeDisplayTitle({ show: "Lost", season: 1, episode: 1, episodeTitle: "Pilot" }), "Lost – S01E01 – Pilot");
 });
+
+test("episode rows expose direct Resume and generic Play as separate actions", () => {
+  const started = ep("Show", 1, 1, { positionSec: 600, durationSec: 2700 });
+  const unstarted = ep("Show", 1, 2);
+  const { shows } = load([started, unstarted], { activeFilter: "show:show" });
+  const list = { classList: { add() {}, remove() {} }, innerHTML: "" };
+
+  shows.render(list);
+
+  assert.match(list.innerHTML, /data-action="resume" data-idx="0" aria-label="Resume S01E01"/);
+  assert.match(list.innerHTML, /data-action="play" data-idx="1" aria-label="Play S01E02"/);
+});
+
+test("movie page and explicit Resume actions request direct playback while generic Play can prompt", () => {
+  const nodes = new Map();
+  const node = () => ({
+    listeners: new Map(),
+    addEventListener(type, handler) { this.listeners.set(type, handler); },
+  });
+  const $ = (id) => {
+    if (!nodes.has(id)) nodes.set(id, node());
+    return nodes.get(id);
+  };
+  const context = vm.createContext({ window: node(), document: node() });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/renderer/app/movie-actions.js"), "utf8"), context);
+  const launches = [];
+  const movie = { path: "Movie.mkv", progress: { positionSec: 600 } };
+  let playerOpen = false;
+  const actions = context.window.LumexMovieActions.init({
+    $,
+    moviePage: { path: movie.path },
+    moviePageMovie: () => movie,
+    resumePosition: (progress) => progress?.positionSec || 0,
+    focusLivePlayback: () => playerOpen,
+    playMovie: (_, __, options) => launches.push(options?.resume),
+  });
+  const clickMoviePage = () => {
+    const button = { dataset: { pageAction: "play" }, closest: () => null };
+    $("moviePageContent").listeners.get("click")({
+      target: { closest: (selector) => selector === "[data-page-action]" ? button : null },
+    });
+  };
+
+  clickMoviePage();
+  actions.runMovieAction("resume", movie);
+  actions.runMovieAction("play", movie);
+  playerOpen = true;
+  clickMoviePage();
+  playerOpen = false;
+  movie.progress = null;
+  clickMoviePage();
+
+  assert.deepEqual(launches, [true, true, undefined, undefined]);
+});

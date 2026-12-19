@@ -276,3 +276,22 @@ test("stopping before the credits keeps the resume point", async (t) => {
   f.observers[0].progress(100, 300, false, true);
   assert.deepEqual(f.saves.at(-1), { position: 100, ended: false, final: true });
 });
+
+test("only the lead episode warms in credits and it yields to playback", async t => {
+  const f = fixture(t, null, [{ id: "0", path: "Next.mkv", kind: "episode" }]);
+  const events = [];
+  f.player.setPlayerWindowHandlers({ onPreloadEpisode(path) { events.push(path); return () => events.push("cancel"); } });
+  await f.player.launchPlayer("http://127.0.0.1:41234/stream/token/episode.mkv", "Episode.mkv");
+  f.observers[0].chapters([{ title: "Story", time: 0 }, { title: "End Credits", time: 250 }]);
+  f.observers[0].cache(2, false);
+  f.state(0, { positionSec: 252 });
+  assert.deepEqual(events, []);
+  f.observers[0].cache(10, false);
+  f.state(0, { positionSec: 253 });
+  assert.deepEqual(events, ["Next.mkv"]);
+  f.observers[0].buffering(true);
+  assert.deepEqual(events, ["Next.mkv", "cancel"]);
+  f.state(0, { positionSec: 100 });
+  f.observers[0].buffering(false);
+  assert.equal(events.length, 2);
+});

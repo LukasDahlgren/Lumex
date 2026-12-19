@@ -284,7 +284,7 @@ window.createLumexShows = (app) => {
           ${progress ? `<div class="episode-progress" role="progressbar" aria-label="Watched" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(progress * 100)}"><span style="width:${(progress * 100).toFixed(1)}%"></span></div>` : ""}
         </div>
         <button class="btn btn-icon episode-btn episode-watched-btn${watched ? " is-on" : ""}" type="button" data-action="watched" data-idx="${idx}" aria-pressed="${watched}" aria-label="${watched ? `Mark ${code} as not watched` : `Mark ${code} as watched`}" title="${watched ? "Watched" : "Mark as watched"}">${watched ? WATCHED_ICON : UNWATCHED_ICON}</button>
-        <button class="btn btn-icon episode-btn" type="button" data-action="play" data-idx="${idx}" aria-label="${resume ? `Resume ${code}` : `Play ${code}`}" title="${resume ? "Resume" : "Play"}">${PLAY_ICON}</button>
+        <button class="btn btn-icon episode-btn" type="button" data-action="${resume ? "resume" : "play"}" data-idx="${idx}" aria-label="${resume ? `Resume ${code}` : `Play ${code}`}" title="${resume ? "Resume" : "Play"}">${PLAY_ICON}</button>
       </div>`;
   }
 

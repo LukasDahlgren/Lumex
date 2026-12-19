@@ -16,6 +16,8 @@ export interface TrackChoice {
   /** "no" turns the track type off. */
   off?: true;
   id?: number;
+  /** Only this file version has confirmed the embedded track number. */
+  version?: string;
   lang?: string;
   title?: string;
   codec?: string;
@@ -51,6 +53,7 @@ export function validTrackChoice(raw: unknown): TrackChoice | undefined {
   if (value.off === true) return { off: true };
   const out: TrackChoice = {};
   if (typeof value.id === "number" && Number.isSafeInteger(value.id) && value.id >= 0 && value.id <= 999_999) out.id = value.id;
+  const version = text(value.version, 512); if (version) out.version = version;
   const lang = text(value.lang, 32); if (lang) out.lang = lang;
   const title = text(value.title, 160); if (title) out.title = title;
   const codec = text(value.codec, 48); if (codec) out.codec = codec;
@@ -81,6 +84,18 @@ export function validMovieSettings(raw: unknown): MoviePlaybackSettings {
   const picture = validPicture(value.picture);
   if (picture) out.picture = picture;
   return out;
+}
+
+export type InitialTracks = { aid?: string; sid?: string };
+
+/** File replacements and sidecars need the full post-load description match. */
+export function initialTracks(settings: MoviePlaybackSettings, version?: string): InitialTracks {
+  const id = (choice?: TrackChoice) => {
+    if (choice?.off) return "no";
+    if (!version || choice?.version !== version || choice.external || !choice.id) return undefined;
+    return String(choice.id);
+  };
+  return { aid: id(settings.audio), sid: id(settings.subtitle) };
 }
 
 /** Describes the selected track `id` from mpv's track list, so it can be found again on a later play. */

@@ -14,7 +14,7 @@ import { getResumePoint, getResumeStart } from "./resume-position";
 import { findSidecarSubtitles } from "./sidecar-subtitles";
 import { getLibrarySnapshot, getLocalLibraryEntry, getOverride } from "./store";
 
-export type PrefetchPriority = "play" | "page" | "hover" | "continue" | "favorite" | "seed";
+export type PrefetchPriority = "play" | "episode" | "page" | "hover" | "continue" | "favorite" | "seed";
 type BackgroundPriority = "continue" | "favorite" | "seed";
 
 const PRIORITY_RANK: Record<PrefetchPriority, number> = {
@@ -24,7 +24,8 @@ const PRIORITY_RANK: Record<PrefetchPriority, number> = {
   continue: 1,
   hover: 2,
   page: 3,
-  play: 4,
+  episode: 4,
+  play: 5,
 };
 
 /** How long to wait before retrying a path whose speculative prefetch failed. */
@@ -144,8 +145,9 @@ function recordSeededMovie(relPath: string): void {
   seedSaveTimer = setTimeout(flushPersistedSeeds, SEED_CACHE_SAVE_DEBOUNCE_MS);
   seedSaveTimer.unref();
 }
-/** Background Continue Watching paths already attempted this session (prevents looping). */
-const attemptedContinue = new Set<string>();
+// Do not download a new resume immediately after closing that same movie.
+// Other titles must pass the real cache coverage check on every queue rebuild.
+let lastPlayed: string | undefined;
 const failedUntil = new Map<string, number>();
 const lastSpeculativeStartAt = new Map<string, number>();
 const speculativeHistory: Array<{ at: number; bytes: number }> = [];
@@ -207,7 +209,9 @@ function hasActivePlayback(): boolean {
 }
 
 function runPrefetch(relPath: string, startSec: number, priority: PrefetchPriority, sidecars: string[]): void {
-  if (isPlaybackBackedOff() || (priority !== "play" && (hasActivePlayback() || isCoolingDown(relPath)))) return;
+  if (isPlaybackBackedOff()) return;
+  if (priority !== "play" && (isCoolingDown(relPath) ||
+      (priority === "episode" ? sharingActivity.hasActiveStreams() : hasActivePlayback()))) return;
   if (priority === "play") {
     hasPendingPlayStart = true;
     notePlayPrefetchStart?.(relPath, startSec);
@@ -238,7 +242,6 @@ function runPrefetch(relPath: string, startSec: number, priority: PrefetchPriori
   }
   // RAM coverage says nothing about the shared cache, so seeds always ask the bucket.
   if (priority !== "seed" && hasCachedPrefetchTarget(relPath, startSec, windowBytes, sidecars)) {
-    if (priority === "continue") attemptedContinue.add(relPath);
     return;
   }
 
@@ -280,7 +283,7 @@ function runPrefetch(relPath: string, startSec: number, priority: PrefetchPriori
       if (result !== "skipped") recordSeededMovie(relPath);
       return result !== "skipped";
     })
-    : prefetchPlaybackTarget(relPath, { startSec, windowBytes, sidecars, signal: abort.signal });
+    : prefetchPlaybackTarget(relPath, { startSec, windowBytes, sidecars, signal: abort.signal, nextEpisode: priority === "episode" });
   void run.then((ok) => {
     if (abort.signal.aborted) {
       if (historyEntry) historyEntry.bytes = Math.min(historyEntry.bytes, 16 * 1024 * 1024);
@@ -288,7 +291,6 @@ function runPrefetch(relPath: string, startSec: number, priority: PrefetchPriori
     }
     if (activeJob !== job) return;
     activeJob = null;
-    if (ok && priority === "continue") attemptedContinue.add(relPath);
     if (job.upgrade) {
       runPrefetch(relPath, job.upgrade.startSec, job.priority, job.upgrade.sidecars);
     } else if (!ok && job.priority !== "play") {
@@ -316,7 +318,7 @@ function scheduleNextBackground(delayMs: number): void {
       } else {
         // Match the shelf: a title stopped in the first 10 s still resumes (from 0).
         const progress = getProgress(path);
-        if (getResumePoint(progress) <= 0 || attemptedContinue.has(path)) continue;
+        if (getResumePoint(progress) <= 0 || path === lastPlayed) continue;
         runPrefetch(path, getResumeStart(progress), priority, findSidecarSubtitles(path, files).map((sub) => sub.relPath));
       }
     }
@@ -334,7 +336,7 @@ export function requestMoviePrefetch(
   startOverride?: number,
 ): void {
   if (!relPath) return;
-  if (priority !== "play" && hasActivePlayback()) return;
+  if (priority !== "play" && priority !== "episode" && hasActivePlayback()) return;
   if (getLocalLibraryEntry(relPath)) return;
   const libraryFiles = getLibrarySnapshot().files;
   const item = libraryFiles.find((entry) => entry.Path === relPath);
@@ -348,9 +350,20 @@ export function requestMoviePrefetch(
   runPrefetch(relPath, startSec, priority, sidecars);
 }
 
+/** Only a lead episode may compete with playback, and only while the player has headroom. */
+export function prefetchNextEpisode(path: string): () => void {
+  requestMoviePrefetch(path, "episode");
+  const job = activeJob;
+  return () => {
+    if (job && activeJob === job && job.relPath === path && job.priority === "episode") {
+      cancelSpeculativeMoviePrefetch(path);
+    }
+  };
+}
+
 /** Closing a player should not immediately download another large window for that movie. */
 export function noteMoviePlayed(relPath: string): void {
-  attemptedContinue.add(relPath);
+  lastPlayed = relPath;
 }
 
 /** Rebuild the idle queue from the current shelf membership, without restarting warm movies. */
@@ -380,9 +393,9 @@ export function scheduleContinueWatchingPrefetch(): void {
   backgroundQueue = [];
   if (isPlaybackBackedOff()) return;
   for (const path of continuing) {
-    if (!attemptedContinue.has(path)) backgroundQueue.push({ path, priority: "continue" });
+    if (path !== lastPlayed) backgroundQueue.push({ path, priority: "continue" });
   }
-  for (const path of favoritePaths.filter((path) => !continuing.has(path) || attemptedContinue.has(path)).slice(0, plan.favoriteCount)) {
+  for (const path of favoritePaths.filter((path) => !continuing.has(path) || path === lastPlayed).slice(0, plan.favoriteCount)) {
     backgroundQueue.push({ path, priority: "favorite" });
   }
   // Then store every other movie's start in the shared cache, newest first, so any cold Play
@@ -441,7 +454,7 @@ export function resetPrefetchCoordinator(): void {
   }
   cancelAllSpeculativePrefetches(true);
   hasPendingPlayStart = false;
-  attemptedContinue.clear();
+  lastPlayed = undefined;
   failedUntil.clear();
   lastSpeculativeStartAt.clear();
   speculativeHistory.length = 0;

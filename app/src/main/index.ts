@@ -37,7 +37,7 @@ import {
   restoreActivePlayerWindows,
 } from "./player";
 import { closePlaybackProxy, getPrefetchCacheMemoryBytes, getStreamPid, getStreamPort, sampleStreamDriveReads, startStreamIdleWatchdog, stopStreamIdleWatchdog, stopStreamServer, setPlaybackStreamErrorListener, setStreamServerStartedListener, setUnindexedPlaybackListener } from "./rclone";
-import { cancelAllSpeculativePrefetches, scheduleContinueWatchingPrefetch, setPrefetchBatteryCheck } from "./playback-prefetch";
+import { cancelAllSpeculativePrefetches, prefetchNextEpisode, scheduleContinueWatchingPrefetch, setPrefetchBatteryCheck } from "./playback-prefetch";
 import { invalidateWindowsHdrCache } from "./windows-hdr";
 import { invalidateMacHdrCache } from "./mac-hdr";
 import { prewarmDarwinMetalCacheDir } from "./native-mac-player";
@@ -1036,6 +1036,7 @@ if (!gotSingleInstanceLock) {
 
       setPlayerQuitHandler(requestQuit);
       setPlayerWindowHandlers({
+        onPreloadEpisode: prefetchNextEpisode,
         onPlaybackLoaded: () => {
           startPlaybackPowerSaveBlocker();
           hideMainWindowForPlayback();

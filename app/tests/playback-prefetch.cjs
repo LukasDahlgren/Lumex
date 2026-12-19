@@ -366,3 +366,46 @@ test("Play records its start offset even when the window is already warm, update
   f.cancelAllSpeculativePrefetches(true);
   assert.equal(f.state.playStartsCleared, 1);
 });
+
+test("a missing Continue Watching window gets another chance after a different movie closes", async t => {
+  const f = fixture(t);
+  f.scheduleContinueWatchingPrefetch();
+  f.advance(1500);
+  const first = f.calls[0];
+  first.finish();
+  await tick();
+  f.cancelAllSpeculativePrefetches();
+  f.warm.delete(first.path + ":" + first.windowBytes);
+  f.advance(60_000);
+  f.noteMoviePlayed(first.path);
+  f.scheduleContinueWatchingPrefetch();
+  f.advance(1500);
+  assert.equal(f.calls.filter(c => c.windowBytes).length, 1, "no immediate refill of the movie just closed");
+  f.cancelAllSpeculativePrefetches();
+  f.noteMoviePlayed("Page.mkv");
+  f.scheduleContinueWatchingPrefetch();
+  f.advance(1500);
+  assert.equal(f.calls.at(-1).path, first.path);
+  assert.equal(f.calls.at(-1).windowBytes, first.windowBytes);
+  assert.equal(f.calls.at(-1).startSec, 110);
+});
+
+test("credits may preload one episode during playback, yielding to sharing, cancellation and Play", t => {
+  const f = fixture(t);
+  f.state.playing = true;
+  f.state.sharingActive = true;
+  f.prefetchNextEpisode("Show.S01E01.mkv");
+  f.state.sharingActive = false;
+  f.requestMoviePrefetch("Page.mkv", "hover");
+  assert.equal(f.calls.length, 0);
+  const cancel = f.prefetchNextEpisode("Show.S01E01.mkv");
+  assert.ok(f.calls[0].windowBytes);
+  cancel();
+  assert.ok(f.calls[0].signal.aborted);
+  f.advance(31_000);
+  const stop = f.prefetchNextEpisode("Show.S01E01.mkv");
+  f.requestMoviePrefetch("Show.S01E01.mkv", "play");
+  stop();
+  assert.equal(f.calls.length, 2);
+  assert.equal(f.calls[1].signal.aborted, false, "Play owns the matching in-flight job");
+});

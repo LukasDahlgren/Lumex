@@ -133,7 +133,8 @@ $("moviePageContent").addEventListener("click", (event) => {
     }
     // A transfer page only shows the synopsis and file details toggles; its path is not a library path.
     if (movie.transfer) return;
-    runMovieAction(action, movie, action === "copy" ? null : button);
+    const playbackAction = action === "play" && resumePosition(movie.progress) ? "resume" : action;
+    runMovieAction(playbackAction, movie, action === "copy" ? null : button);
   }
 });
 $("moviePageContent").addEventListener("load", (event) => {
@@ -273,7 +274,9 @@ async function setMovieFavoriteState(movie, nextFavorite) {
 
 function runMovieAction(action, movie, btn = null) {
   // Play on a movie that is already open raises its player instead of restarting it.
-  if (action === "play") { if (!host.focusLivePlayback(movie)) host.playMovie(movie, btn); }
+  if (action === "play" || action === "resume") {
+    if (!host.focusLivePlayback(movie)) host.playMovie(movie, btn, action === "resume" ? { resume: true } : undefined);
+  }
   else if (action === "share-tv") host.shareMovieToTv(movie, btn);
   else if (action === "toggle-tv-pick") host.toggleTvPickMovie(movie);
   else if (action === "clean") openCleanConfirmModal(movie);
@@ -339,7 +342,7 @@ function openMovieContextMenu(item, x, y) {
       ? [{ action: "stop-playback", icon: ICONS.stop, label: "Stop playing" }]
       : resume
       ? [
-        { action: "play", icon: ICONS.play, label: "Resume", hint: formatResumeClock(resume), cls: "primary", aria: `Resume from ${formatResumeClock(resume)}` },
+        { action: "resume", icon: ICONS.play, label: "Resume", hint: formatResumeClock(resume), cls: "primary", aria: `Resume from ${formatResumeClock(resume)}` },
         { action: "play-start", icon: ICONS.reset, label: "Play from start" },
       ]
       : [{ action: "play", icon: ICONS.play, label: "Play", cls: "primary" }],
@@ -452,7 +455,7 @@ function openMovieContextMenu(item, x, y) {
 
 for (const type of ["pointerover", "focusin"]) {
   $("movieList").addEventListener(type, (e) => {
-    const btn = e.target.closest?.('button[data-action="play"][data-idx]');
+    const btn = e.target.closest?.('button:is([data-action="play"], [data-action="resume"])[data-idx]');
     if (btn) {
       const movie = window._renderedMovies?.[Number(btn.dataset.idx)];
       host.prewarmStreamFor(movie);
@@ -469,7 +472,7 @@ for (const type of ["pointerover", "focusin"]) {
 }
 for (const type of ["pointerout", "focusout"]) {
   $("movieList").addEventListener(type, (e) => {
-    const target = e.target.closest?.('button[data-action="play"][data-idx], .movie-card[data-idx], .movie-row[data-idx]');
+    const target = e.target.closest?.('button:is([data-action="play"], [data-action="resume"])[data-idx], .movie-card[data-idx], .movie-row[data-idx]');
     if (!target) return;
     if (e.relatedTarget && target.contains(e.relatedTarget)) return;
     host.cancelHoverPrefetch();

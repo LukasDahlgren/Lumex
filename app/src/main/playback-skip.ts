@@ -105,6 +105,11 @@ export class PlaybackSkipController {
 
   get markers(): ResolvedSkipMarkers { return { ...this.resolved }; }
 
+  get inCreditsWindow(): boolean {
+    const kind = this.currentPrompt()?.kind;
+    return kind === "credits" || kind === "up-next";
+  }
+
   get positionSec(): number | null { return this.position; }
 
   /** Manual markers from the movie's override; they win over detected ones. */

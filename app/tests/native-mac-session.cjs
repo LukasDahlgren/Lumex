@@ -122,7 +122,7 @@ test('native helper spawns out-of-process with sandbox, sanitized env, and JSON-
 
   const helper = '/Applications/Lumex.app/Contents/Helpers/Lumex Player.app/Contents/MacOS/Lumex Player';
   assert.equal(mod.nativeMacPlayerPath(), helper);
-  const session = new mod.NativePlayerSession(socketPath, 'http://127.0.0.1:41234/stream/tok/movie.mp4', 'Movie', 12.5);
+  const session = new mod.NativePlayerSession(socketPath, 'http://127.0.0.1:41234/stream/tok/movie.mp4', 'Movie', 12.5, { tracks: { aid: '2', sid: '3' } });
   t.after(() => session.kill());
   await new Promise((resolve) => session.once('spawn', resolve));
 
@@ -154,6 +154,8 @@ test('native helper spawns out-of-process with sandbox, sanitized env, and JSON-
   const methods = receivedRequests.map((r) => r.method);
   assert.deepEqual(methods, ['load', 'focus', 'setAudioTrack', 'setSubtitleTrack', 'seek']);
   assert.equal(receivedRequests[0].params.start, 12.5);
+  assert.equal(receivedRequests[0].params.aid, '2');
+  assert.equal(receivedRequests[0].params.sid, '3');
   assert.equal(receivedRequests[0].params.audioLanguage, 'en');
   assert.equal(receivedRequests[0].params.title, 'Movie');
   assert.equal(receivedRequests[0].params.url, 'http://127.0.0.1:41234/stream/tok/movie.mp4');

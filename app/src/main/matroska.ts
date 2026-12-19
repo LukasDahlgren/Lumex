@@ -212,20 +212,23 @@ export function matroskaDolbyVisionProfile(head: Buffer): number | null | undefi
   return undefined;
 }
 
-/**
- * Resolves the absolute Cluster byte offset and timestamp for `targetSec` using the file's
- * header and cached Cues. Returns the last keyframe cluster at or before `targetSec`
- * (or the earliest cue if none precedes it).
- */
-export function matroskaCueForTime(head: Buffer, cues: Buffer, targetSec: number): { offset: number; timeSec: number } | undefined {
-  if (!Number.isFinite(targetSec) || targetSec < 0) return undefined;
-  const info = matroskaSegmentInfo(head);
-  if (!info) return undefined;
+type CueEntry = { timeSec: number; position: number };
+type CueIndex = { timestampScale: number; videoTracks: Set<number>; entries: CueEntry[] };
+
+// Cached Cues buffers are immutable. Dropping a buffer also releases its sole index.
+const cueIndexes = new WeakMap<Buffer, CueIndex>();
+
+// Dense subtitle indexes can contain hundreds of thousands of points. Above this
+// limit use the old constant-space lookup rather than retaining an object per cue.
+const MAX_INDEXED_POINTS = 32_768;
+
+function parseCueIndex(cues: Buffer, timestampScale: number, videoTracks: Set<number>, targetSec: number): CueEntry[] | CueEntry {
   const cuesHeader = headerAt(cues, 0);
-  if (!cuesHeader || cuesHeader.id !== CUES_ID) return undefined;
+  if (!cuesHeader || cuesHeader.id !== CUES_ID) return [];
   const cuesEnd = cuesHeader.size === undefined ? cues.length : Math.min(cuesHeader.data + cuesHeader.size, cues.length);
-  let bestAtOrBefore: { timeSec: number; position: number } | undefined;
-  let earliest: { timeSec: number; position: number } | undefined;
+  const entries: CueEntry[] = [];
+  let earliest: CueEntry | undefined;
+  let previous: CueEntry | undefined;
   for (let offset = cuesHeader.data; offset < cuesEnd;) {
     const point = headerAt(cues, offset);
     if (!point || point.size === undefined || point.data + point.size > cuesEnd) break;
@@ -252,23 +255,58 @@ export function matroskaCueForTime(head: Buffer, cues: Buffer, targetSec: number
           }
           if (clusterPos !== undefined) {
             if (fallbackPos === undefined) fallbackPos = clusterPos;
-            if (track !== undefined && info.videoTracks.has(track) && preferredPos === undefined) preferredPos = clusterPos;
+            if (track !== undefined && videoTracks.has(track) && preferredPos === undefined) preferredPos = clusterPos;
           }
         }
         fieldPos = field.data + field.size;
       }
       const chosenPos = preferredPos ?? fallbackPos;
       if (cueTime !== undefined && chosenPos !== undefined) {
-        const timeSec = (cueTime * info.timestampScale) / 1e9;
-        if (!earliest || timeSec < earliest.timeSec) earliest = { timeSec, position: chosenPos };
-        if (timeSec <= targetSec && (!bestAtOrBefore || timeSec >= bestAtOrBefore.timeSec)) {
-          bestAtOrBefore = { timeSec, position: chosenPos };
-        }
+        const timeSec = (cueTime * timestampScale) / 1e9;
+        const entry = { timeSec, position: chosenPos };
+        if (entries.length <= MAX_INDEXED_POINTS) entries.push(entry);
+        if (!earliest || timeSec < earliest.timeSec) earliest = entry;
+        if (timeSec <= targetSec && (!previous || timeSec >= previous.timeSec)) previous = entry;
       }
     }
     offset = point.data + point.size;
   }
-  const chosen = bestAtOrBefore ?? earliest;
+  if (entries.length > MAX_INDEXED_POINTS) return previous ?? earliest!;
+  // Stable sorting preserves file order for duplicate timestamps.
+  return entries.sort((a, b) => a.timeSec - b.timeSec);
+}
+
+/**
+ * Resolves the absolute Cluster byte offset and timestamp for `targetSec` using the file's
+ * header and cached Cues. Returns the last keyframe cluster at or before `targetSec`
+ * (or the earliest cue if none precedes it).
+ */
+export function matroskaCueForTime(head: Buffer, cues: Buffer, targetSec: number): { offset: number; timeSec: number } | undefined {
+  if (!Number.isFinite(targetSec) || targetSec < 0) return undefined;
+  const info = matroskaSegmentInfo(head);
+  if (!info) return undefined;
+  let index = cueIndexes.get(cues);
+  const cachedTracks = index?.videoTracks;
+  if (!index || index.timestampScale !== info.timestampScale || !cachedTracks ||
+      cachedTracks.size !== info.videoTracks.size ||
+      ![...info.videoTracks].every(track => cachedTracks.has(track))) {
+    const entries = parseCueIndex(cues, info.timestampScale, info.videoTracks, targetSec);
+    if (!Array.isArray(entries)) {
+      const offset = info.segmentData + entries.position;
+      return Number.isSafeInteger(offset) ? { offset, timeSec: entries.timeSec } : undefined;
+    }
+    index = { timestampScale: info.timestampScale, videoTracks: info.videoTracks, entries };
+    cueIndexes.set(cues, index);
+  }
+  const { entries } = index;
+  let low = 0;
+  let high = entries.length;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (entries[mid].timeSec <= targetSec) low = mid + 1;
+    else high = mid;
+  }
+  const chosen = entries[Math.max(0, low - 1)];
   if (!chosen) return undefined;
   const absolute = info.segmentData + chosen.position;
   return Number.isSafeInteger(absolute) ? { offset: absolute, timeSec: chosen.timeSec } : undefined;

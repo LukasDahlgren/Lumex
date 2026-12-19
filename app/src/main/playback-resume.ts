@@ -72,6 +72,7 @@ export interface ResumableBody {
   /** Checked before each reconnect; false ends the response (for example, a provider denial). */
   canRetry?: () => boolean;
   onBytes?: (bytes: number) => void;
+  onChunk?: (position: number, chunk: Buffer) => void;
   onReconnect?: (position: number, attempt: number, reason: string) => void;
   onGiveUp?: (position: number, reason: string) => void;
 }
@@ -110,6 +111,7 @@ export function pipeResumable(body: ResumableBody): void {
       const owed = body.end + 1 - next;
       if (chunk.length > owed) chunk = chunk.subarray(0, owed);
       if (!chunk.length) return;
+      body.onChunk?.(next, chunk);
       next += chunk.length;
       sinceReconnect += chunk.length;
       if (sinceReconnect >= PROGRESS_RESET_BYTES) failures = 0;

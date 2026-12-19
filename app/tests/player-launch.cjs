@@ -21,6 +21,10 @@ function fixture(t, options = {}) {
   const windowsPlayer = fakeWindowsPlayer(dist, {
     spawnError: options.spawnError,
     onCommand(command, record, request) {
+      if (options.tracks && command[0] === "get_property" && command[1] === "track-list") {
+        record.pipe.reply(request, options.tracks);
+        return true;
+      }
       if (command[0] !== "loadfile") return false;
       // The movie loads; the reply is split across writes and follows unrelated output.
       record.event([
@@ -39,6 +43,11 @@ function fixture(t, options = {}) {
   instance.filename = filename;
   instance.paths = Module._nodeModulePaths(path.dirname(filename));
   const mocks = {
+    ...(options.settings ? { "./movie-playback-settings": {
+      ...require(path.join(dist, "main/movie-playback-settings.js")),
+      readMoviePlaybackSettings: () => ({ ...options.settings }),
+      saveMoviePlaybackSettings: (_, patch) => Object.assign(options.settings, patch),
+    } } : {}),
     ...(options.native ? { "./native-mac-player": options.native } : {}),
     "./windows-player": options.native ? { usesWindowsPlayerSandbox: () => false } : windowsPlayer.module,
     "./player-focus": { focusPlayerWindow() {} },
@@ -302,4 +311,36 @@ test("macOS restoreSettings dispatches pre-track RPCs in parallel before startup
 test("reports player spawn failure", async (t) => {
   const f = fixture(t, { spawnError: true });
   assert.equal((await f.player.launchPlayer("http://fixture/movie")).ok, false);
+});
+
+test("embedded track numbers are verified once and preselected on the same file before load", async t => {
+  const settings = { audio: { id: 1, lang: "fr" }, subtitle: { id: 2, lang: "sv" } };
+  const tracks = [{ type: "audio", id: 2, lang: "fr", selected: true }, { type: "sub", id: 4, lang: "sv", selected: true }];
+  const f = fixture(t, { settings, tracks });
+  const open = async version => {
+    const result = await f.player.launchPlayer("movie.mkv", "movie", "Movie", undefined, 60, "en", [], undefined, undefined, version);
+    assert.ok(result.ok, result.error);
+    const proc = f.players.at(-1);
+    await until(() => proc.commands.some(c => c[1] === "user-data/lumex-settings-pending" && c[2] === false));
+    const commands = proc.commands.splice(0);
+    const load = commands.findIndex(c => c[0] === "loadfile");
+    assert.ok(load >= 0);
+    assert.ok(!commands.some(c => ["seek", "drop-buffers"].includes(c[0])));
+    return commands.slice(0, load).filter(c => ["options/sid", "options/aid"].includes(c[1])).map(c => c[2]);
+  };
+  assert.deepEqual(await open("v1"), []);
+  assert.equal(settings.audio.version, "v1");
+  assert.deepEqual(await open("v1"), ["2", "4"]);
+  assert.deepEqual(await open("v2"), ["auto", "auto"]);
+  assert.equal(settings.subtitle.version, "v2");
+  f.player.stopAllPlayers();
+  assert.deepEqual(await open("v2"), ["2", "4"]);
+});
+
+test("track startup leaves sidecars and unknown file versions to post-load matching", () => {
+  const { initialTracks, validMovieSettings } = require(path.join(dist, "main/movie-playback-settings.js"));
+  const settings = validMovieSettings({ audio: { id: 2, version: "v1" }, subtitle: { id: 4, external: "Film.srt", version: "v1" } });
+  assert.deepEqual(initialTracks(settings, "v1"), { aid: "2", sid: undefined });
+  assert.deepEqual(initialTracks(settings), { aid: undefined, sid: undefined });
+  assert.deepEqual(initialTracks({ subtitle: { off: true } }), { aid: undefined, sid: "no" });
 });

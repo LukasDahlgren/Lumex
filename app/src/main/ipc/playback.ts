@@ -47,6 +47,10 @@ import { prewarmWindowsHdr } from "../windows-hdr";
 import { usesWindowsPlayerSandbox } from "../windows-player";
 import { errorMessage, playerBin, sanitizeRelPath, type IpcContext } from "./shared";
 
+function trackVersion(size: number, modTime: string, id?: string): string | undefined {
+  return size > 0 && modTime ? JSON.stringify([size, modTime, id]) : undefined;
+}
+
 /** Asks whether to resume a started movie. `resumeDirectly` skips the prompt (Continue Watching). */
 export async function choosePlaybackStart(
   window: BrowserWindow | null,
@@ -145,7 +149,8 @@ async function playMovieCore(
       cancelAllSpeculativePrefetches?.(true);
       notifyOpening?.(cleanPath);
       const audioLanguage = await getPlaybackAudioLanguage(cleanPath, title, year, file.poster || undefined);
-      const launched = await launchPlayer(current.localPath, cleanPath, title, undefined, start, audioLanguage);
+      const launched = await launchPlayer(current.localPath, cleanPath, title, undefined, start, audioLanguage, [], undefined, undefined,
+        trackVersion(current.size, current.modTime));
       timing("player launch");
       if (!launched.ok) {
         return { ok: false, error: launched.error || "Failed to launch media player" };
@@ -224,7 +229,8 @@ async function playMovieCore(
       return subUrl ? [{ url: subUrl, name: sub.name, title: sub.title, ...(sub.lang ? { lang: sub.lang } : {}) }] : [];
     });
     if (subtitles.length) tracePlayback(`sidecar subtitles: ${subtitles.length}`);
-    const launched = await launchPlayer(url, cleanPath, title, undefined, start, await audioLanguage, subtitles, sourceCheck, streams.release);
+    const launched = await launchPlayer(url, cleanPath, title, undefined, start, await audioLanguage, subtitles, sourceCheck, streams.release,
+      trackVersion(updatedItem.Size, updatedItem.ModTime, updatedItem.ID));
     if (launched.ok) pendingStreams = undefined; // The player now owns this movie and its sidecars.
     timing("player launch");
     tracePlayback(`final confirmation to mpv handoff: ${Math.round(performance.now() - confirmedAt)}ms`);

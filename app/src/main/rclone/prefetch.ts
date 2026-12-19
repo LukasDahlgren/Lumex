@@ -1,7 +1,7 @@
 import * as http from "http";
 import { tracePlayback } from "../playback-trace";
 import { mediaCache, sharedCacheUsage, sharedUploadsSettled } from "../shared-cache";
-import { HEAD_CACHE_BYTES, PlaybackRangeCache } from "../playback-range-cache";
+import { HEAD_CACHE_BYTES, MAX_CUES_CACHE_BYTES, PlaybackRangeCache } from "../playback-range-cache";
 import { prefetchMemoryPlan } from "../playback-memory";
 import { validRange } from "../playback-resume";
 import { traceDrive, isDriveTraceEnabled } from "../drive-trace";
@@ -161,28 +161,18 @@ export function getPrefetchCacheMemoryBytes(): number {
   return total;
 }
 
-/**
- * Drops heavy media windows from other movies (preserving their compact header + Cues indexes
- * and any actively streaming cache) so active playback doesn't share RAM with idle prefetch windows.
- */
-function evictOtherMediaWindows(protectRelPath?: string): number {
-  let freed = 0;
-  for (const [relPath, cache] of rangeCaches) {
-    if (relPath === protectRelPath || cache.inUse) continue;
-    freed += cache.evictMediaWindows();
+// Keep warm windows across plays when they fit. In particular a credits preload
+// must never evict the movie whose player is still reading through the proxy.
+function playerOwnsCache(path: string, cache: PlaybackRangeCache): boolean {
+  if (cache.inUse) return true;
+  for (const token of streamState.pathToTokens.get(path) ?? []) {
+    if (streamState.tokenToTarget.get(token)?.sessionKind === "movie") return true;
   }
-  if (freed > 0) {
-    tracePlayback(`stream cache: evicted ${Math.round(freed / (1024 * 1024))} MiB of other movies' prefetch windows for active playback`);
-  }
-  return freed;
+  return false;
 }
 
 function enforceRangeCacheBudget(protectRelPath?: string): void {
-  // While a player is actively running, keep other movies down to their compact header + Cues
-  // so Electron RAM stays lean beside the player's own demuxer and video buffers.
-  if (streamState.activePlayersChecker()) {
-    evictOtherMediaWindows(protectRelPath);
-  }
+  const protectedCache = (path: string, cache: PlaybackRangeCache) => path === protectRelPath || playerOwnsCache(path, cache);
   const budgetBytes = prefetchMemoryPlan().budgetMiB * 1024 * 1024;
   let total = getPrefetchCacheMemoryBytes();
   // Pass 1a: evict large media windows from non-pinned (browsed page/hover) entries first so
@@ -190,7 +180,7 @@ function enforceRangeCacheBudget(protectRelPath?: string): void {
   if (total > budgetBytes) {
     for (const [relPath, cache] of rangeCaches) {
       if (total <= budgetBytes) break;
-      if (relPath === protectRelPath || cache.inUse || pinnedRangeCaches.has(relPath)) continue;
+      if (protectedCache(relPath, cache) || pinnedRangeCaches.has(relPath)) continue;
       total -= cache.evictMediaWindows();
     }
   }
@@ -198,7 +188,7 @@ function enforceRangeCacheBudget(protectRelPath?: string): void {
   if (total > budgetBytes) {
     for (const [relPath, cache] of rangeCaches) {
       if (total <= budgetBytes) break;
-      if (relPath === protectRelPath || cache.inUse || !pinnedRangeCaches.has(relPath)) continue;
+      if (protectedCache(relPath, cache) || !pinnedRangeCaches.has(relPath)) continue;
       total -= cache.evictMediaWindows();
     }
   }
@@ -208,7 +198,7 @@ function enforceRangeCacheBudget(protectRelPath?: string): void {
   if (total <= budgetBytes && rangeCaches.size <= MAX_RANGE_CACHES) return;
   for (const [relPath, cache] of [...rangeCaches].sort(([a], [b]) => rank(a) - rank(b))) {
     if (total <= budgetBytes && rangeCaches.size <= MAX_RANGE_CACHES) break;
-    if (relPath === protectRelPath || cache.inUse) continue;
+    if (protectedCache(relPath, cache)) continue;
     disposeRangeCache(relPath);
     total = getPrefetchCacheMemoryBytes();
   }
@@ -219,7 +209,7 @@ export function allowPlaybackPrefetch(relPath: string): void {
   const clean = normalizePlaybackRelPath(relPath);
   if (!clean) return;
   prefetchAllowedUntil.set(clean, Date.now() + PLAYBACK_PREFETCH_WINDOW_MS);
-  evictOtherMediaWindows(clean);
+  enforceRangeCacheBudget(clean);
   const startSec = pendingPlayStart.get(clean);
   if (startSec !== undefined) {
     pendingPlayStart.delete(clean);
@@ -408,6 +398,8 @@ async function prefetchSidecarFile(relPath: string, movieRelPath: string, signal
 }
 
 export interface PrefetchTargetOptions {
+  /** A credits preload must leave room for the current player. */
+  nextEpisode?: boolean;
   /** Expected playback start position in seconds (0 for beginning). */
   startSec?: number;
   /** Override media window size in bytes (defaults to RAM-scaled prefetchMemoryPlan().windowMiB). */
@@ -430,6 +422,16 @@ export async function prefetchPlaybackTarget(relPath: string, options: PrefetchT
   // Already satisfied in RAM: return without waking an idled-out rclone or resetting idle timers.
   if (hasCachedPrefetchTarget(clean, startSec, windowBytes, options.sidecars)) {
     return true;
+  }
+  if (options.nextEpisode) {
+    // All other idle windows can be evicted. Keep the current player, existing
+    // sidecars and this episode's index within the same RAM budget.
+    let reserved = sidecarCacheBytes + windowBytes + MAX_CUES_CACHE_BYTES + (startSec > 0 ? HEAD_CACHE_BYTES : 0);
+    reserved += Math.min(options.sidecars?.length ?? 0, MAX_PREFETCH_SIDECARS_PER_MOVIE) * MAX_SIDECAR_CACHE_BYTES;
+    for (const [path, cache] of rangeCaches) {
+      if (path !== clean && playerOwnsCache(path, cache)) reserved += cache.memoryBytes();
+    }
+    if (reserved > prefetchMemoryPlan().budgetMiB * 1024 ** 2) return false;
   }
   streamState.activePrefetches += 1;
   const trackedPaths = [

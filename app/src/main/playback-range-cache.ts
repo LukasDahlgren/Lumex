@@ -176,6 +176,9 @@ export class PlaybackRangeCache {
   private cuesCache?: CachedCues;
   private cuesChecked = false;
   private windows: CachedWindow[] = [];
+  // A fixed-size ring for the latest contiguous provider bytes beyond the startup/seek windows.
+  private recent?: { data: Buffer; start: number; end: number };
+  private readonly playbackReads = new WeakSet<ServerResponse>();
   private disposed = false;
   private activeReaders = 0;
   private waitingReaders = 0;
@@ -214,7 +217,7 @@ export class PlaybackRangeCache {
 
   /** Approximate total Buffer bytes currently held in memory by this movie cache. */
   memoryBytes(): number {
-    let total = this.head?.length ?? 0;
+    let total = (this.head?.length ?? 0) + (this.recent?.data.length ?? 0);
     if (this.cuesCache) {
       total += this.cuesCache.data ? this.cuesCache.data.length : this.cuesCache.length;
     }
@@ -265,7 +268,7 @@ export class PlaybackRangeCache {
 
   /** Drops large media windows (keeping tiny header + Cues) to reclaim RAM. Returns bytes freed. */
   evictMediaWindows(): number {
-    if (!this.windows.length || this.activeReaders > 0) return 0;
+    if ((!this.windows.length && !this.recent) || this.inUse) return 0;
     const before = this.memoryBytes();
     for (const win of this.windows) {
       destroyFill(win.fill);
@@ -276,6 +279,7 @@ export class PlaybackRangeCache {
       win.length = 0;
     }
     this.windows = [];
+    this.recent = undefined;
     this.notify();
     return Math.max(0, before - this.memoryBytes());
   }
@@ -351,8 +355,10 @@ export class PlaybackRangeCache {
   private openWindowContinuation(win: CachedWindow): boolean {
     if (this.disposed || this.size === undefined) return false;
     if (!win.complete || win.fill || win.continuation || win.start + win.length >= this.size) return false;
+    const after = win.start + win.length;
+    if (this.recent && after >= this.recent.start && after < this.recent.end) return false;
     this.hold(
-      win.start + win.length,
+      after,
       `the range after the cached ${win.kind} window`,
       (held) => { win.continuation = held; },
       (held) => win.continuation === held,
@@ -413,6 +419,7 @@ export class PlaybackRangeCache {
       win.data = undefined;
     }
     this.windows = [];
+    this.recent = undefined;
     this.head = undefined;
     this.headLength = 0;
     this.notify();
@@ -458,12 +465,32 @@ export class PlaybackRangeCache {
     });
   }
 
+  private rememberStream(position: number, chunk: Buffer): void {
+    if (!this.recent) {
+      this.recent = { data: Buffer.allocUnsafe(Math.min(COLD_SEEK_CACHE_BYTES, this.size!)), start: position, end: position };
+      this.onMemoryChange?.();
+    }
+    const ring = this.recent;
+    if (position !== ring.end) ring.start = position; // A seek must never expose bytes across a gap.
+    ring.end = position + chunk.length;
+    ring.start = Math.max(ring.start, ring.end - ring.data.length);
+    const from = Math.max(position, ring.start);
+    const offset = from % ring.data.length;
+    const copied = chunk.copy(ring.data, offset, from - position);
+    if (from + copied < ring.end) chunk.copy(ring.data, 0, from - position + copied);
+  }
+
   /** Sends `position`..`end` of the file from `response`, reopening upstream if the connection drops. */
   private pipe(res: ServerResponse, response: IncomingMessage, leftover: Buffer, skip: number,
     position: number, end: number): void {
     const size = this.size!;
+    const generation = this.generation;
+    const capture = end === size - 1 && this.playbackReads.has(res) && !this.validatorsMismatch(response);
     pipeResumable({
       res, response, leftover, skip, position, end, total: size,
+      onChunk: capture ? (from, chunk) => {
+        if (!this.disposed && this.generation === generation) this.rememberStream(from, chunk);
+      } : undefined,
       reopen: (from) => this.disposed
         ? Promise.reject(new Error("The playback target changed"))
         : this.open(from, end === size - 1 ? undefined : end),
@@ -1395,6 +1422,23 @@ export class PlaybackRangeCache {
   /** Sends `start`..`end` (inclusive) from upstream, reusing a held stream when one is there. */
   private async sendRemainder(res: ServerResponse, start: number, end: number, openEnded: boolean,
     preferredHeld?: HeldStream): Promise<void> {
+    // A previous response may have already streamed the bytes immediately after
+    // this cached window. Fall back to the provider at the first missing byte.
+    const recent = this.recent;
+    if (!preferredHeld && this.playbackReads.has(res) && recent && start >= recent.start && start < recent.end) {
+      const stop = Math.min(end + 1, recent.end);
+      tracePlayback(`stream cache: serving recent bytes=${start}-${stop - 1} from memory`);
+      while (start < stop && start >= recent.start && start < recent.end) {
+        const offset = start % recent.data.length;
+        const length = Math.min(stop - start, recent.end - start, recent.data.length - offset, CACHE_WRITE_CHUNK_BYTES);
+        // A concurrent provider response may wrap the ring before the socket drains.
+        const data = Buffer.from(recent.data.subarray(offset, offset + length));
+        start += length;
+        if (!(await this.writeAndDrain(res, data, start <= end))) return;
+        if (this.disposed) { res.destroy(); return; }
+      }
+      if (start > end) { res.end(); return; }
+    }
     const held = openEnded
       ? preferredHeld ?? this.takeHeldFrom(start, () => this.continuation, (held) => { this.continuation = held; })
       : undefined;
@@ -1483,6 +1527,7 @@ export class PlaybackRangeCache {
       await this.joinSharedRead(start, requestedEnd);
       if (this.disposed || res.destroyed) return false;
     }
+    if (allowColdSeek) this.playbackReads.add(res);
     this.activeReaders += 1;
     try {
       return await this.serveInternal(res, start, requestedEnd, allowColdSeek);
@@ -1532,6 +1577,7 @@ export class PlaybackRangeCache {
         // second half (and no start/resume window or pending window prefetch covers it).
         if (!headContinuationOpened && allowColdSeek && openEnded && this.headComplete && head.length < size &&
             !this.continuation && !this.fill && !this.sharedRead && this.prefetchingWindowCount === 0 && !this.findWindowFor(head.length) &&
+            !(this.recent && head.length >= this.recent.start && head.length < this.recent.end) &&
             !this.windows.some((w) => w.kind === "resume") &&
             position >= Math.floor(head.length / 2)) {
           headContinuationOpened = true;
@@ -1619,6 +1665,16 @@ export class PlaybackRangeCache {
         await this.sendRemainder(res, position, end, openEnded, winHeld);
         return true;
       }
+    }
+
+    // A repeat read can land beyond the first 16 MiB of a previous seek or a warm start.
+    const recent = this.recent;
+    if (allowColdSeek && recent && start >= recent.start && start < recent.end && this.size !== undefined) {
+      const end = Math.min(requestedEnd ?? this.size - 1, this.size - 1);
+      if (end < start) return false;
+      this.writeHeaders(res, start, end);
+      await this.sendRemainder(res, start, end, openEnded);
+      return true;
     }
 
     // 4. Held continuation stream (past head, cues, or window).

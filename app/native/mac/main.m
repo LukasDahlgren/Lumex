@@ -23,6 +23,12 @@ static int setStringPropertyAsync(mpv_handle *mpv, const char *name, const char 
     return mpv_set_property_async(mpv, 0, name, MPV_FORMAT_STRING, &value);
 }
 
+static NSString *initialTrack(id value) {
+    if (![value isKindOfClass:NSString.class]) return @"auto";
+    if ([value isEqualToString:@"no"]) return value;
+    return [value rangeOfString:@"^[1-9][0-9]{0,5}$" options:NSRegularExpressionSearch].location == NSNotFound ? @"auto" : value;
+}
+
 // Picture adjustments (mpv's equalizer, -100..100). The HUD sliders cover a gentler range.
 static NSString *const PictureProperties[] = { @"brightness", @"contrast", @"gamma", @"saturation" };
 static NSString *const PictureLabels[] = { @"Brightness", @"Contrast", @"Gamma", @"Saturation" };
@@ -1098,11 +1104,11 @@ static void mpvWakeup(void *ctx);
         }
         self.originalLanguage = audioLanguage;
         setStringPropertyAsync(self.mpv, "options/alang", audioLanguage.UTF8String);
-        setStringPropertyAsync(self.mpv, "options/aid", "auto");
+        setStringPropertyAsync(self.mpv, "options/aid", initialTrack(params[@"aid"]).UTF8String);
         // The subtitle slots are options that would carry into the next movie. Free the secondary
         // slot first: with it still holding a track, sid=auto may pick that track and fail.
         setStringPropertyAsync(self.mpv, "options/secondary-sid", "no");
-        setStringPropertyAsync(self.mpv, "options/sid", "auto");
+        setStringPropertyAsync(self.mpv, "options/sid", initialTrack(params[@"sid"]).UTF8String);
         int subVisible = 1, secondaryVisible = 0;
         mpv_set_property_async(self.mpv, 0, "options/sub-visibility", MPV_FORMAT_FLAG, &subVisible);
         mpv_set_property_async(self.mpv, 0, "options/secondary-sub-visibility", MPV_FORMAT_FLAG, &secondaryVisible);

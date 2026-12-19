@@ -12,6 +12,7 @@ const { reservedCuesOffset } = require(path.join(dist, "main/remux.js"));
 const {
   matroskaAppendedCues,
   matroskaCuesOffset,
+  matroskaCueForTime,
   matroskaElementTotalSize,
   matroskaIndexLayout,
   matroskaOffsetForTime,
@@ -67,6 +68,39 @@ function readCues(data, offset, segmentData) {
   }
   return points;
 }
+
+test("reuses the Cues index across lookups with equivalent headers", () => {
+  const head = Buffer.from("1a45dfa38018538067ff", "hex");
+  const videoHead = Buffer.concat([head, Buffer.from("1654ae6b88ae86d78102838101", "hex")]);
+  const point = (time, position) => Buffer.from([
+    0xbb, 0x93, 0xb3, 0x81, time,
+    0xb7, 0x86, 0xf7, 0x81, 1, 0xf1, 0x81, position,
+    0xb7, 0x86, 0xf7, 0x81, 2, 0xf1, 0x81, position + 1,
+  ]);
+  const body = Buffer.concat([
+    point(20, 40),
+    point(10, 30),
+    point(10, 60),
+    Buffer.from("bb83b38105bbff", "hex"), // Missing position, then a malformed point.
+  ]);
+  const bytes = Buffer.concat([Buffer.from([0x1c, 0x53, 0xbb, 0x6b, 0x80 | body.length]), body]);
+  let reads = 0;
+  const cues = new Proxy(bytes, {
+    get(buffer, property) {
+      if (typeof property === "string" && /^\d+$/.test(property)) reads++;
+      return Reflect.get(buffer, property);
+    },
+  });
+  assert.deepEqual(matroskaCueForTime(head, cues, 0), { offset: 40, timeSec: 0.01 });
+  assert.ok(reads > 0);
+  reads = 0;
+  assert.deepEqual(matroskaCueForTime(Buffer.from(head), cues, 0.01), { offset: 70, timeSec: 0.01 });
+  assert.deepEqual(matroskaCueForTime(head, cues, 2), { offset: 50, timeSec: 0.02 });
+  assert.equal(matroskaCueForTime(head, cues, NaN), undefined);
+  assert.equal(reads, 0);
+  assert.deepEqual(matroskaCueForTime(videoHead, cues, 0.01), { offset: 71, timeSec: 0.01 });
+  assert.ok(reads > 0);
+});
 
 /** Remuxes a short generated clip to a seekable file and, as uploads do, to a pipe. */
 function remuxedFixture(t) {
@@ -778,4 +812,46 @@ test("streamFromWindow opens the continuation immediately on open-ended reads, n
   const coldBody = await readRange(t, cache, coldStart, undefined);
   assert.ok(coldBody.equals(data.subarray(coldStart)));
   assert.ok(destroyed.some(([s, e]) => s === cachedLength && e === undefined), "parked continuation was destroyed on cold seek");
+});
+
+test("repeat seeks reuse forwarded bytes beyond preloaded data, including ring wrap and eviction", async t => {
+  const MiB = 1024 ** 2;
+  const data = require("node:crypto").randomBytes(22 * MiB + 131);
+  const { open, ranges } = await backend(t, data);
+  const cache = new PlaybackRangeCache(open, "movie.mp4");
+  t.after(() => cache.dispose());
+  assert.equal(await cache.prefetch({ startSec: 0, windowBytes: 5 * MiB }), true);
+  assert.ok((await readRange(t, cache, 0)).equals(data));
+  assert.equal(cache.memoryBytes(), 21 * MiB);
+  ranges.length = 0;
+  const start = 16 * MiB - 131;
+  assert.ok((await readRange(t, cache, start, start + 300)).equals(data.subarray(start, start + 301)));
+  assert.ok((await readRange(t, cache, 20 * MiB)).equals(data.subarray(20 * MiB)));
+  assert.deepEqual(ranges, [], "no extra provider reads");
+  assert.equal(cache.evictMediaWindows(), 17 * MiB);
+  assert.equal(cache.memoryBytes(), 4 * MiB);
+  assert.ok((await readRange(t, cache, 20 * MiB)).equals(data.subarray(20 * MiB)));
+  assert.deepEqual(ranges, [`bytes=${20 * MiB}-`]);
+});
+
+test("repeat reads can cross the preload boundary without reopening the same provider range", async t => {
+  const head = 64 * 1024;
+  const data = require("node:crypto").randomBytes(12 * head);
+  const { open, ranges } = await backend(t, data);
+  const cache = new PlaybackRangeCache(open, "movie.mp4", undefined, undefined, head);
+  t.after(() => cache.dispose());
+  assert.ok(await cache.prefetch({ startSec: 0, windowBytes: 4 * head }));
+  assert.ok((await readRange(t, cache, head)).equals(data.subarray(head)));
+  ranges.length = 0;
+  assert.ok((await readRange(t, cache, 3 * head)).equals(data.subarray(3 * head)));
+  assert.deepEqual(ranges, []);
+});
+
+test("dense Cues keep correct late and early results beyond the retained index limit", () => {
+  const { ebmlElement } = require(path.join(dist, "main/matroska-index.js"));
+  const head = Buffer.from("1a45dfa38018538067ff", "hex");
+  const point = (time, pos) => Buffer.from([0xbb, 0x88, 0xb3, 0x81, time, 0xb7, 0x83, 0xf1, 0x81, pos]);
+  const cues = ebmlElement(0x1c53bb6b, Buffer.concat([...Array(33000).fill(point(20, 40)), point(10, 30), point(30, 70)]));
+  assert.equal(matroskaOffsetForTime(head, cues, 0), 40);
+  assert.equal(matroskaOffsetForTime(head, cues, 1), 80);
 });

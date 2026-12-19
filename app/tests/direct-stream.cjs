@@ -614,13 +614,13 @@ test("the playback proxy serves the file start from memory and prefetches the Ma
   opens.length = 0;
   await play(stream.url);
   await settle();
-  assert.deepEqual(opens, [`bytes=${HEAD_CACHE_BYTES}-`], "second play reuses both the cached start and the cached Matroska Cues");
+  assert.deepEqual(opens, [], "second play reuses the start, Cues and the entire small fixture tail");
 
   opens.length = 0;
   await get(stream.url, `bytes=${HEAD_CACHE_BYTES - 100}-${HEAD_CACHE_BYTES + 100}`);
   await get(stream.url, "bytes=6000000-6000999");
   await settle();
-  assert.deepEqual(opens, [`bytes=${HEAD_CACHE_BYTES}-${HEAD_CACHE_BYTES + 100}`, "bytes=6000000-6000999"]);
+  assert.deepEqual(opens, [], "the head boundary and a later range both hit RAM");
 
   opens.length = 0;
   rclone.markStreamDirty("Movie.mkv");
@@ -781,12 +781,13 @@ test("Favorite headers outlive browsing and another play, but not a changed libr
   assert.equal(rclone.hasCachedPrefetchTarget("C.mp4", 0, 0), true);
 });
 
-test("confirming playback evicts other movies' media windows while keeping their headers and the playing movie's window", { timeout: 15_000 }, async (t) => {
+test("confirming playback retains other warm movies until memory pressure", { timeout: 15_000 }, async (t) => {
   const { HEAD_CACHE_BYTES } = require(path.join(dist, "main/playback-range-cache.js"));
   const size = HEAD_CACHE_BYTES + 4 * 1024 ** 2;
   const { rclone } = loadRcloneWithFakeBackend(t, "lumex-evict-other-windows-", size, () => ["ok"]);
   const memory = require(path.join(dist, "main/playback-memory.js"));
-  t.mock.method(memory, "prefetchMemoryPlan", () => ({ budgetMiB: 64, windowMiB: 8 }));
+  let budgetMiB = 64;
+  t.mock.method(memory, "prefetchMemoryPlan", () => ({ budgetMiB, windowMiB: 8 }));
   const files = ["A.mp4", "B.mp4"].map((Path) => ({ Path, Size: size, ModTime: "v1" }));
   rclone.updatePrefetchPriorities(new Set(["A.mp4"]), new Set(), files);
   assert.equal(await rclone.prefetchPlaybackTarget("A.mp4", { windowBytes: size }), true);
@@ -794,7 +795,15 @@ test("confirming playback evicts other movies' media windows while keeping their
   assert.equal(rclone.getPrefetchCacheMemoryBytes(), 2 * size);
 
   rclone.allowPlaybackPrefetch("B.mp4");
-  assert.equal(rclone.hasCachedPrefetchTarget("A.mp4", 0, size), false, "other movie's media window is evicted");
+  assert.equal(rclone.hasCachedPrefetchTarget("A.mp4", 0, size), true);
+  const player = rclone.createPlayerStreams();
+  assert.ok(player.register("B.mp4", "movie"));
+  budgetMiB = 12;
+  assert.equal(await rclone.prefetchPlaybackTarget("Next.mp4", { nextEpisode: true, windowBytes: size }), false);
+  assert.equal(rclone.hasCachedPrefetchTarget("B.mp4", 0, size), true);
+  player.release();
+  rclone.allowPlaybackPrefetch("B.mp4");
+  assert.equal(rclone.hasCachedPrefetchTarget("A.mp4", 0, size), false, "pressure evicts the other movie's window");
   assert.equal(rclone.hasCachedPrefetchTarget("A.mp4", 0, 0), true, "other movie's compact header stays warm");
   assert.equal(rclone.hasCachedPrefetchTarget("B.mp4", 0, size), true, "playing movie's own media window stays warm");
   assert.equal(rclone.getPrefetchCacheMemoryBytes(), HEAD_CACHE_BYTES + size);
