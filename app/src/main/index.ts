@@ -627,7 +627,6 @@ function buildApplicationMenu(): Menu {
       submenu: [
         { role: "minimize" },
         ...(isMac ? [{ role: "zoom" as const }] : []),
-        { role: "close" },
       ],
     },
   ];
@@ -898,6 +897,15 @@ function createMainWindow(initialHtml?: string): BrowserWindow {
     if (direction === "left") win.webContents.send("lumex:navigate-back");
   });
 
+  // Cmd+W (macOS) / Ctrl+W (Windows) closes only the player, never the library window.
+  win.webContents.on("before-input-event", (event, input) => {
+    if (input.type !== "keyDown" && input.type !== "keyUp") return;
+    const primary = isMac ? input.meta && !input.control : input.control && !input.meta;
+    if (primary && !input.alt && !input.shift && input.key.toLowerCase() === "w") {
+      event.preventDefault();
+    }
+  });
+
   // Prevent in-app navigation to external or arbitrary local file:// URLs; open http(s) links in default browser
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith("http://") || url.startsWith("https://")) {
@@ -1130,14 +1138,8 @@ if (!gotSingleInstanceLock) {
       void restoreActivePlayerWindows();
       return;
     }
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      if (SMOKE_SCREENSHOT_PATH) {
-        showMainWindow();
-      }
-    } else if (app.isReady()) {
-      if (SMOKE_SCREENSHOT_PATH) {
-        showMainWindow();
-      }
+    if ((mainWindow && !mainWindow.isDestroyed()) || app.isReady()) {
+      showMainWindow();
     }
   });
 
