@@ -10,6 +10,7 @@
 
 import {
   PAIRING_CODE_LENGTH,
+  apiFetch,
   connectEvents,
   connectWithInvite,
   createQrSvg,
@@ -28,6 +29,8 @@ import {
 } from "/assets/api.js";
 import { readSubtitleAppearance, renderSubtitleAppearance, saveSubtitleAppearance } from "/assets/subtitle-appearance.js";
 import { createWebBridge } from "./bridge.js";
+import { createPrefetcher } from "./prefetch.js";
+import { hlsPrewarmParams, loadQuality, mediaEnv } from "/assets/hls-choice.js";
 import * as view from "./view.js";
 
 const $ = (id) => document.getElementById(id);
@@ -44,6 +47,38 @@ const lumex = createWebBridge({
   csrfToken: () => getCachedSession()?.csrfToken || "",
 });
 Object.defineProperty(window, "lumex", { value: lumex, writable: false, configurable: false });
+
+/** /api/movie/:id once per movie per page load (badges and the HLS prewarm share it). */
+const movieInfoRequests = new Map();
+function movieInfo(movieId) {
+  if (!movieInfoRequests.has(movieId)) {
+    const request = lumex.getMovieInfo(movieId).catch((err) => {
+      movieInfoRequests.delete(movieId);
+      throw err;
+    });
+    movieInfoRequests.set(movieId, request);
+  }
+  return movieInfoRequests.get(movieId);
+}
+
+// Capability probes for the prewarm's ?video=/?sound= choice, same as the player's <video>.
+let probeVideo = null;
+async function hlsParamsFor(item) {
+  const info = await movieInfo(item.id);
+  probeVideo ||= document.createElement("video");
+  // The same start Play uses (play(): resume position, whole seconds).
+  const startSec = Math.floor(view.resumePosition(item.progress));
+  return hlsPrewarmParams(info, startSec, loadQuality(), mediaEnv(probeVideo, window));
+}
+
+// Player devices ask the host to warm a movie before Play: its Drive bytes, and for HLS movies the
+// exact pipeline the player will request (see prefetch.js).
+const prefetcher = createPrefetcher({
+  post: (body) => apiFetch("/api/prefetch", { method: "POST", body, skipUnpairedRedirect: true }),
+  role: () => state.session?.role,
+  hidden: () => document.visibilityState === "hidden",
+  hlsParams: hlsParamsFor,
+});
 
 const state = {
   session: null,
@@ -449,7 +484,7 @@ function renderDetail() {
 
 /** Adds what /api/movie/:id knows about the picture (4K, HDR); optional. */
 function loadMovieInfo(item) {
-  lumex.getMovieInfo(item.id).then((info) => {
+  movieInfo(item.id).then((info) => {
     const pb = info?.playback;
     if (!pb) return;
     const badges = new Set(item.badges);
@@ -470,6 +505,7 @@ function openDetail(item, { push = true } = {}) {
   renderDetail();
   $("detailSheet").scrollTop = 0;
   loadMovieInfo(item);
+  prefetcher.detailOpened(item, () => state.detailId === item.id && !$("playerFrame"));
   if (push) history.pushState({ movieId: item.id }, "");
   $("detailSheet").focus({ preventScroll: true });
 }
@@ -477,6 +513,7 @@ function openDetail(item, { push = true } = {}) {
 function closeDetail(restoreFocus = true) {
   if (!state.detailId) return;
   state.detailId = "";
+  prefetcher.detailClosed();
   $("detailLayer").hidden = true;
   $("detailSheet").replaceChildren();
   document.body.classList.remove("detail-open");
@@ -564,7 +601,10 @@ function openEmbeddedPlayer(movieId, startSec) {
   frame.focus();
 }
 
-/** iPhone: only <video> can go fullscreen, natively, and only from inside the tap (see standby). */
+/**
+ * iPhone: no element fullscreen, and a frame's <video> plays audibly only if play() runs inside the tap
+ * (see standby). The player stays inline in our HUD; its fullscreen button fills the screen instead.
+ */
 const nativeVideoFullscreenOnly = typeof HTMLVideoElement !== "undefined" &&
   typeof HTMLVideoElement.prototype.webkitEnterFullscreen === "function" &&
   typeof document.documentElement.requestFullscreen !== "function" &&
@@ -572,7 +612,7 @@ const nativeVideoFullscreenOnly = typeof HTMLVideoElement !== "undefined" &&
 
 /**
  * On iPhone a player frame is loaded ahead of time, hidden, with no movie. Play hands it the tap
- * synchronously so its own <video> can start audibly in the native fullscreen player.
+ * synchronously so its own <video> can start audibly, inline in the player's HUD.
  */
 function prepareStandbyPlayer() {
   if (!nativeVideoFullscreenOnly || state.session?.role !== "player") return;
@@ -605,7 +645,15 @@ function startStandbyPlayer(movieId, startSec) {
   return true;
 }
 
+/** iPhone pseudo-fullscreen in the player frame: size the frame to the screen and stop page scrolling. */
+function setPlayerFramePseudoFullscreen(active) {
+  $("playerFrame")?.classList.toggle("is-pseudo-fullscreen", active);
+  document.documentElement.classList.toggle("player-pseudo-fullscreen", active);
+  if (active) window.scrollTo(0, 0);
+}
+
 function closeEmbeddedPlayer() {
+  setPlayerFramePseudoFullscreen(false);
   const frame = $("playerFrame");
   if (!frame) return false;
   const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
@@ -633,6 +681,8 @@ window.addEventListener("message", (e) => {
     if (state.session && !state.events) startEvents(state.session);
     loadLibrary(); // resume points moved while it played
     prepareStandbyPlayer();
+  } else if (type === "lumex-player-fullscreen" && fromPlayer) {
+    setPlayerFramePseudoFullscreen(e.data?.active === true);
   } else if (type === "lumex-player-unpaired") {
     closeEmbeddedPlayer();
     $("standbyPlayerFrame")?.remove();
@@ -647,6 +697,7 @@ async function play(item, fromStart) {
     return;
   }
   const startSec = fromStart ? 0 : Math.floor(view.resumePosition(item.progress));
+  prefetcher.playing(item); // the host keeps warming this movie for the player
 
   if (state.session?.role === "player") {
     openEmbeddedPlayer(item.id, startSec);
@@ -900,7 +951,11 @@ function bindEvents() {
 
   // Resume points and lists change elsewhere (desktop, other devices); refresh when the tab comes back.
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible" && state.session) loadLibrary();
+    if (document.visibilityState === "hidden") return prefetcher.paused();
+    if (!state.session) return;
+    loadLibrary();
+    const item = state.detailId && byId().get(state.detailId);
+    if (item) prefetcher.detailOpened(item, () => state.detailId === item.id && !$("playerFrame"));
   });
 }
 

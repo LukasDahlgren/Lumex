@@ -1088,7 +1088,7 @@ export async function startWebShareHost(
     saveTrackMemory,
     setFavorite,
     setWatchlist,
-    prefetch(movieId, reason, live, client) {
+    prefetch(movieId, reason, live, client, hlsPrewarm) {
       const entry = sharedEntry(movieId);
       if (!entry) return;
       if (!entry.localPath) requestMoviePrefetch(entry.relPath, reason);
@@ -1098,9 +1098,13 @@ export async function startWebShareHost(
       if (live && activeHls && !(process.platform === "win32" && reason === "hover")) {
         activeHls.prewarmLive(movieId, live, client);
       }
+      // Browser player: warm the HLS index and init, and for transcoded movies the pipeline at the
+      // resume point. prewarmHls ignores "hover" on every platform.
+      if (hlsPrewarm && activeHls) activeHls.prewarmHls(movieId, hlsPrewarm, client, reason);
     },
     cancelPrefetch(movieId, client) {
       activeHls?.cancelPrewarmLive(movieId, client);
+      activeHls?.cancelPrewarmHls(movieId, client);
       if (movieId !== undefined) {
         const entry = sharedEntry(movieId);
         if (entry && !entry.localPath) cancelSpeculativeMoviePrefetch(entry.relPath);

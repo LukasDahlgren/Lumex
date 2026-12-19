@@ -356,6 +356,8 @@ app.whenReady().then(async () => {
     await click('[data-folder-id=""]');
     await context();
     await click('[data-context-action="favorite"]');
+    await until("document.querySelector('.movie-context-menu [data-context-action=favorite]')?.getAttribute('aria-checked') === 'true'");
+    await key("Escape");
     assert.deepEqual(await run("Array.from(document.querySelectorAll('#movieList [data-home-row]'), el => el.dataset.homeRow)"), ["favorites", "all"]);
     assert.equal(await run("document.querySelectorAll('[data-home-row=favorites] .movie-card').length"), 1);
     assert.equal(await run("document.querySelectorAll('[data-home-row=all] .movie-card').length"), 3);
@@ -403,8 +405,10 @@ app.whenReady().then(async () => {
     await click('[data-sidebar-filter="favorites"]');
     assert.deepEqual(await run("window._renderedMovies.map(movie => movie.path)"), [movies[0].path]);
     await context();
-    assert.equal(await run("document.querySelector('[data-context-action=favorite]').textContent.trim()"), "Remove from Favorites");
+    assert.equal(await run("document.querySelector('[data-context-action=favorite]').getAttribute('aria-label')"), "Remove from Favorites");
     await click('[data-context-action="favorite"]');
+    await until("document.querySelector('.movie-context-menu [data-context-action=favorite]')?.getAttribute('aria-checked') === 'false'");
+    await key("Escape");
     assert.match(await run("document.getElementById('movieList').textContent"), /No favorites yet/);
     await click('[data-folder-id=""]');
     await until("!document.getElementById('driveActivity').hidden");
@@ -460,14 +464,18 @@ app.whenReady().then(async () => {
     await context();
     await click('[data-context-action="watched"]');
     await until("document.querySelectorAll('.movie-card').length === 2");
+    // List toggles save in place: the menu stays open and shows the new state.
+    assert.equal(await run("document.querySelector('.movie-context-menu [data-context-action=watched]')?.getAttribute('aria-checked')"), "true");
+    await key("Escape");
     assert.equal(await run("document.querySelector('.movie-context-menu')"), null);
     assert.equal(await run("document.querySelector('[data-sidebar-filter=unwatched] .chip-count').textContent"), "2");
     await click('[data-folder-id=""]');
     assert.equal(await run("document.querySelectorAll('.movie-card').length"), 3);
     await context();
-    assert.match(await run("document.querySelector('[data-context-action=watched]').textContent"), /Mark as not watched/);
+    assert.match(await run("document.querySelector('[data-context-action=watched]').getAttribute('aria-label')"), /Mark as not watched/);
     await click('[data-context-action="watched"]');
     await until("document.querySelector('[data-sidebar-filter=unwatched] .chip-count').textContent === '3'");
+    await key("Escape");
     assert.equal(await run("document.querySelector('[data-sidebar-filter=unwatched] .chip-count').textContent"), "3");
     await click('[data-sidebar-filter="unwatched"]');
     assert.equal(await run("document.querySelectorAll('.movie-card').length"), 3);
@@ -579,7 +587,7 @@ app.whenReady().then(async () => {
 
     assert.equal(await run("document.querySelectorAll('.card-scrim button:not([data-action=play])').length"), 0);
     await context();
-    assert.deepEqual(await run("[...document.querySelectorAll('.movie-context-menu [role=menuitem]')].map(el => el.dataset.contextAction)"), ["play", "watched", "favorite", "watchlist"]);
+    assert.deepEqual(await run("[...document.querySelectorAll('.movie-context-menu [data-context-action]')].map(el => el.dataset.contextAction)"), ["play", "watched", "favorite", "watchlist", "open-page"]);
     assert.equal(await run("getComputedStyle(document.querySelector('.movie-card')).cursor"), "default");
     const bounds = await run(`(() => {
       const { left, top, right, bottom } = document.querySelector('.movie-context-menu').getBoundingClientRect();
@@ -911,11 +919,12 @@ app.whenReady().then(async () => {
     await context();
     watchedFixturePosition = 120;
     await click('[data-context-action="watched"]');
+    await until("document.querySelector('.movie-context-menu [data-context-action=watched]')?.getAttribute('aria-checked') === 'true'");
+    await key("Escape");
     await click(".movie-card .card-poster");
     await until("document.querySelector('[data-page-action=watched]')?.getAttribute('aria-pressed') === 'true'");
     assert.match(await run("document.querySelector('[data-page-action=play]').textContent"), /Resume 2:00/);
     assert.doesNotMatch(await run("document.querySelector('.movie-page-facts').textContent"), /Watched/);
-    await click("#moviePageOptionsButton");
     await click('[data-page-action="watched"]');
     await until("document.querySelector('[data-page-action=watched]').getAttribute('aria-pressed') === 'false'");
     await click("#moviePageBack");

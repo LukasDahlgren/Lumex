@@ -46,6 +46,7 @@ public:
         SetEvent(wake);
     }
     void idle() { active = false; }
+    bool animating() const { return active; }
     void handled() { pending = false; }
     void stop() {
         if (!worker.joinable()) return;
@@ -65,15 +66,46 @@ private:
     std::atomic<bool> active{false};
     std::atomic<bool> pending{false};
 
+    // The chrome animates at about 120 Hz or more, but no faster than it needs to: on a display of
+    // ~230 Hz and up a frame is posted every second (third, ...) refresh; slower displays get every
+    // one. Every animation is timed by the measured dt, so durations and curves stay the same; only
+    // the sample rate drops, which halves the repaints and DWM presents of a hover or fade on a
+    // 240 Hz panel. Frames stay on whole refreshes, so the pacing is even.
+    static constexpr double minAnimationHz = 120.0;
+
+    // Refresh period and how many refreshes each frame spans, from DWM's composition clock.
+    static std::pair<std::chrono::nanoseconds, int> refreshCadence() {
+        DWM_TIMING_INFO timing{};
+        timing.cbSize = sizeof(timing);
+        if (FAILED(DwmGetCompositionTimingInfo(nullptr, &timing)) || !timing.rateRefresh.uiDenominator
+            || !timing.rateRefresh.uiNumerator) return {std::chrono::nanoseconds(0), 1};
+        const double hz = static_cast<double>(timing.rateRefresh.uiNumerator) / timing.rateRefresh.uiDenominator;
+        // The slack keeps 239.76 Hz panels at two refreshes per frame and 200 Hz ones at one.
+        const int every = std::max(1, static_cast<int>((hz + 10.0) / minAnimationHz));
+        return {std::chrono::nanoseconds(static_cast<long long>(1e9 / hz)), every};
+    }
+
     void loop() {
+        using clock = std::chrono::steady_clock;
         while (running) {
             WaitForSingleObject(wake, INFINITE);
+            // Read per burst, so a change of the refresh rate is picked up.
+            const auto [period, every] = refreshCadence();
+            // Half a refresh of slack either way absorbs DwmFlush jitter.
+            const auto minGap = period * every - period / 2;
+            auto lastPost = clock::time_point{};
             while (running && active) {
-                const auto before = std::chrono::steady_clock::now();
+                const auto before = clock::now();
                 DwmFlush();
-                // If DWM returns immediately (composition off), fall back to a ~120 Hz pace.
-                if (std::chrono::steady_clock::now() - before < std::chrono::milliseconds(3)) Sleep(8);
-                if (!pending.exchange(true)) PostMessageW(window, frameMessage, 0, 0);
+                // If DWM returns at once (composition off), fall back to a ~120 Hz pace. A real
+                // refresh wait is never this short: each call starts just after the previous refresh.
+                if (clock::now() - before < std::chrono::milliseconds(1)) Sleep(8);
+                const auto now = clock::now();
+                if (every > 1 && now - lastPost < minGap) continue;
+                if (!pending.exchange(true)) {
+                    PostMessageW(window, frameMessage, 0, 0);
+                    lastPost = now;
+                }
             }
         }
     }
@@ -88,6 +120,12 @@ constexpr uint64_t subSlotCommand = 52;
 constexpr uint64_t subTracksReply = 53;
 constexpr UINT_PTR inspectorTimer = 1;
 constexpr UINT_PTR controlsTimer = 2;
+// The controls timer polls the pointer and drives the holds and loading spinner. It runs at
+// 16 ms only while something on screen depends on it, 250 ms during plain playback with the
+// controls hidden, and not at all in a hidden player with no movie (the prewarmed one).
+// Pointer movement over the video (WM_SETCURSOR), keys and HUD input bring it back to 16 ms.
+constexpr UINT controlsActiveMs = 16;
+constexpr UINT controlsCalmMs = 250;
 constexpr ULONGLONG controlsIdleMs = 1500;
 // A new Skip Intro / Skip Credits prompt keeps the controls up this long before they idle out.
 constexpr ULONGLONG skipPromptShowMs = 6000;
@@ -292,10 +330,12 @@ struct Player {
     std::vector<TrackItem> subTracks;
     std::string currentAid = "no";
     // Subtitle chooser. Selecting an embedded subtitle track makes mpv's demuxer drop its whole
-    // read-ahead and re-read the movie from 10 s back, a stall of seconds on Drive. So the English
-    // track stays selected in the primary slot (sid) and the Swedish one in the secondary slot
-    // (secondary-sid) from load on, and choosing English, Swedish or Off only changes which slot
-    // is visible. Any other track still goes through the primary slot, with an exact seek.
+    // read-ahead and re-read the movie from 10 s back, a stall of seconds on Drive. So at load the
+    // slots stay as mpv picked them and the warm start/resume read-ahead is kept. The first time the
+    // viewer picks Swedish it goes into the secondary slot (secondary-sid) while English stays in the
+    // primary slot (sid), so English, Swedish and Off only change which slot is visible from then on.
+    // Any other track still goes through the primary slot, with an exact seek. Mirrors syncSubtitles
+    // in the macOS player.
     struct SubChoice {
         std::string id, language;
         bool external = false, forced = false, commentary = false, hearingImpaired = false, isDefault = false;
@@ -308,7 +348,6 @@ struct Player {
     int subSlotReads = 0;
     bool subSlotsKnown = false;
     bool subResync = false;                     // re-reading the slots after a rejected change
-    bool hotAssigned = false;                   // the English and Swedish tracks have been placed
     double volume = 100.0;
     bool muted = false;
     double subBrightness = kDefaultSubBrightness; // nits; published as user-data/lumex-sub-brightness
@@ -500,20 +539,29 @@ struct Player {
             QueryPerformanceFrequency(&f);
             return f.QuadPart;
         }();
-        const float dt = lastFrame.QuadPart
+        float dt = lastFrame.QuadPart
             ? std::min(0.1f, static_cast<float>(now.QuadPart - lastFrame.QuadPart) / static_cast<float>(frequency))
             : 1.0f / 60.0f;
+        // After a rest nothing was moving, so the time since the last step (up to a calm 250 ms
+        // controls tick) is not animation time: start the new fade or hover one frame in instead
+        // of jumping ahead by the whole gap.
+        if (!chromeAnimating) dt = std::min(dt, 1.0f / 120.0f);
         lastFrame = now;
         bool more = hud.tick(dt);
         caption.setFade(hud.fade());
         more |= caption.tick(dt);
         more |= tickInspector(dt);
         more |= tickLoading(dt);
+        chromeAnimating = more;
         if (more) driver.request(); else driver.idle();
     }
 
+    bool chromeAnimating = false;     // the last animate() still had frames to produce
+    ULONGLONG lastDriverFrame = 0;
+
     void onFrame() {
         driver.handled();
+        lastDriverFrame = GetTickCount64();
         if (!closing) animate();
     }
 
@@ -562,6 +610,31 @@ struct Player {
             hud.setHudTargetVisible(true);
             caption.setHudVisible(true);
         }
+        nudgeControls();
+    }
+
+    UINT controlsTimerMs = 0;  // 0: stopped
+
+    void setControlsTimer(UINT ms) {
+        if (closing || ms == controlsTimerMs) return;
+        controlsTimerMs = ms;
+        if (ms) SetTimer(window, controlsTimer, ms, nullptr);
+        else KillTimer(window, controlsTimer);
+    }
+
+    // Input or a state change: poll at full rate until the next tick decides again.
+    void nudgeControls() { setControlsTimer(controlsActiveMs); }
+
+    void scheduleControls() {
+        if (startupHold || resizeHold) { setControlsTimer(controlsActiveMs); return; }
+        if (!IsWindowVisible(window) || IsIconic(window)) {
+            setControlsTimer(loaded ? controlsCalmMs : 0);
+            return;
+        }
+        const bool busy = startupLoading || transportLoading || buffering || seekPendingSince || resizing
+            || hud.isHudTargetVisible() || hud.fade() > 0.0f || hud.isPopupOpen() || hud.isDragging()
+            || hud.isUpNextVisible() || pointerDown;
+        setControlsTimer(busy ? controlsActiveMs : controlsCalmMs);
     }
 
     void hideControls() {
@@ -591,7 +664,10 @@ struct Player {
     void updateControls() {
         if (closing || resizing) return;
         updateLoading();
-        animate();
+        // While the frame driver is animating it already steps the chrome on the display's
+        // refresh; a second step from this timer would repaint and present off that cadence.
+        // A driver that stopped delivering frames still gets covered here.
+        if (!driver.animating() || GetTickCount64() - lastDriverFrame > 100) animate();
         if (startupLoading) return;
         POINT pointer{};
         if (!GetCursorPos(&pointer)) return;
@@ -960,6 +1036,7 @@ struct Player {
         seekUncached = uncached || (std::isfinite(target) && !isBuffered(target));
         refresh();
         updateLoading();
+        nudgeControls();
     }
 
     // mpv stacks relative seeks on the one still in flight, so start from its target.
@@ -1178,17 +1255,27 @@ struct Player {
     // refresh seek"), and the new track only gets packets past the read-ahead; a plain seek is then
     // served from the cache without them, so the subtitles stay blank for up to 50 s. Dropping the
     // buffers and seeking to the current position works for both: one read from the keyframe before
-    // it plus the 4 s subtitle preroll, and the current line still shows.
+    // it plus the 4 s subtitle preroll, and the current line still shows. So nothing is loaded into a
+    // slot until the viewer (or Lumex) picks a track that is in neither: a slot filled at load would
+    // throw away the start/resume read-ahead on every play.
     void syncSubtitles() {
         if (!handle || !subSlotsKnown) return;
         const auto [english, swedish] = hotSubtitles();
-        const bool initial = !hotAssigned;
-        std::string wantPrimary;
-        if (visibleSub != "no" && visibleSub != swedish) wantPrimary = visibleSub;
-        // Off or Swedish keep whatever the primary slot holds: replacing it would re-read the movie.
-        else if (initial || primarySlot == swedish) wantPrimary = english;
-        else wantPrimary = primarySlot;
-        const std::string wantSecondary = swedish != wantPrimary ? swedish : "no";
+        std::string wantPrimary = primarySlot;
+        std::string wantSecondary = secondarySlot;
+        if (visibleSub == "no") {
+            // Off keeps the loaded slots untouched: changing them would re-read the movie.
+        } else if (visibleSub == primarySlot || visibleSub == secondarySlot) {
+            // Already loaded in one of the two slots: switching visibility is instant.
+        } else if (visibleSub == swedish) {
+            // Keep English hot in sid and place Swedish in secondary-sid so toggling between
+            // English, Swedish and Off stays instant afterwards.
+            if (wantPrimary == "no" || wantPrimary == swedish) wantPrimary = english;
+            wantSecondary = swedish != wantPrimary ? swedish : "no";
+        } else {
+            wantPrimary = visibleSub;
+            if (wantSecondary == wantPrimary) wantSecondary = "no";
+        }
         const auto newlySelected = [&](const std::string& id) {
             return id != "no" && id != primarySlot && id != secondarySlot && !isExternalSub(id);
         };
@@ -1199,7 +1286,6 @@ struct Player {
         if (secondarySlot != wantSecondary) setSubtitleSlot("secondary-sid", wantSecondary, secondarySlot);
         setSubtitleFlag("sub-visibility", visibleSub != "no" && visibleSub == primarySlot);
         setSubtitleFlag("secondary-sub-visibility", visibleSub != "no" && visibleSub == secondarySlot);
-        if (!subChoices.empty()) hotAssigned = true;
         publishSubtitle();
         if (refresh && loaded) {
             // During the startup hold, wait for the frame after this seek, not one from before it.
@@ -1228,7 +1314,8 @@ struct Player {
             requestedSub = id;
             return;
         }
-        if (id != "auto") visibleSub = id;
+        if (id == "auto" || id == visibleSub) return;
+        visibleSub = id;
         syncSubtitles();
     }
 
@@ -1280,7 +1367,6 @@ struct Player {
                 subSlotsKnown = false;
                 subSlotReads = 0;
                 subResync = false;
-                hotAssigned = false;
                 positionCurrent = false;
                 requestedSub.clear();
                 visibleSub = "no";
@@ -1767,6 +1853,7 @@ LRESULT CALLBACK windowProc(HWND window, UINT msg, WPARAM wParam, LPARAM lParam)
             }
         }
         if (player->hud.hwnd()) player->layout();
+        player->nudgeControls();
         return 0;
     case WM_DPICHANGED: {
         const auto& area = *reinterpret_cast<const RECT*>(lParam);
@@ -1810,6 +1897,7 @@ LRESULT CALLBACK windowProc(HWND window, UINT msg, WPARAM wParam, LPARAM lParam)
                     player->sampleInspector();
                 }
             }
+            player->scheduleControls();
         }
         return 0;
     case WM_ACTIVATE:
@@ -1817,6 +1905,8 @@ LRESULT CALLBACK windowProc(HWND window, UINT msg, WPARAM wParam, LPARAM lParam)
         else if (player->handle) player->wakeControls();
         break;
     case WM_SETCURSOR: {
+        // Sent for every pointer move over the player, the video child included.
+        player->nudgeControls();
         POINT pointer{};
         if (player->cursorHidden && LOWORD(lParam) == HTCLIENT && GetCursorPos(&pointer) &&
             player->isOverVideo(pointer, reinterpret_cast<HWND>(wParam))) {
@@ -1831,7 +1921,12 @@ LRESULT CALLBACK windowProc(HWND window, UINT msg, WPARAM wParam, LPARAM lParam)
         if (player->hud.hwnd()) SendMessageW(player->hud.hwnd(), msg, wParam, lParam);
         break;
     case frameMessage: player->onFrame(); return 0;
-    case mpvReady: if (player->handle) player->events(); return 0;
+    case mpvReady:
+        if (player->handle) {
+            player->events();
+            if (player->handle) player->scheduleControls();
+        }
+        return 0;
     case WM_CLOSE: player->close(); return 0;
     case mpvClosed: PostQuitMessage(0); return 0;
     }
@@ -2118,7 +2213,7 @@ int wmain(int argc, wchar_t** argv) {
     if (!player.startHidden) ShowWindow(player.window, SW_SHOW);
     GetCursorPos(&player.lastPointer);
     player.wakeControls();
-    SetTimer(player.window, controlsTimer, 16, nullptr);
+    player.scheduleControls();
 
     MSG message{};
     BOOL result;

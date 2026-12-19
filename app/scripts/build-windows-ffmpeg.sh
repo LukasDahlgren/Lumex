@@ -98,6 +98,7 @@ if ! "${SRC_DIR}/configure" \
   --enable-libx264 \
   --enable-libx265 \
   --enable-ffnvcodec \
+  --enable-cuda-llvm \
   --enable-nvenc \
   --enable-nvdec \
   --enable-hwaccel=h264_nvdec,hevc_nvdec \
@@ -108,7 +109,7 @@ if ! "${SRC_DIR}/configure" \
   --enable-encoder=hevc_nvenc,libx264,libx265,rawvideo,aac,ac3,flac,subrip,srt \
   --enable-parser=h264,hevc,av1,vp9,vp8,mpegvideo,mpeg4video,vc1,aac,aac_latm,ac3,dca,mlp,flac,opus,vorbis,mpegaudio \
   --enable-bsf=aac_adtstoasc,av1_metadata,extract_extradata,h264_mp4toannexb,hevc_mp4toannexb,vp9_superframe,vp9_superframe_split,null \
-  --enable-filter=pad,fps,setparams,scale,overlay,hwdownload,format,lutrgb,colorchannelmixer,aformat,aresample,null,anull,buffersink,abuffersink,buffer,abuffer,fifo,afifo,copy,acopy; then
+  --enable-filter=pad,fps,setparams,scale,scale_cuda,overlay,hwdownload,format,lutrgb,colorchannelmixer,aformat,aresample,null,anull,buffersink,abuffersink,buffer,abuffer,fifo,afifo,copy,acopy; then
   echo "FFmpeg configure failed; tail of ffbuild/config.log:" >&2
   tail -n 60 ffbuild/config.log >&2 || true
   exit 1
@@ -133,8 +134,8 @@ for decoder in h264 hevc; do
 done
 ./ffmpeg.exe -hide_banner -filters 2>&1 | grep ' hwdownload ' >/dev/null ||
   { echo "ERROR: hwdownload is missing" >&2; exit 1; }
-# Web Sharing's H.264 fallback tone-maps HDR to SDR with these (src/main/hdr-tonemap.ts).
-for filter in lutrgb colorchannelmixer; do
+# Web Sharing uses the first two filters for HDR tone mapping and scale_cuda for GPU resizing.
+for filter in lutrgb colorchannelmixer scale_cuda; do
   ./ffmpeg.exe -hide_banner -filters 2>&1 | grep " ${filter} " >/dev/null ||
     { echo "ERROR: ${filter} is missing" >&2; exit 1; }
 done

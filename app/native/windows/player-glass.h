@@ -168,6 +168,7 @@ struct GlassStyle {
     float lift = 0.0f;      // extra white (hover / press), 0..1
     float shadow = 1.0f;    // outer shadow strength
     float opacity = 1.0f;   // overall opacity of the whole surface
+    bool solid = false;     // popup look: near-black #0b0b0b body with an opaque #2a2a2a hairline
 };
 
 // Draws one surface. `dp` is the number of device pixels per design pixel.
@@ -203,7 +204,8 @@ inline void paintGlass(Gdiplus::Graphics& g, const Gdiplus::RectF& r, float radi
         g.Restore(state);
     }
 
-    const SolidBrush body(Color(A(s.fill), 20, 20, 20));
+    const BYTE base = s.solid ? 11 : 20;
+    const SolidBrush body(Color(A(s.fill), base, base, base));
     g.FillPath(&body, &shape);
 
     if (s.lift > 0.003f) {
@@ -216,7 +218,7 @@ inline void paintGlass(Gdiplus::Graphics& g, const Gdiplus::RectF& r, float radi
     edge.Inflate(-w * 0.5f, -w * 0.5f);
     GraphicsPath edgePath;
     addRoundedRect(edgePath, edge, std::max(0.5f, radius - w * 0.5f));
-    Pen pen(Color(A(0.14f), 255, 255, 255), w);
+    Pen pen(s.solid ? Color(A(1.0f), 42, 42, 42) : Color(A(0.14f), 255, 255, 255), w);
     g.DrawPath(&pen, &edgePath);
 }
 

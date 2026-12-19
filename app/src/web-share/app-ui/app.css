@@ -289,21 +289,19 @@ body.keyboard-nav .avatar:focus-visible {
   right: 0;
   top: calc(100% + 10px);
   width: 240px;
-  padding: 6px;
-  border-radius: var(--radius-lg);
-  background: rgba(20, 20, 20, 0.96);
-  border: 1px solid var(--border-strong);
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.6);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
+  padding: 4px;
+  border-radius: var(--pop-radius);
+  background: var(--pop-bg);
+  border: 1px solid var(--pop-border);
+  box-shadow: var(--pop-shadow);
 }
 
 .menu-head {
   display: grid;
   gap: 2px;
-  padding: 10px 10px 12px;
-  border-bottom: 1px solid var(--divider);
-  margin-bottom: 6px;
+  padding: 14px 14px 10px;
+  border-bottom: 1px solid var(--pop-sep);
+  margin: -4px -4px 4px;
 }
 
 .menu-head strong {
@@ -313,7 +311,8 @@ body.keyboard-nav .avatar:focus-visible {
 
 .menu-head span {
   color: var(--muted);
-  font-size: 12px;
+  font-family: var(--font-mono);
+  font-size: 11px;
 }
 
 .menu-item {
@@ -321,9 +320,9 @@ body.keyboard-nav .avatar:focus-visible {
   align-items: center;
   gap: 10px;
   width: 100%;
-  padding: 9px 10px;
-  border-radius: var(--radius-sm);
-  color: var(--text);
+  padding: 8px 10px 8px 8px;
+  border-radius: var(--pop-control-radius);
+  color: #c8c8c8;
   font: inherit;
   font-size: 13.5px;
   text-decoration: none;
@@ -332,16 +331,17 @@ body.keyboard-nav .avatar:focus-visible {
 
 .menu-item:hover,
 body.keyboard-nav .menu-item:focus-visible {
-  background: var(--surface-hover);
+  background: var(--pop-hover);
+  color: #ffffff;
 }
 
 .menu-status {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin: 6px 0 0;
-  padding: 8px 10px 6px;
-  border-top: 1px solid var(--divider);
+  margin: 4px -4px 0;
+  padding: 8px 14px 6px;
+  border-top: 1px solid var(--pop-sep);
   color: var(--muted);
   font-size: 12px;
 }
@@ -1033,11 +1033,11 @@ body.keyboard-nav .wide-card:focus-visible .wide-play {
 .screen-dialog {
   width: min(400px, calc(100vw - 32px));
   padding: 0;
-  border-radius: var(--radius-lg);
-  border: 1px solid var(--border-strong);
-  background: var(--surface);
+  border-radius: var(--pop-radius);
+  border: 1px solid var(--pop-border);
+  background: var(--pop-bg);
   color: var(--text);
-  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.7);
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.75);
 }
 
 .screen-dialog::backdrop {
@@ -1072,13 +1072,12 @@ body.keyboard-nav .wide-card:focus-visible .wide-play {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 11px 12px;
-  border-radius: var(--radius-md);
+  padding: 10px 12px;
+  border-radius: var(--pop-control-radius);
 }
 
-.screen-choice:hover,
-.screen-choice:has(input:checked) {
-  background: var(--surface-hover);
+.screen-choice:hover {
+  background: var(--pop-hover);
 }
 
 .screen-choice input {
@@ -1183,7 +1182,7 @@ body.is-unpaired .topbar-right {
 
 .pair-dialog {
   width: min(420px, calc(100vw - 32px));
-  max-height: calc(100dvh - 32px);
+  max-height: calc(100dvh - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
   padding: 24px;
   border-radius: var(--radius-lg);
   border: 1px solid var(--border-strong);
@@ -1498,6 +1497,19 @@ body.keyboard-nav .guest-check:has(input:focus-visible) {
   background: #000;
 }
 body.player-open { overflow: hidden; }
+/* iPhone pseudo-fullscreen (player.js asks): the frame fills the screen at any rotation, no page bounce. */
+.player-frame.is-pseudo-fullscreen {
+  inset: 0 auto auto 0;
+  width: 100vw;
+  width: 100dvw;
+  height: 100vh;
+  height: 100dvh;
+}
+html.player-pseudo-fullscreen,
+html.player-pseudo-fullscreen body {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
 /* Preloaded iPhone player (see prepareStandbyPlayer): laid out but invisible until Play. */
 .player-frame.is-standby {
   width: 1px;

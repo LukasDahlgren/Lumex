@@ -13,6 +13,26 @@ Exact tokens, sizes, and breakpoints live in [styles.css](app/src/renderer/style
 - Type: system stack (`-apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", …`), compact — ~12–13px body/controls, 11–12px metadata, 14–15px section headings.
 - Radii: `--radius-sm` / `--radius-md` / `--radius-lg`. Pills for small badges and status labels.
 
+## Popups
+
+Menus, dropdowns, toasts, dialogs and the player's track menus share one look, like projection-booth hardware rather than a web app. The tokens are `--pop-*` and `--font-mono` in styles.css; Web Sharing's tokens.css mirrors them.
+
+- Surface: opaque `--pop-bg` near-black, a 1px `--pop-border` hairline, `--pop-radius` (3px) corners, the tight `--pop-shadow`. No blur, no gradient sheen, no white-alpha rims.
+- Rows sit 4px in from the edge with `--pop-control-radius` (2px) corners; hover is a flat `--pop-hover` fill with brighter text. Separators run the full width.
+- Selection is a check (a left check column in track menus, the trailing check in dropdowns), never a filled pill.
+- Shortcuts, timecodes, track notes and section labels use `--font-mono` at 11px in sentence case, not tracked uppercase.
+- Buttons inside popups use `--pop-control-radius` (2px). Sliders, the seek bar and the player's transport buttons keep their own look.
+- Quick toggles (Watched, Favorite, Watchlist) are one row of icon buttons, not a text row each; the row names the hovered icon.
+- The Windows player paints the same look; the macOS player keeps Liquid Glass. The Tizen TV app keeps its own focus-driven style.
+
+## Movie page hero
+
+Quiet: the artwork carries the page, and the text sits on it with as few parts as possible.
+
+- Title, then the facts as one `--font-mono` line, then the synopsis with a plain-text More. No ruled cells or boxed groups.
+- Play is the only filled control (light `--accent`, `--pop-radius` corners). Watched, Favorite, Watchlist, Share to TV and ⋯ are bare icons with no border or fill until hover; state shows only as icon color.
+- Backdrops show as a mono `1 / 5` counter that steps to the next one, not dots.
+
 ## Layout
 
 - Two layers: a translucent base layer holding the sidebar, and an opaque raised pane card (`.main-pane`) that scrolls on its own. Never make the card darker than the base.
@@ -30,4 +50,4 @@ Exact tokens, sizes, and breakpoints live in [styles.css](app/src/renderer/style
 
 ## Native players
 
-The macOS (AppKit, Liquid Glass) and Windows (painted Fluent) playback HUDs are native and live outside styles.css. Each should feel native to its platform rather than copy the other.
+The macOS (AppKit) and Windows (painted GDI+) playback HUDs are native and live outside styles.css. All players share the macOS layout and scale: back / play-pause / forward in the middle of the picture (52, 76, 52px); at the bottom a 1080px column with the seek line and its times on the bottom row and, above it, the title on the left and volume, track tools and fullscreen on the right. The macOS player draws these on Liquid Glass. The Windows player and the Web Sharing player draw them as bare icons with a soft shadow over the bottom fade: no plates and no imitation glass.

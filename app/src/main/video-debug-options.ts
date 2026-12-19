@@ -61,6 +61,8 @@ const RUNTIME_OPTIONS: Readonly<Record<string, Check>> = {
   "dither-depth": oneOf("no", "auto", "8", "10"),
   "video-sync": oneOf("audio", "display-resample", "display-resample-vdrop", "display-resample-desync", "display-tempo", "display-vdrop", "display-adrop", "display-desync", "desync"),
   "interpolation": flag,
+  // framedrop=no shows whether start-up "frames dropped=" are mpv's own late-frame drops.
+  "framedrop": oneOf("no", "vo", "decoder", "decoder+vo"),
   ...LAUNCH_OPTIONS,
 };
 

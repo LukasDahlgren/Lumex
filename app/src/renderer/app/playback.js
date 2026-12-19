@@ -13,6 +13,7 @@ const {
   $, lumex, ICONS, SIDEBAR_JOB_ICONS, LumexShows,
   escapeHtml, formatDuration, isLocalMovie, isMovieMissing, safeImageUrl, showToast,
   movieItemScope, moviePageMovie, moviePagePlayLabel, pollMeta, renderFooterStatus, renderMoviePage, renderMovies,
+  scheduleRenderMovies = renderMovies,
 } = host;
 
 let activePlayback = [];
@@ -313,8 +314,10 @@ async function refreshPlayback() {
       for (const path of livePlaybackKey.split("|").filter((path) => path && !live.has(path))) void refreshMovieMarkers(path);
     }
     livePlaybackKey = liveKey;
-    // A player opening or closing moves its movie to or from the front of Continue Watching.
-    if (liveChanged && $("movieList").querySelector('[data-home-row="continue"]')) renderMovies();
+    // A player opening or closing moves its movie to or from the front of Continue Watching. The
+    // render coalesces with the progress save that arrives at the same moment, and only the cards
+    // that changed are replaced.
+    if (liveChanged && $("movieList").querySelector('[data-home-row="continue"]')) scheduleRenderMovies();
     updatePlaybackIndicators();
   } catch { /* Retain the last known state during a transient IPC failure. */ }
   finally {
@@ -374,6 +377,17 @@ $("miniPlayerOpen").addEventListener("click", () => sendPlaybackControl("focus")
 $("miniPlayerPauseBtn").addEventListener("click", () => sendPlaybackControl("toggle-pause"));
 $("miniPlayerStopBtn").addEventListener("click", () => sendPlaybackControl("stop"));
 
+/**
+ * Play returns the file's current details. They almost always match what the library already
+ * shows; re-rendering the library then only repainted it while the player window opened.
+ */
+function playbackFileChanged(movie, data) {
+  const file = data.file;
+  return movie.size !== file.size || movie.modTime !== file.modTime || movie.cacheKey !== file.cacheKey
+    || Boolean(movie.probing) !== Boolean(data.probing)
+    || (file.meta != null && JSON.stringify(movie.meta ?? null) !== JSON.stringify(file.meta));
+}
+
 let playbackLaunchInFlight = false;
 let launchingMoviePath = null;
 /** `{ path, scope }` of the card that started the current launch, if a card did. */
@@ -404,14 +418,15 @@ async function playMovie(movie, btnEl, opts = {}) {
     if (data.streamBase) host.streamBase = data.streamBase;
     if (!isLocalMovie(movie)) host.streamRunning = true;
     renderFooterStatus();
-    if (data.file) {
+    if (data.file && playbackFileChanged(movie, data)) {
       movie.size = data.file.size;
       movie.modTime = data.file.modTime;
       movie.cacheKey = data.file.cacheKey;
       movie.meta = data.file.meta || movie.meta;
       movie.probing = Boolean(data.probing);
       host.totalBytes = host.allMovies.reduce((acc, m) => acc + (m.size || 0), 0);
-      renderMovies();
+      // The player window is opening over the library; one coalesced frame is enough.
+      scheduleRenderMovies();
     }
     if (data.probing) {
       window._metaPollTimer = setTimeout(pollMeta, 1500);

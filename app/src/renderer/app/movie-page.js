@@ -617,7 +617,7 @@ function renderMoviePage() {
   const action = (name, label, icon, variant = "", pressed) =>
     `<button class="btn ${variant}" type="button" data-page-action="${name}"${pressed === undefined ? "" : ` aria-pressed="${pressed}"`}>${icon}<span>${escapeHtml(label)}</span></button>`;
   // A divider goes before each of these: organize / info / progress / destructive.
-  const PAGE_OPTION_GROUP_STARTS = new Set(["details", "watched", "delete"]);
+  const PAGE_OPTION_GROUP_STARTS = new Set(["details", hasResumeTimestamp(movie) ? "reset-progress" : "archive", "delete"]);
   const options = [
     ["folders", "Manage folders", ICONS.folder],
     ["edit", "Edit movie", ICONS.edit],
@@ -625,7 +625,6 @@ function renderMoviePage() {
     ["details", "File details", ICONS.info],
     ["copy", local ? "Copy local file path" : "Copy stream URL", ICONS.copy],
     ...(!local && !missing ? [["download", "Download", ICONS.download]] : []),
-    ["watched", played ? "Mark as not watched" : "Mark as watched", ICONS.eye],
     ...(hasResumeTimestamp(movie) ? [["reset-progress", "Reset timestamp", ICONS.reset]] : []),
     ["archive", movie.archived ? "Restore from archive" : "Archive", movie.archived ? ICONS.unarchive : ICONS.archive],
     ["delete", local ? "Remove local movie" : "Delete from cloud storage", ICONS.trash],
@@ -649,14 +648,15 @@ function renderMoviePage() {
     Boolean(page.synopsisExpanded),
     baseFacts,
     Boolean(movie.isVideo && !missing),
-    hasResumeTimestamp(movie) ? playbackLabel(movie) : "Play",
+    // The Play/Resume label is left out: progress saves change it every few seconds while a movie
+    // plays, and updatePlaybackIndicators (called on the patch path below) rewrites it in place,
+    // so a save never rebuilds the hero and its backdrop images.
     favorite,
     inWatchlist,
     Boolean(dwSvg),
     local,
     missing,
     description?.imdbUrl || "",
-    movie.progress?.lastPlayedAt || 0,
     description?.cast || [],
     renderMovieAbout(description, null, "", page, { includeLoadedClass: false }),
     fileDetailsHtml,
@@ -679,12 +679,12 @@ function renderMoviePage() {
         if (shouldLoad) page.loadedBackdrops?.add(url);
         return `<img class="movie-page-backdrop${i === page.backdropIndex ? " is-active" : ""}${imageLoadedClass(url)}"${shouldLoad ? ` src="${escapeHtml(url)}"` : ` data-src="${escapeHtml(url)}"`} alt="" decoding="async" referrerpolicy="no-referrer">`;
       }).join("")}
-      ${backdrops.length > 1 ? `<div class="movie-page-backdrop-nav" role="group" aria-label="Backdrops">${backdrops.map((_, i) => `<button class="movie-page-backdrop-dot${i === page.backdropIndex ? " is-active" : ""}" type="button" data-page-action="backdrop-go" data-index="${i}" aria-label="Show backdrop ${i + 1} of ${backdrops.length}"${i === page.backdropIndex ? ' aria-current="true"' : ""}></button>`).join("")}</div>` : ""}
+      ${backdrops.length > 1 ? `<div class="movie-page-backdrop-nav"><button class="movie-page-backdrop-count" type="button" data-page-action="backdrop-go" data-index="${(page.backdropIndex + 1) % backdrops.length}" aria-label="Next backdrop, showing ${page.backdropIndex + 1} of ${backdrops.length}" title="Next backdrop"><span class="movie-page-backdrop-current">${page.backdropIndex + 1}</span> / ${backdrops.length}</button></div>` : ""}
       <button class="btn movie-page-back-button" type="button" data-page-action="back" aria-label="Back to library" title="Back to library">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
       </button>
       ${transfer || page.discover ? "" : `<div id="moviePageOptions" class="movie-page-options" popover="auto" role="group" aria-label="More movie actions">
-        ${options.map(([name, label, icon]) => `${PAGE_OPTION_GROUP_STARTS.has(name) && name !== options[0][0] ? `<div class="movie-menu-sep" role="separator"></div>` : ""}<button type="button" class="movie-menu-item${(name === "delete" || name === "remove-cache") ? " danger" : ""}" data-page-action="${name}"${name === "folders" ? " autofocus" : ""}${name === "watched" ? ` aria-pressed="${played}"` : ""}>${icon}${escapeHtml(label)}</button>`).join("")}
+        ${options.map(([name, label, icon]) => `${PAGE_OPTION_GROUP_STARTS.has(name) && name !== options[0][0] ? `<div class="movie-menu-sep" role="separator"></div>` : ""}<button type="button" class="movie-menu-item${(name === "delete" || name === "remove-cache") ? " danger" : ""}" data-page-action="${name}"${name === "folders" ? " autofocus" : ""}>${icon}${escapeHtml(label)}</button>`).join("")}
       </div>`}
       <div class="movie-page-intro">
         ${poster ? `<img class="movie-page-poster${imageLoadedClass(poster)}" src="${escapeHtml(poster)}" alt="" referrerpolicy="no-referrer">` : ""}
@@ -693,14 +693,15 @@ function renderMoviePage() {
             <h1 id="moviePageTitle" tabindex="-1">${escapeHtml(description?.originalTitle || movie.originalTitle || title)}</h1>
             ${pendingCopy}
             ${genres ? `<p class="movie-page-genres${reveal}">${escapeHtml(genres)}</p>` : ""}
-            ${overview ? `<p class="movie-page-synopsis${reveal}"><span id="moviePageSynopsis">${escapeHtml(synopsis)}</span>${hasMore ? ` <button class="btn movie-page-more" type="button" data-page-action="toggle-synopsis" aria-controls="moviePageSynopsis" aria-expanded="${Boolean(page.synopsisExpanded)}">${page.synopsisExpanded ? "Less" : "More"}</button>` : ""}</p>` : ""}
             ${facts ? `<p class="movie-page-facts">${facts}</p>` : ""}
+            ${overview ? `<p class="movie-page-synopsis${reveal}"><span id="moviePageSynopsis">${escapeHtml(synopsis)}</span>${hasMore ? ` <button class="btn movie-page-more" type="button" data-page-action="toggle-synopsis" aria-controls="moviePageSynopsis" aria-expanded="${Boolean(page.synopsisExpanded)}">${page.synopsisExpanded ? "Less" : "More"}</button>` : ""}</p>` : ""}
             <div class="movie-page-actions movie-page-hero-actions">
               ${movie.isVideo && !missing ? action("play", moviePagePlayLabel(movie), ICONS.play, "btn-primary") : ""}
               ${page.discover ? action("find-index", "Find on index", ICONS.external, "btn-primary") + action("add-link", "Add link…", ICONS.link) : ""}
+              ${transfer || page.discover ? "" : `<button class="btn movie-page-favorite movie-page-watched" type="button" data-page-action="watched" aria-label="Watched" aria-pressed="${played}" title="${played ? "Mark as not watched" : "Mark as watched"}">${ICONS.eye}</button>`}
               ${transfer || page.discover ? "" : `<button class="btn movie-page-favorite" type="button" data-page-action="favorite" aria-label="Favorite" aria-pressed="${favorite}" title="${favorite ? "Remove from Favorites" : "Add to Favorites"}">${ICONS.star}</button>`}
               ${!transfer && dwSvg ? `<button class="btn movie-page-favorite" type="button" data-page-action="${page.discover ? "discover-watchlist" : "watchlist"}" aria-label="${inWatchlist ? "Remove from Watchlist" : "Add to Watchlist"}" aria-pressed="${inWatchlist}" title="${inWatchlist ? "Remove from Watchlist" : "Add to Watchlist"}">${inWatchlist ? dwSvg.bookmarkFill : dwSvg.bookmark}</button>` : ""}
-              ${!local && !missing && !transfer && !page.discover ? action("share-tv", "Share to TV", ICONS.tv) : ""}
+              ${!local && !missing && !transfer && !page.discover ? `<button class="btn movie-page-icon-button" type="button" data-page-action="share-tv" aria-label="Share to TV" title="Share to TV">${ICONS.tv}</button>` : ""}
               ${description?.imdbUrl ? `<a class="btn" href="${escapeHtml(description.imdbUrl)}" target="_blank" rel="noopener noreferrer">View on IMDb</a>` : ""}
               ${transfer || page.discover ? "" : `<button id="moviePageOptionsButton" class="btn movie-page-icon-button movie-page-options-button" type="button" popovertarget="moviePageOptions" aria-label="More movie actions" title="More movie actions">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>
@@ -715,7 +716,6 @@ function renderMoviePage() {
             ${bandwidthHtml}
             ${page.discover ? '<p class="movie-page-meta">Not in your library</p>' : ""}
             ${missing ? '<p class="movie-page-meta">This file is missing.</p>' : ""}
-            ${movie.progress?.lastPlayedAt ? `<p class="movie-page-meta movie-page-last-played">Last played ${escapeHtml(formatDate(movie.progress.lastPlayedAt))}</p>` : ""}
           </div>
           ${description?.cast.length ? `<p class="movie-page-starring${reveal}">Starring ${escapeHtml(description.cast.join(", "))}</p>` : ""}
         </div>

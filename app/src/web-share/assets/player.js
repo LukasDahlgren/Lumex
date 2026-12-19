@@ -32,6 +32,7 @@ import {
 } from "/assets/keep-awake.js";
 import { chooseVideoFormat, h264DeliveryLabel, h264ReasonText } from "/assets/video-format.js";
 import { chooseAudioFormat } from "/assets/audio-format.js";
+import { QUALITY_KEY, loadQuality, mediaEnv, pickDefaultAudio } from "/assets/hls-choice.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -43,7 +44,6 @@ const FS_ENTER_PATH = "M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2
 const FS_EXIT_PATH = "M8 3v3a2 2 0 0 1-2 2H3m18 0h-3a2 2 0 0 1-2-2V3m0 18v-3a2 2 0 0 1 2-2h3M3 16h3a2 2 0 0 1 2 2v3";
 
 const HEARTBEAT_MS = 2000;
-const QUALITY_KEY = "lumex.webShare.quality";
 // WebShareQuality: "auto" follows the host's TV Sharing cap; the others are fixed per-browser choices.
 const QUALITY_OPTIONS = [
   { value: "auto", label: "Auto", note: "Host setting" },
@@ -120,7 +120,9 @@ const state = {
   subStyle: { size: 1, brightness: 1, color: "white", background: false },
   subTrackEl: null,
   nativeFullscreen: false,
-  wantNativeFullscreen: false, // iPhone: open the native fullscreen player once playback starts
+  pseudoFullscreen: false, // iPhone: the stage (and its host frame) fills the screen; there is no element fullscreen
+  forceLandscape: false, // iPhone: CSS 90deg rotated landscape while physically in portrait
+  pictureInPicture: false, // iPhone: Picture in Picture shows; like native fullscreen, cues are drawn by the system
   openMenu: null,
 };
 
@@ -143,13 +145,17 @@ const hostFrame = (() => {
 })();
 const fullscreenDoc = hostFrame ? hostFrame.ownerDocument : document;
 const fullscreenTarget = hostFrame || stage;
-/** iPhone: no element fullscreen, only the native video player (webkitEnterFullscreen). */
+/**
+ * iPhone: no element fullscreen, only Apple's own video player (webkitEnterFullscreen). We stay in our
+ * HUD (inline) and make "fullscreen" a pseudo-fullscreen that fills the screen; Apple's player is one
+ * explicit button away. iPad, Android and desktops have element fullscreen and never take this path.
+ */
 const nativeFullscreenOnly = typeof fullscreenTarget.requestFullscreen !== "function" &&
   typeof fullscreenTarget.webkitRequestFullscreen !== "function" &&
   typeof video.webkitEnterFullscreen === "function";
 
-function notifyHost(type) {
-  window.parent.postMessage({ type }, window.location.origin);
+function notifyHost(type, detail = {}) {
+  window.parent.postMessage({ ...detail, type }, window.location.origin);
 }
 
 function redirectToPairing() {
@@ -325,16 +331,9 @@ function bindMediaSession() {
   }
 }
 
-function updateConnectionUi(connected) {
-  const pillClass = connected ? "pill is-online" : "pill is-warn";
-  const dotClass = connected ? "status-dot is-online" : "status-dot is-warn";
-
-  $("hudConnPill").className = pillClass;
-  $("hudConnDot").className = dotClass;
-}
-
 function isFullscreenActive() {
   return Boolean(
+    state.pseudoFullscreen ||
     fullscreenDoc.fullscreenElement ||
     fullscreenDoc.webkitFullscreenElement ||
     video.webkitDisplayingFullscreen
@@ -351,8 +350,8 @@ async function enterFullscreen() {
       fullscreenTarget.webkitRequestFullscreen();
       return true;
     }
-    if (typeof video.webkitEnterFullscreen === "function") {
-      video.webkitEnterFullscreen();
+    if (nativeFullscreenOnly) {
+      setPseudoFullscreen(true);
       return true;
     }
   } catch {
@@ -362,6 +361,8 @@ async function enterFullscreen() {
 }
 
 async function exitFullscreen() {
+  setPseudoFullscreen(false);
+  setForceLandscape(false);
   try {
     if (fullscreenDoc.fullscreenElement && typeof fullscreenDoc.exitFullscreen === "function") {
       await fullscreenDoc.exitFullscreen();
@@ -373,6 +374,166 @@ async function exitFullscreen() {
   } catch {
     // Ignore fullscreen exit failures
   }
+}
+
+/**
+ * iPhone "fullscreen": the stage fills the whole screen (safe areas padded by the HUD) and follows
+ * rotation. Inside the home page's frame, the host page sizes that frame to the screen too.
+ */
+function setPseudoFullscreen(on) {
+  if (state.pseudoFullscreen === on) return;
+  state.pseudoFullscreen = on;
+  document.documentElement.classList.toggle("pseudo-fullscreen", on);
+  stage.classList.toggle("pseudo-fullscreen", on);
+  if (hostFrame) notifyHost("lumex-player-fullscreen", { active: on });
+  window.scrollTo(0, 0);
+  updateFullscreenButton();
+}
+
+/**
+ * iOS reports no safe-area insets inside a frame, so the player reads the host page's insets
+ * (notch, home indicator) and pads its HUD by whichever is larger. iPhone frames only: elsewhere
+ * the frame goes element-fullscreen and the HUD keeps its own insets.
+ */
+function syncHostSafeArea() {
+  if (!hostFrame || !nativeFullscreenOnly) return;
+  try {
+    const doc = hostFrame.ownerDocument;
+    const probe = doc.createElement("div");
+    probe.setAttribute("aria-hidden", "true");
+    for (const [name, value] of [["position", "fixed"], ["top", "0"], ["left", "0"], ["visibility", "hidden"], ["pointer-events", "none"]]) {
+      probe.style.setProperty(name, value);
+    }
+    const sides = ["top", "right", "bottom", "left"];
+    for (const side of sides) probe.style.setProperty(`padding-${side}`, `env(safe-area-inset-${side})`);
+    doc.body.append(probe);
+    const computed = doc.defaultView.getComputedStyle(probe);
+    for (const side of sides) {
+      document.documentElement.style.setProperty(`--host-safe-${side}`, computed.getPropertyValue(`padding-${side}`) || "0px");
+    }
+    probe.remove();
+  } catch {
+    // The HUD keeps its own env() insets.
+  }
+}
+
+function isPhysicallyLandscape() {
+  if (typeof window.matchMedia === "function" && window.matchMedia("(orientation: landscape)").matches) {
+    return true;
+  }
+  return window.innerWidth > window.innerHeight;
+}
+
+function setForceLandscape(on) {
+  const next = Boolean(on) && nativeFullscreenOnly && !isPhysicallyLandscape();
+  state.forceLandscape = next;
+  document.documentElement.classList.toggle("force-landscape", next);
+  stage.classList.toggle("force-landscape", next);
+  const rotateBtn = $("rotateBtn");
+  if (rotateBtn) {
+    rotateBtn.setAttribute("aria-pressed", next ? "true" : "false");
+    rotateBtn.setAttribute("aria-label", next ? "Exit landscape" : "Rotate to landscape");
+    rotateBtn.title = next ? "Exit landscape" : "Rotate to landscape";
+  }
+}
+
+function syncRotateButton() {
+  if (!nativeFullscreenOnly) return;
+  const landscape = isPhysicallyLandscape();
+  if (landscape && state.forceLandscape) {
+    setForceLandscape(false);
+  }
+  const rotateBtn = $("rotateBtn");
+  if (rotateBtn) rotateBtn.hidden = landscape;
+}
+
+/**
+ * iPhone only: AirPlay (when a target is around), Picture in Picture, Apple's own fullscreen player,
+ * and a CSS-rotated landscape toggle while held in portrait.
+ * Desktops and iPad keep their HUD unchanged. Each button calls the video API directly in its tap.
+ */
+function setupIosPresentationControls() {
+  if (!nativeFullscreenOnly) return;
+  stage.classList.add("ios-controls");
+  // Safari on iPhone has no page fullscreen: the player always fills the screen while a movie is open,
+  // and Apple's own fullscreen player is the "Open in iOS player" button.
+  $("fullscreenBtn").hidden = true;
+
+  const rotateBtn = $("rotateBtn");
+  if (rotateBtn) {
+    rotateBtn.addEventListener("click", () => {
+      setForceLandscape(!state.forceLandscape);
+      bumpHud();
+    });
+    syncRotateButton();
+    window.addEventListener("resize", syncRotateButton);
+    window.addEventListener("orientationchange", syncRotateButton);
+    if (typeof window.matchMedia === "function") {
+      const mq = window.matchMedia("(orientation: landscape)");
+      if (typeof mq.addEventListener === "function") mq.addEventListener("change", syncRotateButton);
+      else if (typeof mq.addListener === "function") mq.addListener(syncRotateButton);
+    }
+  }
+
+  const nativeBtn = $("nativePlayerBtn");
+  nativeBtn.hidden = false;
+  nativeBtn.addEventListener("click", () => {
+    closeMenus();
+    setForceLandscape(false);
+    try {
+      video.webkitEnterFullscreen();
+    } catch {
+      showToast("The iOS player could not open.", "error");
+    }
+  });
+
+  const airplayBtn = $("airplayBtn");
+  if (window.WebKitPlaybackTargetAvailabilityEvent && typeof video.webkitShowPlaybackTargetPicker === "function") {
+    video.addEventListener("webkitplaybacktargetavailabilitychanged", (event) => {
+      airplayBtn.hidden = event.availability !== "available";
+    });
+    airplayBtn.addEventListener("click", () => {
+      closeMenus();
+      try {
+        video.webkitShowPlaybackTargetPicker();
+      } catch {
+        // No picker (no source yet); the button stays.
+      }
+    });
+  }
+
+  const pipBtn = $("pipBtn");
+  const standardPip = typeof video.requestPictureInPicture === "function" && document.pictureInPictureEnabled !== false;
+  const webkitPip = typeof video.webkitSupportsPresentationMode === "function" &&
+    video.webkitSupportsPresentationMode("picture-in-picture") &&
+    typeof video.webkitSetPresentationMode === "function";
+  if (standardPip || webkitPip) {
+    pipBtn.hidden = false;
+    pipBtn.addEventListener("click", () => {
+      closeMenus();
+      try {
+        if (standardPip) {
+          const request = document.pictureInPictureElement === video
+            ? document.exitPictureInPicture()
+            : video.requestPictureInPicture();
+          request?.catch?.(() => showToast("Picture in Picture is not available right now.", "error"));
+        } else {
+          video.webkitSetPresentationMode(video.webkitPresentationMode === "picture-in-picture" ? "inline" : "picture-in-picture");
+        }
+      } catch {
+        showToast("Picture in Picture is not available right now.", "error");
+      }
+    });
+  }
+  const setPip = (on) => {
+    if (state.pictureInPicture === on) return;
+    state.pictureInPicture = on;
+    pipBtn.setAttribute("aria-pressed", on ? "true" : "false");
+    setSubtitleTrackMode();
+  };
+  video.addEventListener("enterpictureinpicture", () => setPip(true));
+  video.addEventListener("leavepictureinpicture", () => setPip(false));
+  video.addEventListener("webkitpresentationmodechanged", () => setPip(video.webkitPresentationMode === "picture-in-picture"));
 }
 
 function updateFullscreenButton() {
@@ -569,24 +730,16 @@ function deliveryFor(movieId, info) {
   return value === "hls" ? "hls" : "original";
 }
 
-function loadQuality() {
-  let stored = null;
-  try {
-    stored = localStorage.getItem(QUALITY_KEY);
-  } catch {
-    stored = null;
-  }
-  return QUALITY_OPTIONS.some((o) => o.value === stored) ? stored : "auto";
-}
-
 /** Media, HLS and subtitle URLs for the current stream token. */
 function streamUrl(kind, movieId, rest = "") {
   return `/s/${encodeURIComponent(state.streamToken || "")}/${kind}/${encodeURIComponent(movieId)}${rest}`;
 }
 
-function hlsUrl(movieId, audioTrackId, quality, videoFormat, audioFormat) {
+function hlsUrl(movieId, audioTrackId, quality, videoFormat, audioFormat, startSec) {
   const base = streamUrl("hls", movieId, "/master.m3u8");
   const params = [];
+  params.push(`start=${Number.isFinite(startSec) ? Math.min(86400, Math.max(0, startSec)).toFixed(3) : "0"}`);
+  if (!isNativeHlsPreferred(video)) params.push("aacOnly=1");
   if (audioTrackId) params.push(`audio=${encodeURIComponent(audioTrackId)}`);
   if (quality && quality !== "auto") params.push(`quality=${encodeURIComponent(quality)}`);
   if (videoFormat === "h264") params.push("video=h264");
@@ -595,13 +748,7 @@ function hlsUrl(movieId, audioTrackId, quality, videoFormat, audioFormat) {
 }
 
 function videoFormatEnv() {
-  return {
-    nativeHls: isNativeHlsPreferred(video),
-    canPlayType: (type) => video.canPlayType(type),
-    MediaSource: window.MediaSource || window.ManagedMediaSource,
-    mediaCapabilities: navigator.mediaCapabilities,
-    matchMedia: typeof window.matchMedia === "function" ? (query) => window.matchMedia(query) : null,
-  };
+  return mediaEnv(video, window);
 }
 
 /** Pick ?video= for the current movie and quality. A runtime decode failure ("error") sticks. */
@@ -754,13 +901,34 @@ async function attachHlsJs(movieId, url, startSec, seq) {
   hls.attachMedia(video);
 }
 
+/**
+ * The first stream token for a movie, requested while the player page is still loading the library
+ * (see beginPlayback). Taken once, by that movie's first attach, seconds after it was issued.
+ */
+let primedToken = null;
+
+function primeStart(movieId) {
+  if (!movieId) return;
+  // Cached per page: startMovie's own getMovieInfo call picks up this request.
+  getMovieInfo(movieId).catch(() => {});
+  const request = getStreamToken(movieId);
+  request.catch(() => {});
+  primedToken = { movieId, request };
+}
+
+function takePrimedToken(movieId) {
+  const primed = primedToken;
+  primedToken = null;
+  return primed && primed.movieId === movieId ? primed.request : null;
+}
+
 /** Point the <video> at the right source for the current movie/delivery/audio track. */
 async function attachSource(startSec, seq) {
   const movieId = state.movieId;
   // Every attach (start, retry, audio or quality switch) gets a fresh token, so an expired one never sticks.
   let token = null;
   try {
-    const answer = await getStreamToken(movieId);
+    const answer = await (takePrimedToken(movieId) || getStreamToken(movieId));
     token = answer && typeof answer.token === "string" ? answer.token : null;
   } catch (err) {
     if (err && err.status === 401) return;
@@ -778,19 +946,13 @@ async function attachSource(startSec, seq) {
     video.load();
     return;
   }
-  const url = hlsUrl(movieId, state.audioTrackId, state.quality, state.videoFormat, state.audioFormat);
+  const url = hlsUrl(movieId, state.audioTrackId, state.quality, state.videoFormat, state.audioFormat, startSec);
   if (isNativeHlsPreferred(video)) {
     video.src = url;
     video.load();
     return;
   }
   await attachHlsJs(movieId, url, startSec, seq);
-}
-
-function pickDefaultAudio(info) {
-  const tracks = (info && info.audioTracks) || [];
-  const chosen = tracks.find((t) => t.default) || tracks[0];
-  return chosen ? chosen.id : null;
 }
 
 async function startMovie(movieId, startSec = 0) {
@@ -800,6 +962,8 @@ async function startMovie(movieId, startSec = 0) {
   state.sessionSeq += 1;
   const seq = state.sessionSeq;
   state.movieId = movieId;
+  // iPhone: fill the screen and lock the page so the picture can't be dragged or bounced.
+  if (nativeFullscreenOnly) setPseudoFullscreen(true);
   state.needsGesture = false;
   state.error = null;
   state.reloading = true;
@@ -917,6 +1081,7 @@ async function stopPlayback() {
   state.audioTrackId = null;
   state.subtitleTrackId = null;
   state.streamToken = null;
+  primedToken = null;
   cancelNudge();
   endSeekLoad();
   closeMenus();
@@ -1013,9 +1178,7 @@ function seekTo(positionSec, { fast = false } = {}) {
 function showSeekPreview(targetSec) {
   const duration = Number(seekRange.max) || 0;
   const frac = duration > 0 ? Math.max(0, Math.min(1, targetSec / duration)) : 0;
-  const wrapRect = seekRange.parentElement.getBoundingClientRect();
-  const rangeRect = seekRange.getBoundingClientRect();
-  const x = rangeRect.left - wrapRect.left + frac * rangeRect.width;
+  const x = seekRange.offsetLeft + frac * seekRange.offsetWidth;
   seekPreview.hidden = false;
   seekPreview.textContent = formatClock(targetSec, duration >= 3600);
   seekPreview.style.left = `clamp(38px, ${x}px, calc(100% - 38px))`;
@@ -1199,20 +1362,6 @@ function bindVideoEvents() {
 
   video.addEventListener("playing", () => {
     if (!state.movieId) return;
-    if (state.wantNativeFullscreen) {
-      state.wantNativeFullscreen = false;
-      if (!video.webkitDisplayingFullscreen) {
-        try {
-          video.webkitEnterFullscreen();
-        } catch {
-          // Stays inline; the HUD fullscreen button still works.
-        }
-      }
-      // iOS refused native fullscreen: show our HUD after all.
-      window.setTimeout(() => {
-        if (!video.webkitDisplayingFullscreen) stage.classList.remove("native-launch");
-      }, 1000);
-    }
     state.needsGesture = false;
     setStatus("playing");
     bumpHud();
@@ -1328,11 +1477,64 @@ function bindControls() {
     bumpHud();
   }
 
-  seekRange.addEventListener("input", () => {
+  /**
+   * WebKit's native <input type="range"> drag tracks viewport X instead of the rotated axis inside a
+   * 90deg-rotated stage. In force-landscape mode, map touch Y across the slider's viewport rect directly.
+   */
+  function bindRotatedRangeTouch(input, { onInput, onCommit, onCancel }) {
+    let active = false;
+    const valueFromTouch = (touch) => {
+      const min = Number(input.min) || 0;
+      const max = Number(input.max) || 0;
+      if (max <= min) return min;
+      const rect = input.getBoundingClientRect();
+      const frac = rect.height > 0 ? Math.max(0, Math.min(1, (touch.clientY - rect.top) / rect.height)) : 0;
+      const step = Number(input.step);
+      const raw = min + frac * (max - min);
+      const snapped = Number.isFinite(step) && step > 0 ? Math.round((raw - min) / step) * step + min : raw;
+      return Math.max(min, Math.min(max, snapped));
+    };
+    input.addEventListener("touchstart", (event) => {
+      if (!state.forceLandscape || !event.touches || event.touches.length === 0) return;
+      active = true;
+      event.preventDefault();
+      input.value = String(valueFromTouch(event.touches[0]));
+      onInput();
+    }, { passive: false });
+    input.addEventListener("touchmove", (event) => {
+      if (!active || !event.touches || event.touches.length === 0) return;
+      event.preventDefault();
+      input.value = String(valueFromTouch(event.touches[0]));
+      onInput();
+    }, { passive: false });
+    input.addEventListener("touchend", (event) => {
+      if (!active) return;
+      active = false;
+      event.preventDefault();
+      if (onCommit) onCommit();
+    }, { passive: false });
+    input.addEventListener("touchcancel", () => {
+      if (!active) return;
+      active = false;
+      if (onCancel) onCancel();
+    });
+  }
+
+  const handleSeekInput = () => {
     clearNudge();
     state.draggingSeek = true;
     keepHudVisible();
     showPreviewAt(Number(seekRange.value));
+  };
+
+  seekRange.addEventListener("input", handleSeekInput);
+  bindRotatedRangeTouch(seekRange, {
+    onInput: handleSeekInput,
+    onCommit: () => finishSeek(true),
+    onCancel: () => finishSeek(false),
+  });
+  bindRotatedRangeTouch($("subBrightness"), {
+    onInput: () => applySubtitleStyle({ brightness: Number($("subBrightness").value) / 100 }, true),
   });
   seekRange.addEventListener("change", () => finishSeek(true));
   seekRange.addEventListener("pointerup", () => finishSeek(true));
@@ -1379,25 +1581,24 @@ function bindControls() {
   fullscreenDoc.addEventListener("webkitfullscreenchange", updateFullscreenButton);
   video.addEventListener("webkitbeginfullscreen", () => {
     // iPhone-style fallback: only the <video> goes fullscreen, so our overlay is invisible; use native cue rendering there.
+    setForceLandscape(false);
     state.nativeFullscreen = true;
     setSubtitleTrackMode();
     updateFullscreenButton();
   });
   video.addEventListener("webkitendfullscreen", () => {
+    // Done in Apple's player (opened from "Open in iOS player") returns to our HUD; playback goes on.
     state.nativeFullscreen = false;
-    // iPhone, opened from Play on the home page: Done in the native player means "leave",
-    // so go back to the library instead of showing our HUD behind it.
-    if (hostFrame && nativeFullscreenOnly && state.movieId) {
-      stopPlayback();
-      return;
-    }
     setSubtitleTrackMode();
     updateFullscreenButton();
+    bumpHud();
   });
+  setupIosPresentationControls();
 
   // As in the native players, a single click on the video does nothing (it just wakes the HUD);
   // double-click toggles fullscreen.
   video.addEventListener("dblclick", async () => {
+    if (nativeFullscreenOnly) return; // iPhone: already fills the screen
     if (isFullscreenActive()) {
       await exitFullscreen();
     } else {
@@ -1411,9 +1612,15 @@ function bindControls() {
   stage.addEventListener("pointermove", (event) => {
     if (event.pointerType !== "touch") bumpHud();
   });
+  // iOS Safari still rubber-bands a fixed stage on vertical drag unless touchmove is prevented.
+  // Keep range scrubbing and scrollable menus/info panels untouched.
+  stage.addEventListener("touchmove", (event) => {
+    if (event.target && event.target.closest && event.target.closest("input, .hud-menu, .info-panel")) return;
+    event.preventDefault();
+  }, { passive: false });
   stage.addEventListener("pointerdown", (event) => {
     // Touch: a tap on the picture (not a control) hides a visible HUD, as on native mobile players.
-    const onControl = event.target.closest && event.target.closest("button, input, a, label, .hud-menu, .info-panel, .gesture-overlay");
+    const onControl = event.target.closest && event.target.closest("button, input, a, label, .hud-bar, .hud-menu, .info-panel, .gesture-overlay");
     if (event.pointerType === "touch" && !onControl && stage.classList.contains("hud-visible") && hudCanHide()) {
       if (state.hudTimer !== null) {
         window.clearTimeout(state.hudTimer);
@@ -1580,8 +1787,9 @@ function setSubtitleTrackMode() {
   const textTrack = state.subTrackEl.track;
   if (!textTrack) return;
   // "hidden" still loads cues and fires cuechange, but the browser draws nothing; we draw them.
-  textTrack.mode = state.nativeFullscreen ? "showing" : "hidden";
-  if (state.nativeFullscreen) renderCue(null);
+  const systemCues = state.nativeFullscreen || state.pictureInPicture;
+  textTrack.mode = systemCues ? "showing" : "hidden";
+  if (systemCues) renderCue(null);
   else renderActiveCues(textTrack);
 }
 
@@ -1605,7 +1813,7 @@ function applySubtitleTrack() {
   el.addEventListener("load", setSubtitleTrackMode);
   if (el.track) {
     el.track.addEventListener("cuechange", () => {
-      if (!state.nativeFullscreen) renderActiveCues(el.track);
+      if (!state.nativeFullscreen && !state.pictureInPicture) renderActiveCues(el.track);
     });
   }
 }
@@ -1871,6 +2079,10 @@ function bindTrackControls() {
 }
 
 async function init() {
+  if (hostFrame && nativeFullscreenOnly) {
+    syncHostSafeArea();
+    window.addEventListener("resize", syncHostSafeArea); // rotation resizes the frame
+  }
   bindVideoEvents();
   bindControls();
   bindMediaSession();
@@ -1897,10 +2109,10 @@ async function init() {
   const query = new URLSearchParams(window.location.search);
   if (hostFrame && query.get("standby") === "1") {
     // Preloaded, hidden, by the home page on iPhones. Play calls this synchronously inside its tap,
-    // which is the only way iOS lets this frame's <video> play audibly and go native fullscreen.
+    // which is the only way iOS lets this frame's <video> start playing audibly.
     window.lumexStartFromHost = (movieId, startSec) => {
       window.lumexStartFromHost = null;
-      unlockNativeFullscreen();
+      unlockInlinePlayback();
       beginPlayback(session, movieId, Number(startSec) || 0);
     };
     notifyHost("lumex-player-standby");
@@ -1916,16 +2128,13 @@ async function init() {
 }
 
 /**
- * iPhone only (no element fullscreen): play() inside the user's tap lifts WebKit's gesture
- * restrictions on this <video>, so the later real play() is audible and may enter fullscreen.
- * Without playsinline the iPhone opens its native fullscreen player as playback starts.
+ * iPhone only (standby frame): play() inside the user's tap lifts WebKit's gesture restrictions on
+ * this <video>, so the later real play() is audible. The video keeps playsinline, so playback stays
+ * in our HUD (seeking, track menus, subtitles) instead of opening Apple's fullscreen player, whose
+ * scrubbing requests far-away HLS segments mid-drag and restarts the host's transcode.
  */
-function unlockNativeFullscreen() {
+function unlockInlinePlayback() {
   if (typeof video.webkitEnterFullscreen !== "function") return;
-  video.removeAttribute("playsinline");
-  state.wantNativeFullscreen = true;
-  // Black with only the loading ring until iOS takes over, so our HUD never flashes first.
-  stage.classList.add("native-launch");
   try {
     video.play()?.catch?.(() => {});
   } catch {
@@ -1935,8 +2144,8 @@ function unlockNativeFullscreen() {
 
 async function beginPlayback(session, initialMovieId, initialStartSec) {
   state.session = session;
-  const screenName = session.deviceName || "Web player";
-  $("hudScreenLabel").textContent = screenName;
+  // Ask for the movie's info and stream token now, alongside the library, instead of after it.
+  primeStart(initialMovieId);
 
   try {
     const library = await getLibrary();
@@ -1948,7 +2157,6 @@ async function beginPlayback(session, initialMovieId, initialStartSec) {
   }
 
   state.events = connectEvents({
-    onConnectionChange: updateConnectionUi,
     onCommand: (cmd) => {
       handleCommand(cmd);
     },

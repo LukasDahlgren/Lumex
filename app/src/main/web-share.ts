@@ -133,8 +133,17 @@ export interface WebShareDependencies {
   setFavorite?(movieId: string, on: boolean): Promise<boolean>;
   /** Optional: POST /api/watchlist. Resolve false when the movie is not shared. Absent = 404. */
   setWatchlist?(movieId: string, on: boolean): Promise<boolean>;
-  /** Optional: POST /api/prefetch. Starts speculative playback prefetch (and optional live TS prewarm). Absent = 404. */
-  prefetch?(movieId: string, reason: "page" | "hover", live?: { start?: number; audio?: string; subtitle?: string }, client?: string): void;
+  /**
+   * Optional: POST /api/prefetch. Starts speculative playback prefetch, plus an optional live TS
+   * prewarm (`live`, TV app) or browser HLS prewarm (`hls`, page only). Absent = 404.
+   */
+  prefetch?(
+    movieId: string,
+    reason: "page" | "hover",
+    live?: { start?: number; audio?: string; subtitle?: string },
+    client?: string,
+    hls?: HlsPrewarmParams,
+  ): void;
   /** Optional: POST /api/prefetch { cancel: true }. Cancels speculative prefetch. */
   cancelPrefetch?(movieId?: string, client?: string): void;
 }
@@ -145,6 +154,25 @@ export interface WebShareStreamResult {
   body: Buffer | Readable;
   headers?: Record<string, string>;
   liveMaxMbps?: number;
+}
+
+/**
+ * `POST /api/prefetch { hls: {...} }`: the master-URL choices the browser player will use on Play,
+ * so the host can warm the same HLS variant at the resume point. Every field is optional.
+ */
+export interface HlsPrewarmParams {
+  /** Resume position in seconds (0..86400); the player's hls.js startPosition / currentTime. */
+  start?: number;
+  /** `?audio=` track id; omitted = the default track. */
+  audio?: string;
+  /** `?quality=`; omitted = "auto". */
+  quality?: "auto" | "original" | "1080p" | "720p";
+  /** `?video=`; omitted = "auto". */
+  video?: "auto" | "h264";
+  /** `?sound=`; omitted = "auto". */
+  sound?: "auto" | "flac";
+  /** Set by the host from the request (app clients prefer a single AAC rendition), never by the body. */
+  preferAac?: boolean;
 }
 
 export interface WebShareStreamCall {
@@ -1548,7 +1576,13 @@ class WebShareServer {
         ...(typeof l.subtitle === "string" ? { subtitle: l.subtitle } : {}),
       };
     }
-    this.opts.prefetch?.(b.movieId, reason, live, device.deviceId);
+    let hls: HlsPrewarmParams | undefined;
+    if (b.hls !== undefined) {
+      const parsed = parseHlsPrewarm(b.hls);
+      if (!parsed) return sendJson(ctx.res, 400, { error: "invalid_request" });
+      hls = { ...parsed, ...(ctx.bearer || (b.hls as Record<string, unknown>).aacOnly === true ? { preferAac: true } : {}) };
+    }
+    this.opts.prefetch?.(b.movieId, reason, live, device.deviceId, hls);
     return sendJson(ctx.res, 200, { ok: true });
   }
 
@@ -1809,4 +1843,32 @@ export function setWebShareStateListener(cb: ((s: WebShareState) => void) | null
 /** Push live watch-progress updates to all connected player screens (e.g. Tizen TV). No-op while stopped. */
 export function broadcastWebShareProgress(update: WebShareProgressUpdate): void {
   active?.broadcastProgress(update);
+}
+
+/** Validate `POST /api/prefetch`'s optional `hls` object; null = reject the request. */
+function parseHlsPrewarm(value: unknown): Omit<HlsPrewarmParams, "preferAac"> | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const h = value as Record<string, unknown>;
+  const out: Omit<HlsPrewarmParams, "preferAac"> = {};
+  if (h.start !== undefined) {
+    if (typeof h.start !== "number" || !Number.isFinite(h.start) || h.start < 0 || h.start > 86400) return null;
+    out.start = h.start;
+  }
+  if (h.audio !== undefined && h.audio !== null) {
+    if (typeof h.audio !== "string" || !/^[A-Za-z0-9_-]{1,32}$/.test(h.audio)) return null;
+    out.audio = h.audio;
+  }
+  if (h.quality !== undefined) {
+    if (h.quality !== "auto" && h.quality !== "original" && h.quality !== "1080p" && h.quality !== "720p") return null;
+    out.quality = h.quality;
+  }
+  if (h.video !== undefined) {
+    if (h.video !== "auto" && h.video !== "h264") return null;
+    out.video = h.video;
+  }
+  if (h.sound !== undefined) {
+    if (h.sound !== "auto" && h.sound !== "flac") return null;
+    out.sound = h.sound;
+  }
+  return out;
 }

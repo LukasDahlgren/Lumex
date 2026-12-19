@@ -9,7 +9,9 @@ let loading = null;
 
 export function isNativeHlsPreferred(video) {
   const ua = navigator.userAgent || "";
-  const isSafari = /safari/i.test(ua) && !/chrome|chromium|crios|fxios|edg|android|opr\//i.test(ua);
+  // A Home Screen web app on iOS drops "Safari" from its user agent; navigator.standalone exists only on iOS.
+  const isSafari = (/safari/i.test(ua) || navigator.standalone === true || window.parent?.navigator?.standalone === true) &&
+    !/chrome|chromium|crios|fxios|edg|android|opr\//i.test(ua);
   return isSafari && Boolean(video.canPlayType("application/vnd.apple.mpegurl"));
 }
 

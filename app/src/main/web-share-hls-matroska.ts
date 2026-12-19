@@ -3,7 +3,7 @@ import { Transform, type TransformCallback } from "node:stream";
 import { diagnosticLog } from "./diagnostic-log";
 import { matroskaAppendedCues, matroskaCuesOffset, matroskaIndexLayout, matroskaSegmentInfo } from "./matroska";
 import { type WebShareSource } from "./web-share-hls";
-import { type HlsSegment, MAX_SEGMENT_SEC_WARN, buildSegmentPlan } from "./web-share-hls-playlist";
+import { type HlsSegment, MAX_SEGMENT_SEC_WARN, buildSegmentPlan, segmentTargetSec } from "./web-share-hls-playlist";
 import { readRange } from "./web-share-hls-workers";
 
 const HEAD_BYTES = 1024 * 1024;
@@ -217,7 +217,9 @@ export async function readMatroskaLayout(source: WebShareSource, durationSec: nu
   const duration = durationSec ?? infoDuration(info, segInfo.timestampScale);
   if (!duration) throw new Error("Unknown duration");
   const mediaEnd = cuesOffset > firstCluster ? cuesOffset : size;
+  const minSegmentSec = segmentTargetSec(mediaEnd - firstCluster, duration);
   const segments = buildSegmentPlan({
+    minSegmentSec,
     cues,
     segmentData,
     videoTracks: segInfo.videoTracks,
@@ -226,6 +228,7 @@ export async function readMatroskaLayout(source: WebShareSource, durationSec: nu
     durationSec: duration,
   });
   if (segments.length < 2 && duration > MAX_SEGMENT_SEC_WARN) throw new Error("Seek index has too few entries");
+  diagnosticLog("app", `[WebShare] HLS sourceBytes=${size} targetSec=${minSegmentSec} segments=${segments.length}`);
   const longest = Math.max(...segments.map((s) => s.duration));
   if (longest > MAX_SEGMENT_SEC_WARN) diagnosticLog("app", `[WebShare] HLS segment of ${longest.toFixed(1)} s (sparse keyframes or unaligned cues)`);
   return { headerFeed, segments, videoTracks: segInfo.videoTracks, size };

@@ -14,6 +14,11 @@ function fixture(platform, initiallyVisible = true) {
   let activatedPlayer = 0;
   let topMost = false;
   let movedTop = 0;
+  let prewarmedWindowsPlayer = 0;
+  let activePlayers = false;
+  let playRequestedAt;
+  let now = 1000;
+  const timers = new Set();
   const context = {
     process: { platform }, isQuitting: false, hiddenForPlayback: false,
     mainWindow: {
@@ -26,7 +31,14 @@ function fixture(platform, initiallyVisible = true) {
       moveTop: () => { movedTop++; },
     },
     tray_1: { refreshTrayMenu() {} }, rclone_1: { getStreamPort: () => 0 },
-    player_1: { restoreActivePlayerWindows() { activatedPlayer++; }, prewarmNativePlayer() {}, prewarmWindowsPlayer() {} },
+    player_1: {
+      restoreActivePlayerWindows() { activatedPlayer++; }, prewarmNativePlayer() {},
+      prewarmWindowsPlayer() { prewarmedWindowsPlayer++; }, hasActivePlayers: () => activePlayers,
+    },
+    playback_trace_1: { lastPlaybackRequestAt: () => playRequestedAt },
+    performance: { now: () => now },
+    setTimeout: (fn, ms) => { const timer = { fn, ms, unref() {} }; timers.add(timer); return timer; },
+    clearTimeout: (timer) => { timers.delete(timer); },
   };
   vm.createContext(context);
   vm.runInContext(source.slice(source.indexOf('function showMainWindow()'), source.indexOf('function toggleMainWindow()')), context);
@@ -36,6 +48,11 @@ function fixture(platform, initiallyVisible = true) {
     activatedPlayer: () => activatedPlayer,
     topMost: () => topMost,
     movedTop: () => movedTop,
+    prewarmedWindowsPlayer: () => prewarmedWindowsPlayer,
+    timers,
+    runTimers: () => { const due = [...timers]; timers.clear(); due.forEach((timer) => timer.fn()); },
+    setActivePlayers: (value) => { activePlayers = value; },
+    requestPlay: () => { now += 5; playRequestedAt = now; },
   };
 }
 for (const platform of ['darwin', 'win32']) {
@@ -76,4 +93,43 @@ test('win32: restoring minimized player restores minimized library behind player
   f.context.restoreMinimizedMainWindowForPlayback();
   assert.equal(f.minimized(), false);
   assert.equal(f.activatedPlayer(), 1);
+});
+
+test('win32: the next hidden player waits until the restored library has repainted', () => {
+  const f = fixture('win32');
+  f.context.hideMainWindowForPlayback();
+  f.context.restoreMainWindowAfterPlayback();
+  assert.equal(f.prewarmedWindowsPlayer(), 0, 'No player start-up on top of the library repaint');
+  assert.equal(f.timers.size, 1);
+  assert.ok([...f.timers][0].ms >= 2000);
+  f.runTimers();
+  assert.equal(f.prewarmedWindowsPlayer(), 1);
+});
+
+test('win32: deferred idle work is dropped when playback starts again', () => {
+  const started = fixture('win32');
+  started.context.restoreMainWindowAfterPlayback();
+  started.context.hideMainWindowForPlayback();
+  assert.equal(started.timers.size, 0, 'A loaded player cancels the pending idle work');
+  started.runTimers();
+  assert.equal(started.prewarmedWindowsPlayer(), 0);
+
+  const requested = fixture('win32');
+  requested.context.restoreMainWindowAfterPlayback();
+  requested.requestPlay();
+  requested.runTimers();
+  assert.equal(requested.prewarmedWindowsPlayer(), 0, 'A Play since the close prepares its own player');
+
+  const live = fixture('win32');
+  live.context.restoreMainWindowAfterPlayback();
+  live.setActivePlayers(true);
+  live.runTimers();
+  assert.equal(live.prewarmedWindowsPlayer(), 0);
+});
+
+test('darwin: closing the player keeps its immediate prewarm timing', () => {
+  const f = fixture('darwin');
+  f.context.restoreMainWindowAfterPlayback();
+  assert.equal(f.timers.size, 0);
+  assert.equal(f.prewarmedWindowsPlayer(), 1, 'Non-Windows platforms run the (no-op there) prewarm at once');
 });

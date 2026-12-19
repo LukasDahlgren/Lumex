@@ -949,10 +949,10 @@ async function roundTrip(t, file, opts) {
     }
     const master = (await readAll(await hlsHost.hls("fx", "master.m3u8", new URLSearchParams(opts.masterQuery || "")))).toString();
     const variants = [...master.matchAll(/^(a\d+-(?:copy|aac|flac)|noaudio)\/index\.m3u8$/gm)].map((m) => m[1]);
-    assert.deepEqual(variants, opts.variants);
+    assert.deepEqual(variants, opts.variants.slice(0, 1));
     assert.match(master, opts.codecs);
     const out = {};
-    for (const variant of variants) {
+    for (const variant of opts.variants) {
       const playlist = (await readAll(await hlsHost.hls("fx", `${variant}/index.m3u8`, new URLSearchParams()))).toString();
       const segs = [...playlist.matchAll(/^(\d+)\.m4s$/gm)].map((m) => Number(m[1]));
       const durations = [...playlist.matchAll(/#EXTINF:([\d.]+),/g)].map((m) => Number(m[1]));
@@ -1942,6 +1942,223 @@ describe("FFmpeg integration", { skip: canIntegrate ? false : "ffmpeg/ffprobe or
       host.close();
     }
   });
+
+  test("browser HLS prewarm: page only, warms copy movies without a pipeline, claims on match, discards on mismatch/cancel/TTL", async () => {
+    const mkv = path.join(tmpRoot, "hls-prewarm.mkv");
+    const r = spawnSync(ffmpeg, ["-v", "error", "-y", "-i", fixture, "-c", "copy", mkv]);
+    assert.equal(r.status, 0, String(r.stderr));
+    const baseSrc = localSource(mkv);
+    const layout = await hls.readMatroskaLayout(baseSrc, 60);
+    assert.ok(layout.segments.length >= 8, "fixture must have at least 8 segments");
+    const lastSeg = layout.segments[layout.segments.length - 1];
+    const sessionEnd = Math.min(layout.size, lastSeg.byteEnd) - 1;
+    const isSegmentStart = (start) => layout.segments.some((sg) => sg.byteStart === start);
+
+    // Session pipelines read to the end of the file; init reads stop inside the first segment.
+    const streams = [];
+    let launches = 0;
+    const trackedSource = {
+      ...baseSrc,
+      createStream(start, end) {
+        const st = baseSrc.createStream(start, end);
+        streams.push({ start, end, st, session: end === sessionEnd && isSegmentStart(start) });
+        return st;
+      },
+    };
+    const sessionStreams = () => streams.filter((s) => s.session);
+    const liveSessionStreams = () => sessionStreams().filter((s) => !s.st.destroyed);
+    const launcher = testLaunch();
+    const { defaultLaunch } = require(path.join(distMain, "web-share-hls-workers.js"));
+    const makeHost = (extra = {}) => new hls.WebShareHls({
+      openSource: async (id) => (id === "pw" ? trackedSource : null),
+      ffmpegPath: ffmpeg,
+      ffprobePath: ffprobe,
+      launch(bin, args, kind, nvdec) {
+        if (kind === "segment") launches += 1;
+        return launcher ? launcher(bin, args, kind, nvdec) : defaultLaunch(bin, args, kind, nvdec);
+      },
+      ...extra,
+    });
+    const waitFor = async (cond, label, ms = 8000) => {
+      const deadline = Date.now() + ms;
+      while (!cond() && Date.now() < deadline) await new Promise((res) => setTimeout(res, 20));
+      assert.ok(cond(), label);
+    };
+    const reset = () => { streams.length = 0; launches = 0; };
+    const h264 = new URLSearchParams("video=h264");
+    const firstVariant = async (host, query) => {
+      const master = (await readAll(await host.hls("pw", "master.m3u8", query, { client: "web1" }))).toString("utf8");
+      const line = master.split("\n").find((l) => l && !l.startsWith("#"));
+      return line.slice(0, line.indexOf("/"));
+    };
+    const segmentData = async (host, variant, index, query, client = "web1") => {
+      const res = await host.hls("pw", `${variant}/${index}.m4s`, query, { client });
+      const body = await readAll(res);
+      assert.ok(body.length > 0, `segment ${index} has data`);
+    };
+
+    const host = makeHost();
+    try {
+      // Warm probe + index once so the counts below are about prewarm work only.
+      await host.movieInfo("pw");
+      const variant = await firstVariant(host, new URLSearchParams());
+      for (const raw of ["-1", "86401", "NaN", "1e2", "1&start=2", ""]) {
+        assert.equal(await host.hls("pw", "master.m3u8", new URLSearchParams("start=" + raw)), null);
+      }
+      const resumed = await host.hls("pw", "master.m3u8", new URLSearchParams("start=12.25"));
+      assert.match(resumed.body.toString(), /#EXT-X-START:TIME-OFFSET=12.250,PRECISE=YES/);
+      const entry = host.entry("pw", trackedSource);
+      const plan = await entry.plan;
+      const bitrate = plan.bitrateKbps;
+      plan.bitrateKbps = 75000;
+      const beforeAuto = launches;
+      const auto = (await host.hls("pw", "master.m3u8", new URLSearchParams())).body.toString();
+      assert.equal(auto.match(/#EXT-X-STREAM-INF/g).length, 2);
+      assert.match(auto, /quality=1080p&video=h264/);
+      assert.match(auto, /AVERAGE-BANDWIDTH=10000000,CODECS="avc1\.64002a/);
+      const high = await host.hls("pw", variant + "/index.m3u8", new URLSearchParams());
+      const low = await host.hls("pw", variant + "/index.m3u8", new URLSearchParams("quality=1080p&video=h264"));
+      assert.deepEqual(high.body.toString().match(/#EXTINF:.*/g), low.body.toString().match(/#EXTINF:.*/g));
+      assert.equal(launches, beforeAuto, "listing a lower rendition does not start an encoder");
+      const original = (await host.hls("pw", "master.m3u8", new URLSearchParams("quality=original"))).body.toString();
+      assert.equal(original.match(/#EXT-X-STREAM-INF/g).length, 1);
+      plan.bitrateKbps = bitrate;
+
+      // 1. Hover never prewarms; neither does a call without a client.
+      reset();
+      host.prewarmHls("pw", { video: "h264" }, "web1", "hover");
+      host.prewarmHls("pw", { video: "h264" }, undefined, "page");
+      await new Promise((res) => setTimeout(res, 300));
+      assert.equal(launches, 0, "hover / anonymous prewarm launches nothing");
+      assert.equal(streams.length, 0);
+
+      // 2. Copy movie (no cap, no h264): warms the init and codec string, starts no pipeline.
+      const copyHost = makeHost();
+      try {
+        reset();
+        copyHost.prewarmHls("pw", { start: 20 }, "web1", "page");
+        await waitFor(() => launches === 1, "copy prewarm made the init once");
+        await new Promise((res) => setTimeout(res, 300));
+        assert.equal(launches, 1);
+        assert.equal(sessionStreams().length, 0, "copy prewarm starts no continuous pipeline");
+        const before = launches;
+        await firstVariant(copyHost, new URLSearchParams());
+        assert.equal(launches, before, "master after a copy prewarm reuses the warmed init");
+      } finally {
+        copyHost.close();
+      }
+
+      // 3. Transcode, claim on match: one pipeline at the resume segment, reused by Play.
+      reset();
+      const k = 4;
+      host.prewarmHls("pw", { start: layout.segments[k].start + 1, video: "h264" }, "web1", "page");
+      await waitFor(() => sessionStreams().length === 1, "prewarm started one pipeline");
+      assert.equal(sessionStreams()[0].start, layout.segments[k].byteStart, "pipeline starts at the resume segment");
+      await firstVariant(host, h264);
+      const init = (await host.hls("pw", variant + "/init.mp4", h264)).body;
+      assert.deepEqual((await host.hls("pw", variant + "/init.mp4", h264)).body, init);
+      assert.equal(launches, 1, "prewarm supplies init and segments from the same encode");
+      await segmentData(host, variant, k, h264);
+      await segmentData(host, variant, k + 1, h264);
+      assert.equal(sessionStreams().length, 1, "Play claimed the prewarmed pipeline");
+      // A page prefetch for the movie this client is playing does not start a second pipeline.
+      host.prewarmHls("pw", { start: 0, video: "h264" }, "web1", "page");
+      await new Promise((res) => setTimeout(res, 200));
+      assert.equal(sessionStreams().length, 1, "no prewarm while the client is playing this movie");
+
+      // 4. Mismatch (a later segment outside the window) discards the prewarm and starts fresh.
+      host.close();
+      reset();
+      host.prewarmHls("pw", { start: 0, video: "h264" }, "web1", "page");
+      await waitFor(() => sessionStreams().length === 1, "prewarm at 0 started");
+      await segmentData(host, variant, 7, h264);
+      assert.equal(sessionStreams().length, 2);
+      assert.ok(sessionStreams()[0].st.destroyed, "mismatched prewarm pipeline was discarded");
+
+      // 5. An early segment (Safari before its resume seek) keeps the prewarm; the resume segment claims it.
+      host.close();
+      reset();
+      host.prewarmHls("pw", { start: layout.segments[6].start, video: "h264" }, "web1", "page");
+      await waitFor(() => sessionStreams().length === 1, "prewarm at 6 started");
+      const prewarmStream = sessionStreams()[0];
+      await segmentData(host, variant, 0, h264);
+      assert.equal(prewarmStream.st.destroyed, false, "early segment request kept the prewarm");
+      await segmentData(host, variant, 6, h264);
+      assert.equal(sessionStreams().length, 2, "resume segment reused the prewarm instead of a third pipeline");
+      assert.equal(prewarmStream.st.destroyed, false);
+      await waitFor(() => sessionStreams()[1].st.destroyed, "the early-segment pipeline was dropped on claim");
+
+      // 6. Cancel discards an unclaimed prewarm (and only for that client).
+      host.close();
+      reset();
+      host.prewarmHls("pw", { start: 0, video: "h264" }, "web1", "page");
+      await waitFor(() => sessionStreams().length === 1, "prewarm for cancel started");
+      host.cancelPrewarmHls("pw", "other-client");
+      await new Promise((res) => setTimeout(res, 100));
+      assert.equal(liveSessionStreams().length, 1, "another client's cancel leaves it");
+      host.cancelPrewarmHls("pw", "web1");
+      await waitFor(() => liveSessionStreams().length === 0, "cancel discarded the prewarm");
+
+      // 7. Play while the prewarm is still in flight joins it instead of starting a second pipeline.
+      host.close();
+      reset();
+      host.prewarmHls("pw", { start: layout.segments[2].start, video: "h264" }, "web1", "page");
+      await segmentData(host, variant, 2, h264);
+      assert.equal(sessionStreams().length, 1, "in-flight prewarm was claimed");
+    } finally {
+      host.close();
+    }
+
+    // 8. TTL: an unclaimed prewarm goes away on its own; an identical repeat only refreshes it.
+    const ttlHost = makeHost({ prewarmTtlMs: 400 });
+    try {
+      await ttlHost.movieInfo("pw");
+      reset();
+      ttlHost.prewarmHls("pw", { start: 0, video: "h264" }, "web1", "page");
+      await waitFor(() => sessionStreams().length === 1, "ttl prewarm started");
+      await new Promise((res) => setTimeout(res, 250));
+      ttlHost.prewarmHls("pw", { start: 0, video: "h264" }, "web1", "page");
+      await new Promise((res) => setTimeout(res, 250));
+      assert.equal(sessionStreams().length, 1, "identical repeat reused the prewarm");
+      assert.equal(liveSessionStreams().length, 1, "repeat refreshed the TTL");
+      await waitFor(() => liveSessionStreams().length === 0, "TTL discarded the unclaimed prewarm", 3000);
+    } finally {
+      ttlHost.close();
+    }
+  });
+});
+
+test("Windows NVENC HLS picks zero-copy CUDA->NVENC only for unscaled NVDEC transcodes, and forces IDR at segment boundaries", () => {
+  const live = require(path.join(distMain, "gpu-live.js"));
+  const source = { width: 3840, height: 2160, is10Bit: true, frameRate: 24, frameRateRational: "24/1", sampleAspectRatio: 1,
+    colorPrimaries: "bt2020", colorTransfer: "smpte2084", colorSpace: "bt2020nc", colorRange: "tv" };
+  const unscaled = live.liveGpuVideoPlan(source, 0, "fast_bilinear");
+  const scaled = live.liveGpuVideoPlan(source, 1080, "fast_bilinear");
+  const tc = { encoder: "hevc_nvenc", maxBitrateMbps: 50, maxResolution: 0, scale: false, is10Bit: true };
+  const boundaries = [0, 4.5, 9.5, 14.25];
+  const build = (transcode, startSec = 4.5) => hls.hlsGpuTranscodeOptions({ bin: "ffmpeg", video: source, transcode, startSec, durationSec: 60, boundaries });
+
+  const zc = build({ ...tc, hwDecode: "nvdec", gpu: unscaled });
+  assert.equal(zc.zeroCopyGpu, true);
+  assert.equal(zc.decoder, "nvdec");
+  assert.ok(zc.encoderArgs.includes("cuda") && zc.encoderArgs.includes("-copyts") && !zc.encoderArgs.includes("rawvideo"));
+  assert.deepEqual(zc.encoderArgs.slice(zc.encoderArgs.indexOf("-force_key_frames:v"), zc.encoderArgs.indexOf("-force_key_frames:v") + 4),
+    ["-force_key_frames:v", "4.996,9.746", "-forced-idr", "1"]);
+  assert.ok(zc.encoderArgs.some((a) => a.startsWith("setparams=color_primaries=bt2020:color_trc=smpte2084")), "HDR tags without a CPU filter");
+  assert.ok(zc.muxerArgs.includes("hvc1") && zc.muxerArgs.includes("-itsoffset"));
+
+  for (const [label, transcode] of [
+    ["scaled", { ...tc, scale: true, maxResolution: 1080, hwDecode: "nvdec", gpu: scaled }],
+    ["CPU decode", { ...tc, gpu: unscaled }],
+  ]) {
+    const raw = build(transcode);
+    assert.equal(raw.zeroCopyGpu, false, label);
+    assert.ok(raw.encoderArgs.includes("rawvideo") && !raw.encoderArgs.includes("cuda"), label);
+    assert.ok(raw.encoderArgs.includes("-force_key_frames:v"), label);
+  }
+  // Boundaries at or before the start never become keyframe times; none left means GOP-only.
+  const tail = build({ ...tc, hwDecode: "nvdec", gpu: unscaled }, 14.25);
+  assert.equal(tail.encoderArgs.includes("-force_key_frames:v"), false);
 });
 
 test("BlockSlicer switches to zero-copy cluster passthrough after the first cluster and stops at non-Cluster elements", async () => {
@@ -2248,4 +2465,45 @@ describe("subtitle range read keep-alive, priority, concurrency cap, and seriali
       host.close();
     }
   });
+});
+
+test("high bitrate plans use the same short video cues for every variant", () => {
+  const cues = Array.from({length: 10800}, (_, time) => ({time, ticks: time * 1000, clusterPosition: time * 1e6, track: 1}));
+  const input = {cues, segmentData: 0, firstCluster: 0, mediaEnd: 10800 * 9e6, durationSec: 10800};
+  const plan = hls.buildSegmentPlan(input);
+  assert.equal(plan.length, 5400);
+  assert.deepEqual(plan, hls.buildSegmentPlan({...input, cues: [...cues].reverse()}));
+  assert.ok(plan.every((s, i) => s.start === 2 * i && s.byteStart === cues[2 * i].clusterPosition));
+  assert.equal(hls.buildSegmentPlan({...input, mediaEnd: 10800 * 2e6}).length, 2700);
+  assert.equal(hls.buildSegmentPlan({...input, cues: [cues[0], cues[25]]})[0].duration, 25);
+});
+
+test("continuous init observation captures split ftyp/moov once before fragments and bounds incomplete prefixes", () => {
+  const {observeSessionInit} = require(path.join(distMain, "web-share-hls-session.js"));
+  const box = type => Buffer.from("\x00\x00\x00\x08" + type, "binary");
+  const stream = new Readable({read() {}});
+  const seen = [];
+  observeSessionInit(stream, init => seen.push(init));
+  const init = Buffer.concat([box("ftyp"), box("moov")]);
+  stream.emit("data", init.subarray(0, 10));
+  assert.equal(seen.length, 0);
+  stream.emit("data", Buffer.concat([init.subarray(10), box("moof")]));
+  assert.deepEqual(seen, [init]);
+  assert.equal(stream.listenerCount("data"), 0);
+  observeSessionInit(stream, () => assert.fail());
+  stream.emit("data", Buffer.alloc(4 * 1024 * 1024));
+  assert.equal(stream.listenerCount("data"), 0);
+});
+
+test("short HLS sessions expand seek tolerance and renew GPU IDR coverage before exhaustion", () => {
+  const {ContinuousHlsSession} = require(path.join(distMain, "web-share-hls-session.js"));
+  const layout = {segments: Array.from({length: 5400}, (_, i) => ({start: i * 2, duration: 2}))};
+  const session = new ContinuousHlsSession({startIndex: 0, layout, startGpu() {}});
+  assert.equal(session.canServe(4), true);
+  assert.equal(session.canServe(5), false);
+  session.highestRequested = 2398;
+  assert.equal(session.canServe(2399), true);
+  assert.equal(session.canServe(2400), false);
+  const resumed = new ContinuousHlsSession({startIndex: 2400, layout, startGpu() {}});
+  assert.equal(resumed.canServe(2400), true);
 });

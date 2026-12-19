@@ -3,7 +3,7 @@ import { PassThrough, Readable } from "node:stream";
 import { diagnosticLog } from "./diagnostic-log";
 import { type WebShareSource } from "./web-share-hls";
 import { HLS_TIMESTAMP_OFFSET_SEC } from "./web-share-hls-ffmpeg-args";
-import { type Fmp4Fragment, Fmp4FragmentParser } from "./web-share-hls-fmp4";
+import { type Fmp4Fragment, Fmp4FragmentParser, extractInitSegment } from "./web-share-hls-fmp4";
 import { BlockSlicer, type MatroskaLayout } from "./web-share-hls-matroska";
 import { type HlsSegment } from "./web-share-hls-playlist";
 import { type Worker, type WorkerLaunch, abortError, feedWorker, once, startWorker } from "./web-share-hls-workers";
@@ -47,7 +47,29 @@ interface SegmentWaiter {
   cleanup: () => void;
 }
 
+/** Observe stdout before the parser consumes it. Release the bounded prefix immediately on moov. */
+export function observeSessionInit(stdout: Readable, onInit: (init: Buffer) => void): void {
+  const limit = 4 * 1024 * 1024;
+  let prefix = Buffer.alloc(0);
+  let length = 0;
+  function collect(chunk: Buffer): void {
+    const next = Math.min(limit, length + chunk.length);
+    if (prefix.length < next) {
+      const larger = Buffer.allocUnsafe(Math.min(limit, Math.max(next, prefix.length * 2)));
+      prefix.copy(larger, 0, 0, length);
+      prefix = larger;
+    }
+    chunk.copy(prefix, length, 0, next - length);
+    length = next;
+    const init = extractInitSegment(prefix.subarray(0, length));
+    if (init || length === limit) stdout.off("data", collect);
+    if (init && init.toString("ascii", 4, 8) === "ftyp") onInit(init);
+  }
+  stdout.on("data", collect);
+}
+
 interface ContinuousSessionDeps {
+  onInit?: (init: Buffer) => void;
   client: string;
   movieId: string;
   entryKey: string;
@@ -65,7 +87,19 @@ interface ContinuousSessionDeps {
   launch: (bin: string, args: string[], kind: "probe" | "segment" | "subtitle", nvdec?: boolean) => WorkerLaunch;
   acquireSlots: (movieId: string, signal: AbortSignal) => Promise<() => void>;
   onDispose: (session: ContinuousHlsSession) => void;
+  /**
+   * Speculative page-open session: buffer at most this many segments past the start until claimed
+   * (keeps unclaimed RAM and Drive reads small). Undefined = a normal playback session.
+   */
+  prewarmSegments?: number;
+  /** Diagnostics: the worker emitted its first fMP4 fragment. */
+  onFirstFragment?: () => void;
+  /** Diagnostics: a segment finished (only the first few are reported). */
+  onSegmentComplete?: (index: number, bytes: number) => void;
 }
+
+/** Segments reported through onSegmentComplete per session (diagnostics stay low-volume). */
+const REPORTED_SEGMENTS = 2;
 
 /**
  * One continuous HLS playback pipeline: holds a single source stream (from `startIndex` onward)
@@ -101,6 +135,10 @@ export class ContinuousHlsSession {
   private parser?: Fmp4FragmentParser;
   private slicerFinished = false;
   private idleTimer: NodeJS.Timeout | null = null;
+  private prebufferSegments: number;
+  private readonly windowScale: number;
+  private prewarm: boolean;
+  private reportedSegments = 0;
 
   constructor(private readonly deps: ContinuousSessionDeps) {
     this.client = deps.client;
@@ -111,6 +149,30 @@ export class ContinuousHlsSession {
     this.startIndex = deps.startIndex;
     this.producingIndex = deps.startIndex;
     this.highestRequested = deps.startIndex;
+    this.prewarm = deps.prewarmSegments !== undefined;
+    // Approximate 8 s seek tolerance and 16 s lead, without expanding speculative reads or RAM.
+    const segments = deps.layout.segments;
+    const last = segments[segments.length - 1];
+    this.windowScale = last && (last.start + last.duration) / segments.length < 3 ? 2 : 1;
+    this.prebufferSegments = deps.prewarmSegments ?? SESSION_PREBUFFER_SEGMENTS * this.windowScale;
+  }
+
+  /** True while this is an unclaimed speculative (page-open) session. */
+  get isPrewarm(): boolean {
+    return this.prewarm;
+  }
+
+  /** Index of the next segment the worker is producing (diagnostics). */
+  get producing(): number {
+    return this.producingIndex;
+  }
+
+  /** A real playback request took over this prewarmed session: lift the small prebuffer limit. */
+  claim(): void {
+    if (!this.prewarm) return;
+    this.prewarm = false;
+    this.prebufferSegments = SESSION_PREBUFFER_SEGMENTS * this.windowScale;
+    this.updateBackpressure();
   }
 
   get holdingSlots(): boolean {
@@ -132,12 +194,15 @@ export class ContinuousHlsSession {
 
   canServe(index: number): boolean {
     if (this.closed || this.failed) return false;
+    // Refresh the GPU worker before its forced-IDR list runs out. 2400 boundaries
+    // fit even with five-digit timestamps under the 26k Windows argument budget.
+    if (this.deps.startGpu && index - this.startIndex >= 2400) return false;
     const existing = this.segments.get(index);
     if (existing) return !existing.prefixDropped;
     if (this.workerEnded) return false;
     return index >= this.startIndex
       && index >= this.producingIndex
-      && index <= this.highestRequested + SESSION_MAX_AHEAD_SEGMENTS;
+      && index <= this.highestRequested + SESSION_MAX_AHEAD_SEGMENTS * this.windowScale;
   }
 
   start(): void {
@@ -253,6 +318,7 @@ export class ContinuousHlsSession {
       parser.once("finish", resolve);
       parser.once("error", reject);
     });
+    if (this.deps.onInit) observeSessionInit(worker.proc.stdout!, this.deps.onInit);
     worker.proc.stdout!.pipe(parser);
 
     const slicer = new BlockSlicer({
@@ -303,6 +369,7 @@ export class ContinuousHlsSession {
 
   private onFragment(frag: Fmp4Fragment): void {
     if (this.closed || this.failed) return;
+    if (!this.hasProducedAny) this.deps.onFirstFragment?.();
     this.hasProducedAny = true;
     const segs = this.deps.layout.segments;
     if (
@@ -367,6 +434,10 @@ export class ContinuousHlsSession {
     const seg = this.segments.get(index);
     if (!seg || seg.complete) return;
     seg.complete = true;
+    if (seg.hasData && this.reportedSegments < REPORTED_SEGMENTS) {
+      this.reportedSegments += 1;
+      this.deps.onSegmentComplete?.(index, seg.producedBytes);
+    }
     for (const c of seg.consumers) {
       c.stream.off("drain", c.onDrain);
       c.stream.end();
@@ -483,7 +554,7 @@ export class ContinuousHlsSession {
         if (c.backpressured) return true;
       }
     }
-    if (this.producingIndex > this.highestRequested + SESSION_PREBUFFER_SEGMENTS) {
+    if (this.producingIndex > this.highestRequested + this.prebufferSegments) {
       return true;
     }
     if (this.totalBufferedBytes >= SESSION_MAX_BUFFER_BYTES) {

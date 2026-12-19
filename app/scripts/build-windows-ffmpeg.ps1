@@ -34,7 +34,8 @@ if (-not $msysBash) {
 
 function Convert-ToMsysPath([string]$WinPath) {
     if (-not $WinPath) { return '' }
-    $full = [System.IO.Path]::GetFullPath($WinPath)
+    # Resolve relative to the PowerShell location, which can differ from the process directory.
+    $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($WinPath)
     if ($full -match '^([A-Za-z]):\\(.*)$') {
         return '/' + $Matches[1].ToLowerInvariant() + '/' + ($Matches[2] -replace '\\', '/')
     }

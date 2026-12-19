@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import type { Readable, Writable } from "node:stream";
-import { cappedLiveVideoSize, detectLiveVideoEncoder, liveAudioCodecArgs, liveRateArgs, type LiveMediaProbe } from "./live-transcode";
+import { hasLiveCudaScale, cappedLiveVideoSize, detectLiveVideoEncoder, liveAudioCodecArgs, liveRateArgs, type LiveMediaProbe } from "./live-transcode";
 import {
   canEncodeRawNvenc,
   gpuColorArgs,
@@ -90,6 +90,10 @@ export function liveGpuVideoPlan(source: LiveVideoSource, maxResolution: number,
   return { geometry, filter: scale ? `scale=${size.width}:${size.height}:flags=${scaleFlags}${range}` : "" };
 }
 
+export function liveCudaScale(bin: string, video: LiveGpuVideoPlan): boolean {
+  return Boolean(video.filter && hasLiveCudaScale(bin) && /^scale=\d+:\d+:flags=(fast_bilinear|lanczos)(:in_range=(tv|pc):out_range=\3)?$/.test(video.filter));
+}
+
 function liveNvencOutputArgs(rateArgs: string[], tenBit: boolean, colorArgs: string[]): string[] {
   const maxRateIdx = rateArgs.indexOf("-maxrate");
   const maxRateMbps = maxRateIdx >= 0 ? Number.parseInt(rateArgs[maxRateIdx + 1] ?? "", 10) : 0;
@@ -101,8 +105,21 @@ function liveNvencOutputArgs(rateArgs: string[], tenBit: boolean, colorArgs: str
     "-map_metadata", "-1", "-cluster_time_limit", "100", "-flush_packets", "1", "-f", "matroska", "pipe:1"];
 }
 
+/**
+ * Force IDR frames at these output times (seconds on the encoder's output timeline), so HLS
+ * segments cut exactly at their planned boundaries. Empty: only the regular `-g` GOP.
+ */
+export function forcedKeyframeArgs(times: readonly number[] | undefined): string[] {
+  const list = (times ?? []).filter((t) => Number.isFinite(t) && t > 0).map((t) => t.toFixed(3));
+  // Leave room for sandbox and FFmpeg options under CreateProcess's 32767-character limit.
+  let chars = 0;
+  const overflow = list.findIndex(t => (chars += t.length + 1) > 26000);
+  if (overflow >= 0) list.length = overflow;
+  return list.length ? ["-force_key_frames:v", list.join(","), "-forced-idr", "1"] : [];
+}
+
 /** NVENC worker arguments for a live transcode (raw frames on pipe:0, Matroska on pipe:1). */
-export function liveNvencArgs(source: LiveVideoSource, geometry: GpuGeometry, rateArgs: string[]): string[] {
+export function liveNvencArgs(source: LiveVideoSource, geometry: GpuGeometry, rateArgs: string[], keyframeTimes?: readonly number[]): string[] {
   const { color, filter } = gpuColorArgs(source);
   const hdr = source.hdr10;
   const hdrArgs = [
@@ -116,23 +133,41 @@ export function liveNvencArgs(source: LiveVideoSource, geometry: GpuGeometry, ra
     "-framerate", geometry.rate,
     // HDR10 SEI (mastering display + content light level): raw frames carry no side data.
     ...(tenBit ? hdrArgs : []),
-    "-i", "pipe:0", "-map", "0:v:0", ...filter,
+    "-i", "pipe:0", "-map", "0:v:0", ...filter, ...forcedKeyframeArgs(keyframeTimes),
     ...liveNvencOutputArgs(rateArgs, tenBit, ["-pix_fmt", geometry.pixelFormat, ...color])];
 }
 
 /**
- * Combined zero-copy NVDEC + NVENC worker arguments for a live unscaled transcode: reads the
+ * Combined zero-copy NVDEC + NVENC worker arguments for a live transcode: reads the
  * strict demuxer's video-only Matroska on pipe:0, keeps decoded frames in CUDA GPU memory, and
  * writes encoded HEVC Matroska to pipe:1 (avoiding 600 MB/s of raw 4K 10-bit frames through Node).
  */
-function liveZeroCopyNvencArgs(source: LiveVideoSource, rateArgs: string[], startSec: number): string[] {
-  const { color } = gpuColorArgs(source);
+export function liveZeroCopyNvencArgs(source: LiveVideoSource, rateArgs: string[], startSec: number, hls?: {
+  /** The strict demuxer kept source timestamps (`copyts`): `-ss startSec` then trims to the segment keyframe and rebases to 0. */
+  copyts: boolean;
+  /** Output times (after startSec) to force IDR frames at: the next HLS segment boundaries. */
+  keyframeTimes?: readonly number[];
+}, video?: LiveGpuVideoPlan): string[] {
+  const { color, filter } = gpuColorArgs(source);
+  const vf = hls ? [...filter] : [];
+  if (video?.filter) {
+    const { width, height, pixelFormat } = video.geometry;
+    const interp = video.filter.includes("lanczos") ? "lanczos" : "bilinear";
+    const scale = `scale_cuda=${width}:${height}:format=${pixelFormat}:interp_algo=${interp}`;
+    const index = vf.indexOf("-vf");
+    if (index >= 0) vf[index + 1] = scale + "," + vf[index + 1];
+    else vf.push("-vf", scale);
+  }
   return ["-nostdin", "-v", "error", ...REMUX_ALLOCATION_ARGS, "-max_streams", "1", "-threads", "1",
+    ...(hls?.copyts ? ["-copyts"] : []),
     "-protocol_whitelist", "pipe", "-format_whitelist", "matroska",
     "-hwaccel:v:0", "cuda", "-hwaccel_output_format:v:0", "cuda",
     "-i", "pipe:0",
     ...(startSec > 0 ? ["-ss", startSec.toFixed(3)] : []),
     "-map", "0:v:0", "-an", "-sn",
+    // HLS: setparams only rewrites frame colour properties, so it runs on CUDA frames (no download)
+    // and tags HDR output even when the source bitstream's VUI is unspecified.
+    ...vf, ...forcedKeyframeArgs(hls?.keyframeTimes),
     ...liveNvencOutputArgs(rateArgs, source.is10Bit, color)];
 }
 
@@ -189,7 +224,7 @@ export class LiveGpuTranscode extends EventEmitter {
     super();
     const { geometry, filter } = o.video;
     const nvdec = o.decoder === "nvdec";
-    const zeroCopy = nvdec && Boolean(o.zeroCopyGpu) && !o.burnSubtitle && !filter;
+    const zeroCopy = nvdec && Boolean(o.zeroCopyGpu) && !o.burnSubtitle && (!filter || liveCudaScale(o.bin, o.video));
     const live = { ...o.source, live: true };
     const decode = { geometry, filter, videoOrdinal: o.videoOrdinal, startSec: o.startSec, live: true, burnSubtitle: nvdec ? undefined : o.burnSubtitle };
     const trim = o.audio?.trimSec && o.audio.trimSec > 0 && !o.source.copyts ? ["-ss", o.audio.trimSec.toFixed(3)] : [];
@@ -279,11 +314,11 @@ export function startDlnaGpuTranscode(o: {
   const { probe } = o;
   const startSec = Number.isFinite(o.startSec) && o.startSec > 0 ? o.startSec : 0;
   const offset = Number.isFinite(o.outputTsOffsetSec) && o.outputTsOffsetSec > 0 ? o.outputTsOffsetSec : 0;
-  const zeroCopy = o.decoder === "nvdec" && !o.video.filter && !o.burnSubtitle;
+  const zeroCopy = o.decoder === "nvdec" && (!o.video.filter || liveCudaScale(o.bin, o.video)) && !o.burnSubtitle;
   const videoSource = liveVideoFromDlnaProbe(probe);
   const rateArgs = liveRateArgs(o.maxBitrateMbps, "hevc_nvenc", false, Boolean(o.pacedCeiling));
   const encoderArgs = zeroCopy
-    ? liveZeroCopyNvencArgs(videoSource, rateArgs, startSec)
+    ? liveZeroCopyNvencArgs(videoSource, rateArgs, startSec, undefined, o.video)
     : liveNvencArgs(videoSource, o.video.geometry, rateArgs);
   return new LiveGpuTranscode({
     bin: o.bin,

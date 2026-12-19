@@ -678,6 +678,31 @@ test("HTTP: static pages are traversal-safe", async (t) => {
   }
 });
 
+test("HTTP: Home Screen manifest and icons are served to unpaired browsers", async (t) => {
+  // Manifest fetches carry no cookies, so they must work before (and without) pairing.
+  const srcAssets = path.join(__dirname, "..", "src", "web-share", "assets");
+  fs.mkdirSync(path.join(pagesDir, "assets", "icons"), { recursive: true });
+  fs.copyFileSync(path.join(srcAssets, "manifest.webmanifest"), path.join(pagesDir, "assets", "manifest.webmanifest"));
+  const manifest = JSON.parse(fs.readFileSync(path.join(srcAssets, "manifest.webmanifest"), "utf8"));
+  for (const icon of manifest.icons) {
+    fs.copyFileSync(path.join(srcAssets, icon.src.slice("/assets/".length)), path.join(pagesDir, icon.src.slice(1)));
+  }
+  const { port } = await startTestServer();
+  t.after(() => stopWebShare({ silent: true }));
+  const res = await request(port, { reqPath: "/assets/manifest.webmanifest" });
+  assert.equal(res.status, 200);
+  assert.equal(res.headers["content-type"], "application/manifest+json");
+  assert.equal(JSON.parse(res.body.toString()).start_url, "/");
+  for (const icon of manifest.icons) {
+    const iconRes = await request(port, { reqPath: icon.src });
+    assert.equal(iconRes.status, 200, icon.src);
+    assert.equal(iconRes.headers["content-type"], "image/png", icon.src);
+  }
+  // The CSP lets the page load its own manifest.
+  const page = await request(port, { reqPath: "/" });
+  assert.match(page.headers["content-security-policy"], /manifest-src 'self'/);
+});
+
 test("HTTP: media byte ranges", async (t) => {
   const { port } = await startTestServer();
   t.after(() => stopWebShare({ silent: true }));
@@ -1316,6 +1341,65 @@ test("POST /api/prefetch requires paired player role, validates input, and trigg
     { kind: "cancel", movieId: "movie1" },
     { kind: "cancel", movieId: undefined },
   ]);
+});
+
+test("POST /api/prefetch validates the optional hls prewarm object and passes it through", async (t) => {
+  const calls = [];
+  const { port } = await startTestServer({
+    opts: {
+      prefetch(movieId, reason, live, client, hls) { calls.push({ movieId, reason, live, client, hls }); },
+      cancelPrefetch() {},
+    },
+  });
+  t.after(() => stopWebShare({ silent: true }));
+  const player = await pairDevice(port, "player");
+  const post = (body) => request(port, { method: "POST", reqPath: "/api/prefetch", headers: authed(player), body });
+
+  for (const hls of [
+    null,
+    "auto",
+    [],
+    { start: -1 },
+    { start: 86401 },
+    { start: "10" },
+    { audio: "../a1" },
+    { audio: 5 },
+    { audio: "a".repeat(33) },
+    { quality: "4k" },
+    { quality: 1080 },
+    { video: "hevc" },
+    { sound: "dts" },
+  ]) {
+    const res = await post({ movieId: "movie1", reason: "page", hls });
+    assert.equal(res.status, 400, JSON.stringify(hls));
+    assert.deepEqual(res.json, { error: "invalid_request" });
+  }
+  assert.equal(calls.length, 0, "rejected bodies never reach prefetch");
+
+  // Valid: the full shape, an empty object, and unknown keys (ignored, like `live`).
+  const full = await post({
+    movieId: "movie1",
+    reason: "page",
+    hls: { start: 1234.5, audio: "a1", quality: "1080p", video: "h264", sound: "flac", extra: "ignored", preferAac: true },
+  });
+  assert.equal(full.status, 200);
+  assert.equal((await post({ movieId: "movie2", hls: {} })).status, 200);
+  assert.equal((await post({ movieId: "movie3", reason: "hover", hls: { start: 0, audio: null } })).status, 200);
+  // Without hls the callback still gets undefined (backward compatible).
+  assert.equal((await post({ movieId: "movie4" })).status, 200);
+
+  assert.equal(calls.length, 4);
+  assert.deepEqual(calls[0].hls, { start: 1234.5, audio: "a1", quality: "1080p", video: "h264", sound: "flac" },
+    "a cookie (browser) client never gets preferAac, even when the body asks for it");
+  assert.equal(calls[0].reason, "page");
+  assert.equal(typeof calls[0].client, "string");
+  assert.deepEqual(calls[1].hls, {});
+  assert.equal(calls[1].reason, "page");
+  assert.deepEqual(calls[2].hls, { start: 0 });
+  assert.equal(calls[2].reason, "hover");
+  assert.equal(calls[3].hls, undefined);
+  assert.equal((await post({ movieId: "movie5", hls: { aacOnly: true } })).status, 200);
+  assert.deepEqual(calls[4].hls, { preferAac: true });
 });
 
 test("/live/:id.ts HEAD exposes X-Lumex-Start-Sec and CORS allows HEAD + exposes header", async (t) => {

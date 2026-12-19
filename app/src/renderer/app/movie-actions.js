@@ -19,6 +19,27 @@ const {
 
 let movieContextMenu = null;
 let movieContextTarget = null;
+// While a list toggle in the open menu saves, library re-renders keep the menu open.
+let holdContextMenu = 0;
+
+/** Watched / Favorite / Watchlist toggle state for the context menu's icon row. */
+function listToggles(movie) {
+  const dw = window.LumexDiscoverWatchlist;
+  const isWatched = Boolean(movie.progress?.watched);
+  const isFavorite = Boolean(movie.favorite);
+  const inWatchlist = Boolean(dw?.SVG && dw.isMovieInWatchlist(movie));
+  return [
+    { action: "watched", icon: ICONS.eye, label: isWatched ? "Mark as not watched" : "Mark as watched", short: isWatched ? "− Watched" : "+ Watched", on: isWatched, cls: "is-watched" },
+    { action: "favorite", icon: ICONS.star, label: isFavorite ? "Remove from Favorites" : "Add to Favorites", short: isFavorite ? "− Favorite" : "+ Favorite", on: isFavorite, cls: "is-favorite" },
+    ...(dw?.SVG ? [{
+      action: "watchlist",
+      icon: inWatchlist ? dw.SVG.bookmarkFill : dw.SVG.bookmark,
+      label: inWatchlist ? "Remove from Watchlist" : "Add to Watchlist",
+      short: inWatchlist ? "− Watchlist" : "+ Watchlist",
+      on: inWatchlist,
+    }] : []),
+  ];
+}
 
 function closeMovieContextMenu(restoreFocus = false) {
   if (!movieContextMenu) return;
@@ -307,11 +328,11 @@ function openMovieContextMenu(item, x, y) {
   });
   movieContextTarget = item;
   const moviePath = movie.path;
-  const isWatched = Boolean(movie.progress?.watched);
-  const isFavorite = Boolean(movie.favorite);
   const resume = resumePosition(movie.progress);
   // A movie that is already open in a player can only be stopped, not started again.
   const liveSession = host.playback.activePlayback.slice().reverse().find((entry) => entry.path === moviePath);
+  // Watched / Favorite / Watchlist: one row of icon toggles instead of three text rows.
+  const toggles = listToggles(movie);
   // Each inner array is one group; groups are split by a divider.
   const groups = [
     liveSession
@@ -322,18 +343,7 @@ function openMovieContextMenu(item, x, y) {
         { action: "play-start", icon: ICONS.reset, label: "Play from start" },
       ]
       : [{ action: "play", icon: ICONS.play, label: "Play", cls: "primary" }],
-    [
-      { action: "watched", icon: ICONS.eye, label: isWatched ? "Mark as not watched" : "Mark as watched", cls: isWatched ? "is-watched" : "" },
-      { action: "favorite", icon: ICONS.star, label: isFavorite ? "Remove from Favorites" : "Add to Favorites", cls: isFavorite ? "is-on" : "" },
-      ...(window.LumexDiscoverWatchlist?.SVG ? [{
-        action: "watchlist",
-        icon: window.LumexDiscoverWatchlist.isMovieInWatchlist(movie)
-          ? window.LumexDiscoverWatchlist.SVG.bookmarkFill
-          : window.LumexDiscoverWatchlist.SVG.bookmark,
-        label: window.LumexDiscoverWatchlist.isMovieInWatchlist(movie) ? "Remove from Watchlist" : "Add to Watchlist",
-        cls: window.LumexDiscoverWatchlist.isMovieInWatchlist(movie) ? "is-on" : "",
-      }] : []),
-    ],
+    [{ action: "open-page", icon: ICONS.info, label: "Movie page" }],
   ];
   if (resume && !liveSession && isContinueWatchingItem(item)) {
     groups.push([{ action: "remove-continue", icon: ICONS.closeSm, label: "Remove from Continue Watching", cls: "subtle" }]);
@@ -342,14 +352,62 @@ function openMovieContextMenu(item, x, y) {
   menu.className = "movie-context-menu";
   menu.setAttribute("role", "menu");
   menu.setAttribute("aria-label", `Actions for ${movie._parsed.title}`);
-  menu.innerHTML = groups.map((group) => group.map(({ action, icon, label, hint, cls, aria }) => `
+  const rows = groups.map((group) => group.map(({ action, icon, label, hint, cls, aria }) => `
       <button type="button" role="menuitem" tabindex="-1" data-context-action="${action}" class="movie-menu-item${cls ? ` ${cls}` : ""}"${aria ? ` aria-label="${escapeHtml(aria)}"` : ""}>${icon}<span>${escapeHtml(label)}</span>${hint ? `<span class="movie-menu-hint">${escapeHtml(hint)}</span>` : ""}</button>
-    `).join("")).join(`<div class="movie-menu-sep" role="separator"></div>`);
+    `).join(""));
+  const toggleRow = `<div class="movie-menu-toggles" role="group" aria-label="Lists">${toggles.map(({ action, icon, label, short, on, cls }) => `
+      <button type="button" role="menuitemcheckbox" aria-checked="${on}" tabindex="-1" data-context-action="${action}" data-short="${escapeHtml(short)}" class="movie-menu-toggle${cls ? ` ${cls}` : ""}" aria-label="${escapeHtml(label)}" title="${escapeHtml(label)}">${icon}</button>
+    `).join("")}<span class="movie-menu-toggles-label" aria-hidden="true"></span></div>`;
+  rows.splice(1, 0, toggleRow);
+  menu.innerHTML = rows.join(`<div class="movie-menu-sep" role="separator"></div>`);
+  // Name the hovered or focused toggle in the row, so the icons need no tooltip delay.
+  const toggleLabel = menu.querySelector(".movie-menu-toggles-label");
+  const nameToggle = (e) => {
+    const btn = e.target.closest?.(".movie-menu-toggle");
+    toggleLabel.textContent = btn ? btn.dataset.short : "";
+  };
+  menu.addEventListener("pointerover", nameToggle);
+  menu.addEventListener("focusin", nameToggle);
+  menu.addEventListener("pointerleave", () => {
+    toggleLabel.textContent = menu.contains(document.activeElement) && document.activeElement.matches(".movie-menu-toggle")
+      ? document.activeElement.dataset.short : "";
+  });
+  // Toggles save in place: the menu stays open and the icon row shows the new state.
+  const syncToggles = () => {
+    const current = host.allMovies.find((m) => m.path === moviePath) || movie;
+    for (const t of listToggles(current)) {
+      const btn = menu.querySelector(`.movie-menu-toggle[data-context-action="${t.action}"]`);
+      if (!btn) continue;
+      btn.setAttribute("aria-checked", String(t.on));
+      btn.setAttribute("aria-label", t.label);
+      btn.title = t.label;
+      btn.dataset.short = t.short;
+      if (t.action === "watchlist") btn.innerHTML = t.icon;
+    }
+    const active = menu.contains(document.activeElement) && document.activeElement.matches(".movie-menu-toggle")
+      ? document.activeElement : menu.querySelector(".movie-menu-toggle:hover");
+    toggleLabel.textContent = active ? active.dataset.short : "";
+  };
   menu.addEventListener("click", async (e) => {
     const btn = e.target.closest("[data-context-action]");
     if (!btn) return;
     const action = btn.dataset.contextAction;
     const currentMovie = host.allMovies.find((m) => m.path === moviePath) || movie;
+    if (btn.matches(".movie-menu-toggle")) {
+      if (btn.getAttribute("aria-busy") === "true") return;
+      btn.setAttribute("aria-busy", "true");
+      holdContextMenu++;
+      try {
+        if (action === "watched") await toggleMovieWatched(currentMovie);
+        else if (action === "favorite") await toggleMovieFavorite(currentMovie);
+        else if (action === "watchlist") await window.LumexDiscoverWatchlist?.toggleWatchlistForLibraryMovie(currentMovie);
+      } finally {
+        holdContextMenu--;
+        btn.removeAttribute("aria-busy");
+      }
+      if (movieContextMenu === menu) syncToggles();
+      return;
+    }
     closeMovieContextMenu(true);
     if (action === "stop-playback") {
       try {
@@ -359,6 +417,10 @@ function openMovieContextMenu(item, x, y) {
         showToast(err.message || "Could not stop the player", "err");
       }
       host.refreshPlayback();
+      return;
+    }
+    if (action === "open-page") {
+      host.openMoviePage(currentMovie);
       return;
     }
     if (action === "remove-continue") {
@@ -458,12 +520,13 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" || e.key === "Tab") {
     if (e.key === "Escape") e.preventDefault();
     closeMovieContextMenu(true);
-  } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) {
+  } else if (["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) {
     e.preventDefault();
     const items = [...movieContextMenu.querySelectorAll("button")];
     const current = items.indexOf(document.activeElement);
+    const forward = e.key === "ArrowDown" || e.key === "ArrowRight";
     const next = e.key === "Home" ? 0 : e.key === "End" ? items.length - 1
-      : (current + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+      : (current + (forward ? 1 : -1) + items.length) % items.length;
     items[next].focus();
   } else if (e.key === "Enter" || e.key === " ") {
     e.preventDefault();
@@ -477,6 +540,8 @@ document.addEventListener("keydown", (e) => {
 return {
   /** The open right-click menu element, or null. */
   get movieContextMenu() { return movieContextMenu; },
+  /** True while a list toggle in the open menu is saving: re-renders keep the menu open. */
+  get holdContextMenu() { return holdContextMenu > 0; },
   /** The card the menu was opened on; renderMovies re-points it at the re-rendered card. */
   get movieContextTarget() { return movieContextTarget; },
   set movieContextTarget(value) { movieContextTarget = value; },

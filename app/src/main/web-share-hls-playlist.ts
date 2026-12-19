@@ -2,7 +2,10 @@
 import type { WebShareAudioFormat, WebShareQuality, WebShareVideoFormat } from "../shared/web-share-protocol";
 import { type CuePoint } from "./web-share-hls-matroska";
 
-const MIN_SEGMENT_SEC = 4;
+// Use the original container rate, independent of variant, audio track and encoder.
+export function segmentTargetSec(bytes: number, durationSec: number): number {
+  return bytes * 8 > 30_000_000 * durationSec ? 2 : 4;
+}
 export const MAX_SEGMENT_SEC_WARN = 20;
 const MERGE_TAIL_SEC = 1;
 
@@ -34,11 +37,12 @@ export interface SegmentPlanInput {
 }
 
 /**
- * Segments at cluster-aligned video keyframes, each at least `minSegmentSec` long (except where the
- * keyframe interval is longer). A short tail is merged into the previous segment.
+ * Cut at the first cluster-aligned video keyframe at the target. Allow 50 ms of rounding
+ * for two-second GOPs so a 1.99 s boundary doesn't turn into a four-second download.
+ * A short tail is merged into the previous segment.
  */
 export function buildSegmentPlan(input: SegmentPlanInput): HlsSegment[] {
-  const min = input.minSegmentSec ?? MIN_SEGMENT_SEC;
+  const min = input.minSegmentSec ?? segmentTargetSec(input.mediaEnd - input.firstCluster, input.durationSec);
   const video = input.videoTracks && input.videoTracks.size ? input.videoTracks : undefined;
   const hasVideoCues = video ? input.cues.some((c) => c.track !== undefined && video.has(c.track)) : false;
   const usable = input.cues
@@ -58,7 +62,7 @@ export function buildSegmentPlan(input: SegmentPlanInput): HlsSegment[] {
   for (const p of points) {
     if (p.time >= input.durationSec) break;
     if (p.pos <= boundaries[boundaries.length - 1].pos) continue;
-    if (p.time - boundaries[boundaries.length - 1].time >= min) boundaries.push(p);
+    if (p.time - boundaries[boundaries.length - 1].time >= min - (min === 2 ? 0.05 : 0)) boundaries.push(p);
   }
   if (boundaries.length > 1 && input.durationSec - boundaries[boundaries.length - 1].time < MERGE_TAIL_SEC) boundaries.pop();
   const segments: HlsSegment[] = boundaries.map((b, i) => {

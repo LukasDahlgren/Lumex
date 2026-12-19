@@ -9,6 +9,11 @@ export function setPlaybackProfileListener(listener?: typeof profileListener): v
   profileListener = listener;
 }
 
+/** True while `--profile-mac` or `--profile-windows` listens, so lightweight timeline probes run without verbose tracing. */
+export function isPlaybackProfiling(): boolean {
+  return profileListener !== undefined;
+}
+
 export function isPlaybackTraceEnabled(): boolean {
   return TRUE_VALUES.has((process.env.LUMEX_TRACE_PLAYBACK || "").trim().toLowerCase())
     || process.argv.includes("--trace-playback");
@@ -17,6 +22,11 @@ export function isPlaybackTraceEnabled(): boolean {
 /** Starts the shared clock so every later trace line shows its offset from Play. */
 export function markPlaybackRequested(): void {
   playRequestedAt = performance.now();
+}
+
+/** `performance.now()` of the latest Play request, so deferred idle work can tell a newer Play happened. */
+export function lastPlaybackRequestAt(): number | undefined {
+  return playRequestedAt;
 }
 
 /** Local diagnostics only: never makes a Drive request. */

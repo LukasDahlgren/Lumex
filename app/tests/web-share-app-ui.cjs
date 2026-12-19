@@ -25,9 +25,13 @@ const SERVED = {
   "/assets/app-ui/app.js": "web-share/app-ui/app.js",
   "/assets/app-ui/bridge.js": "web-share/app-ui/bridge.js",
   "/assets/app-ui/view.js": "web-share/app-ui/view.js",
+  "/assets/app-ui/prefetch.js": "web-share/app-ui/prefetch.js",
   "/assets/api.js": "web-share/assets/api.js",
+  "/assets/hls-choice.js": "web-share/assets/hls-choice.js",
   "/assets/subtitle-appearance.js": "web-share/assets/subtitle-appearance.js",
   "/assets/subtitle-appearance.css": "web-share/assets/subtitle-appearance.css",
+  "/assets/manifest.webmanifest": "web-share/assets/manifest.webmanifest",
+  "/assets/icons/apple-touch-icon-180.png": "web-share/assets/icons/apple-touch-icon-180.png",
 };
 
 // ---------- app.html ----------
@@ -60,6 +64,38 @@ test("app.html references only local assets that exist in the source tree", () =
   }
   assert.ok(refs.includes("/assets/app-ui/app.css"), "uses its own stylesheet");
   assert.ok(!refs.includes("/assets/renderer/styles.css"), "not the desktop stylesheet");
+});
+
+test("app.html installs as a Home Screen web app", () => {
+  assert.match(APP_HTML, /<link rel="manifest" href="\/assets\/manifest\.webmanifest" \/>/);
+  assert.match(APP_HTML, /<meta name="apple-mobile-web-app-capable" content="yes" \/>/);
+  assert.match(APP_HTML, /<meta name="mobile-web-app-capable" content="yes" \/>/);
+  assert.match(APP_HTML, /<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" \/>/);
+  assert.match(APP_HTML, /<meta name="apple-mobile-web-app-title" content="Lumex" \/>/);
+  assert.match(APP_HTML, /<link rel="apple-touch-icon" sizes="180x180" href="\/assets\/icons\/apple-touch-icon-180\.png" \/>/);
+  // Notch-safe layout under the translucent status bar.
+  assert.match(APP_HTML, /viewport-fit=cover/);
+
+  const manifest = JSON.parse(read("web-share/assets/manifest.webmanifest"));
+  assert.equal(manifest.name, "Lumex");
+  assert.equal(manifest.short_name, "Lumex");
+  assert.equal(manifest.start_url, "/");
+  assert.equal(manifest.scope, "/");
+  assert.equal(manifest.display, "standalone");
+  assert.match(manifest.theme_color, /^#[0-9a-f]{6}$/i);
+  assert.match(manifest.background_color, /^#[0-9a-f]{6}$/i);
+  const sizes = new Set();
+  for (const icon of manifest.icons) {
+    assert.ok(icon.src.startsWith("/assets/icons/"), icon.src);
+    const file = path.join(root, "web-share", icon.src.slice(1));
+    assert.ok(fs.existsSync(file), `icon exists: ${icon.src}`);
+    // PNG IHDR width/height must match the declared size.
+    const png = fs.readFileSync(file);
+    assert.equal(`${png.readUInt32BE(16)}x${png.readUInt32BE(20)}`, icon.sizes, icon.src);
+    sizes.add(icon.sizes);
+  }
+  for (const size of ["180x180", "192x192", "512x512"]) assert.ok(sizes.has(size), `icon ${size}`);
+  assert.ok(manifest.icons.some((icon) => icon.purpose === "maskable"), "Android maskable icon");
 });
 
 test("home page uses a top bar, not the desktop sidebar", () => {
@@ -406,7 +442,7 @@ test("Play on a Player device opens a fullscreen frame inside the click", () => 
   assert.match(glue, /state\.session\?\.role === "player"\) \{\s*openEmbeddedPlayer\(item\.id, startSec\);/);
 });
 
-test("iPhone Play hands the tap to a preloaded player frame for native fullscreen", () => {
+test("iPhone Play hands the tap to a preloaded player frame, which plays inline in our HUD", () => {
   const glue = read("web-share/app-ui/app.js");
   assert.match(glue, /frame\.src = "\/player\?standby=1"/);
   const fn = glue.slice(glue.indexOf("function startStandbyPlayer"), glue.indexOf("function closeEmbeddedPlayer"));
@@ -414,12 +450,306 @@ test("iPhone Play hands the tap to a preloaded player frame for native fullscree
   assert.doesNotMatch(fn, /\bawait\b/, "the standby player starts synchronously inside the tap");
   assert.match(fn, /start\(movieId, /);
   const player = read("web-share/assets/player.js");
-  const unlock = player.slice(player.indexOf("function unlockNativeFullscreen"), player.indexOf("async function beginPlayback"));
-  assert.match(unlock, /video\.removeAttribute\("playsinline"\)/);
-  assert.match(unlock, /video\.play\(\)/);
-  // Done in the native player goes back to the library, not to our HUD.
-  assert.match(player, /if \(hostFrame && nativeFullscreenOnly && state\.movieId\) \{\s*stopPlayback\(\);/);
-  assert.match(player, /window\.lumexStartFromHost = \(movieId, startSec\) => \{\s*window\.lumexStartFromHost = null;\s*unlockNativeFullscreen\(\);/);
+  const unlock = player.slice(player.indexOf("function unlockInlinePlayback"), player.indexOf("async function beginPlayback"));
+  assert.ok(unlock.length > 0, "unlockInlinePlayback exists");
+  assert.match(unlock, /video\.play\(\)/, "play() inside the tap keeps playback audible");
+  // Apple's player scrubs by fetching far-away HLS segments mid-drag: it must never open by itself.
+  assert.doesNotMatch(player, /removeAttribute\("playsinline"\)/);
+  assert.doesNotMatch(player, /wantNativeFullscreen|native-launch/);
+  assert.doesNotMatch(read("web-share/assets/player.css"), /native-launch/);
+  assert.match(read("web-share/player.html"), /<video id="videoEl" class="player-video" playsinline /);
+  const enterCalls = [...player.matchAll(/video\.webkitEnterFullscreen\(\)/g)];
+  assert.equal(enterCalls.length, 1, "Apple's player opens from one place only");
+  const iosControls = player.slice(player.indexOf("function setupIosPresentationControls"), player.indexOf("function updateFullscreenButton"));
+  assert.match(iosControls, /\$\("nativePlayerBtn"\)[\s\S]*addEventListener\("click", \(\) => \{[\s\S]*video\.webkitEnterFullscreen\(\)/);
+  // Done in Apple's player returns to our HUD instead of ending playback.
+  const endHandler = player.slice(player.indexOf('"webkitendfullscreen"'), player.indexOf("setupIosPresentationControls();"));
+  assert.doesNotMatch(endHandler, /stopPlayback/);
+  assert.match(player, /window\.lumexStartFromHost = \(movieId, startSec\) => \{\s*window\.lumexStartFromHost = null;\s*unlockInlinePlayback\(\);/);
+});
+
+test("iPhone fullscreen fills the screen in our HUD; element fullscreen is unchanged elsewhere", () => {
+  const player = read("web-share/assets/player.js");
+  const enter = player.slice(player.indexOf("async function enterFullscreen"), player.indexOf("async function exitFullscreen"));
+  // Desktop, iPad and Android: element fullscreen first, exactly as before.
+  assert.ok(enter.indexOf("fullscreenTarget.requestFullscreen") < enter.indexOf("fullscreenTarget.webkitRequestFullscreen"));
+  assert.ok(enter.indexOf("fullscreenTarget.webkitRequestFullscreen") < enter.indexOf("nativeFullscreenOnly"));
+  assert.match(enter, /if \(nativeFullscreenOnly\) \{\s*setPseudoFullscreen\(true\);/);
+  assert.doesNotMatch(enter, /webkitEnterFullscreen/);
+  assert.match(player, /async function exitFullscreen\(\) \{\s*setPseudoFullscreen\(false\);/);
+  assert.match(player, /function isFullscreenActive\(\) \{\s*return Boolean\(\s*state\.pseudoFullscreen \|\|/);
+  assert.match(player, /if \(hostFrame\) notifyHost\("lumex-player-fullscreen", \{ active: on \}\)/);
+  // The iPhone-only buttons never show on other devices.
+  const iosControls = player.slice(player.indexOf("function setupIosPresentationControls"), player.indexOf("function updateFullscreenButton"));
+  assert.match(iosControls, /^function setupIosPresentationControls\(\) \{\s*if \(!nativeFullscreenOnly\) return;/);
+  assert.match(iosControls, /webkitplaybacktargetavailabilitychanged[\s\S]*event\.availability !== "available"/);
+  assert.match(iosControls, /webkitShowPlaybackTargetPicker\(\)/);
+  assert.match(iosControls, /requestPictureInPicture\(\)/);
+  assert.match(iosControls, /webkitSetPresentationMode\(/);
+  const html = read("web-share/player.html");
+  for (const id of ["airplayBtn", "pipBtn", "nativePlayerBtn", "rotateBtn"]) {
+    assert.match(html, new RegExp(`<button class="hud-btn" id="${id}" type="button" aria-label="[^"]+"[^>]* hidden>`), id);
+  }
+  // Pseudo-fullscreen fills the dynamic viewport; the HUD pads by the host page's safe areas in a frame.
+  const css = read("web-share/assets/player.css");
+  assert.match(css, /\.player-stage\.pseudo-fullscreen \{[^}]*height: 100dvh;/);
+  assert.match(css, /--safe-top: max\(env\(safe-area-inset-top\), var\(--host-safe-top, 0px\)\)/);
+  assert.match(player, /function syncHostSafeArea\(\) \{\s*if \(!hostFrame \|\| !nativeFullscreenOnly\) return;/, "iPad/Android/desktop frames keep their insets");
+  assert.match(player, /if \(hostFrame && nativeFullscreenOnly\) \{\s*syncHostSafeArea\(\);\s*window\.addEventListener\("resize", syncHostSafeArea\);/);
+  assert.match(player, /probe\.style\.setProperty\(`padding-\$\{side\}`, `env\(safe-area-inset-\$\{side\}\)`\)/);
+  // The home page sizes the player frame to the screen when asked.
+  const glue = read("web-share/app-ui/app.js");
+  assert.match(glue, /type === "lumex-player-fullscreen" && fromPlayer\) \{\s*setPlayerFramePseudoFullscreen\(e\.data\?\.active === true\);/);
+  assert.match(STYLES, /\.player-frame\.is-pseudo-fullscreen \{[^}]*height: 100dvh;/);
+  // Phone HUD ergonomics: scrim never swallows center taps, no top-right pill, no touch mute button,
+  // no dead fullscreen button on iPhone, and vertical drag is blocked on the stage.
+  assert.match(css, /\.player-stage\.hud-visible \.player-hud-bottom \{[^}]*pointer-events: none;/);
+  assert.match(css, /\.player-stage\.hud-visible \.player-hud-bottom \.hud-bar \{[^}]*pointer-events: auto;/);
+  assert.doesNotMatch(html, /hudConnPill/);
+  assert.match(css, /@media \(hover: none\) and \(pointer: coarse\) \{[\s\S]*?\.hud-volume \{[^}]*display: none;/);
+  assert.match(iosControls, /\$\("fullscreenBtn"\)\.hidden = true;/);
+  assert.match(player, /if \(nativeFullscreenOnly\) setPseudoFullscreen\(true\);/);
+  assert.match(css, /\.player-stage \{[^}]*touch-action: none;/);
+  assert.match(player, /stage\.addEventListener\("touchmove",[\s\S]*?event\.preventDefault\(\);[\s\S]*?\{ passive: false \}/);
+  // iPhone forced-landscape toggle: 90deg rotated stage with swapped safe areas and Y-axis range scrubbing.
+  assert.match(iosControls, /\$\("rotateBtn"\)[\s\S]*?setForceLandscape\(!state\.forceLandscape\)/);
+  assert.match(css, /\.player-stage\.force-landscape \{[^}]*transform: translate\(-50%, -50%\) rotate\(90deg\);/);
+  assert.match(css, /\.player-stage\.force-landscape \{[^}]*--safe-left: max\(env\(safe-area-inset-top\), var\(--host-safe-top, 0px\)\);/);
+  assert.match(player, /function bindRotatedRangeTouch\(/);
+});
+
+test("native HLS is preferred in iOS Safari and in the Home Screen app (no Safari token)", async () => {
+  const { isNativeHlsPreferred } = await load("web-share/assets/hls-loader.js");
+  const video = { canPlayType: (type) => (type === "application/vnd.apple.mpegurl" ? "maybe" : "") };
+  const desc = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const hadWindow = "window" in globalThis;
+  const withNavigator = (nav, fn) => {
+    Object.defineProperty(globalThis, "navigator", { value: nav, configurable: true, writable: true });
+    if (!hadWindow) globalThis.window = { parent: null };
+    try { return fn(); } finally {
+      if (desc) Object.defineProperty(globalThis, "navigator", desc); else delete globalThis.navigator;
+      if (!hadWindow) delete globalThis.window;
+    }
+  };
+  const iosSafari = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Mobile/15E148 Safari/604.1";
+  const iosHomeScreen = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148";
+  const chrome = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+  const iosChrome = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/131.0 Mobile/15E148 Safari/604.1";
+  assert.equal(withNavigator({ userAgent: iosSafari }, () => isNativeHlsPreferred(video)), true);
+  assert.equal(withNavigator({ userAgent: iosHomeScreen, standalone: true }, () => isNativeHlsPreferred(video)), true);
+  assert.equal(withNavigator({ userAgent: chrome }, () => isNativeHlsPreferred(video)), false);
+  assert.equal(withNavigator({ userAgent: iosChrome }, () => isNativeHlsPreferred(video)), false);
+});
+
+test("player.js picks inline pseudo-fullscreen only on iPhone-like feature sets", () => {
+  // The same detection player.js and app.js use, evaluated against device feature sets.
+  const detect = ({ requestFullscreen, webkitRequestFullscreen, webkitEnterFullscreen }) =>
+    !requestFullscreen && !webkitRequestFullscreen && Boolean(webkitEnterFullscreen);
+  assert.equal(detect({ webkitEnterFullscreen: true }), true, "iPhone Safari");
+  assert.equal(detect({ webkitRequestFullscreen: true, webkitEnterFullscreen: true }), false, "iPad Safari");
+  assert.equal(detect({ requestFullscreen: true, webkitEnterFullscreen: true }), false, "macOS Safari");
+  assert.equal(detect({ requestFullscreen: true }), false, "Chrome, Firefox, Android");
+  const player = read("web-share/assets/player.js");
+  assert.match(player, /const nativeFullscreenOnly = typeof fullscreenTarget\.requestFullscreen !== "function" &&\s*typeof fullscreenTarget\.webkitRequestFullscreen !== "function" &&\s*typeof video\.webkitEnterFullscreen === "function";/);
+});
+
+// ---------- prefetch.js (warm playback before Play) ----------
+
+/** Fake timers plus a recorder for the POST /api/prefetch bodies. */
+async function prefetchHarness({ role = "player", fail = null, hlsParams = null } = {}) {
+  const { createPrefetcher, DETAIL_PREFETCH_DWELL_MS, HLS_PREWARM_KEEPALIVE_MS } = await load("web-share/app-ui/prefetch.js");
+  const timers = new Map();
+  let nextId = 1;
+  let now = 0;
+  const sent = [];
+  const h = {
+    role,
+    hidden: false,
+    sent,
+    DETAIL_PREFETCH_DWELL_MS,
+    HLS_PREWARM_KEEPALIVE_MS,
+    advance(ms) {
+      const end = now + ms;
+      for (;;) {
+        const due = [...timers].filter(([, t]) => t.at <= end).sort((a, b) => a[1].at - b[1].at)[0];
+        if (!due) break;
+        const [id, t] = due;
+        now = t.at;
+        if (t.every) t.at += t.every;
+        else timers.delete(id);
+        t.fn();
+      }
+      now = end;
+    },
+    pendingTimers: () => timers.size,
+  };
+  h.prefetcher = createPrefetcher({
+    post: (body) => {
+      sent.push(body);
+      return fail ? Promise.reject(Object.assign(new Error(fail.code), { status: fail.status })) : Promise.resolve({ ok: true });
+    },
+    role: () => h.role,
+    hidden: () => h.hidden,
+    setTimer: (fn, ms) => {
+      const id = nextId++;
+      timers.set(id, { fn, at: now + ms });
+      return id;
+    },
+    clearTimer: (id) => timers.delete(id),
+    setRepeat: (fn, ms) => {
+      const id = nextId++;
+      timers.set(id, { fn, at: now + ms, every: ms });
+      return id;
+    },
+    clearRepeat: (id) => timers.delete(id),
+    ...(hlsParams ? { hlsParams } : {}),
+  });
+  return h;
+}
+
+/** Let the async hlsParams() promise chain settle. */
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+const movie = (id, playable = true) => ({ id, playable });
+
+test("prefetch: the TV's movie-page dwell", async () => {
+  const h = await prefetchHarness();
+  assert.equal(h.DETAIL_PREFETCH_DWELL_MS, 350);
+  const tv = fs.readFileSync(path.join(__dirname, "..", "..", "tv", "tizen", "js", "app.js"), "utf8");
+  assert.match(tv, /DETAIL_PREFETCH_DWELL_MS = 350;/);
+});
+
+test("prefetch: a Player device warms the movie after the detail dwell", async () => {
+  const h = await prefetchHarness();
+  h.prefetcher.detailOpened(movie("m1"), () => true);
+  h.advance(h.DETAIL_PREFETCH_DWELL_MS - 1);
+  assert.deepEqual(h.sent, [], "nothing before the dwell");
+  h.advance(1);
+  assert.deepEqual(h.sent, [{ movieId: "m1", reason: "page" }]);
+  assert.equal(h.prefetcher.activeId, "m1");
+});
+
+test("prefetch: remotes, unplayable movies and a hidden page never ask", async () => {
+  const remote = await prefetchHarness({ role: "remote" });
+  remote.prefetcher.detailOpened(movie("m1"), () => true);
+  assert.equal(remote.pendingTimers(), 0, "a remote never arms the timer");
+  remote.advance(5000);
+  remote.prefetcher.detailClosed();
+  assert.deepEqual(remote.sent, []);
+
+  const unplayable = await prefetchHarness();
+  unplayable.prefetcher.detailOpened(movie("m1", false), () => true);
+  unplayable.advance(5000);
+  unplayable.prefetcher.detailOpened({ id: "../etc", playable: true }, () => true);
+  unplayable.advance(5000);
+  assert.deepEqual(unplayable.sent, []);
+
+  const hidden = await prefetchHarness();
+  hidden.hidden = true;
+  hidden.prefetcher.detailOpened(movie("m1"), () => true);
+  hidden.advance(5000);
+  assert.deepEqual(hidden.sent, []);
+});
+
+test("prefetch: closing the sheet cancels; closing inside the dwell sends nothing", async () => {
+  const h = await prefetchHarness();
+  h.prefetcher.detailOpened(movie("m1"), () => true);
+  h.advance(100);
+  h.prefetcher.detailClosed();
+  h.advance(5000);
+  assert.deepEqual(h.sent, [], "left before the dwell: no prefetch and nothing to cancel");
+
+  h.prefetcher.detailOpened(movie("m2"), () => true);
+  h.advance(h.DETAIL_PREFETCH_DWELL_MS);
+  h.prefetcher.detailClosed();
+  assert.deepEqual(h.sent, [{ movieId: "m2", reason: "page" }, { movieId: "m2", cancel: true }]);
+  assert.equal(h.prefetcher.activeId, "");
+  h.prefetcher.detailClosed();
+  assert.equal(h.sent.length, 2, "cancels once");
+});
+
+test("prefetch: opening another movie cancels the previous one", async () => {
+  const h = await prefetchHarness();
+  h.prefetcher.detailOpened(movie("m1"), () => true);
+  h.advance(h.DETAIL_PREFETCH_DWELL_MS);
+  h.prefetcher.detailOpened(movie("m2"), () => true);
+  h.advance(h.DETAIL_PREFETCH_DWELL_MS);
+  assert.deepEqual(h.sent, [
+    { movieId: "m1", reason: "page" },
+    { movieId: "m1", cancel: true },
+    { movieId: "m2", reason: "page" },
+  ]);
+});
+
+test("prefetch: a dwell for a sheet that is no longer showing is dropped", async () => {
+  const h = await prefetchHarness();
+  let open = true;
+  h.prefetcher.detailOpened(movie("m1"), () => open);
+  open = false;
+  h.advance(h.DETAIL_PREFETCH_DWELL_MS);
+  assert.deepEqual(h.sent, []);
+});
+
+test("prefetch: Play keeps the host warming that movie", async () => {
+  const h = await prefetchHarness();
+  h.prefetcher.detailOpened(movie("m1"), () => true);
+  h.advance(h.DETAIL_PREFETCH_DWELL_MS);
+  h.prefetcher.playing(movie("m1"));
+  h.prefetcher.detailClosed();
+  assert.deepEqual(h.sent, [{ movieId: "m1", reason: "page" }], "never cancelled after Play");
+});
+
+test("prefetch: reopening the same movie does not ask twice", async () => {
+  const h = await prefetchHarness();
+  h.prefetcher.detailOpened(movie("m1"), () => true);
+  h.advance(h.DETAIL_PREFETCH_DWELL_MS);
+  h.prefetcher.detailOpened(movie("m1"), () => true);
+  h.advance(5000);
+  assert.deepEqual(h.sent, [{ movieId: "m1", reason: "page" }]);
+});
+
+test("prefetch: Play on another movie cancels the one being warmed", async () => {
+  const h = await prefetchHarness();
+  h.prefetcher.detailOpened(movie("m1"), () => true);
+  h.advance(h.DETAIL_PREFETCH_DWELL_MS);
+  h.prefetcher.playing(movie("m2"));
+  assert.deepEqual(h.sent, [{ movieId: "m1", reason: "page" }, { movieId: "m1", cancel: true }]);
+});
+
+test("prefetch: going to the background drops a pending dwell", async () => {
+  const h = await prefetchHarness();
+  h.prefetcher.detailOpened(movie("m1"), () => true);
+  h.prefetcher.paused();
+  h.advance(5000);
+  assert.deepEqual(h.sent, []);
+});
+
+test("prefetch: stops asking once the host refuses", async () => {
+  const h = await prefetchHarness({ fail: { status: 403, code: "forbidden" } });
+  h.prefetcher.detailOpened(movie("m1"), () => true);
+  h.advance(h.DETAIL_PREFETCH_DWELL_MS);
+  await new Promise((resolve) => setImmediate(resolve));
+  h.prefetcher.detailOpened(movie("m2"), () => true);
+  h.advance(5000);
+  assert.equal(h.sent.filter((b) => b.reason).length, 1);
+});
+
+test("app glue warms on the detail sheet, cancels on close, keeps it on Play", () => {
+  const glue = read("web-share/app-ui/app.js");
+  const open = glue.slice(glue.indexOf("function openDetail"), glue.indexOf("function closeDetail"));
+  assert.match(open, /prefetcher\.detailOpened\(item, /);
+  const close = glue.slice(glue.indexOf("function closeDetail"), glue.indexOf("function navigateBack"));
+  assert.match(close, /prefetcher\.detailClosed\(\)/);
+  const play = glue.slice(glue.indexOf("async function play("), glue.indexOf("// ---------- Screens"));
+  assert.match(play, /prefetcher\.playing\(item\)/);
+  assert.match(glue, /role: \(\) => state\.session\?\.role/);
+  assert.match(glue, /apiFetch\("\/api\/prefetch", \{ method: "POST"/);
+  assert.match(glue, /visibilityState === "hidden"\) return prefetcher\.paused\(\)/);
+  const player = read("web-share/assets/player.js");
+  // The player asks for info and its first token alongside the library, and uses that token once.
+  const begin = player.slice(player.indexOf("async function beginPlayback"));
+  assert.ok(begin.indexOf("primeStart(initialMovieId)") < begin.indexOf("await getLibrary()"));
+  assert.match(player, /await \(takePrimedToken\(movieId\) \|\| getStreamToken\(movieId\)\)/);
 });
 
 // ---------- web-share-tmdb.ts (compiled; skipped without a build) ----------
@@ -512,4 +842,101 @@ test("subtitle appearance round-trips and applies the same styles to preview and
     if (previous) Object.defineProperty(globalThis, "localStorage", previous);
     else delete globalThis.localStorage;
   }
+});
+
+// ---------- HLS prewarm (exact pipeline before Play) ----------
+
+const HLS = { start: 754, audio: "a0", quality: "auto", video: "auto", sound: "auto" };
+
+test("prefetch: after the Drive warm-up it asks for the exact HLS pipeline and keeps it alive", async () => {
+  const asked = [];
+  const h = await prefetchHarness({ hlsParams: async (item) => { asked.push(item.id); return HLS; } });
+  h.prefetcher.detailOpened(movie("m1"), () => true);
+  h.advance(h.DETAIL_PREFETCH_DWELL_MS);
+  await settle();
+  assert.deepEqual(asked, ["m1"]);
+  assert.deepEqual(h.sent, [{ movieId: "m1", reason: "page" }, { movieId: "m1", reason: "page", hls: HLS }]);
+  // Re-sent before the host's 25 s prewarm TTL runs out.
+  assert.ok(h.HLS_PREWARM_KEEPALIVE_MS < 25_000);
+  h.advance(h.HLS_PREWARM_KEEPALIVE_MS * 2);
+  assert.equal(h.sent.filter((b) => b.hls).length, 3);
+  assert.deepEqual(h.sent.at(-1), { movieId: "m1", reason: "page", hls: HLS });
+});
+
+test("prefetch: the HLS keepalive stops on Play, close, another movie and a hidden page", async () => {
+  const params = async () => HLS;
+  const keepalives = (h) => h.sent.filter((b) => b.hls).length;
+
+  const play = await prefetchHarness({ hlsParams: params });
+  play.prefetcher.detailOpened(movie("m1"), () => true);
+  play.advance(play.DETAIL_PREFETCH_DWELL_MS);
+  await settle();
+  play.prefetcher.playing(movie("m1"));
+  play.advance(play.HLS_PREWARM_KEEPALIVE_MS * 3);
+  assert.equal(keepalives(play), 1, "the player claims the prewarm; no more keepalives");
+  assert.ok(!play.sent.some((b) => b.cancel), "Play never cancels the warm movie");
+
+  const close = await prefetchHarness({ hlsParams: params });
+  close.prefetcher.detailOpened(movie("m1"), () => true);
+  close.advance(close.DETAIL_PREFETCH_DWELL_MS);
+  await settle();
+  close.prefetcher.detailClosed();
+  close.advance(close.HLS_PREWARM_KEEPALIVE_MS * 3);
+  assert.equal(keepalives(close), 1);
+  assert.deepEqual(close.sent.at(-1), { movieId: "m1", cancel: true });
+
+  const other = await prefetchHarness({ hlsParams: params });
+  other.prefetcher.detailOpened(movie("m1"), () => true);
+  other.advance(other.DETAIL_PREFETCH_DWELL_MS);
+  await settle();
+  other.prefetcher.detailOpened(movie("m2"), () => true);
+  other.advance(other.HLS_PREWARM_KEEPALIVE_MS);
+  await settle();
+  assert.ok(!other.sent.some((b) => b.hls && b.movieId === "m1" && other.sent.indexOf(b) > 2), "no m1 keepalive after switching");
+
+  const hidden = await prefetchHarness({ hlsParams: params });
+  hidden.prefetcher.detailOpened(movie("m1"), () => true);
+  hidden.advance(hidden.DETAIL_PREFETCH_DWELL_MS);
+  await settle();
+  hidden.prefetcher.paused();
+  hidden.advance(hidden.HLS_PREWARM_KEEPALIVE_MS * 3);
+  assert.equal(keepalives(hidden), 1);
+  // Back in the foreground with the sheet still open: the keepalive resumes.
+  hidden.prefetcher.detailOpened(movie("m1"), () => true);
+  await settle();
+  assert.equal(keepalives(hidden), 2);
+});
+
+test("prefetch: no HLS body for non-HLS movies or when the info request fails", async () => {
+  const none = await prefetchHarness({ hlsParams: async () => null });
+  none.prefetcher.detailOpened(movie("m1"), () => true);
+  none.advance(none.DETAIL_PREFETCH_DWELL_MS);
+  await settle();
+  none.advance(none.HLS_PREWARM_KEEPALIVE_MS * 2);
+  assert.deepEqual(none.sent, [{ movieId: "m1", reason: "page" }]);
+
+  const failing = await prefetchHarness({ hlsParams: async () => { throw new Error("offline"); } });
+  failing.prefetcher.detailOpened(movie("m1"), () => true);
+  failing.advance(failing.DETAIL_PREFETCH_DWELL_MS);
+  await settle();
+  assert.deepEqual(failing.sent, [{ movieId: "m1", reason: "page" }]);
+});
+
+test("home page and player choose the HLS stream with the same shared helpers", () => {
+  const player = read("web-share/assets/player.js");
+  const app = read("web-share/app-ui/app.js");
+  const choice = read("web-share/assets/hls-choice.js");
+  assert.match(player, /import \{[^}]*\bloadQuality\b[^}]*\bpickDefaultAudio\b[^}]*\} from "\/assets\/hls-choice\.js"/);
+  assert.doesNotMatch(player, /^function (loadQuality|pickDefaultAudio)\b/m, "no private copies in the player");
+  assert.match(player, /function videoFormatEnv\(\) \{\s*return mediaEnv\(video, window\);/);
+  assert.match(app, /hlsPrewarmParams\(info, startSec, loadQuality\(\), mediaEnv\(/);
+  // The prewarm start is the start Play uses.
+  assert.match(app, /const startSec = Math\.floor\(view\.resumePosition\(item\.progress\)\);\s*return hlsPrewarmParams/);
+  assert.match(app, /const startSec = fromStart \? 0 : Math\.floor\(view\.resumePosition\(item\.progress\)\);/);
+  // Body shape the host validates (web-share.ts handlePrefetch `hls`).
+  assert.match(choice, /!env.nativeHls .*aacOnly: true/);
+  assert.match(player, /!isNativeHlsPreferred\(video\).*aacOnly=1/);
+  assert.match(player, /hlsUrl\(movieId, state.audioTrackId, state.quality, state.videoFormat, state.audioFormat, startSec\)/);
+  assert.match(player, /startPosition: startSec > 0 \? startSec : -1/);
+  assert.match(choice, /QUALITY_VALUES = Object\.freeze\(\["auto", "original", "1080p", "720p"\]\)/);
 });

@@ -3,7 +3,79 @@
 .player-body {
   background: #000000;
   overflow: hidden;
+  overscroll-behavior: none;
   user-select: none;
+}
+
+/* The picture must not pan or rubber-band under a finger; taps and double-taps still reach the HUD. */
+.player-stage {
+  touch-action: none;
+}
+
+.hud-menu,
+.info-panel {
+  touch-action: pan-y;
+}
+
+/* Safe areas: iOS reports none inside a frame, so player.js passes the host page's (--host-safe-*). */
+:root {
+  --safe-top: max(env(safe-area-inset-top), var(--host-safe-top, 0px));
+  --safe-right: max(env(safe-area-inset-right), var(--host-safe-right, 0px));
+  --safe-bottom: max(env(safe-area-inset-bottom), var(--host-safe-bottom, 0px));
+  --safe-left: max(env(safe-area-inset-left), var(--host-safe-left, 0px));
+}
+
+/* iPhone pseudo-fullscreen (no element fullscreen there): the stage fills the screen at any rotation;
+   the HUD already pads itself by the safe areas, the picture runs edge to edge. */
+html.pseudo-fullscreen,
+html.pseudo-fullscreen body {
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+.player-stage.pseudo-fullscreen {
+  inset: 0 auto auto 0;
+  width: 100vw;
+  width: 100dvw;
+  height: 100vh;
+  height: 100dvh;
+}
+
+/* iPhone forced landscape (CSS 90deg clockwise): swaps viewport axes and remaps safe areas
+   so Dynamic Island / notch pads the left and the home indicator pads the right. */
+.player-stage.force-landscape {
+  --safe-top: max(env(safe-area-inset-right), var(--host-safe-right, 0px));
+  --safe-right: max(env(safe-area-inset-bottom), var(--host-safe-bottom, 0px));
+  --safe-bottom: max(env(safe-area-inset-left), var(--host-safe-left, 0px));
+  --safe-left: max(env(safe-area-inset-top), var(--host-safe-top, 0px));
+  inset: 50% auto auto 50%;
+  width: 100vh;
+  width: 100dvh;
+  height: 100vw;
+  height: 100dvw;
+  transform: translate(-50%, -50%) rotate(90deg);
+  transform-origin: center center;
+}
+
+.player-stage.force-landscape .player-hud-bottom {
+  padding-top: 72px;
+  padding-bottom: calc(14px + var(--safe-bottom));
+}
+
+.player-stage.force-landscape .subtitle-overlay {
+  padding: 0 6% calc(4.5% + var(--safe-bottom));
+}
+
+.player-stage.force-landscape .hud-menu {
+  width: min(300px, 86%);
+  max-height: min(65vw, 250px);
+  max-height: calc(100dvw - 140px);
+}
+
+.player-stage.force-landscape .info-panel {
+  width: min(360px, calc(100% - 32px));
+  max-height: calc(100% - 120px);
 }
 
 /* ---------- Cinema video stage ---------- */
@@ -150,13 +222,12 @@
   align-items: center;
   justify-content: space-between;
   gap: 14px;
-  padding: calc(18px + env(safe-area-inset-top)) max(clamp(18px, 3vw, 28px), env(safe-area-inset-right)) 24px
-    max(clamp(18px, 3vw, 28px), env(safe-area-inset-left));
+  padding: calc(18px + var(--safe-top)) max(clamp(18px, 3vw, 28px), var(--safe-right)) 24px
+    max(clamp(18px, 3vw, 28px), var(--safe-left));
   pointer-events: none;
 }
 
-.player-stage.hud-visible .player-hud-top .hud-top-left,
-.player-stage.hud-visible .player-hud-top .hud-top-right {
+.player-stage.hud-visible .player-hud-top .hud-top-left {
   pointer-events: auto;
 }
 
@@ -166,11 +237,7 @@
   gap: 10px;
 }
 
-.hud-conn-pill {
-  opacity: 0.72;
-}
-
-/* Big centered transport icons on the picture (no plates, soft drop shadow — exact player-hud.h) */
+/* The macOS player's centre transport (play 76px, skip 52px, 50px apart) as bare icons with a soft drop shadow — exact player-hud.h */
 .hud-center-transport {
   top: 50%;
   left: 50%;
@@ -178,7 +245,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 28px;
+  gap: 50px;
 }
 
 .hud-center-btn {
@@ -206,8 +273,8 @@ body.keyboard-nav .hud-center-btn:focus-visible {
 }
 
 .hud-play-btn {
-  width: 72px;
-  height: 72px;
+  width: 76px;
+  height: 76px;
 }
 
 .play-glyph {
@@ -218,8 +285,8 @@ body.keyboard-nav .hud-center-btn:focus-visible {
 }
 
 .hud-skip-btn {
-  width: 56px;
-  height: 56px;
+  width: 52px;
+  height: 52px;
 }
 
 .hud-skip-btn .skip-icon {
@@ -237,12 +304,22 @@ body.keyboard-nav .hud-center-btn:focus-visible {
 }
 
 /* Deep ease-in bottom scrim (320px, peak 0.84) with no control bar plate — exact player-hud.h */
+/* The scrim is tall (120px fade) and on a phone it reaches over the center transport: only the bar
+   itself takes taps, so the scrim never swallows a tap meant for play/skip. */
+.player-stage.hud-visible .player-hud-bottom {
+  pointer-events: none;
+}
+
+.player-stage.hud-visible .player-hud-bottom .hud-bar {
+  pointer-events: auto;
+}
+
 .player-hud-bottom {
   left: 0;
   right: 0;
   bottom: 0;
-  padding: 120px max(clamp(18px, 3vw, 32px), env(safe-area-inset-right)) calc(22px + env(safe-area-inset-bottom))
-    max(clamp(18px, 3vw, 32px), env(safe-area-inset-left));
+  padding: 120px max(clamp(18px, 3vw, 32px), var(--safe-right)) calc(20px + var(--safe-bottom))
+    max(clamp(18px, 3vw, 32px), var(--safe-left));
   background: linear-gradient(
     0deg,
     rgba(0, 0, 0, 0.84) 0%,
@@ -256,15 +333,14 @@ body.keyboard-nav .hud-center-btn:focus-visible {
 .hud-bar {
   width: min(1080px, 100%);
   margin: 0 auto;
-  padding: 0 18px;
 }
 
 .hud-title-group {
   display: flex;
   align-items: baseline;
   gap: 10px;
+  flex: 1 1 auto;
   min-width: 0;
-  margin: 0 6px 10px;
 }
 
 .hud-movie-title {
@@ -280,20 +356,23 @@ body.keyboard-nav .hud-center-btn:focus-visible {
 }
 
 .hud-movie-meta {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 13px;
   color: rgba(228, 228, 228, 0.78);
   text-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
   white-space: nowrap;
 }
 
-/* Row 1: elapsed · scrubber · remaining on one row (exact player-hud.h) */
+/* Bottom row: elapsed · seek line · remaining (exact player-hud.h) */
 .timeline-wrap {
   position: relative;
   display: grid;
   grid-template-columns: 58px 1fr 58px;
   align-items: center;
-  gap: 8px;
-  margin-bottom: 6px;
+  gap: 6px;
+  min-height: 28px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -384,13 +463,21 @@ body.keyboard-nav .timeline-range:focus-visible {
   margin-top: -4px;
 }
 
-/* Row 2: volume (left) · track tools & fullscreen (right), no pill plate — exact player-hud.h */
+/* Top row: title (left) · volume, track tools & fullscreen (right), no plates — exact player-hud.h */
 .hud-controls-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 16px;
+  min-height: 36px;
+  margin-bottom: 4px;
+}
+
+.hud-tools {
+  display: flex;
+  align-items: center;
   gap: 12px;
-  min-height: 44px;
+  flex: 0 0 auto;
 }
 
 .hud-right-controls {
@@ -404,8 +491,8 @@ body.keyboard-nav .timeline-range:focus-visible {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 36px;
-  height: 36px;
+  width: 32px;
+  height: 32px;
   border-radius: 50%;
   background: transparent;
   color: rgba(255, 255, 255, 0.9);
@@ -442,19 +529,15 @@ body.keyboard-nav .hud-btn:focus-visible {
 .hud-volume {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
 }
 
 .volume-range {
-  width: 96px;
+  width: 80px;
   height: 26px;
 }
 
 @media (max-width: 560px) {
-  .hud-bar {
-    padding: 0;
-  }
-
   .volume-range {
     width: 64px;
   }
@@ -487,7 +570,7 @@ body.keyboard-nav .hud-btn:focus-visible {
   z-index: 10;
   display: flex;
   justify-content: center;
-  padding: 0 6vw calc(4.5vh + env(safe-area-inset-bottom));
+  padding: 0 6vw calc(4.5vh + var(--safe-bottom));
   pointer-events: none;
   transition: transform 0.22s var(--sidebar-ease);
 }
@@ -512,20 +595,18 @@ video::cue {
   margin-top: 0.15em;
 }
 
-/* ---------- HUD menus + info panel (same look as the desktop custom-select menu) ---------- */
+/* ---------- HUD menus + info panel (same popup look as the desktop app's menus) ---------- */
 .hud-menu-wrap {
   position: relative;
 }
 
 .hud-menu,
 .info-panel {
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.085) 0%, rgba(255, 255, 255, 0.02) 100%),
-    rgba(28, 28, 30, 0.88);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  border-radius: 14px;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 14px 40px rgba(0, 0, 0, 0.68);
-  padding: 6px;
+  background: rgba(8, 8, 8, 0.96);
+  border: 1px solid var(--pop-border);
+  border-radius: var(--pop-radius);
+  box-shadow: var(--pop-shadow);
+  padding: 4px;
   color: var(--text);
   font-size: 12.5px;
 }
@@ -540,7 +621,7 @@ video::cue {
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 0;
   text-shadow: none;
 }
 
@@ -553,51 +634,67 @@ video::cue {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 6px 10px 4px;
+  /* Lines up with the option labels, past the check column. */
+  padding: 9px 10px 4px 30px;
 }
 
 .menu-head h2 {
   margin: 0;
+  font-family: var(--font-mono);
   font-size: 11px;
-  font-weight: 650;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--muted);
+  font-weight: 500;
+  color: #7d7d7d;
 }
 
 .menu-list {
   display: flex;
   flex-direction: column;
-  gap: 2px;
 }
 
+/* Rows run edge to edge; the chosen track gets a check in the left column, not a filled pill. */
 .menu-option {
   appearance: none;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   width: 100%;
-  padding: 8px 10px;
+  padding: 6px 10px 6px 8px;
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--pop-control-radius);
   background: transparent;
-  color: var(--text-2);
+  color: #bdbdbd;
   font: inherit;
   text-align: left;
   cursor: default;
 }
 
+.menu-option::before {
+  content: "";
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+}
+
 .menu-option:hover,
 body.keyboard-nav .menu-option:focus-visible {
   outline: none;
-  background: var(--surface-hover);
-  color: var(--text);
+  background: var(--pop-hover);
+  color: #ffffff;
 }
 
 .menu-option[aria-checked="true"] {
-  background: rgba(255, 255, 255, 0.08);
-  color: var(--text);
+  color: #ffffff;
+}
+
+.menu-option[aria-checked="true"]::before {
+  /* A check drawn with two borders; the margins keep the 14px column. */
+  width: 5px;
+  height: 9px;
+  margin: 0 4.5px 3px;
+  box-sizing: border-box;
+  border: solid currentColor;
+  border-width: 0 1.8px 1.8px 0;
+  transform: rotate(45deg);
 }
 
 .menu-option[aria-disabled="true"] {
@@ -605,15 +702,23 @@ body.keyboard-nav .menu-option:focus-visible {
 }
 
 .menu-option-note {
+  margin-left: auto;
+  padding-left: 10px;
+  font-family: var(--font-mono);
   font-size: 11px;
-  color: var(--muted);
+  color: #7d7d7d;
   white-space: nowrap;
+}
+
+.menu-option:hover .menu-option-note,
+body.keyboard-nav .menu-option:focus-visible .menu-option-note {
+  color: var(--text-2);
 }
 
 .menu-sep {
   height: 1px;
-  margin: 4px 6px;
-  background: var(--divider);
+  margin: 4px -4px;
+  background: var(--pop-sep);
 }
 
 .menu-slider {
@@ -621,7 +726,7 @@ body.keyboard-nav .menu-option:focus-visible {
   grid-template-columns: 68px 1fr 40px;
   align-items: center;
   gap: 8px;
-  padding: 2px 10px;
+  padding: 2px 10px 2px 30px;
   color: var(--text-2);
 }
 
@@ -633,13 +738,17 @@ body.keyboard-nav .menu-option:focus-visible {
 
 .info-panel {
   position: absolute;
-  top: calc(64px + env(safe-area-inset-top));
+  top: calc(64px + var(--safe-top));
   right: clamp(16px, 3vw, 28px);
   z-index: 35;
   width: min(360px, calc(100vw - 32px));
   max-height: calc(100% - 200px);
   overflow-y: auto;
   padding-bottom: 8px;
+}
+
+.info-panel .menu-head {
+  padding-left: 10px;
 }
 
 .info-rows {
@@ -689,10 +798,14 @@ body.keyboard-nav .menu-option:focus-visible {
   }
 }
 
-/* Touch screens: browsers ignore page volume on iOS, so keep only mute; give menu rows finger-sized targets. */
+/* Touch screens: hardware buttons own volume, so drop the mute/volume group; give menu rows finger-sized targets. */
 @media (hover: none) and (pointer: coarse) {
-  #volumeRange {
+  .hud-volume {
     display: none;
+  }
+
+  .hud-tools {
+    gap: 0;
   }
 
   .menu-option {
@@ -700,12 +813,17 @@ body.keyboard-nav .menu-option:focus-visible {
   }
 }
 
-/* iPhone, started from Play: nothing but the loading ring until the native fullscreen player opens.
-   The gesture and error overlays still show if iOS blocks playback. */
-.player-stage.native-launch .player-hud-top,
-.player-stage.native-launch .hud-center-transport,
-.player-stage.native-launch .player-hud-bottom,
-.player-stage.native-launch .subtitle-overlay,
-.player-stage.native-launch .info-panel {
-  display: none !important;
+/* Narrow iPhones: the iPhone-only AirPlay / PiP / iOS player buttons must still fit one row. */
+@media (max-width: 400px) {
+  .player-stage.ios-controls .hud-right-controls {
+    gap: 0;
+  }
+
+  .player-stage.ios-controls .hud-movie-meta {
+    display: none;
+  }
+
+  .player-stage.ios-controls .hud-controls-row .hud-btn {
+    width: 34px;
+  }
 }

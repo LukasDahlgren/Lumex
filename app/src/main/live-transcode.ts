@@ -327,6 +327,11 @@ async function canRunEncoder(ffmpegBin: string, encoder: LiveVideoEncoder, tenBi
   }
 }
 
+const cudaScaleBins = new Set<string>();
+export function hasLiveCudaScale(bin: string): boolean {
+  return cudaScaleBins.has(bin);
+}
+
 /**
  * Detect the fastest working HEVC encoder on this host (preferring NVENC/QSV/AMF/VideoToolbox).
  */
@@ -348,6 +353,12 @@ export async function detectLiveVideoEncoder(ffmpegBin: string): Promise<LiveVid
     for (const candidate of HARDWARE_ENCODER_PRIORITY) {
       if (!available.includes(candidate)) continue;
       if (await canRunEncoder(ffmpegBin, candidate)) {
+        // The isolated Windows worker can pay ~9 s of CUDA filter startup on every
+        // seek. Keep scaling opt-in until that cost is gone. Unscaled NVDEC is unaffected.
+        if (candidate === "hevc_nvenc" && process.env.LUMEX_CUDA_SCALE === "1") {
+          const filters = await runEncoderCheck(ffmpegBin, ["-hide_banner", "-filters"], 5_000).catch(() => "");
+          if (/^\s*\S+\s+scale_cuda\s/m.test(filters)) cudaScaleBins.add(ffmpegBin);
+        }
         encoderCache.set(ffmpegBin, candidate);
         diagnosticLog("app", `[LiveTranscode] Using hardware video encoder: ${candidate}`);
         return candidate;

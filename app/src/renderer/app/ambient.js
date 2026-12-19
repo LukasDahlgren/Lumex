@@ -23,17 +23,36 @@ function ensureBackdropSrc(page, index) {
   page.loadedBackdrops?.add(img.dataset.src);
 }
 
+/** Loads a backdrop and decodes it off the main thread; resolves either way, so a failed image never stalls rotation. */
+function decodeBackdrop(page, index) {
+  ensureBackdropSrc(page, index);
+  const img = $("moviePageContent").querySelectorAll(".movie-page-backdrop")[index];
+  return typeof img?.decode === "function" ? img.decode().catch(() => {}) : Promise.resolve();
+}
+
+/** Rotation only runs while someone can see it: not during playback, minimized, hidden or in the background. */
+function backdropRotationAllowed(page) {
+  return host.moviePage === page && page.backdrops.length >= 2 && !page.backdropPaused && !playbackActive
+    && !document.hidden && document.hasFocus?.() !== false && !reducedMotion?.matches;
+}
+
 /** Rotates on a timer that restarts after every change, so a manual step gets a full interval. */
 function scheduleBackdropRotation(page) {
   clearTimeout(page.backdropTimer);
   page.backdropTimer = 0;
-  if (host.moviePage !== page || page.backdrops.length < 2 || page.backdropPaused || playbackActive || document.hidden || reducedMotion?.matches) return;
+  // Invalidates a swap still waiting on a decode from an earlier schedule.
+  const token = page.backdropToken = (page.backdropToken || 0) + 1;
+  if (!backdropRotationAllowed(page)) return;
   const waitMs = Math.max(0, BACKDROP_INTERVAL_MS - BACKDROP_PRELOAD_LEAD_MS);
   page.backdropTimer = setTimeout(() => {
     if (host.moviePage !== page) return;
-    ensureBackdropSrc(page, (page.backdropIndex + 1) % page.backdrops.length);
+    const next = (page.backdropIndex + 1) % page.backdrops.length;
+    const decoded = decodeBackdrop(page, next);
     page.backdropTimer = setTimeout(() => {
-      if (host.moviePage === page) showBackdrop(page, page.backdropIndex + 1);
+      // Swap only once decoded, so the fade never starts on a blank frame or decodes mid-fade.
+      decoded.then(() => {
+        if (host.moviePage === page && page.backdropToken === token) showBackdrop(page, next);
+      });
     }, BACKDROP_PRELOAD_LEAD_MS);
   }, waitMs);
 }
@@ -52,10 +71,12 @@ function showBackdrop(page, index) {
   ensureBackdropSrc(page, page.backdropIndex);
   const content = $("moviePageContent");
   content.querySelectorAll(".movie-page-backdrop").forEach((img, i) => img.classList.toggle("is-active", i === page.backdropIndex));
-  content.querySelectorAll(".movie-page-backdrop-dot").forEach((dot, i) => {
-    dot.classList.toggle("is-active", i === page.backdropIndex);
-    if (i === page.backdropIndex) dot.setAttribute("aria-current", "true"); else dot.removeAttribute("aria-current");
-  });
+  const counter = content.querySelector(".movie-page-backdrop-count");
+  if (counter) {
+    counter.dataset.index = String((page.backdropIndex + 1) % count);
+    counter.setAttribute("aria-label", `Next backdrop, showing ${page.backdropIndex + 1} of ${count}`);
+    counter.querySelector(".movie-page-backdrop-current").textContent = String(page.backdropIndex + 1);
+  }
   scheduleBackdropRotation(page);
   updateAmbientGlow();
   return true;
@@ -120,9 +141,20 @@ function sampleAmbientColors(url) {
   return request;
 }
 
+/**
+ * The glow keeps one tint per page: the backdrop shown when the page's artwork arrived. Retinting
+ * on every rotation repaints the whole window behind the translucent base layer (on Windows that
+ * makes DWM recompose the acrylic each time), for a change too faint to follow the crossfade.
+ */
+function ambientGlowSource(page) {
+  if (!page?.backdrops.length) return "";
+  if (!page.backdrops.includes(page.glowBackdrop)) page.glowBackdrop = page.backdrops[page.backdropIndex] || page.backdrops[0];
+  return page.glowBackdrop;
+}
+
 function updateAmbientGlow() {
   const glow = $("ambientGlow");
-  const url = host.moviePage?.backdrops[host.moviePage.backdropIndex];
+  const url = ambientGlowSource(host.moviePage);
   if (glow.dataset.source === (url || "")) return;
   glow.dataset.source = url || "";
   if (!url) {
@@ -179,7 +211,11 @@ $("moviePageContent").addEventListener("focusin", (event) => setBackdropPaused(B
 $("moviePageContent").addEventListener("focusout", (event) => {
   if (!event.relatedTarget?.closest?.(".movie-page-backdrop-nav")) setBackdropPaused(false);
 });
-document.addEventListener("visibilitychange", () => { if (host.moviePage) scheduleBackdropRotation(host.moviePage); });
+// Stop when the window is hidden, minimized or in the background; start a full interval when it returns.
+const rescheduleBackdropRotation = () => { if (host.moviePage) scheduleBackdropRotation(host.moviePage); };
+document.addEventListener("visibilitychange", rescheduleBackdropRotation);
+window.addEventListener("blur", rescheduleBackdropRotation);
+window.addEventListener("focus", rescheduleBackdropRotation);
 
 
 window.LumexAmbient.setPlaybackActive = setPlaybackActive;

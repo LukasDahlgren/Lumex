@@ -424,3 +424,78 @@ test("Windows Web Sharing GPU transcode keeps source timestamps: CPU decode from
     "-video_track_timescale", "90000", "-use_editlist", "0", "-movflags",
     "frag_keyframe+empty_moov+default_base_moof+frag_discont+delay_moov+write_colr+skip_trailer", "-frag_duration", "1000000", "-f", "mp4", "pipe:1"]);
 });
+
+test("Windows Web Sharing HLS: unscaled NVDEC transcode is zero-copy CUDA->NVENC with copyts, HDR tags and IDR at segment boundaries", (t) => {
+  const hls = require(path.join(dist, "main/web-share-hls.js"));
+  const live = require(path.join(dist, "main/gpu-live.js"));
+  const source = live.liveVideoFromDlnaProbe(HDR_PROBE);
+  const gpu = live.liveGpuVideoPlan(source, 0, "fast_bilinear");
+  assert.equal(gpu.filter, "");
+  const transcode = { encoder: "hevc_nvenc", maxBitrateMbps: 50, maxResolution: 0, scale: false, is10Bit: true, hwDecode: "nvdec", gpu };
+  assert.equal(hls.hlsGpuZeroCopy(transcode), true);
+  const workers = captureLiveWorkers(t, () => hls.startHlsGpuTranscode({ bin: "ffmpeg", video: source, transcode,
+    audio: { ordinal: 0, mode: "aac", aacChannels: 6 }, startSec: 48.048, durationSec: 600, boundaries: [0, 42.042, 48.048, 53.887, 60.06] }));
+  // Strict demuxer -> one zero-copy GPU worker -> strict muxer: no NVDEC raw-frame worker, no frames through Node.
+  assert.deepEqual(workers.map((w) => [w.mode, w.stdio]), [["--remux-pipe", 4], ["--encode-raw", 3], ["--remux-pipe", 4]]);
+  const [demux, gpuArgs, muxer] = workers.map((w) => w.args);
+  assert.ok(demux.includes("-copyts") && !demux.includes("cuda"), "the demuxer keeps source timestamps and never touches CUDA");
+  assert.deepEqual(gpuArgs.slice(gpuArgs.indexOf("-copyts"), gpuArgs.indexOf("-i") + 2), ["-copyts", "-protocol_whitelist", "pipe",
+    "-format_whitelist", "matroska", "-hwaccel:v:0", "cuda", "-hwaccel_output_format:v:0", "cuda", "-i", "pipe:0"]);
+  assert.deepEqual(gpuArgs.slice(gpuArgs.indexOf("-i") + 2, gpuArgs.indexOf("-c:v")), ["-ss", "48.048", "-map", "0:v:0", "-an", "-sn",
+    "-vf", "setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:range=tv", "-filter_threads", "1",
+    // Next boundaries relative to the segment start, a few ms early so the boundary frame itself is the IDR.
+    "-force_key_frames:v", "5.835,12.008", "-forced-idr", "1"]);
+  assert.deepEqual(gpuArgs.slice(gpuArgs.indexOf("-c:v"), gpuArgs.indexOf("-map_metadata")), ["-c:v", "hevc_nvenc", "-preset", "p4",
+    "-tune", "hq", "-rc", "vbr", "-b:v", "40M", "-maxrate", "50M", "-bufsize", "100M", "-g", "48", "-bf", "0", "-surfaces", "8",
+    "-rc-lookahead", "0", "-profile:v", "main10", "-tier", "high",
+    "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc", "-color_range", "tv"]);
+  assert.ok(!gpuArgs.includes("-pix_fmt") && !gpuArgs.join(" ").includes("hwdownload"));
+  // Muxer: video back on the source clock, hvc1 fMP4 with the HLS offset.
+  assert.deepEqual(muxer.slice(muxer.indexOf("-itsoffset"), muxer.indexOf("-itsoffset") + 4), ["-itsoffset", "48.048000", "-i", "pipe:0"]);
+  assert.deepEqual(muxer.slice(muxer.indexOf("-tag:v"), muxer.indexOf("-tag:v") + 2), ["-tag:v", "hvc1"]);
+  assert.ok(muxer.includes("-copyts") && muxer.includes("1:a:0"));
+});
+
+test("Windows Web Sharing HLS: scaled or CPU-decoded NVENC transcodes keep the raw-frame path, with IDR at segment boundaries", (t) => {
+  const hls = require(path.join(dist, "main/web-share-hls.js"));
+  const live = require(path.join(dist, "main/gpu-live.js"));
+  const source = live.liveVideoFromDlnaProbe(HDR_PROBE);
+  const scaled = live.liveGpuVideoPlan(source, 1080, "fast_bilinear");
+  const unscaled = live.liveGpuVideoPlan(source, 0, "fast_bilinear");
+  const base = { encoder: "hevc_nvenc", maxBitrateMbps: 20, maxResolution: 1080, scale: true, is10Bit: true };
+  assert.equal(hls.hlsGpuZeroCopy({ ...base, hwDecode: "nvdec", gpu: scaled }), false, "a scale filter needs the raw path");
+  assert.equal(hls.hlsGpuZeroCopy({ ...base, gpu: unscaled }), false, "CPU decode needs the raw path");
+
+  const scaledWorkers = captureLiveWorkers(t, () => hls.startHlsGpuTranscode({ bin: "ffmpeg", video: source,
+    transcode: { ...base, hwDecode: "nvdec", gpu: scaled }, startSec: 10, durationSec: 600, boundaries: [0, 10, 15.5] }));
+  // (A second capture in one test re-mocks the launcher, so compare modes without the pipe suffix.)
+  const modes = (workers) => workers.map((w) => w.mode.replace(/-pipe$/, ""));
+  assert.deepEqual(modes(scaledWorkers), ["--remux", "--nvdec", "--encode-raw", "--remux"]);
+  const encoder = scaledWorkers[2].args;
+  assert.ok(encoder.includes("rawvideo") && !encoder.includes("cuda"));
+  assert.deepEqual(encoder.slice(encoder.indexOf("-force_key_frames:v"), encoder.indexOf("-force_key_frames:v") + 4),
+    ["-force_key_frames:v", "5.496", "-forced-idr", "1"]);
+
+  const cpuWorkers = captureLiveWorkers(t, () => hls.startHlsGpuTranscode({ bin: "ffmpeg", video: source,
+    transcode: { ...base, scale: false, maxResolution: 0, gpu: unscaled }, startSec: 0, durationSec: 600 }));
+  assert.deepEqual(modes(cpuWorkers), ["--remux", "--encode-raw", "--remux"]);
+  assert.ok(cpuWorkers[1].args.includes("rawvideo") && !cpuWorkers[1].args.includes("-force_key_frames:v"),
+    "without boundaries only the regular GOP applies");
+});
+
+test("CUDA scaling retains Main10, HDR and planned IDRs only with a capable binary", (t) => {
+  const live = require(path.join(dist, "main/gpu-live.js"));
+  const transcode = require(path.join(dist, "main/live-transcode.js"));
+  const hls = require(path.join(dist, "main/web-share-hls.js"));
+  t.mock.method(transcode, "hasLiveCudaScale", bin => bin === "capable");
+  const gpu = live.liveGpuVideoPlan(HDR_PROBE, 1080, "fast_bilinear");
+  const boundaries = Array.from({length: 2401}, (_, i) => i * 2);
+  const build = bin => hls.hlsGpuTranscodeOptions({bin, video: HDR_PROBE, startSec: 0, boundaries,
+    transcode: {encoder: "hevc_nvenc", hwDecode: "nvdec", maxBitrateMbps: 15, gpu}});
+  assert.equal(build("missing").zeroCopyGpu, false);
+  const {zeroCopyGpu, encoderArgs: args} = build("capable");
+  assert.equal(zeroCopyGpu, true);
+  assert.match(args[args.indexOf("-vf") + 1], /^scale_cuda=1920:1080:format=p010le:interp_algo=bilinear,setparams=.*smpte2084/);
+  assert.ok(args.includes("main10") && !args.includes("rawvideo"));
+  assert.equal(args[args.indexOf("-force_key_frames:v") + 1].split(",").length, 2400);
+});

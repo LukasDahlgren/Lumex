@@ -21,12 +21,14 @@ import { stopWebShare } from "./web-share";
 import { notifyWebShareCloudChange, stopWebShareHostMdns } from "./web-share-host";
 import { flushDriveActivity, getDriveActivity } from "./drive-activity";
 import { macProfileEnabled, startMacProfile } from "./mac-profile";
+import { startWindowsProfile, windowsProfileEnabled } from "./windows-profile";
 import { getMergedJobs, hasActiveJobs, hasRunningTransfers, setJobsChangeListener, startCleanRecovery, startDeepCleanQueue, stopAllJobs } from "./jobs";
 import {
   setPlayerQuitHandler,
   setPlayerWindowHandlers,
   hasActivePlayers,
   macProfilePlayers,
+  windowsProfilePlayers,
   stopAllPlayers,
   stopFailedPlayback,
   stopResumedPlayback,
@@ -42,6 +44,7 @@ import { prewarmDarwinMetalCacheDir } from "./native-mac-player";
 import { loadAllCaches } from "./store";
 import { refreshCloudOnFocus, startCloudSync, stopCloudSync } from "./cloud-sync";
 import { setPlaybackDiagnosticVersion } from "./playback-diagnostics";
+import { lastPlaybackRequestAt } from "./playback-trace";
 import { diagnosticLog } from "./diagnostic-log";
 import { createTray, destroyTray, refreshTrayMenu, resolveIconPath, updateTrayTooltip } from "./tray";
 import { checkForUpdates, initAutoUpdater, stopAutoUpdater } from "./updater";
@@ -215,6 +218,7 @@ function showMainWindow(): void {
 }
 
 function hideMainWindowForPlayback(): void {
+  cancelWorkAfterLibraryRestore();
   // Keep the library out of the Windows taskbar/Alt-Tab switcher while it stays open
   // behind the player. On macOS the library stays visible behind the player.
   if (process.platform !== "win32" || isQuitting) return;
@@ -227,7 +231,7 @@ function hideMainWindowForPlayback(): void {
 function restoreMainWindowAfterPlayback(): void {
   const port = getStreamPort();
   if (port > 0 && !isQuitting) prewarmNativePlayer(port);
-  if (!isQuitting) prewarmWindowsPlayer();
+  if (!isQuitting) runAfterLibraryRestore(prewarmWindowsPlayer);
   if (!hiddenForPlayback) return;
   hiddenForPlayback = false;
   if (isQuitting || !mainWindow || mainWindow.isDestroyed()) return;
@@ -250,6 +254,45 @@ function restoreMainWindowAfterPlayback(): void {
     mainWindow.focus();
   }
   refreshTrayMenu();
+}
+
+/*
+ * On Windows, closing the player uncovers the translucent (acrylic) library, which repaints in full
+ * while it catches up on the movie's progress. Starting the next hidden player and the Continue
+ * Watching prefetch (Drive reads through this process) in the same seconds stacked their CPU onto
+ * that repaint, so they wait until it has settled. macOS keeps its immediate timing.
+ */
+const LIBRARY_RESTORE_SETTLE_MS = 3000;
+let afterRestoreTimer: NodeJS.Timeout | null = null;
+let afterRestoreTasks: Array<() => void> = [];
+let afterRestoreSince = 0;
+
+function runAfterLibraryRestore(task: () => void): void {
+  if (process.platform !== "win32") {
+    task();
+    return;
+  }
+  if (!afterRestoreTasks.includes(task)) afterRestoreTasks.push(task);
+  if (afterRestoreTimer) clearTimeout(afterRestoreTimer);
+  afterRestoreSince = performance.now();
+  afterRestoreTimer = setTimeout(() => {
+    afterRestoreTimer = null;
+    const tasks = afterRestoreTasks;
+    afterRestoreTasks = [];
+    // A Play since the close prepares its own player and prefetch; idle work would compete with it.
+    const playRequestedAt = lastPlaybackRequestAt();
+    if (isQuitting || hasActivePlayers() || (playRequestedAt !== undefined && playRequestedAt >= afterRestoreSince)) return;
+    for (const run of tasks) {
+      try { run(); } catch { /* Best-effort idle work. */ }
+    }
+  }, LIBRARY_RESTORE_SETTLE_MS);
+  afterRestoreTimer.unref?.();
+}
+
+function cancelWorkAfterLibraryRestore(): void {
+  if (afterRestoreTimer) clearTimeout(afterRestoreTimer);
+  afterRestoreTimer = null;
+  afterRestoreTasks = [];
 }
 
 function restoreMinimizedMainWindowForPlayback(): void {
@@ -373,7 +416,7 @@ async function confirmCloseDuringTransfers(windowToClose?: BrowserWindow): Promi
 }
 
 let driveReadTimer: NodeJS.Timeout | undefined;
-let stopMacProfile: (() => void) | undefined;
+let stopPerformanceProfile: (() => void) | undefined;
 let playbackPowerSaveBlockerId: number | null = null;
 
 function startPlaybackPowerSaveBlocker(): void {
@@ -393,7 +436,8 @@ function cleanupBeforeQuit(): void {
   if (cleanedUp) return;
   cleanedUp = true;
   clearInterval(driveReadTimer);
-  stopMacProfile?.();
+  cancelWorkAfterLibraryRestore();
+  stopPerformanceProfile?.();
   stopPlaybackPowerSaveBlocker();
   stopSharingPowerSaveBlocker();
   flushDriveActivity();
@@ -945,7 +989,7 @@ if (!gotSingleInstanceLock) {
       });
       driveReadTimer = setInterval(() => void sampleStreamDriveReads(), 2000);
       if (macProfileEnabled() && !cleanedUp) {
-        stopMacProfile = startMacProfile(() => ({
+        stopPerformanceProfile = startMacProfile(() => ({
           electron: app.getAppMetrics(),
           players: macProfilePlayers(),
           streamPid: getStreamPid(),
@@ -956,6 +1000,19 @@ if (!gotSingleInstanceLock) {
         }));
         console.info("[profile-mac] Sampling every 2 seconds in", path.join(getDataDir(), "diagnostics", "mac-profile.log"));
       }
+      if (windowsProfileEnabled() && !cleanedUp) {
+        stopPerformanceProfile = startWindowsProfile(() => ({
+          // Electron reports idle wakeups as 0 on Windows; ctxSwitchesPerSec replaces them.
+          electron: app.getAppMetrics().map(({ pid, type }) => ({ pid, type, cpu: {} })),
+          players: windowsProfilePlayers(),
+          streamPid: getStreamPid(),
+          thermal: powerMonitor.getCurrentThermalState(),
+          onBattery: powerMonitor.isOnBatteryPower(),
+          driveReadBytesPerSec: getDriveActivity().readPerSecond,
+          prefetchBytes: getPrefetchCacheMemoryBytes(),
+        }));
+        console.info("[profile-windows] Sampling every 2 seconds in", path.join(getDataDir(), "diagnostics", "windows-profile.log"));
+      }
 
       setPlayerQuitHandler(requestQuit);
       setPlayerWindowHandlers({
@@ -965,9 +1022,8 @@ if (!gotSingleInstanceLock) {
         },
         onPlaybackClosed: () => {
           stopPlaybackPowerSaveBlocker();
-  stopSharingPowerSaveBlocker();
           restoreMainWindowAfterPlayback();
-          if (!isQuitting) scheduleContinueWatchingPrefetch();
+          if (!isQuitting) runAfterLibraryRestore(scheduleContinueWatchingPrefetch);
         },
         onPlayerRestored: restoreMinimizedMainWindowForPlayback,
         onPlayUpNext: (relPath) => {

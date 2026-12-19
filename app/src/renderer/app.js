@@ -145,7 +145,8 @@ function animateMoviePageExit() {
   clone.removeAttribute("id");
   clone.classList.remove("slide-in");
   clone.querySelectorAll("[id]").forEach((node) => node.removeAttribute("id"));
-  clone.querySelectorAll("[popover], .movie-page-backdrop-nav").forEach((node) => node.remove());
+  // Hidden backdrops would only add full-size image layers to a 280 ms snapshot.
+  clone.querySelectorAll("[popover], .movie-page-backdrop-nav, .movie-page-backdrop:not(.is-active)").forEach((node) => node.remove());
   clone.querySelectorAll("img").forEach((img) => img.removeAttribute("loading"));
   clone.style.transform = `translateY(${-mainPane.scrollTop}px)`;
   // The ghost clips to the pane; only the mover inside it travels, so nothing spills past the card.
@@ -271,7 +272,9 @@ async function refreshCloudState(reload = false, progressPatch = null, forceRend
     // A status-only update (queue length, last sync time) leaves the library DOM alone.
     if (forceRender || progressChanged || shelvesChanged || oldFolders !== JSON.stringify(movieFolders) || oldSort !== $("sortSelect").value) {
       validateLibrarySelection();
-      renderMovies({ keepContextMenu: true });
+      // Progress saves arrive every few seconds while a movie plays; they coalesce into one frame.
+      if (forceRender) renderMovies({ keepContextMenu: true });
+      else scheduleRenderMovies({ keepContextMenu: true });
     }
   } catch { /* Cached library remains usable offline. */ }
 }
@@ -565,7 +568,7 @@ function renderFolders(now) {
 
   if (!activeFolder && libraryItems.some((item) => activeFilter === item.id)) libraryExpanded = true;
   // Sharing gets its own group under the Home / Continue Watching block. Rendered here (not in
-  // index.html) because folderNav is rebuilt on every render.
+  // index.html) because folderNav is rebuilt whenever its markup changes.
   const sharingHtml = `
     <div class="sidebar-group sidebar-sharing-group">
       <button class="sidebar-item sidebar-sharing-btn" id="sharingNavBtn" type="button" aria-pressed="false" title="Share your movies to browsers and TVs on your network">
@@ -630,7 +633,7 @@ function renderFolders(now) {
     </div>
   `;
 
-  $("folderNav").innerHTML = topHtml + sharingHtml + libraryHtml + foldersHtml;
+  setHtmlIfChanged($("folderNav"), topHtml + sharingHtml + libraryHtml + foldersHtml);
   syncSharingNav();
   sharingCtl?.refreshNav();
   const moreWrap = $("sidebarMore");
@@ -640,15 +643,15 @@ function renderFolders(now) {
   if (archivedCount > 0) {
     const isArchivedActive = !activeFolder && activeFilter === "archived";
     if (isArchivedActive) sidebarMoreExpanded = true;
-    moreFilters.innerHTML = `
+    setHtmlIfChanged(moreFilters, `
       <button class="sidebar-item ${isArchivedActive ? "active" : ""}" type="button" data-sidebar-filter="archived" aria-pressed="${isArchivedActive}">
         ${ICONS.archive}
         <span class="sidebar-item-label">Archived</span>
         <span class="chip-count">${archivedCount}</span>
       </button>
-    `;
+    `);
   } else {
-    moreFilters.innerHTML = "";
+    setHtmlIfChanged(moreFilters, "");
   }
   // More only holds Archived now; hide it when there is nothing to show.
   moreWrap.hidden = archivedCount === 0;
@@ -834,7 +837,18 @@ function updateStatsBar(shownCount) {
   parts.push(`<span><strong>${humanSize(scopeBytes)}</strong></span>`);
   const meterHtml = renderDriveMeter();
   if (meterHtml) parts.push(meterHtml);
-  $("statsBar").innerHTML = parts.join(`<span class="sep">·</span>`);
+  setHtmlIfChanged($("statsBar"), parts.join(`<span class="sep">·</span>`));
+}
+
+/** Background renders repeat the same sidebar and stats markup; rewriting it would repaint them for nothing. */
+const lastHtmlWrites = new WeakMap();
+function setHtmlIfChanged(el, html) {
+  if (!el) return;
+  const last = lastHtmlWrites.get(el);
+  // The first node shows whether anything else replaced the content since (e.g. "Failed to load").
+  if (last && last.html === html && last.first === el.firstChild && last.count === el.childNodes?.length) return;
+  el.innerHTML = html;
+  lastHtmlWrites.set(el, { html, first: el.firstChild, count: el.childNodes?.length });
 }
 
 function getFilteredMovies(now) {
@@ -933,6 +947,7 @@ function libraryPageTitle() {
 }
 
 function renderSkeleton() {
+  libraryCommit = null;
   dockLibraryControlsToTop();
   $("movieList").classList.remove("is-home");
   $("movieList").innerHTML = Array.from({ length: 10 }, () => `
@@ -1359,7 +1374,6 @@ function renderMovieCard(m, idx, opts = {}) {
           ${progress ? `<div class="card-art-progress" role="progressbar" aria-label="Watched" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(progress * 100)}"><span style="width:${(progress * 100).toFixed(1)}%"></span></div>` : ""}
         </div>
         <div class="card-badges">${renderCardPills(m)}</div>
-        ${resume ? `<button type="button" class="card-info-btn" data-action="open-page" data-idx="${idx}" title="Movie details" aria-label="Movie details for ${escapeHtml(title)}">${ICONS.info}</button>` : ""}
         <div class="poster-launch-spinner" aria-label="Opening movie" role="status"></div>
         ${detailsOverlay}
       </div>
@@ -1417,13 +1431,14 @@ const { cardArtFor, renderCardArtMedia, renderCardArtTitle, handleCardArtImageEr
   $, lumex, ICONS, LumexShows, escapeHtml, imageLoadedClass, safeImageUrl,
 });
 
+/** A Home shelf as a library unit (see commitLibraryList). */
 function renderHomeRow(id, title, movies, rendered) {
-  const cardsHtml = movies.map((m) => {
+  const cards = movies.map((m) => {
     const idx = rendered.length;
     rendered.push(m);
     return renderMovieCard(m, idx, { landscape: true });
-  }).join("");
-  return `
+  });
+  return libraryUnit(`
     <section class="home-row" data-home-row="${id}" aria-labelledby="homeRowTitle-${id}">
       <div class="home-section-head">
         <h2 class="home-row-title" id="homeRowTitle-${id}">${escapeHtml(title)}</h2>
@@ -1432,11 +1447,13 @@ function renderHomeRow(id, title, movies, rendered) {
           <button class="home-row-scroll-btn" type="button" data-row-scroll="next" aria-label="Scroll ${escapeHtml(title)} right" title="Scroll right">${ICONS.chevronRight}</button>
         </div>
       </div>
-      <div class="home-row-strip is-landscape">${cardsHtml}</div>
-    </section>`;
+      <div class="home-row-strip is-landscape">`, cards, `</div>
+    </section>`);
 }
 
 let renderedLibraryViewKey = null;
+/** What commitLibraryList last wrote into #movieList; null when anything else wrote it. */
+let libraryCommit = null;
 
 /** Fades the list in when the user switches what it shows (view, folder, search, filter, sort), not on polls. */
 function animateLibraryViewChange() {
@@ -1446,13 +1463,129 @@ function animateLibraryViewChange() {
   ]);
   if (key === renderedLibraryViewKey) return;
   renderedLibraryViewKey = key;
+  libraryCommit = null;
   const container = document.querySelector(".main-pane > .container");
   if (moviePage || container?.classList.contains("view-return")) return;
   playEnter($("movieList"));
 }
 
+/*
+ * Incremental library commits. Background renders (a progress save, a player opening or closing, a
+ * cloud exchange, Home's hourly refresh) used to replace every shelf and the whole poster grid, so
+ * each one re-created, re-decoded and re-rastered every poster. On Windows that landed as a
+ * multi-second CPU/GPU burst behind the translucent window right after the player closed. When the
+ * same view renders the same sections with the same card counts, only the sections and cards whose
+ * markup changed are swapped; card indices (data-idx) stay valid because each slot keeps its index.
+ * Anything else (another view, a different layout of sections) is a full innerHTML write as before.
+ */
+/** `shell` is the unit's markup without its cards; image load state is not part of the comparison. */
+function libraryUnit(before, cards, after = "") {
+  return { html: before + cards.join("") + after, shell: before + "\u0000" + after, cards };
+}
+
+const commitMarkup = (html) => html.replace(/ is-loaded\b/g, "");
+
+function parseLibraryElement(html) {
+  const template = document.createElement("template");
+  template.innerHTML = html;
+  return template.content?.firstElementChild || null;
+}
+
+/** Cards in a unit's element, in render order. */
+function libraryUnitCards(el, grid) {
+  return grid ? [...el.children] : [...el.querySelectorAll(".movie-card[data-idx], .movie-row[data-idx]")];
+}
+
+function canPatchLibrary(list, prev, units, mode) {
+  if (!prev || prev.mode !== mode || prev.viewKey !== renderedLibraryViewKey || prev.units.length !== units.length) return false;
+  if (typeof document.createElement !== "function" || !list.children || typeof list.querySelectorAll !== "function") return false;
+  if (!("content" in document.createElement("template"))) return false;
+  const grid = mode === "grid";
+  if (!grid && list.children.length !== units.length) return false;
+  return units.every((unit, i) => {
+    const old = prev.units[i];
+    if (old.cards.length !== unit.cards.length) return false;
+    if (grid) return old.shell === unit.shell && list.children.length === unit.cards.length;
+    const el = list.children[i];
+    // A changed shell replaces the whole section, so its cards need no checking.
+    return old.shell !== unit.shell || libraryUnitCards(el, false).length === unit.cards.length;
+  });
+}
+
+/** Writes the library list, replacing only what changed since the last commit of the same view. */
+function commitLibraryList(list, units, mode) {
+  const prev = libraryCommit;
+  libraryCommit = null;
+  const next = { mode, viewKey: renderedLibraryViewKey, units: units.map((unit) => ({
+    shell: commitMarkup(unit.shell), cards: unit.cards.map(commitMarkup),
+  })) };
+  if (!canPatchLibrary(list, prev, next.units, mode)) {
+    list.innerHTML = units.map((unit) => unit.html).join("");
+    libraryCommit = next;
+    return;
+  }
+  const grid = mode === "grid";
+  let patched = true;
+  next.units.forEach((unit, i) => {
+    if (!patched) return;
+    const old = prev.units[i];
+    let el = grid ? list : list.children[i];
+    if (unit.shell !== old.shell) {
+      const fresh = parseLibraryElement(units[i].html);
+      if (!fresh) { patched = false; return; }
+      el.replaceWith(fresh);
+      return;
+    }
+    let cardEls = null;
+    unit.cards.forEach((card, j) => {
+      if (!patched || card === old.cards[j]) return;
+      cardEls ||= libraryUnitCards(el, grid);
+      const fresh = parseLibraryElement(units[i].cards[j]);
+      if (!fresh || !cardEls[j]) { patched = false; return; }
+      cardEls[j].replaceWith(fresh);
+      // A new first card (e.g. the movie just played moving to the front) shows the row from its start.
+      if (j === 0 && !grid) {
+        const strip = fresh.closest(".home-row-strip");
+        if (strip) strip.scrollLeft = 0;
+      }
+    });
+  });
+  if (!patched) list.innerHTML = units.map((unit) => unit.html).join("");
+  libraryCommit = next;
+}
+
+/*
+ * Background updates (progress saves, players opening or closing, cloud exchanges) render once per
+ * frame however many arrive together, and not at all while the window is hidden or occluded: the
+ * frame callback runs as soon as the window is visible again. User actions keep calling renderMovies.
+ */
+let libraryRenderFrame = 0;
+let libraryRenderFrameIsTimer = false;
+let libraryRenderKeepsMenu = true;
+function scheduleRenderMovies(opts = {}) {
+  libraryRenderKeepsMenu &&= Boolean(opts.keepContextMenu);
+  if (libraryRenderFrame) return;
+  const run = () => {
+    libraryRenderFrame = 0;
+    const keepContextMenu = libraryRenderKeepsMenu;
+    libraryRenderKeepsMenu = true;
+    renderMovies({ keepContextMenu });
+  };
+  libraryRenderFrameIsTimer = typeof requestAnimationFrame !== "function";
+  libraryRenderFrame = libraryRenderFrameIsTimer ? setTimeout(run, 16) : requestAnimationFrame(run);
+}
+
+function cancelScheduledRenderMovies() {
+  if (!libraryRenderFrame) return;
+  if (libraryRenderFrameIsTimer) clearTimeout(libraryRenderFrame);
+  else if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(libraryRenderFrame);
+  libraryRenderFrame = 0;
+  libraryRenderKeepsMenu = true;
+}
+
 function renderMovies(opts = {}) {
-  const keepContextMenu = Boolean(opts.keepContextMenu && movieActions.movieContextMenu);
+  cancelScheduledRenderMovies();
+  const keepContextMenu = Boolean((opts.keepContextMenu || movieActions.holdContextMenu) && movieActions.movieContextMenu);
   if (!keepContextMenu) closeMovieContextMenu();
   if (customSelect.openCustomSelect && $("libraryControls")?.contains?.(customSelect.openCustomSelect.trigger)) {
     closeCustomSelect(false);
@@ -1480,6 +1613,7 @@ function renderMovies(opts = {}) {
   document.body.classList.toggle("library-home", !activeFolder && activeFilter === "all");
   $("pageTitle").textContent = libraryPageTitle();
   if (!activeFolder && !hasSearch && window.LumexDiscoverWatchlist?.isCustomView(activeFilter)) {
+    libraryCommit = null;
     window._renderedMovies = [];
     renderMoviePage();
     updateStatsBar(allMovies.filter((m) => !m.archived).length);
@@ -1490,6 +1624,7 @@ function renderMovies(opts = {}) {
   const isHome = !activeFolder && activeFilter === "all" && !hasSearch;
 
   if (!activeFolder && LumexShows.isShowView(activeFilter)) {
+    libraryCommit = null;
     const isShowPage = activeFilter !== LumexShows.SHOW_FILTER;
     if (isShowPage) topStrip.hidden = true;
     else dockLibraryControlsToHeader();
@@ -1534,7 +1669,7 @@ function renderMovies(opts = {}) {
         sections.push(renderHomeRow("watchlist", "Watchlist", watchlistMovies, rendered));
       }
       const showsRow = LumexShows.homeRowHtml();
-      if (showsRow) sections.push(showsRow);
+      if (showsRow) sections.push(libraryUnit(showsRow, []));
       const onlyShows = showsRow && allFiltered.length === 0 && !activeAll.some((m) => !LumexShows.isEpisode(m));
       // Generated shelves (home-shelves.js): memoized, and never repeating Continue Watching or Favorites.
       // Their row ids are prefixed so none can match "continue", whose cards resume on click.
@@ -1542,27 +1677,26 @@ function renderMovies(opts = {}) {
         sections.push(renderHomeRow(`shelf-${shelf.id}`, shelf.title, shelf.items, rendered));
       }
 
-      const allCardsHtml = allFiltered.length > 0
-        ? allFiltered.map((m) => {
-            const idx = rendered.length;
-            rendered.push(m);
-            return renderMovieCard(m, idx);
-          }).join("")
-        : `<div class="empty">
+      const allCards = allFiltered.map((m) => {
+        const idx = rendered.length;
+        rendered.push(m);
+        return renderMovieCard(m, idx);
+      });
+      const allEmptyHtml = allFiltered.length > 0 ? "" : `<div class="empty">
             <div class="empty-icon">${ICONS.film}</div>
             <strong>No matching movies</strong>
             <span>Try changing the filter.</span>
             <div style="margin-top:14px;"><button class="btn btn-primary" type="button" data-action="clear-filter">Clear filter</button></div>
           </div>`;
 
-      if (!onlyShows) sections.push(`
+      if (!onlyShows) sections.push(libraryUnit(`
         <section class="home-section" data-home-row="all" aria-labelledby="homeRowTitle-all">
           <div class="home-section-head">
             <h2 class="home-row-title" id="homeRowTitle-all">All Movies</h2>
             <div class="home-section-controls" id="allMoviesControlsSlot"></div>
           </div>
-          <div class="home-grid">${allCardsHtml}</div>
-        </section>`);
+          <div class="home-grid">${allEmptyHtml}`, allCards, `</div>
+        </section>`));
 
       window._renderedMovies = rendered;
       renderMoviePage();
@@ -1570,7 +1704,7 @@ function renderMovies(opts = {}) {
       if (selectedIdx >= rendered.length) selectedIdx = rendered.length - 1;
 
       list.classList.add("is-home");
-      list.innerHTML = sections.join("");
+      commitLibraryList(list, sections, "home");
       topStrip.hidden = true;
       filterWrap.hidden = false;
       const controlsSlot = $("allMoviesControlsSlot");
@@ -1608,6 +1742,7 @@ function renderMovies(opts = {}) {
   if (selectedIdx >= filtered.length) selectedIdx = filtered.length - 1;
 
   if (!filtered.length) {
+    libraryCommit = null;
     if (keepContextMenu) movieActions.movieContextTarget = null;
     if (activeFilter === "favorites" && !hasSearch) {
       list.innerHTML = `<div class="empty"><div class="empty-icon">${ICONS.star}</div><strong>No favorites yet</strong><span>Open a movie and choose Add to Favorites.</span></div>`;
@@ -1649,7 +1784,7 @@ function renderMovies(opts = {}) {
     return;
   }
 
-  list.innerHTML = filtered.map((m, idx) => renderMovieCard(m, idx, { landscape: isContinuePage })).join("");
+  commitLibraryList(list, [libraryUnit("", filtered.map((m, idx) => renderMovieCard(m, idx, { landscape: isContinuePage })))], "grid");
   if (keepContextMenu) {
     movieActions.movieContextTarget = selectedIdx >= 0
       ? list.querySelector(`.movie-card[data-idx="${selectedIdx}"], .movie-row[data-idx="${selectedIdx}"]`)
@@ -1875,6 +2010,7 @@ async function loadLibrary(refresh = false, opts = {}) {
       showToast(`Synced ${driveCount} ${driveCount === 1 ? "file" : "files"} from cloud storage`, "ok");
     }
   } catch (err) {
+    libraryCommit = null;
     dockLibraryControlsToTop();
     $("movieList").classList.remove("is-home");
     $("statsBar").textContent = "Failed to load";
@@ -2024,7 +2160,7 @@ const { openStoragePage, closeStoragePage, storageNavigateBack, setStorageDir } 
 const playback = window.LumexPlayback.init({
   $, lumex, ICONS, SIDEBAR_JOB_ICONS, LumexShows,
   escapeHtml, formatDuration, isLocalMovie, isMovieMissing, safeImageUrl, showToast,
-  movieItemScope, moviePagePlayLabel, pollMeta, renderFooterStatus, renderMoviePage, renderMovies,
+  movieItemScope, moviePagePlayLabel, pollMeta, renderFooterStatus, renderMoviePage, renderMovies, scheduleRenderMovies,
   // transfers.js is initialized further down, so resolve moviePageMovie when playback calls it.
   moviePageMovie: (page) => moviePageMovie(page),
   get allMovies() { return allMovies; },

@@ -1,6 +1,6 @@
 import { constants } from "node:fs";
 import { open, type FileHandle } from "node:fs/promises";
-import { request, type IncomingMessage } from "node:http";
+import { request, type IncomingMessage, type RequestOptions } from "node:http";
 import path from "node:path";
 import type { Duplex } from "node:stream";
 import { assertVideoHeader, HEADER_BYTES } from "./media-safety";
@@ -49,14 +49,19 @@ function openRange(
     }
     // The target is re-verified against live Lumex proxy state on every HTTP request.
     // The sandboxed player supplies only offsets.
-    const req = request({
+    const options: RequestOptions & { highWaterMark: number } = {
       hostname: "127.0.0.1",
       port: target.port,
       path: target.path,
       method: "GET",
       headers: { Range: `bytes=${offset}-`, "Accept-Encoding": "identity" },
+      // Each player read returns at most the response's buffered chunk. Node's default 16 KiB
+      // buffer caps that near 64 KiB (one socket read), so steady 4K playback made well over 100
+      // pipe round trips a second. Buffering up to one full player read cuts that about 4x.
+      highWaterMark: maxRead,
       signal,
-    }, (res) => {
+    };
+    const req = request(options, (res) => {
       // Clear the socket idle timeout once headers arrive so pausing does not kill the stream.
       req.setTimeout(0);
       res.socket?.setTimeout(0);

@@ -2,7 +2,7 @@ import { validateLocalPlaybackStreams } from "./media";
 import { MPV_SAFETY_ARGS } from "./media-safety";
 import { playbackMemoryPlan } from "./playback-memory";
 import { diagnosticLog } from "./diagnostic-log";
-import { isPlaybackTraceEnabled, tracePlayback } from "./playback-trace";
+import { isPlaybackProfiling, isPlaybackTraceEnabled, tracePlayback } from "./playback-trace";
 import type { ChildProcess } from "child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -31,7 +31,8 @@ import { launchWindowsPlayer, nativeWindowsPlayer, usesWindowsPlayerSandbox } fr
 import { focusPlayerWindow } from "./player-focus";
 import { NativePlayerSession, usesNativeMacPlayer, nativeMacPlayerPath } from "./native-mac-player";
 import { canonicalizePath, createShortSocketDir, extractLoopbackPort } from "./sandbox";
-import type { ActivePlayback, OverlayTrack, PlaybackAction } from "../shared/types";
+import type { ActivePlayback, OverlayStats, OverlayTrack, PlaybackAction } from "../shared/types";
+import { summarizeVoPasses, type ProfilePlayer } from "./profile-sampler";
 
 /** A sidecar subtitle file of the movie, streamed from the loopback proxy. */
 export interface PlayerSubtitle {
@@ -290,10 +291,11 @@ async function syncWindowsDolbyVision(player: Player): Promise<void> {
 
 /** Sets everything about how the next movie is drawn, before it loads. Failures are cosmetic. */
 async function prepareRendering(player: Player, relPath: string | undefined): Promise<void> {
-  const saved = relPath ? readMoviePlaybackSettings(relPath).picture : undefined;
+  // Picture adjustments were removed from the players: saved ones are no longer applied,
+  // so a movie adjusted earlier is not stuck with settings nobody can reset.
   await Promise.all([
     syncVideoQuality(player).catch(() => {}),
-    applyPicture(player, { ...NEUTRAL_PICTURE, ...saved }).catch(() => {}),
+    applyPicture(player, { ...NEUTRAL_PICTURE }).catch(() => {}),
     syncDebugOptions(player).catch(() => {}),
   ]);
   // A reused player must not drop the next movie's metadata before its profile is known.
@@ -561,8 +563,8 @@ function trackPlayback(
       observing && playbackActive && (buffering || (!cacheEof && lowBuffer)));
   };
   const savedSettings = relPath ? readMoviePlaybackSettings(relPath) : {};
-  // The picture this movie was last shown with; neutral unless the viewer adjusted it.
-  let picture: PictureSettings = { ...NEUTRAL_PICTURE, ...savedSettings.picture };
+  // Always neutral: the players no longer offer picture adjustments.
+  let picture: PictureSettings = { ...NEUTRAL_PICTURE };
   // The latest track list, and waiters for a list that satisfies them.
   let tracks: OverlayTrack[] = [];
   const trackWaiters = new Set<() => void>();
@@ -958,28 +960,59 @@ function trackPlayback(
   });
 }
 
-const FRAME_HEALTH_PROPERTIES = ["frame-drop-count", "decoder-frame-drop-count", "vo-delayed-frame-count", "avsync"] as const;
+// vo-presentation-delay (newer libmpv): how late the last timed frame reached the display, in seconds.
+const FRAME_HEALTH_PROPERTIES = ["frame-drop-count", "decoder-frame-drop-count", "vo-delayed-frame-count", "avsync", "vo-presentation-delay"] as const;
+/** Drops come within a few seconds of a hold's release (start-up or resize), so sample finely after each one. */
+const FRAME_HEALTH_FAST_MS = 500;
+const FRAME_HEALTH_FAST_FOR_MS = 10_000;
+const FRAME_HEALTH_SLOW_MS = 2000;
 
 /**
- * With --trace-playback, logs the Windows player's dropped and late frames every few seconds
- * whenever they change, so stalls at start-up or on a fullscreen change show up in the timeline.
- * The macOS helper reports its own (polling it would read mpv synchronously on its main queue).
+ * With --trace-playback or --profile-windows, logs the Windows player's dropped and late frames whenever they
+ * change (every 0.5 s for 10 s after Play and after each `player hold: ... released`, otherwise every 2 s), so
+ * stalls at start-up or on a fullscreen change show up in the timeline. The macOS helper reports its own
+ * (polling it would read mpv synchronously on its main queue).
  */
 function traceFrameHealth(player: Player): () => void {
-  if (!player.windows || !isPlaybackTraceEnabled()) return () => {};
+  const ipc = player.windows?.ipc;
+  if (!ipc || (!isPlaybackTraceEnabled() && !isPlaybackProfiling())) return () => {};
   let last = "";
-  const timer = setInterval(() => {
+  let stopped = false;
+  let timer: NodeJS.Timeout | undefined;
+  let fastUntil = Date.now() + FRAME_HEALTH_FAST_FOR_MS;
+  const sample = () => {
     void Promise.all(FRAME_HEALTH_PROPERTIES.map((name) => getPlayerProperty(player, name).catch(() => undefined)))
-      .then(([drops, decoderDrops, delayed, avsync]) => {
-        if (typeof drops !== "number") return;
+      .then(([drops, decoderDrops, delayed, avsync, presentationDelay]) => {
+        if (stopped || typeof drops !== "number") return;
         const line = `frames dropped=${drops} decoder-dropped=${decoderDrops ?? "?"} delayed=${delayed ?? "?"}`;
         if (line === last) return;
         last = line;
-        tracePlayback(`${line} avsync=${typeof avsync === "number" ? avsync.toFixed(3) : "?"}`);
+        const late = typeof presentationDelay === "number" ? ` presentation-delay=${(presentationDelay * 1000).toFixed(1)}ms` : "";
+        tracePlayback(`${line} avsync=${typeof avsync === "number" ? avsync.toFixed(3) : "?"}${late}`);
       });
-  }, 2000);
-  timer.unref();
-  return () => clearInterval(timer);
+  };
+  const schedule = () => {
+    clearTimeout(timer);
+    if (stopped) return;
+    timer = setTimeout(() => {
+      sample();
+      schedule();
+    }, Date.now() < fastUntil ? FRAME_HEALTH_FAST_MS : FRAME_HEALTH_SLOW_MS);
+    timer.unref();
+  };
+  const onEvent = (event: Record<string, unknown>) => {
+    const args = event.event === "client-message" && Array.isArray(event.args) ? event.args : undefined;
+    if (args?.[0] !== "lumex-hold" || typeof args[1] !== "string" || !args[1].includes("released")) return;
+    fastUntil = Date.now() + FRAME_HEALTH_FAST_FOR_MS;
+    schedule();
+  };
+  ipc.on("event", onEvent);
+  schedule();
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+    ipc.off("event", onEvent);
+  };
 }
 
 interface PlayerLaunchOptions {
@@ -1006,6 +1039,11 @@ function buildPlayerLaunch({ title, start, hidden, audioLanguage = "en" }: Playe
   const bufferArgs = [
     "--cache=yes", "--cache-on-disk=no", `--cache-secs=${memory.readaheadSecs}`, `--demuxer-readahead-secs=${memory.readaheadSecs}`,
     `--demuxer-max-bytes=${memory.forwardMiB}MiB`, `--demuxer-max-back-bytes=${memory.backMiB}MiB`, "--demuxer-donate-buffer=no",
+    // mpv refills its stream buffer with one read of the free space while keeping up to half of it
+    // for seeking back (stream.c stream_read_more), so the 128 KiB default asks ~64 KiB per media-pipe
+    // round trip. 512 KiB lets a read reach the pipe's 256 KiB cap. The broker still returns whatever
+    // has arrived, so a seek never waits for a fuller read.
+    "--stream-buffer-size=512KiB",
     // No --cache-pause-initial or longer --cache-pause-wait: a subtitle switch makes mpv re-read
     // from Drive, and these make it wait for more of that before resuming. The native player's
     // startup hold does its own 3 s buffering before the first frame.
@@ -1290,6 +1328,48 @@ export function macProfilePlayers() {
       pid: proc.pid, phase,
       getStats: playback?.controllable && phase !== "opening" ? async (signal: AbortSignal) => {
         const stats = await proc.getStats(signal);
+        return player.playback === playback && !player.ended && isAlive(player) ? stats : null;
+      } : undefined,
+    }];
+  });
+}
+
+const WINDOWS_STAT_STRINGS = ["video-format", "hwdec-current", "video-params/pixelformat", "video-params/gamma",
+  "video-target-params/gamma"];
+const WINDOWS_STAT_NUMBERS = ["video-params/w", "video-params/h", "osd-width", "osd-height", "container-fps", "display-fps",
+  "avsync", "frame-drop-count", "decoder-frame-drop-count", "demuxer-cache-duration", "demuxer-cache-state/raw-input-rate",
+  "current-tracks/video/dolby-vision-profile", "video-params/sig-peak", "video-target-params/sig-peak", "sub-hdr-peak",
+  "image-subs-hdr-peak"];
+
+/** The same values the macOS helper reports, read over the player's JSON IPC. Unavailable ones are left out. */
+async function windowsProfileStats(player: Player, signal: AbortSignal): Promise<OverlayStats | null> {
+  const ipc = player.windows?.ipc;
+  if (!ipc) return null;
+  const both = AbortSignal.any([signal, player.abort.signal]);
+  const read = (name: string) => ipc.command(["get_property", name], 1000, both).then((reply) => reply.data, () => undefined);
+  const stats: OverlayStats = {};
+  await Promise.all([
+    ...WINDOWS_STAT_STRINGS.map(async (name) => { const value = await read(name); if (typeof value === "string" && value) stats[name] = value; }),
+    ...WINDOWS_STAT_NUMBERS.map(async (name) => { const value = await read(name); if (typeof value === "number" && Number.isFinite(value)) stats[name] = value; }),
+    read("vo-passes").then((value) => { Object.assign(stats, summarizeVoPasses(value)); }),
+  ]);
+  return Object.keys(stats).length ? stats : null;
+}
+
+/** Keep paths and titles out of the profiler. Includes the hidden prewarmed player, which costs CPU while the library is idle. */
+export function windowsProfilePlayers(): ProfilePlayer[] {
+  const players = new Set(activePlayers);
+  // Windows keeps its hidden player in prestartedPlayer; prewarmedPlayer is the macOS helper.
+  if (prestartedPlayer) players.add(prestartedPlayer.player);
+  return [...players].flatMap((player) => {
+    const pid = player.windows?.pid;
+    if (!pid || !isAlive(player)) return [];
+    const playback = player.ended ? undefined : player.playback;
+    const phase: ActivePlayback["status"] | "idle" = playback?.status ?? "idle";
+    return [{
+      pid, phase, launcherPid: player.proc.pid,
+      getStats: playback?.controllable && phase !== "opening" ? async (signal: AbortSignal) => {
+        const stats = await windowsProfileStats(player, signal);
         return player.playback === playback && !player.ended && isAlive(player) ? stats : null;
       } : undefined,
     }];

@@ -43,6 +43,16 @@
   --pane-height: calc(100vh - var(--pane-top) - var(--pane-inset));
   --sidebar-duration: 0.32s;
   --sidebar-ease: cubic-bezier(0.32, 0.72, 0, 1);
+  /* Popups (menus, dropdowns, toasts, dialogs): opaque, hairline, near-square. */
+  --pop-bg: #0b0b0b;
+  --pop-border: #2a2a2a;
+  --pop-border-strong: #3a3a3a;
+  --pop-sep: #222222;
+  --pop-hover: #1c1c1c;
+  --pop-radius: 3px;
+  --pop-control-radius: 2px;
+  --pop-shadow: 0 10px 24px rgba(0, 0, 0, 0.7);
+  --font-mono: ui-monospace, SFMono-Regular, "Cascadia Mono", Consolas, monospace;
 }
 
 * { box-sizing: border-box; }
@@ -3115,12 +3125,15 @@ body.keyboard-nav .btn-icon:focus-visible {
 }
 
 .movie-page-backdrop.is-active { opacity: 1; }
+/* Loaded backdrops keep their own layer, so the crossfade is compositor-only instead of creating a
+   layer and re-rastering the hero at the start and end of every fade (at most five, see MAX_BACKDROPS). */
+.movie-page-backdrop[src] { will-change: opacity; }
 
 @media (prefers-reduced-motion: reduce) {
   .movie-page-backdrop { transition: none; }
 }
 
-/* Quiet backdrop indicator on the artwork's top-right, level with the macOS Back button. */
+/* Quiet backdrop counter on the artwork's top-right, level with the macOS Back button. */
 .movie-page-backdrop-nav {
   position: absolute;
   top: var(--movie-page-controls-top);
@@ -3132,38 +3145,23 @@ body.keyboard-nav .btn-icon:focus-visible {
   -webkit-app-region: no-drag;
 }
 
-.movie-page-backdrop-dot {
-  display: grid;
-  place-items: center;
-  width: 16px;
-  height: 24px;
-  padding: 0;
+/* A plain "1 / 5" counter; clicking it steps to the next backdrop. */
+.movie-page-backdrop-count {
+  padding: 4px 0;
   border: 0;
   background: none;
-  color: #fff;
+  color: #9a9a9a;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 0 6px #000a;
   cursor: default;
   outline: none;
+  transition: color 0.14s ease;
 }
-
-.movie-page-backdrop-dot::before {
-  content: "";
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: currentColor;
-  opacity: 0.4;
-  box-shadow: 0 0 6px #0009;
-  transition: width 200ms var(--sidebar-ease), opacity 0.14s ease;
-}
-
-.movie-page-backdrop-dot:hover::before,
-body.keyboard-nav .movie-page-backdrop-dot:focus-visible::before { opacity: 0.75; }
-.movie-page-backdrop-dot.is-active::before { width: 14px; opacity: 1; }
-.movie-page-backdrop-dot.is-active { width: 24px; }
-
-@media (prefers-reduced-motion: reduce) {
-  .movie-page-backdrop-dot::before { transition: none; }
-}
+.movie-page-backdrop-current { color: #fff; }
+.movie-page-backdrop-count:hover,
+body.keyboard-nav .movie-page-backdrop-count:focus-visible { color: #fff; }
 
 .movie-page-hero.has-backdrop::after {
   content: "";
@@ -3181,7 +3179,7 @@ body.keyboard-nav .movie-page-backdrop-dot:focus-visible::before { opacity: 0.75
   padding: max(92px, var(--movie-page-gutter)) var(--movie-page-gutter) var(--movie-page-gutter);
 }
 
-.has-backdrop .movie-page-intro { padding-bottom: clamp(24px, 6vh, 68px); }
+.has-backdrop .movie-page-intro { padding-bottom: clamp(20px, 4vh, 44px); }
 
 .movie-page-poster {
   width: clamp(70px, 13vw, 152px);
@@ -3196,9 +3194,10 @@ body.keyboard-nav .movie-page-backdrop-dot:focus-visible::before { opacity: 0.75
 
 .movie-page-summary h1 {
   margin: 0;
-  font-size: clamp(24px, 2.8vw, 36px);
+  font-size: clamp(26px, 3.4vw, 48px);
   font-weight: 680;
-  line-height: 1.12;
+  line-height: 1.06;
+  letter-spacing: -0.02em;
   overflow-wrap: anywhere;
 }
 
@@ -3207,20 +3206,29 @@ body.keyboard-nav .movie-page-backdrop-dot:focus-visible::before { opacity: 0.75
 .movie-page-starring,
 .movie-page-meta { color: var(--text-2); font-size: 12px; }
 
-.movie-page-genres { margin: 7px 0 0; }
-.movie-page-synopsis { margin: 12px 0 0; font-size: 13px; line-height: 1.45; }
+.movie-page-genres { margin: 4px 0 0; }
+.movie-page-synopsis { margin: 10px 0 0; font-size: 13px; line-height: 1.5; color: #cfcfcf; }
 
+/* "More" is a quiet text link, not a chip. */
 .movie-page-synopsis .movie-page-more {
-  display: inline-flex;
-  padding: 1px 6px;
-  border-radius: var(--radius-sm);
-  font-size: 11px;
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-2);
+  font-size: inherit;
+  font-weight: 550;
   line-height: inherit;
 }
+.movie-page-synopsis .movie-page-more:hover,
+body.keyboard-nav .movie-page-synopsis .movie-page-more:focus-visible { background: none; color: var(--text); }
 
+/* Facts read as one quiet mono line under the title. */
 .movie-page-facts {
-  margin: 11px 0 0;
-  font-weight: 550;
+  margin: 5px 0 0;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
 }
 .movie-page-format-logo {
   display: inline-block;
@@ -3294,14 +3302,29 @@ body.keyboard-nav .movie-page-backdrop-dot:focus-visible::before { opacity: 0.75
 .movie-page-transfer-rest:empty,
 .movie-page-transfer-actions:empty { display: none; }
 .movie-page-transfer-actions .btn { min-height: 30px; padding-inline: 12px; border-radius: 999px; }
-.movie-page-hero-actions .btn { min-height: 34px; padding-inline: 16px; border-radius: 999px; }
-.movie-page-hero-actions .movie-page-favorite { width: 34px; padding: 0; }
-.movie-page-favorite svg { color: var(--text-2); }
+/* Quiet hero: Play is the only filled control; the rest are bare icons or text with no box. */
+.movie-page-hero-actions { gap: 2px; margin-top: 14px; }
+.movie-page-hero-actions .btn {
+  min-height: 34px;
+  padding-inline: 12px;
+  border-color: transparent;
+  border-radius: var(--pop-radius);
+  background: none;
+  color: #bdbdbd;
+}
+.movie-page-hero-actions .btn:hover,
+body.keyboard-nav .movie-page-hero-actions .btn:focus-visible { border-color: transparent; background: #ffffff14; color: var(--text); }
+.movie-page-hero-actions .btn-primary { margin-right: 12px; padding: 0 20px 0 15px; background: var(--accent); color: var(--on-accent); font-size: 13px; font-weight: 600; box-shadow: none; }
+.movie-page-hero-actions .btn-primary:hover,
+body.keyboard-nav .movie-page-hero-actions .btn-primary:focus-visible { background: var(--accent-hover); color: var(--on-accent); }
+.movie-page-hero-actions :is(.movie-page-favorite, .movie-page-icon-button) { width: 36px; padding: 0; }
+.movie-page-hero-actions :is(.movie-page-favorite, .movie-page-icon-button) svg { width: 17px; height: 17px; }
+.movie-page-favorite svg { color: inherit; }
 .movie-page-favorite[aria-pressed="true"] svg { color: var(--yellow); fill: currentColor; }
-.movie-page-hero-actions .movie-page-icon-button { width: 34px; padding: 0; }
+.movie-page-watched[aria-pressed="true"] svg { color: var(--green); fill: none; }
 .movie-page-options-button { anchor-name: --movie-page-options; }
 
-/* macOS puts Back on the artwork's top-left corner, level with the backdrop dots, instead of in the sidebar. */
+/* macOS puts Back on the artwork's top-left corner, level with the backdrop counter, instead of in the sidebar. */
 .movie-page-back-button { display: none; }
 
 body.platform-darwin .movie-page-back-button {
@@ -3490,7 +3513,6 @@ body.platform-win32 .movie-page-backdrop-nav { top: 16px; }
 
 /* File details: a collapsed one-line summary that expands into a compact spec sheet,
    deliberately denser than the editorial About the movie columns. */
-.movie-page-last-played { margin: 10px 0 0; }
 .movie-page-bandwidth-warning { display: flex; align-items: flex-start; gap: 6px; margin: 10px 0 0; max-width: 52ch; }
 .movie-page-bandwidth-warning svg { flex: none; margin-top: 1px; color: var(--yellow); }
 .movie-page-file-details { padding-top: 16px; padding-bottom: 28px; }
@@ -3588,7 +3610,7 @@ body.keyboard-nav .movie-page-file-toggle:focus-visible { background: var(--surf
 .folder-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 2px 0 8px; padding: 8px 0 10px; border-top: 1px solid var(--divider); }
 .folder-toolbar strong { flex: 1 1 160px; font-size: 14px; overflow-wrap: anywhere; }
 .folder-toolbar .btn { font-size: 12px; }
-.folder-dialog { width: min(540px, calc(100vw - 32px)); max-height: calc(100vh - 40px); padding: 0; color: var(--text); background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: var(--radius-lg); box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65); }
+.folder-dialog { width: min(540px, calc(100vw - 32px)); max-height: calc(100vh - 40px); padding: 0; color: var(--text); background: var(--pop-bg); border: 1px solid var(--pop-border); border-radius: var(--pop-radius); box-shadow: 0 24px 60px rgba(0, 0, 0, 0.75); }
 .folder-dialog::backdrop { background: rgba(0, 0, 0, 0.72); backdrop-filter: blur(6px); }
 .folder-hint { color: var(--text-2); font-size: 13px; line-height: 1.6; margin: 0; overflow-wrap: anywhere; }
 .folder-error { color: var(--red); font-size: 13px; margin: 0; }
@@ -3644,10 +3666,10 @@ body.keyboard-nav .download-dialog :is(input, select):focus-visible { background
 .modal {
   width: 100%;
   max-width: 560px;
-  background: var(--surface-2);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-lg);
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+  background: var(--pop-bg);
+  border: 1px solid var(--pop-border);
+  border-radius: var(--pop-radius);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.75);
   overflow: hidden;
   transform: translateY(8px) scale(0.985);
   transition: transform 0.16s ease;
@@ -3663,7 +3685,7 @@ body.keyboard-nav .download-dialog :is(input, select):focus-visible { background
   justify-content: space-between;
   gap: 12px;
   padding: 16px 18px;
-  border-bottom: 1px solid var(--divider);
+  border-bottom: 1px solid var(--pop-sep);
 }
 
 .modal-head h3 {
@@ -3685,9 +3707,9 @@ body.keyboard-nav .download-dialog :is(input, select):focus-visible { background
   max-height: calc(100vh - 48px);
   padding: 0;
   color: var(--text);
-  background: radial-gradient(ellipse at 50% 0%, rgba(251, 191, 36, 0.055), transparent 62%), var(--surface-2);
-  border: 1px solid var(--border-strong);
-  border-radius: 14px;
+  background: radial-gradient(ellipse at 50% 0%, rgba(251, 191, 36, 0.055), transparent 62%), var(--pop-bg);
+  border: 1px solid var(--pop-border);
+  border-radius: var(--pop-radius);
   box-shadow: 0 32px 100px rgba(0, 0, 0, 0.7);
 }
 .hdr-dialog::backdrop {
@@ -3705,7 +3727,7 @@ body.keyboard-nav .download-dialog :is(input, select):focus-visible { background
 .hdr-dialog-body { padding: 8px 22px 18px; }
 .hdr-dialog h2 { margin: 6px 0 8px; font-size: 20px; line-height: 1.25; font-weight: 600; letter-spacing: -0.025em; }
 .hdr-dialog p { margin: 0; color: var(--text-2); font-size: 13px; line-height: 1.55; white-space: pre-line; overflow-wrap: anywhere; }
-.hdr-dialog-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; padding: 12px 18px; border-top: 1px solid var(--divider); background: rgba(0, 0, 0, 0.15); }
+.hdr-dialog-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; padding: 12px 18px; border-top: 1px solid var(--pop-sep); }
 .hdr-dialog-cancel { margin-right: auto; }
 .hdr-dialog button:focus-visible { outline: 2px solid var(--yellow); outline-offset: 3px; }
 @media (max-width: 480px) {
@@ -3809,10 +3831,12 @@ a[href] { cursor: pointer; }
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
-  padding: 13px 18px;
-  border-top: 1px solid var(--divider);
-  background: rgba(0, 0, 0, 0.16);
+  padding: 10px 12px;
+  border-top: 1px solid var(--pop-sep);
 }
+
+/* Dialog footer buttons follow the popup's near-square corners. */
+:is(.modal-foot, .hdr-dialog-actions, .add-movie-foot, .toast) .btn { border-radius: var(--pop-control-radius); }
 @media (max-width: 680px) {
   .url-row { flex-direction: column; }
   .upload-move-check { padding-bottom: 0; }
@@ -4483,12 +4507,12 @@ body.keyboard-nav .movie-card.selected .card-poster {
   max-width: calc(100vw - 16px);
   max-height: calc(100vh - 16px);
   overflow-y: auto;
-  padding: 5px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 11px;
-  background: rgba(24, 24, 24, 0.98);
+  padding: 4px;
+  border: 1px solid var(--pop-border);
+  border-radius: var(--pop-radius);
+  background: var(--pop-bg);
   color: var(--text);
-  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.55);
+  box-shadow: var(--pop-shadow);
 }
 
 /* Drops down from the action row's ⋯ button, left-aligned to it. Flips above when there is
@@ -4504,16 +4528,8 @@ body.keyboard-nav .movie-card.selected .card-poster {
   width: max-content;
   min-width: 184px;
   max-width: min(244px, calc(100vw - 16px));
-  padding: 4px;
-  border-radius: 10px;
-}
-.movie-page-options .movie-menu-item {
-  gap: 9px;
-  min-height: 30px;
-  padding: 6px 10px;
 }
 .movie-page-options .movie-menu-item svg { width: 15px; height: 15px; }
-.movie-page-options .movie-menu-sep { margin: 3px 6px; }
 
 .movie-page-options [aria-pressed="true"] svg { color: var(--green); opacity: 1; }
 
@@ -4522,14 +4538,14 @@ body.keyboard-nav .movie-card.selected .card-poster {
   align-items: center;
   gap: 10px;
   width: 100%;
-  min-height: 36px;
-  padding: 8px 10px;
+  min-height: 30px;
+  padding: 6px 10px 6px 8px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--pop-control-radius);
   background: transparent;
-  color: inherit;
+  color: #c8c8c8;
   font: inherit;
-  font-size: 12px;
+  font-size: 12.5px;
   text-align: left;
   cursor: default;
 }
@@ -4537,42 +4553,92 @@ body.keyboard-nav .movie-card.selected .card-poster {
 .movie-menu-item svg { width: 16px; height: 16px; flex-shrink: 0; opacity: 0.7; transition: opacity 0.12s; }
 .movie-menu-item:hover,
 .movie-menu-item:focus-visible {
-  background: rgba(255, 255, 255, 0.12);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+  background: var(--pop-hover);
+  color: #ffffff;
   outline: none;
 }
 .movie-menu-item:hover svg,
 .movie-menu-item:focus-visible svg { opacity: 1; }
 
 /* Main action (Play / Resume): heavier label, full-strength icon. */
-.movie-menu-item.primary { font-weight: 600; }
+.movie-menu-item.primary { font-weight: 600; color: var(--text); }
 .movie-menu-item.primary svg { opacity: 1; }
 .movie-menu-hint {
   margin-left: auto;
   padding-left: 12px;
-  color: var(--text-2);
+  color: #7d7d7d;
+  font-family: var(--font-mono);
+  font-size: 11px;
   font-weight: 400;
   font-variant-numeric: tabular-nums;
 }
+.movie-menu-item:hover .movie-menu-hint,
+.movie-menu-item:focus-visible .movie-menu-hint { color: var(--text-2); }
 
 /* Toggle that is currently on (e.g. already a favorite). */
 .movie-menu-item.is-on svg { opacity: 1; fill: currentColor; }
 .movie-menu-item.is-watched svg { opacity: 1; color: var(--green); }
 
 /* Reversible removal: muted at rest, soft red only on hover. */
-.movie-menu-item.subtle { color: var(--text-2); }
+.movie-menu-item.subtle { color: #8f8f8f; }
 .movie-menu-item.subtle:hover,
-.movie-menu-item.subtle:focus-visible { color: #fca5a5; background: rgba(239, 68, 68, 0.12); }
+.movie-menu-item.subtle:focus-visible { color: var(--red); background: rgba(239, 68, 68, 0.1); }
 
-.movie-menu-item.danger { color: #fca5a5; }
+.movie-menu-item.danger { color: var(--red); }
 .movie-menu-item.danger svg { opacity: 1; }
 .movie-menu-item.danger:hover,
-.movie-menu-item.danger:focus-visible { background: rgba(239, 68, 68, 0.16); }
+.movie-menu-item.danger:focus-visible { color: #fca5a5; background: rgba(239, 68, 68, 0.12); }
 
 .movie-menu-sep {
   height: 1px;
-  margin: 4px 6px;
-  background: rgba(255, 255, 255, 0.1);
+  /* Full width, past the menu's side padding. */
+  margin: 4px -4px;
+  background: var(--pop-sep);
+}
+
+/* Watched / Favorite / Watchlist as one row of icon toggles, so the menu stays short. */
+.movie-menu-toggles {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 0;
+}
+.movie-menu-toggle {
+  display: grid;
+  place-items: center;
+  flex: 0 0 32px;
+  width: 32px;
+  height: 30px;
+  border: 0;
+  border-radius: var(--pop-control-radius);
+  background: transparent;
+  color: #9a9a9a;
+  cursor: default;
+}
+.movie-menu-toggle svg { width: 16px; height: 16px; }
+.movie-menu-toggle:hover,
+.movie-menu-toggle:focus-visible {
+  background: var(--pop-hover);
+  color: #ffffff;
+  outline: none;
+}
+.movie-menu-toggle[aria-checked="true"] { color: var(--text); }
+.movie-menu-toggle[aria-checked="true"] svg { fill: currentColor; }
+.movie-menu-toggle.is-favorite[aria-checked="true"] { color: var(--yellow); }
+.movie-menu-toggle.is-watched[aria-checked="true"] { color: var(--green); }
+.movie-menu-toggle.is-watched[aria-checked="true"] svg { fill: none; }
+.movie-menu-toggles-label {
+  /* Fixed slot: the name never pushes or squeezes the icons. */
+  flex: 1 1 0;
+  min-width: 0;
+  padding-left: 8px;
+  overflow: hidden;
+  color: #7d7d7d;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .card-details-overlay {
@@ -5323,17 +5389,15 @@ body.has-now-playing #sidebarOpenBtn::after {
   right: calc(var(--pane-inset) + 16px);
   bottom: calc(var(--pane-inset) + 16px);
   transform: translateX(24px);
-  background: rgba(32, 32, 32, 0.92);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
-  border: 1px solid var(--border-strong);
+  background: var(--pop-bg);
+  border: 1px solid var(--pop-border);
   color: var(--text);
-  padding: 11px 16px 11px 13px;
-  border-radius: var(--radius-md);
-  font-size: 13px;
+  padding: 10px 14px 10px 12px;
+  border-radius: var(--pop-radius);
+  font-size: 12.5px;
   font-weight: 500;
   line-height: 1.35;
-  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(255, 255, 255, 0.03) inset;
+  box-shadow: var(--pop-shadow);
   opacity: 0;
   transition: opacity 0.22s var(--sidebar-ease), transform 0.32s var(--sidebar-ease);
   pointer-events: none;
@@ -5353,13 +5417,6 @@ body.has-now-playing #sidebarOpenBtn::after {
 @media (prefers-reduced-motion: reduce) {
   .toast { transform: none; transition: opacity 0.12s linear; }
 }
-@media (prefers-reduced-transparency: reduce) {
-  .toast {
-    background: var(--surface-active);
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
-  }
-}
 
 .toast-icon {
   display: flex;
@@ -5378,19 +5435,20 @@ body.has-now-playing #sidebarOpenBtn::after {
 #toastText { flex: 1; min-width: 0; }
 
 /* Undo-style action: the toast takes clicks only while it is showing one. */
-.toast.has-action { padding: 6px 6px 6px 13px; gap: 10px; }
+.toast.has-action { padding: 6px 7px 6px 12px; gap: 10px; }
 .toast.has-action #toastText { margin-right: 6px; }
 .toast.show.has-action { pointer-events: auto; }
 .toast-action {
   flex-shrink: 0;
-  height: 28px;
-  padding: 0 10px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  background: var(--surface-active);
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--pop-border-strong);
+  border-radius: var(--pop-control-radius);
+  background: transparent;
   color: var(--text);
   font: inherit;
-  font-weight: 600;
+  font-family: var(--font-mono);
+  font-size: 11px;
   cursor: default;
   transition: background 0.12s ease, border-color 0.12s ease;
 }
@@ -5421,10 +5479,10 @@ body.keyboard-nav .toast-action:focus-visible {
   padding: 0;
   overflow: hidden;
   color: var(--text);
-  background: var(--surface-2);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-lg);
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72);
+  background: var(--pop-bg);
+  border: 1px solid var(--pop-border);
+  border-radius: var(--pop-radius);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.75);
 }
 
 .add-movie-dialog[open] { display: flex; flex-direction: column; }
@@ -5710,14 +5768,14 @@ body.keyboard-nav .custom-select-trigger:focus-visible:not(:disabled) .custom-se
 .custom-select-menu {
   position: fixed;
   z-index: 200;
-  padding: 5px;
-  background: #191919;
-  border: 1px solid var(--border-strong);
-  border-radius: 10px;
-  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.03) inset;
+  padding: 4px;
+  background: var(--pop-bg);
+  border: 1px solid var(--pop-border);
+  border-radius: var(--pop-radius);
+  box-shadow: var(--pop-shadow);
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 0;
   max-height: 280px;
   overflow-y: auto;
   animation: custom-select-in 0.12s cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -5738,9 +5796,9 @@ body.keyboard-nav .custom-select-trigger:focus-visible:not(:disabled) .custom-se
   align-items: center;
   gap: 10px;
   width: 100%;
-  padding: 8px 10px;
+  padding: 7px 10px 7px 8px;
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--pop-control-radius);
   background: transparent;
   color: var(--text-2);
   font-family: inherit;
@@ -5752,24 +5810,19 @@ body.keyboard-nav .custom-select-trigger:focus-visible:not(:disabled) .custom-se
 .custom-select-option:hover,
 .custom-select-option:focus-visible {
   outline: none;
-  background: var(--surface-hover);
-  color: var(--text);
+  background: var(--pop-hover);
+  color: #ffffff;
 }
 
+/* Selected: brighter text and the check; no filled pill. */
 .custom-select-option[aria-selected="true"] {
-  background: rgba(255, 255, 255, 0.08);
   color: var(--text);
-}
-
-.custom-select-option[aria-selected="true"]:hover,
-.custom-select-option[aria-selected="true"]:focus-visible {
-  background: rgba(255, 255, 255, 0.12);
 }
 
 .custom-select-option-icon {
   width: 28px;
   height: 28px;
-  border-radius: 7px;
+  border-radius: var(--pop-control-radius);
   background: rgba(255, 255, 255, 0.045);
   border: 1px solid var(--border);
   display: grid;
@@ -5819,7 +5872,7 @@ body.keyboard-nav .custom-select-trigger:focus-visible:not(:disabled) .custom-se
 }
 
 .custom-select-compact .custom-select-option {
-  padding: 7px 10px;
+  padding: 6px 10px 6px 8px;
   font-size: 12.5px;
   justify-content: space-between;
 }
@@ -6198,7 +6251,7 @@ body.keyboard-nav .add-movie-body .add-options-stack .confirm-check:focus-visibl
   .dest-new-folder { animation: none; }
 }
 
-.movie-clean-dialog { width: min(680px, calc(100vw - 48px)); max-height: calc(100vh - 64px); box-sizing: border-box; padding: 28px; border: 1px solid var(--divider); border-radius: 18px; background: #141414; color: var(--text); box-shadow: 0 24px 90px #0009; overflow-y: auto; }
+.movie-clean-dialog { width: min(680px, calc(100vw - 48px)); max-height: calc(100vh - 64px); box-sizing: border-box; padding: 28px; border: 1px solid var(--pop-border); border-radius: var(--pop-radius); background: var(--pop-bg); color: var(--text); box-shadow: 0 24px 90px #0009; overflow-y: auto; }
 .movie-clean-dialog::backdrop { background: #0009; backdrop-filter: blur(5px); }
 .movie-clean-dialog h2 { margin: 0; font-size: 22px; overflow-wrap: anywhere; }
 .movie-clean-dialog .card-details-head { gap: 20px; padding-bottom: 18px; }
@@ -6377,52 +6430,6 @@ body.keyboard-nav .add-movie-body .add-options-stack .confirm-check:focus-visibl
   background: var(--text);
 }
 
-/* Continue Watching cards resume on click, so a hover info button opens the movie page. */
-.card-info-btn {
-  display: none;
-  position: absolute;
-  right: 10px;
-  bottom: 20px;
-  z-index: 5;
-  width: 28px;
-  height: 28px;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  border-radius: 999px;
-  background: rgba(0, 0, 0, 0.5);
-  color: rgba(255, 255, 255, 0.86);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  opacity: 0;
-  transform: translateY(2px);
-  transition: opacity 0.16s ease, transform 0.16s ease, background-color 0.16s ease, color 0.16s ease, border-color 0.16s ease;
-}
-
-.card-info-btn svg { width: 16px; height: 16px; }
-
-:is([data-home-row="continue"], #movieList.is-continue-page) .card-info-btn {
-  display: inline-flex;
-}
-
-:where(body:not(:has(.movie-context-menu))) .movie-card.is-landscape:hover .card-info-btn,
-.movie-card.is-landscape.selected .card-info-btn,
-.movie-card.is-landscape:focus-within .card-info-btn {
-  opacity: 1;
-  transform: translateY(0);
-}
-
-.card-info-btn:hover,
-body.keyboard-nav .card-info-btn:focus-visible {
-  background: rgba(255, 255, 255, 0.92);
-  border-color: rgba(255, 255, 255, 0.92);
-  color: #000;
-}
-
-.card-info-btn:focus-visible { outline: none; }
-
 /* Only the artwork zooms on hover; the logo and poster frame stay put. */
 :where(body:not(:has(.movie-context-menu))) .movie-card.is-landscape:hover .card-poster img:not(.card-art-backdrop),
 :where(body:has(.movie-context-menu)) .movie-card.is-landscape.selected .card-poster img:not(.card-art-backdrop) {
@@ -6436,9 +6443,6 @@ body.keyboard-nav .card-info-btn:focus-visible {
   .movie-card.is-landscape .card-poster .card-art-logo { max-height: 38px; }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .card-info-btn { transform: none; }
-}
 
 /* ==========================================================================
    Motion: navigation, loading phases and image reveals.
@@ -6552,16 +6556,30 @@ body.keyboard-nav .card-info-btn:focus-visible {
   .movie-cast-photo img:not(.is-loaded) { opacity: 0; }
   .movie-page-poster:not(.is-loaded) { opacity: 0; }
 
+  /* A sheen sweeps the hero on a transformed strip: animating background-position here repainted
+     the whole 16:9 hero every frame while the description and artwork loaded. The strip holds three
+     of the old 220%-of-hero gradient tiles at the same phase and travels the same 480%-of-hero
+     distance, so the bands pass exactly as before. */
   .movie-page-hero.is-pending::before,
   .movie-page-hero:has(> .movie-page-backdrop.is-active:not(.is-loaded))::before {
     content: "";
     position: absolute;
-    inset: 0;
+    top: 0;
+    bottom: 0;
+    left: -460%;
+    width: 660%;
     z-index: -3;
     pointer-events: none;
     background: linear-gradient(100deg, rgba(255,255,255,0) 30%, rgba(255,255,255,0.035) 50%, rgba(255,255,255,0) 70%);
-    background-size: 220% 100%;
-    animation: shimmer 2.2s ease-in-out infinite;
+    background-size: 33.3333% 100%;
+    background-repeat: repeat-x;
+    will-change: transform;
+    animation: movie-page-hero-sheen 2.2s ease-in-out infinite;
+  }
+
+  @keyframes movie-page-hero-sheen {
+    from { transform: translateX(0); }
+    to { transform: translateX(72.7273%); }
   }
 
   /* Menus scale in from their anchor. */

@@ -389,6 +389,7 @@ public:
     bool isPopupOpen() const { return popup != PopupKind::None; }
     PopupKind activePopup() const { return popup; }
     bool isDragging() const { return activeDrag != ControlId::None; }
+    bool isHudTargetVisible() const { return hudTargetVisible; }
     // Eased HUD visibility 0..1; the caption bar follows it so both fade as one.
     float fade() const { return glass::smoothstep(hudT); }
 
@@ -403,7 +404,7 @@ public:
         if (upNextOpen.busy() || (upNextVisible && upNextAutoplay && !upNextFired)) return true;
         return playMorph.busy() || muteMorph.busy() || wave2.busy() || fsMorph.busy() ||
             popupOpen.busy() || contentFade.busy() || hlAlpha.busy() || tipAnim.busy() ||
-            std::fabs(scrollCur - static_cast<float>(popupScroll)) > 0.5f || cardMoving() ||
+            std::fabs(scrollCur - static_cast<float>(popupScroll)) > 0.5f || cardMoving() || highlightMoving() ||
             (tipHover != ControlId::None && tipTimer < 0.55f && popup == PopupKind::None);
     }
 
@@ -600,20 +601,24 @@ public:
         invalidateTransport();
         wake();
     }
+    // mpv reports time-pos every video frame; repaint the seek row only when what it shows changes:
+    // the elapsed or remaining clock (each flips once a second, at different instants when the
+    // duration is fractional) or the played fill's end, measured on the padded track drawSlider uses.
     void setTime(double pos, double dur) {
         const double nextPos = activeDrag == ControlId::SeekSlider ? position : pos;
-        const int oldSec = static_cast<int>(position);
-        const int newSec = static_cast<int>(nextPos);
-        const int oldDur = static_cast<int>(duration);
-        const int newDur = static_cast<int>(dur);
-        const int trackW = std::max(1, static_cast<int>(seekSliderRect.right - seekSliderRect.left));
-        const int oldPx = duration > 0 ? static_cast<int>((position / duration) * trackW) : 0;
-        const int newPx = dur > 0 ? static_cast<int>((nextPos / dur) * trackW) : 0;
+        const auto displayed = [this](double p, double d) {
+            const float x0 = seekSliderRect.left + dp(7);
+            const float trackW = std::max(1.0f, static_cast<float>(seekSliderRect.right) - dp(7) - x0);
+            const int fillPx = d > 0 ? static_cast<int>(std::clamp(p / d, 0.0, 1.0) * trackW) : 0;
+            return std::array<int, 3>{static_cast<int>(std::floor(p)), static_cast<int>(std::floor(std::max(0.0, d - p))), fillPx};
+        };
+        const bool changed = (duration > 0) != (dur > 0) || displayed(position, duration) != displayed(nextPos, dur);
         position = nextPos;
         duration = dur;
-        if (oldSec != newSec || oldDur != newDur || oldPx != newPx) {
+        if (changed) {
             invalidate(seekRow);
-            wake();
+            // A hidden HUD repaints in full when it shows again, so it needs no frame now.
+            if (IsWindowVisible(window)) wake();
         }
     }
     void setVolume(double vol, bool isMuted) {
@@ -768,8 +773,15 @@ public:
             }
         }
         if (upNextVisible && upNextAutoplay && !upNextFired && !upNextCards.empty()) {
+            // Repaint only when the "Playing in Ns" text or the countdown bar's pixel length changes.
+            const auto countdown = [this] {
+                const double frac = std::clamp(1.0 - upNextAutoplayLeft / upNextAutoplayTotal, 0.0, 1.0);
+                const double barW = static_cast<double>(upNextCardRects[0].right - upNextCardRects[0].left);
+                return std::make_pair(static_cast<int>(std::ceil(upNextAutoplayLeft)), static_cast<int>(frac * barW));
+            };
+            const auto before = countdown();
             upNextAutoplayLeft = std::max(0.0, upNextAutoplayLeft - static_cast<double>(dt));
-            invalidate(upNextPanelRect, dp(8.0f));
+            if (countdown() != before || upNextAutoplayLeft <= 0.0) invalidate(upNextPanelRect, dp(8.0f));
             if (upNextAutoplayLeft <= 0.0) {
                 upNextFired = true;
                 upNextAutoplay = false;
@@ -860,11 +872,14 @@ public:
             const bool rowHot = hoveredTrackIdx >= 0 && popup != PopupKind::None;
             hlAlpha.set(rowHot ? 1.0f : 0.0f, rm);
             if (rowHot) {
-                const float rowTarget = static_cast<float>(hoveredTrackIdx) * static_cast<float>(ip(32));
+                const float rowTarget = hoverRowTarget();
+                const float previousY = hlY;
                 if (hlAlpha.v < 0.05f || rm) hlY = rowTarget;
                 else hlY = glass::approach(hlY, rowTarget, 30.0f, dt);
                 if (std::fabs(hlY - rowTarget) < 0.4f) hlY = rowTarget;
-                invalidatePopup();
+                // A highlight resting on its row is unchanged; repainting it every tick kept an
+                // open track list presenting at the controls timer's rate.
+                if (hlY != previousY) invalidatePopup();
             }
             if (hlAlpha.step(dt, 20.0f)) invalidatePopup();
             const float scrollGoal = static_cast<float>(popupScroll);
@@ -1128,6 +1143,12 @@ private:
             std::fabs(curCard.Width - t.Width) > 0.4f || std::fabs(curCard.Height - t.Height) > 0.4f;
     }
 
+    // Where the track-row highlight rests, and whether it is still gliding there.
+    float hoverRowTarget() const { return static_cast<float>(hoveredTrackIdx) * static_cast<float>(ip(32)); }
+    bool highlightMoving() const {
+        return shown != PopupKind::None && hoveredTrackIdx >= 0 && popup != PopupKind::None && hlY != hoverRowTarget();
+    }
+
     static ControlId tipCandidate(ControlId id) {
         switch (id) {
         case ControlId::Back10: case ControlId::PlayPause: case ControlId::Forward10: case ControlId::Mute:
@@ -1171,37 +1192,36 @@ private:
         uiScale = std::max(fit, grow);
         const int inset = isp(16);
 
-        // The control area (no visible surface): scrubber on top, then volume | track tools.
-        // Back / play-pause / forward sit in the middle of the picture.
+        // The macOS player's layout, drawn as bare icons (no surfaces): back / play-pause / forward
+        // in the middle of the picture; at the bottom a 1080 px column with the seek line on the
+        // bottom row and, above it, the title on the left and volume + track tools on the right.
         const int barMaxW = isp(1080);
         const int barW = std::min(width - inset * 2, barMaxW);
-        const int barH = isp(96);
+        const int barH = isp(84);
         const int barLeft = (width - barW) / 2;
-        const int barTop = height - inset - barH;
+        const int barTop = height - isp(20) - barH;
         barRect = {barLeft, barTop, barLeft + barW, barTop + barH};
         barHitRect = {barRect.left - isp(8), barRect.top - isp(8), barRect.right + isp(8), height};
 
-        const int pad = isp(18);
-        const int seekH = isp(26);
-        const int seekY = barRect.top + isp(10);
+        // Bottom row: elapsed, seek line, remaining.
+        const int seekH = isp(28);
+        const int seekY = barRect.bottom - seekH;
         const int timeW = isp(58);
-        elapsedRect = {barRect.left + pad, seekY, barRect.left + pad + timeW, seekY + seekH};
-        remainingRect = {barRect.right - pad - timeW, seekY, barRect.right - pad, seekY + seekH};
-        seekSliderRect = {elapsedRect.right + isp(8), seekY, remainingRect.left - isp(8), seekY + seekH};
+        elapsedRect = {barRect.left, seekY, barRect.left + timeW, seekY + seekH};
+        remainingRect = {barRect.right - timeW, seekY, barRect.right, seekY + seekH};
+        seekSliderRect = {elapsedRect.right + isp(6), seekY, remainingRect.left - isp(6), seekY + seekH};
         seekRow = {elapsedRect.left, seekY - isp(6), remainingRect.right, seekY + seekH + isp(6)};
 
-        const int rowH = isp(44);
-        const int rowY = barRect.bottom - isp(8) - rowH;
-        const int cy = rowY + rowH / 2;
+        // Row above: centred 53 px above the bottom, like the Mac track pill.
+        const int cy = barRect.bottom - isp(53);
         const auto square = [cy](int cx, int size) {
             return RECT{cx - size / 2, cy - size / 2, cx + size / 2, cy + size / 2};
         };
-        const int skipSize = isp(56);
-        const int playSize = isp(72);
-        const int tgap = isp(28);
-        // Centred in the window, but never lower than just above the title and scrubber.
-        const int titleTop = barRect.top - isp(8) - isp(30);
-        const int tcy = std::max(playSize / 2, std::min(height / 2, titleTop - isp(16) - playSize / 2));
+        const int skipSize = isp(52);
+        const int playSize = isp(76);
+        const int tgap = isp(50);
+        // Centred in the window, but never lower than just above the bottom column.
+        const int tcy = std::max(playSize / 2, std::min(height / 2, static_cast<int>(barRect.top) - isp(24) - playSize / 2));
         const int tcx = width / 2;
         const auto centred = [tcy](int cx, int size) {
             return RECT{cx - size / 2, tcy - size / 2, cx + size / 2, tcy + size / 2};
@@ -1211,25 +1231,24 @@ private:
         forwardRect = centred(playRect.right + tgap + skipSize / 2, skipSize);
         transportRect = {backRect.left - isp(12), playRect.top - isp(12), forwardRect.right + isp(12), playRect.bottom + isp(12)};
 
-        const int btn = isp(36);
-        const int btnGap = isp(2);
-        fsBtnRect = square(barRect.right - pad + isp(4) - btn / 2, btn);
-        infoBtnRect = square(fsBtnRect.left - btnGap - btn / 2, btn);
-        picBtnRect = square(infoBtnRect.left - btnGap - btn / 2, btn);
-        subBtnRect = square(picBtnRect.left - btnGap - btn / 2, btn);
-        audioBtnRect = square(subBtnRect.left - btnGap - btn / 2, btn);
+        // Track tools, right-aligned: Audio, Subtitles, Info, Fullscreen, 32 px apart.
+        const int btn = isp(32);
+        fsBtnRect = square(barRect.right - btn / 2, btn);
+        infoBtnRect = square(fsBtnRect.left - btn / 2, btn);
+        // No Picture button: brightness/contrast/gamma/saturation adjustments were removed.
+        picBtnRect = {};
+        subBtnRect = square(infoBtnRect.left - btn / 2, btn);
+        audioBtnRect = square(subBtnRect.left - btn / 2, btn);
 
-        const int minVolW = isp(60);
-        const int volW = std::clamp(isp(96), minVolW,
-            std::max(minVolW, static_cast<int>(audioBtnRect.left - barRect.left) - pad - btn - isp(24)));
-        // The speaker glyph's left edge (centre - 8) lines up with the time and title text.
-        muteRect = square(barRect.left + pad + isp(8), btn);
-        volSliderRect = {muteRect.right + isp(4), cy - isp(13), muteRect.right + isp(4) + volW, cy + isp(13)};
+        // Volume to their left: speaker, then a short slider.
+        const int volW = isp(80);
+        volSliderRect = {audioBtnRect.left - isp(14) - volW, cy - isp(13), audioBtnRect.left - isp(14), cy + isp(13)};
+        muteRect = square(volSliderRect.left - isp(2) - btn / 2, btn);
         volumeCluster = {muteRect.left, muteRect.top, volSliderRect.right, muteRect.bottom};
 
-        // In fullscreen the title sits just above the bar, left-aligned with it; windowed mode shows it in the caption.
-        const int titleH = isp(30);
-        titleRect = {barRect.left + pad, barRect.top - isp(8) - titleH, barRect.right - pad, barRect.top - isp(8)};
+        // The title shares the row, left-aligned (fullscreen only; windowed mode shows it in the caption).
+        const int titleH = isp(32);
+        titleRect = {barRect.left, cy - titleH / 2, std::max(static_cast<int>(barRect.left), static_cast<int>(muteRect.left) - isp(16)), cy + titleH / 2};
 
         // The skip pill sits right-aligned above the title row. Its width follows the label
         // (about 8 px per character of Segoe UI Semibold at this size).
@@ -1325,7 +1344,8 @@ private:
             px = std::clamp(px, inset, std::max(inset, width - inset - popW));
             const int py = std::max(inset, static_cast<int>(barRect.top) - ip(12) - popH);
             popupRect = {px, py, px + popW, py + popH};
-            popupListRect = {px + padP, py + padP + headerH, px + popW - padP, py + padP + headerH + listH};
+            // Rows sit 4px in from the card edge, like the app's popup menus.
+            popupListRect = {px + ip(4), py + padP + headerH, px + popW - ip(4), py + padP + headerH + listH};
             if (isSub) {
                 subSettingsBtnRect = {px + popW - padP - ip(76), py + padP, px + popW - padP, py + padP + ip(26)};
             }
@@ -1380,7 +1400,7 @@ private:
 
     // --- painting --------------------------------------------------------------------------
     struct Fonts {
-        std::unique_ptr<Gdiplus::Font> time, title, tip, heading, item, itemBold, small;
+        std::unique_ptr<Gdiplus::Font> time, title, tip, heading, item, itemBold, small, mono;
         float key = -1.0f;
     } fonts;
 
@@ -1395,6 +1415,7 @@ private:
         fonts.item = std::make_unique<Font>(L"Segoe UI Semibold", dp(13.0f), FontStyleRegular, UnitPixel);
         fonts.itemBold = std::make_unique<Font>(L"Segoe UI", dp(13.0f), FontStyleBold, UnitPixel);
         fonts.small = std::make_unique<Font>(L"Segoe UI Semibold", dp(12.0f), FontStyleRegular, UnitPixel);
+        fonts.mono = std::make_unique<Font>(L"Consolas", dp(12.0f), FontStyleRegular, UnitPixel);
         fonts.key = key;
     }
 
@@ -2038,7 +2059,7 @@ private:
             shadowedText(title, fonts.title.get(), glass::toRectF(titleRect), &leftFmt, &titleBrush);
         }
 
-        // Row 1: elapsed, scrubber, remaining.
+        // Bottom row: elapsed, seek line, remaining.
         {
             const SolidBrush timeBrush(ink(0.88f, 228));
             StringFormat leftFmt(StringFormat::GenericTypographic());
@@ -2056,7 +2077,7 @@ private:
             drawSlider(g, seekSliderRect, seekFrac, iSeek, 1.0f, true);
         }
 
-        // Row 2: volume | transport | track tools.
+        // Row above the seek line: volume and track tools (transport sits in the picture).
         drawButtonPlate(g, muteRect, iMute, true);
         drawSpeakerIcon(g, muteRect, ctl[iMute].press.v);
         const double volFrac = muted ? 0.0 : (1.0 - std::sqrt(1.0 - std::clamp(volume / 100.0, 0.0, 1.0)));
@@ -2131,9 +2152,11 @@ private:
         drawButtonPlate(g, subBtnRect, iSub, true);
         drawSubtitlesIcon(g, subBtnRect, ctl[iSub].press.v);
         drawActiveDot(g, subBtnRect, iSub);
-        drawButtonPlate(g, picBtnRect, iPic, true);
-        drawPictureIcon(g, picBtnRect, ctl[iPic].press.v);
-        drawActiveDot(g, picBtnRect, iPic);
+        if (picBtnRect.right > picBtnRect.left) {
+            drawButtonPlate(g, picBtnRect, iPic, true);
+            drawPictureIcon(g, picBtnRect, ctl[iPic].press.v);
+            drawActiveDot(g, picBtnRect, iPic);
+        }
         drawButtonPlate(g, infoBtnRect, iInfo, true);
         drawInfoIcon(g, infoBtnRect, ctl[iInfo].press.v);
         drawActiveDot(g, infoBtnRect, iInfo);
@@ -2181,16 +2204,19 @@ private:
         g.ScaleTransform(scale, scale);
         g.TranslateTransform(-pivotX, -pivotY);
 
+        // Popups share the app's menu look: opaque near-black, hairline edge, near-square corners.
         glass::GlassStyle style;
-        style.fill = 0.96f;
+        style.fill = 0.97f;
+        style.solid = true;
+        style.shadow = 0.8f;
         style.opacity = e;
-        glass::paintGlass(g, card, dp(10.0f), dpiScale(), style);
+        glass::paintGlass(g, card, dp(3.0f), dpiScale(), style);
 
         // Content is laid out against the target rectangle and follows the animated card.
         const float dx = card.X - static_cast<float>(popupRect.left);
         const float dy = card.Y - static_cast<float>(popupRect.top);
         GraphicsPath clipPath;
-        glass::addRoundedRect(clipPath, card, dp(10.0f));
+        glass::addRoundedRect(clipPath, card, dp(3.0f));
         g.SetClip(&clipPath, CombineModeIntersect);
         g.TranslateTransform(dx, dy);
 
@@ -2212,8 +2238,9 @@ private:
 
         if (shown == PopupKind::Audio || shown == PopupKind::Subtitles) {
             const bool isSub = shown == PopupKind::Subtitles;
-            g.DrawString(isSub ? L"Subtitles" : L"Audio", -1, fonts.heading.get(),
-                RectF(box.X + pad + dp(4.0f), box.Y + pad, box.Width - pad * 2, dp(26.0f)), &leftFmt, &textMain);
+            // Section label in monospace, lined up with the track names past the check column.
+            g.DrawString(isSub ? L"Subtitles" : L"Audio", -1, fonts.mono.get(),
+                RectF(box.X + dp(34.0f), box.Y + pad, box.Width - dp(34.0f) - pad, dp(26.0f)), &leftFmt, &textMut);
             if (isSub) drawTextButton(g, subSettingsBtnRect, L"Settings", iSubSettings, true, ca, textSec, textMut);
 
             const auto list = visibleTracks(isSub);
@@ -2225,8 +2252,8 @@ private:
             // One highlight that glides between rows instead of each row snapping on and off.
             if (hlAlpha.v > 0.01f) {
                 GraphicsPath hp;
-                glass::addRoundedRect(hp, RectF(listBox.X, listBox.Y + hlY - scrollCur, listBox.Width, rowH), dp(7.0f));
-                const SolidBrush hb(Color(glass::alphaByte(0.06f * hlAlpha.v * ca), 255, 255, 255));
+                glass::addRoundedRect(hp, RectF(listBox.X, listBox.Y + hlY - scrollCur, listBox.Width, rowH), dp(2.0f));
+                const SolidBrush hb(Color(glass::alphaByte(hlAlpha.v * ca), 28, 28, 28));
                 g.FillPath(&hb, &hp);
             }
             for (size_t i = 0; i < list.size(); ++i) {
@@ -2235,17 +2262,22 @@ private:
                 const bool isSel = list[i].id == selectedId;
                 const bool isToggle = list[i].id == "lumex-language-toggle";
                 if (isSel) {
-                    GraphicsPath selBg;
-                    glass::addRoundedRect(selBg, RectF(listBox.X, ry, listBox.Width, rowH), dp(7.0f));
-                    const SolidBrush sb(Color(glass::alphaByte(0.08f * ca), 255, 255, 255));
-                    g.FillPath(&sb, &selBg);
-                    GraphicsPath bar;
-                    glass::addRoundedRect(bar, RectF(listBox.X + dp(3.0f), ry + rowH * 0.5f - dp(7.0f), dp(2.5f), dp(14.0f)), dp(1.25f));
-                    const SolidBrush ab(accentColor(ca));
-                    g.FillPath(&ab, &bar);
+                    // The chosen track gets a check in the left column instead of a filled row.
+                    const float cx = listBox.X + dp(15.0f);
+                    const float cy = ry + rowH * 0.5f;
+                    Pen check(ink(ca), dp(1.8f));
+                    check.SetLineJoin(LineJoinRound);
+                    check.SetStartCap(LineCapRound);
+                    check.SetEndCap(LineCapRound);
+                    const PointF pts[3] = {
+                        PointF(cx - dp(5.0f), cy + dp(0.3f)),
+                        PointF(cx - dp(1.6f), cy + dp(3.6f)),
+                        PointF(cx + dp(5.0f), cy - dp(3.4f)),
+                    };
+                    g.DrawLines(&check, pts, 3);
                 }
-                g.DrawString(list[i].label.c_str(), -1, isSel ? fonts.itemBold.get() : fonts.item.get(),
-                    RectF(listBox.X + dp(14.0f), ry, listBox.Width - dp(20.0f), rowH), &leftFmt,
+                g.DrawString(list[i].label.c_str(), -1, fonts.item.get(),
+                    RectF(listBox.X + dp(30.0f), ry, listBox.Width - dp(40.0f), rowH), &leftFmt,
                     isSel ? &textMain : (isToggle ? &textMut : &textSec));
             }
             g.Restore(listSave);
@@ -2255,7 +2287,7 @@ private:
                 const float thumbH = std::max(dp(24.0f), trackH * trackH / (trackH + popupMaxScroll));
                 const float thumbY = listBox.Y + (trackH - thumbH) * (scrollCur / static_cast<float>(popupMaxScroll));
                 GraphicsPath thumb;
-                glass::addRoundedRect(thumb, RectF(listBox.GetRight() + dp(3.0f), thumbY, dp(3.0f), thumbH), dp(1.5f));
+                glass::addRoundedRect(thumb, RectF(listBox.GetRight() - dp(6.0f), thumbY, dp(3.0f), thumbH), dp(1.5f));
                 const SolidBrush tb(Color(glass::alphaByte(0.28f * ca), 255, 255, 255));
                 g.FillPath(&tb, &thumb);
             }
@@ -2630,35 +2662,51 @@ private:
             TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
             TrackMouseEvent(&tme);
             const POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+            const int previousX = hud->mouseX;
             hud->mouseX = pt.x;
             if (hud->activeDrag != ControlId::None) {
                 hud->applyDrag(pt.x);
                 return 0;
             }
+            // Only ask for a frame when the move changes something on screen; a pointer gliding over
+            // the bar or a button it already hovers would otherwise run the frame driver flat out.
+            bool changed = false;
             int trackIdx = -1;
             int cardIdx = -1;
             const auto hit = hud->hitTestControl(pt, &trackIdx, &cardIdx);
-            if (hit == ControlId::SeekSlider) hud->invalidate(hud->ctlRect(iSeek), hud->dp(6.0f));
+            // The scrub bubble follows the pointer's x.
+            if (hit == ControlId::SeekSlider && pt.x != previousX) {
+                hud->invalidate(hud->ctlRect(iSeek), hud->dp(6.0f));
+                changed = true;
+            }
             if (hud->upNextVisible) {
                 const bool moved = hud->upNextLastMouse.x >= 0 && (pt.x != hud->upNextLastMouse.x || pt.y != hud->upNextLastMouse.y);
                 hud->upNextLastMouse = pt;
                 if (moved && cardIdx >= 0) {
-                    hud->upNextAutoplay = false;
+                    if (hud->upNextAutoplay) {
+                        // The countdown text and bar go away with the autoplay.
+                        hud->upNextAutoplay = false;
+                        hud->invalidate(hud->upNextPanelRect, hud->dp(8.0f));
+                        changed = true;
+                    }
                     if (hud->upNextSelected != cardIdx) {
                         hud->upNextSelected = cardIdx;
                         hud->invalidate(hud->upNextPanelRect, hud->dp(8.0f));
+                        changed = true;
                     }
                 }
                 if (cardIdx != hud->upNextHoveredCard) {
                     hud->upNextHoveredCard = cardIdx;
                     hud->invalidate(hud->upNextPanelRect, hud->dp(8.0f));
+                    changed = true;
                 }
             }
             if (hit != hud->hovered || trackIdx != hud->hoveredTrackIdx) {
                 hud->hovered = hit;
                 hud->hoveredTrackIdx = trackIdx;
+                changed = true;
             }
-            hud->wake();
+            if (changed) hud->wake();
             return 0;
         }
         case WM_MOUSELEAVE:

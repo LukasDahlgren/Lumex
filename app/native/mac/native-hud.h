@@ -394,7 +394,6 @@
         [self button:@"Subtitles" symbol:@"captions.bubble" action:@selector(tracks:) in:self.trackPanel.content].tag = 2;
         self.infoButton = [self button:@"Playback info" symbol:@"info.circle" action:@selector(showInspectorPopover:) in:self.trackPanel.content];
         self.infoButton.tag = 3;
-        [self button:@"Picture" symbol:@"circle.lefthalf.filled" action:@selector(showPicturePopover:) in:self.trackPanel.content].tag = 4;
         self.skipPanel = [CinemaMaterialPanel new];
         self.skipPanel.hidden = YES;
         [self addSubview:self.skipPanel];
@@ -685,11 +684,11 @@
     self.clock.font = self.remaining.font = [NSFont monospacedDigitSystemFontOfSize:9*scale weight:NSFontWeightMedium];
     self.clock.textColor = self.remaining.textColor = [NSColor colorWithWhite:0.66 alpha:1];
     // Speaker circle, an 8pt gap, then the track pill at the right edge of the column.
-    self.trackPanel.frame = NSMakeRect(MAX(0,b-132*scale),38*scale,132*scale,30*scale);
+    self.trackPanel.frame = NSMakeRect(MAX(0,b-100*scale),38*scale,100*scale,30*scale);
     self.trackPanel.cornerRadius = 15*scale;
     for (NSView *v in self.trackPanel.content.subviews) if (v.tag >= 1 && v.tag <= 4) {
-        // Audio, Subtitles, Picture (tag 4), Playback info (tag 3).
-        NSInteger slot = v.tag == 4 ? 2 : v.tag == 3 ? 3 : v.tag - 1;
+        // Audio, Subtitles, Playback info (tag 3). The Picture button (tag 4) was removed.
+        NSInteger slot = v.tag - 1;
         v.frame = NSMakeRect((3 + slot * 32)*scale,0,30*scale,30*scale);
         ((NSButton *)v).symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:18*scale weight:NSFontWeightRegular];
     }
