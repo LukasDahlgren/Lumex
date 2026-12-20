@@ -64,16 +64,18 @@ export type BrowserMovie = Pick<WebShareMovie,
   | "id" | "title" | "year" | "posterUrl" | "durationSec" | "playable" | "delivery"
   | "unplayableReason" | "overview" | "badges" | "backdropUrl" | "backdropUrls"
   | "cardBackdropUrl" | "logoUrl" | "certification" | "tagline" | "director"
-  | "genres" | "cast" | "rating" | "addedAt" | "episode"
+  | "genres" | "cast" | "rating" | "addedAt" | "episode" | "resumeSec" | "watched"
+  | "originalTitle" | "writers" | "releaseDate" | "originalLanguage" | "studios" | "roles"
 > & { favorite: boolean; inWatchlist: boolean };
 
 export interface BrowserLibrary {
   movies: BrowserMovie[];
+  continueWatching: string[];
   watchlist: string[];
 }
 
 export type BrowserMovieInfo = Pick<WebShareMovieInfo,
-  "movieId" | "delivery" | "audioTracks" | "subtitleTracks" | "playback" | "sourceVideo"
+  "movieId" | "delivery" | "audioTracks" | "subtitleTracks" | "playback" | "sourceVideo" | "subtitlePosition"
 >;
 
 export type BrowserApiError =
@@ -95,7 +97,7 @@ export interface WebShareBrowserApi {
   "GET /api/library": BrowserEndpoint<BrowserLibrary>;
   "GET /api/movie/:id": BrowserEndpoint<BrowserMovieInfo>;
   "GET /api/stream/:id": BrowserEndpoint<WebShareStreamToken>;
-  "POST /api/playback": BrowserEndpoint<{ ok: true }, { token: string; stop: boolean }>;
+  "POST /api/playback": BrowserEndpoint<{ ok: true }, { token: string; stop: boolean; positionSec?: number; durationSec?: number; status?: "playing" | "paused" | "ended" }>;
   "POST /api/favorite": ListEndpoint;
   "POST /api/watchlist": ListEndpoint;
 }
@@ -112,11 +114,11 @@ export interface BrowserPlaybackAdmission {
 }
 
 // No secrets, hostname or machine-specific paths in shared configuration.
-// Admin and history are deliberately unavailable in v1, even in a custom configuration.
+// Viewer playback shares account history. Admin remains unavailable.
 export interface WebShareBrowserConfig {
   readonly publicAccessEnabled: boolean;
   readonly adminEnabled: false;
-  readonly historyEnabled: false;
+  readonly historyEnabled: true;
   readonly maxStreams: number;
   readonly maxTranscodes: number;
   readonly aggregateMbps: number;
@@ -133,7 +135,7 @@ const minute = 60_000;
 export const WEB_SHARE_BROWSER_DEFAULTS = Object.freeze({
   publicAccessEnabled: false,
   adminEnabled: false,
-  historyEnabled: false,
+  historyEnabled: true,
   maxStreams: 2,
   maxTranscodes: 1,
   aggregateMbps: 300,

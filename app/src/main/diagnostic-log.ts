@@ -3,7 +3,7 @@ import path from "node:path";
 import { getDataDir } from "./config";
 import { protectWindowsPrivatePath } from "./windows-private-paths";
 
-const logNames = ["app", "app-rclone", "playback-errors", "drive-requests", "mac-profile", "windows-profile"] as const;
+const logNames = ["app", "app-rclone", "playback-errors", "drive-requests", "mac-profile", "windows-profile", "web-share-profile"] as const;
 
 const windowsDirectoryProtection = new Map<string, boolean>();
 

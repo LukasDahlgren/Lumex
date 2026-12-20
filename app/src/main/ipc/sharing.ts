@@ -21,7 +21,7 @@ import {
   setWebShareStateListener,
   stopWebShare,
 } from "../web-share";
-import { isWebShareViewerEnabled, setWebShareViewerEnabled, getWebShareHostState, initWebShareTrust, startWebShareHost, withActiveMdnsUrl } from "../web-share-host";
+import { isWebShareViewerEnabled, setWebShareViewerEnabled, stopWebShareViewerPlayback, getWebShareHostState, initWebShareTrust, startWebShareHost, withActiveMdnsUrl } from "../web-share-host";
 import { getWebShareManagementClient, type WebShareManagementClient } from "../web-share-management";
 import { getSharingActivity } from "../sharing-dashboard";
 import { errorMessage, type IpcContext } from "./shared";
@@ -220,6 +220,17 @@ export function registerSharingIpcHandlers(ctx: IpcContext, deps: SharingIpcDepe
       if (!result.ok) return result;
       pendingRevokeAll = false;
       return { ok: true, state: await loadManagementState() };
+    },
+  );
+
+  handleTrusted(
+    "lumex:stopWebShareBrowserStream",
+    (_event, playbackId: unknown): { ok: boolean; stopped?: boolean; error?: string; message?: string } => {
+      if (typeof playbackId !== "string" || !/^[A-Za-z0-9_-]{8,128}$/.test(playbackId)) {
+        return { ok: false, error: "bad_request", message: "Invalid stream identifier." };
+      }
+      const stopped = typeof stopWebShareViewerPlayback === "function" ? stopWebShareViewerPlayback(playbackId) : false;
+      return { ok: true, stopped };
     },
   );
 

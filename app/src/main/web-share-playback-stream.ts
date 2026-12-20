@@ -5,6 +5,7 @@ import { type Readable, type Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { PlaybackRange } from "./web-share-playback-admission";
 import { throttlePlayback, type PlaybackLimiters } from "./web-share-playback-bandwidth";
+import { profileEgressBytes } from "./web-share-profile";
 
 export type DeliveryOutcome = "complete" | "aborted" | "failed";
 
@@ -22,6 +23,19 @@ export interface DeliverPlaybackOptions {
    * whose output is not its source: the HLS input meters itself.
    */
   meterSource?: boolean;
+  /** Diagnostics: called once when delivery ends. Limiter waits are only measured when this is set. */
+  onDone?(stats: DeliveryStats): void;
+}
+
+export interface DeliveryStats {
+  outcome: DeliveryOutcome;
+  bytes: number;
+  /** From the call until the source opened. */
+  openMs: number;
+  /** From the source opening until the response finished. */
+  sendMs: number;
+  /** Part of sendMs spent waiting on the bandwidth limiters. */
+  limiterMs: number;
 }
 
 /**
@@ -30,6 +44,32 @@ export interface DeliverPlaybackOptions {
  * "failed" before any byte (source could not open) leaves the destination untouched.
  */
 export async function deliverPlaybackRange(opts: DeliverPlaybackOptions): Promise<DeliveryOutcome> {
+  if (!opts.onDone) return deliver(opts);
+  const startedAt = performance.now();
+  let openedAt = 0;
+  let bytes = 0;
+  let limiterMs = 0;
+  const outcome = await deliver(opts, {
+    opened: () => { openedAt = performance.now(); },
+    delivered: (n) => { bytes += n; profileEgressBytes(n); },
+    waited: (ms) => { limiterMs += ms; },
+  });
+  const end = performance.now();
+  opts.onDone({
+    outcome, bytes, limiterMs,
+    openMs: (openedAt || end) - startedAt,
+    sendMs: openedAt ? end - openedAt : 0,
+  });
+  return outcome;
+}
+
+interface DeliveryProbe {
+  opened(): void;
+  delivered(n: number): void;
+  waited(ms: number): void;
+}
+
+async function deliver(opts: DeliverPlaybackOptions, probe?: DeliveryProbe): Promise<DeliveryOutcome> {
   const { range, destination } = opts;
   let source: Readable | null = null;
   const onAbort = () => {
@@ -49,6 +89,7 @@ export async function deliverPlaybackRange(opts: DeliverPlaybackOptions): Promis
     }
     try {
       source = await opts.open(range.signal);
+      probe?.opened();
     } catch {
       // Nothing was written: the caller may still send an error status.
       return range.signal.aborted ? "aborted" : "failed";
@@ -63,7 +104,10 @@ export async function deliverPlaybackRange(opts: DeliverPlaybackOptions): Promis
       signal: range.signal,
       chunkBytes: opts.chunkBytes,
       onSourceBytes: opts.meterSource === false ? undefined : (n) => range.addSourceBytes(n),
-      onDeliveredBytes: (n) => range.addDeliveredBytes(n),
+      onDeliveredBytes: probe
+        ? (n) => { range.addDeliveredBytes(n); probe.delivered(n); }
+        : (n) => range.addDeliveredBytes(n),
+      ...(probe ? { onLimiterWaitMs: probe.waited } : {}),
     });
     await pipeline(throttled, destination);
     return "complete";

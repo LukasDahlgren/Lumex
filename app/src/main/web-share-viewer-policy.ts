@@ -91,7 +91,7 @@ export interface ViewerRoute {
   /** Path below /hls/:movieId/ for kind "hls". */
   hlsPath?: string;
   trackId?: string;
-  subtitleFormat?: "vtt";
+  subtitleFormat?: "vtt" | "pgs";
   /** POST routes carry a JSON body; every other route must not. */
   body: "json" | "none";
 }
@@ -125,7 +125,10 @@ export const VIEWER_STATIC_ASSETS: readonly string[] = Object.freeze([
   "playback-info.js",
   "player.css",
   "player.js",
+  "renderer/format-logos/dolby-vision.png",
+  "renderer/format-logos/hdr.svg",
   "renderer/icon.png",
+  "stream-stats.js",
   "subtitle-appearance.css",
   "subtitle-appearance.js",
   "tokens.css",
@@ -149,8 +152,8 @@ const SAFE_PATH_RE = /^\/[A-Za-z0-9._~/-]*$/;
 const SAFE_QUERY_PART_RE = /^[A-Za-z0-9._~-]*$/;
 const ART_KIND_RE = /^(?:backdrop(?:-[1-4])?|card-backdrop|logo)$/;
 const HLS_PATH_RE = /^(?:master\.m3u8|(?:a\d{1,2}-(?:copy|aac|flac)|noaudio)\/(?:index\.m3u8|init\.mp4|\d{1,6}\.m4s))$/;
-/** WebVTT only: the browser player never fetches paged PGS images (a native TV feature). */
-const SUBS_RE = new RegExp(`^/subs/(${MOVIE_ID})/([A-Za-z0-9_-]{1,32})\\.vtt$`);
+/** WebVTT text subtitles and paged PGS bitmap overlays. */
+const SUBS_RE = new RegExp(`^/subs/(${MOVIE_ID})/([A-Za-z0-9_-]{1,32})\\.(vtt|pgs)$`);
 const ASSET_RE = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}(?:\/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){0,3}$/;
 const ASSET_EXTENSIONS = new Set([
   ".js", ".mjs", ".css", ".json", ".svg", ".png", ".jpg", ".jpeg", ".webp", ".ico",
@@ -176,6 +179,9 @@ const PLAYER_PAGE_RULES: Record<string, QueryRule> = {
   movieId: (v) => MOVIE_ID_RE.test(v),
   startSec: (v) => /^\d{1,5}$/.test(v),
   standby: (v) => v === "1",
+};
+const SUBS_RULES: Record<string, QueryRule> = {
+  page: (v) => /^\d{1,5}$/.test(v),
 };
 const NO_QUERY: Record<string, QueryRule> = {};
 
@@ -251,7 +257,10 @@ export function matchViewerRoute(method: string, rawUrl: string, opts: ViewerRou
       return route("hls", "play", rules, { streamToken, movieId: hls[1], hlsPath: hls[2] });
     }
     const subs = SUBS_RE.exec(rest);
-    if (subs) return route("subs", "play", NO_QUERY, { streamToken, movieId: subs[1], trackId: subs[2], subtitleFormat: "vtt" });
+    if (subs) {
+      const subtitleFormat = subs[3] === "pgs" ? "pgs" : "vtt";
+      return route("subs", "play", SUBS_RULES, { streamToken, movieId: subs[1], trackId: subs[2], subtitleFormat });
+    }
     return deny(); // /live, unscoped aliases and anything else
   }
 

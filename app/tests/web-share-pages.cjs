@@ -198,8 +198,9 @@ describe("Web Sharing browser pages", () => {
     assert.match(player, /fullscreenTarget\.requestFullscreen\(\)/);
     // Embedded, leaving the player closes the frame instead of loading "/" inside it.
     assert.match(player, /if \(hostFrame\) notifyHost\("lumex-player-closed"\);/);
-    // System cue rendering only where our overlay can't show: Apple's fullscreen player and Picture in Picture.
-    assert.match(player, /const systemCues = state\.nativeFullscreen \|\| state\.pictureInPicture;\s*textTrack\.mode = systemCues \? "showing" : "hidden";/);
+    // System cue rendering only where our overlay can't show: Apple's native fullscreen player.
+    assert.match(player, /if \(state\.nativeFullscreen\)/);
+    assert.match(player, /el\.track\.mode = state\.nativeFullscreen \? "showing" : "disabled";/);
     // Subtitle style bounds from the protocol.
     assert.match(player, /SUB_SIZE_MIN = 0\.5/);
     assert.match(player, /SUB_SIZE_MAX = 2/);

@@ -19,34 +19,60 @@
   <link rel="stylesheet" href="/assets/subtitle-appearance.css" />
   <script type="module" src="/assets/app-ui/app.js"></script>
 </head>
-<body>
-<header class="topbar" id="topbar">
-  <div class="topbar-inner">
-    <button class="brand" id="brandBtn" type="button" aria-label="Lumex home">
-      <img src="/assets/renderer/icon.png" alt="" width="26" height="26" />
-      <span>Lumex</span>
-    </button>
+<body class="library-home">
+<div class="ambient-glow" aria-hidden="true"><span></span><span></span><span></span></div>
 
-    <div class="topbar-right">
-      <div class="search" id="searchBox">
-        <button class="search-toggle" id="searchToggle" type="button" aria-label="Search" aria-controls="searchInput">
-          <svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7.5"/><path d="m20 20-3.8-3.8"/></svg>
-        </button>
-        <input id="searchInput" type="search" placeholder="Titles, genres" aria-label="Search movies" autocomplete="off" spellcheck="false" />
-        <button class="search-clear" id="searchClear" type="button" aria-label="Clear search" hidden>
-          <svg class="icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
-        </button>
-      </div>
-
-      <button class="screen-chip add-movie-chip" id="addMovieBtn" type="button" aria-haspopup="dialog" title="Add a movie from a direct URL" hidden>
-        <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-        <span class="screen-chip-name">Add movie</span>
+<!-- The desktop library's layout (src/renderer/index.html): a sidebar on the base layer and a raised pane card. -->
+<div class="app-shell">
+  <aside class="sidebar" id="sidebar" aria-label="Sidebar">
+    <div class="sidebar-titlebar"></div>
+    <div class="sidebar-brand">
+      <button class="btn btn-ghost sidebar-back" id="sidebarBackBtn" type="button" aria-label="Back to library" title="Back to library" disabled>
+        <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
       </button>
-
+      <h1 class="sidebar-brand-heading">
+        <button class="sidebar-brand-link" id="brandBtn" type="button" aria-label="Lumex Home" title="Home">
+          <img src="/assets/renderer/icon.png" alt="" width="24" height="24" />
+          <span>Lumex</span>
+        </button>
+      </h1>
+      <button class="btn btn-ghost sidebar-toggle" id="sidebarCloseBtn" type="button" aria-label="Hide sidebar" title="Hide sidebar" aria-controls="sidebar">
+        <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/><path d="m16 15-3-3 3-3"/></svg>
+      </button>
+    </div>
+    <div class="search-wrap" id="searchBox">
+      <span class="search-icon" aria-hidden="true">
+        <svg class="icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+      </span>
+      <input id="searchInput" type="search" placeholder="Search" aria-label="Search movies" title="Search titles, genres and cast (/)" autocomplete="off" spellcheck="false" enterkeyhint="search" />
+      <div class="search-right">
+        <button class="clear-btn" id="searchClear" type="button" aria-label="Clear search" title="Clear (Esc)">
+          <svg class="icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+        <span class="kbd-hint" id="searchKbd" aria-hidden="true">/</span>
+      </div>
+    </div>
+    <div class="sidebar-scroll">
+      <nav class="sidebar-nav" id="sidebarNav" aria-label="Library"></nav>
+    </div>
+    <div class="sidebar-footer">
+      <button class="sidebar-item" id="screenChip" type="button" aria-haspopup="dialog" title="Choose the screen to play on" hidden>
+        <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="7" width="20" height="15" rx="2"/><path d="m17 2-5 5-5-5"/></svg>
+        <span class="sidebar-item-label" id="screenChipName">No screens</span>
+        <span class="status-dot" id="screenChipDot" aria-hidden="true"></span>
+      </button>
+      <button class="sidebar-item" id="connectPhoneBtn" type="button" aria-haspopup="dialog" title="Show a QR code that turns a phone into a remote for this screen" hidden>
+        <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="2" width="10" height="20" rx="2.5"/><path d="M11 18h2"/></svg>
+        <span class="sidebar-item-label">Connect phone</span>
+      </button>
+      <button class="sidebar-item" id="addMovieBtn" type="button" aria-haspopup="dialog" title="Add a movie from a direct URL" hidden>
+        <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        <span class="sidebar-item-label">Add movie</span>
+      </button>
       <div class="transfers-wrap" id="transfersWrap" hidden>
-        <button class="screen-chip transfers-chip" id="transfersBtn" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="transfersPopover" title="Live transfers">
-          <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 8 5-5 5 5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
-          <span class="screen-chip-name">Transfers</span>
+        <button class="sidebar-item" id="transfersBtn" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="transfersPopover" title="Live transfers">
+          <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 8 5-5 5 5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+          <span class="sidebar-item-label">Transfers</span>
           <span class="transfers-badge" id="transfersBadge" hidden>0</span>
         </button>
         <div class="transfers-popover" id="transfersPopover" role="region" aria-label="Transfers" hidden>
@@ -57,58 +83,63 @@
           <div class="transfers-list" id="transfersList"></div>
         </div>
       </div>
-
-      <button class="screen-chip" id="connectPhoneBtn" type="button" aria-haspopup="dialog" title="Show a QR code that turns a phone into a remote for this screen" hidden>
-        <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="2" width="10" height="20" rx="2.5"/><path d="M11 18h2"/></svg>
-        <span class="screen-chip-name">Connect phone</span>
-      </button>
-
-      <button class="screen-chip" id="screenChip" type="button" aria-haspopup="dialog" title="Choose the screen to play on" hidden>
-        <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="7" width="20" height="15" rx="2"/><path d="m17 2-5 5-5-5"/></svg>
-        <span class="screen-chip-name" id="screenChipName">No screens</span>
-        <span class="status-dot" id="screenChipDot" aria-hidden="true"></span>
-      </button>
-
-      <div class="menu-wrap">
-        <button class="avatar" id="menuBtn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="menu" aria-label="Device menu">
-          <span id="avatarInitial">L</span>
+      <div class="sidebar-footer-row">
+        <button class="sidebar-item" id="settingsBtn" type="button" aria-haspopup="dialog">
+          <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+          <span class="sidebar-item-label">Settings</span>
         </button>
-        <div class="menu" id="menu" role="menu" hidden>
-          <div class="menu-head">
-            <strong id="menuDeviceName">This device</strong>
-            <span id="menuHostName">Lumex</span>
+        <div class="menu-wrap">
+          <button class="account-btn" id="menuBtn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="menu" aria-label="Account" title="Account">
+            <span id="avatarInitial">L</span>
+          </button>
+          <div class="menu" id="menu" role="menu" hidden>
+            <div class="menu-head">
+              <strong id="menuDeviceName">This device</strong>
+              <span id="menuHostName">Lumex</span>
+            </div>
+            <a class="menu-item" id="modeLink" href="/remote" role="menuitem" hidden>
+              <svg class="icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m10 8 6 4-6 4Z"/></svg>
+              <span id="modeLinkLabel">Open Remote</span>
+            </a>
+            <button class="menu-item" id="disconnectBtn" type="button" role="menuitem">
+              <svg class="icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg>
+              <span id="disconnectBtnLabel">Disconnect</span>
+            </button>
+            <p class="menu-status" id="connectionStatus" data-tone="idle"><span class="status-dot" aria-hidden="true"></span><span id="connectionText">Connecting</span></p>
           </div>
-          <a class="menu-item" id="modeLink" href="/remote" role="menuitem" hidden>
-            <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m10 8 6 4-6 4Z"/></svg>
-            <span id="modeLinkLabel">Open Remote</span>
-          </a>
-          <button class="menu-item" id="settingsBtn" type="button" role="menuitem" aria-haspopup="dialog">
-            <span>Settings</span>
-          </button>
-          <button class="menu-item" id="disconnectBtn" type="button" role="menuitem">
-            <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg>
-            <span id="disconnectBtnLabel">Disconnect</span>
-          </button>
-          <p class="menu-status" id="connectionStatus" data-tone="idle"><span class="status-dot" aria-hidden="true"></span><span id="connectionText">Connecting</span></p>
         </div>
       </div>
     </div>
+  </aside>
+  <div class="sidebar-scrim" id="sidebarScrim" aria-hidden="true"></div>
+  <div class="sidebar-rail" id="sidebarRail">
+    <button class="sidebar-rail-btn" id="sidebarOpenBtn" type="button" aria-label="Show sidebar" title="Show sidebar" aria-controls="sidebar" aria-expanded="false">
+      <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/><path d="m14 9 3 3-3 3"/></svg>
+    </button>
   </div>
-</header>
 
-<main class="home" id="home" aria-live="polite">
-  <div class="loading" id="loading" role="status">Loading library…</div>
-</main>
-
-<div class="detail-layer" id="detailLayer" hidden>
-  <div class="detail-scrim" id="detailScrim"></div>
-  <div class="detail-sheet" id="detailSheet" role="dialog" aria-modal="true" aria-labelledby="detailTitle" tabindex="-1"></div>
+  <div class="main-pane" id="mainPane">
+    <div class="container view-grid" id="libraryView">
+      <header class="library-header">
+        <div class="header-status">
+          <h2 class="page-title" id="pageTitle"></h2>
+          <span class="library-stats" id="statsBar"></span>
+        </div>
+      </header>
+      <main class="movie-sheet is-grid is-home" id="home" aria-label="Movie library" aria-live="polite">
+        <div class="loading" id="loading" role="status">Loading library…</div>
+      </main>
+    </div>
+    <section class="movie-page" id="moviePage" aria-labelledby="moviePageTitle" hidden>
+      <div id="moviePageContent"></div>
+    </section>
+  </div>
 </div>
 
 <dialog class="screen-dialog" id="settingsDialog" aria-labelledby="settingsHeading">
   <div class="screen-dialog-head">
     <h3 id="settingsHeading">Settings</h3>
-    <button class="btn btn-round" id="settingsClose" type="button" aria-label="Close">
+    <button class="btn btn-icon dialog-close" id="settingsClose" type="button" aria-label="Close">
       <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
     </button>
   </div>
@@ -138,7 +169,7 @@
 <dialog class="screen-dialog upload-dialog" id="uploadDialog" aria-labelledby="uploadDialogHeading">
   <div class="screen-dialog-head">
     <h3 id="uploadDialogHeading">Add movie</h3>
-    <button class="btn btn-round" id="uploadDialogClose" type="button" aria-label="Close">
+    <button class="btn btn-icon dialog-close" id="uploadDialogClose" type="button" aria-label="Close">
       <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
     </button>
   </div>
@@ -160,7 +191,7 @@
     </label>
     <p class="upload-error" id="uploadError" role="alert" hidden></p>
     <div class="upload-actions">
-      <button class="btn btn-quiet" id="uploadCancelBtn" type="button">Cancel</button>
+      <button class="btn" id="uploadCancelBtn" type="button">Cancel</button>
       <button class="btn btn-primary" id="uploadSubmitBtn" type="submit">Start upload</button>
     </div>
   </form>
@@ -169,7 +200,7 @@
 <dialog class="screen-dialog" id="screenDialog" aria-labelledby="screenDialogHeading">
   <div class="screen-dialog-head">
     <h3 id="screenDialogHeading">Play on</h3>
-    <button class="btn btn-round" id="screenDialogClose" type="button" aria-label="Close">
+    <button class="btn btn-icon dialog-close" id="screenDialogClose" type="button" aria-label="Close">
       <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
     </button>
   </div>
@@ -180,7 +211,7 @@
 <dialog class="screen-dialog connect-dialog" id="connectDialog" aria-labelledby="connectDialogHeading" aria-describedby="connectDialogHint">
   <div class="screen-dialog-head">
     <h3 id="connectDialogHeading">Use your phone as a remote</h3>
-    <button class="btn btn-round" id="connectDialogClose" type="button" aria-label="Close">
+    <button class="btn btn-icon dialog-close" id="connectDialogClose" type="button" aria-label="Close">
       <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
     </button>
   </div>

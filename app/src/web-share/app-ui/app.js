@@ -1,11 +1,11 @@
 /**
- * Lumex Web Sharing: the home page (app.html) for paired browsers.
+ * Lumex Web Sharing: the home page (app.html) for paired browsers and signed-in viewers.
  *
- * A simple, top-bar take on the desktop library: a hero, Continue Watching / Watchlist / Favorites /
- * Recently Added rows, an All Movies grid, search, and a detail sheet. Favorites and Watchlist toggles
- * go to the host, which applies them through the desktop's Railway-synced stores. This is also the
- * landing page: an unpaired browser sees a placeholder home with the pairing form in a popup, and
- * loads the library only once paired.
+ * The desktop library in a browser: the same sidebar (Home, Continue Watching, and the Library lists),
+ * Home shelves of landscape cards over an All Movies poster grid, sidebar search, and the desktop movie
+ * page with its TMDB facts. Favorites and Watchlist toggles go to the host, which applies them through
+ * the desktop's Railway-synced stores. This is also the landing page: an unpaired browser sees a
+ * placeholder home with the pairing form in a popup, and loads the library only once paired.
  */
 
 import {
@@ -99,9 +99,16 @@ const state = {
   transfers: [],
   selectedScreenId: readStoredScreen(),
   query: "",
+  // The sidebar list on show: "all" (Home), "continue", "favorites", "watchlist", "recent", "unwatched".
+  view: "all",
+  libraryExpanded: true,
+  homeShelves: [],
   rendered: [],
-  heroId: "",
   detailId: "",
+  // Movie page state: { id, synopsisExpanded, castExpanded, studiosExpanded, backdrops, backdropIndex }.
+  page: null,
+  backdropTimer: 0,
+  libraryScrollY: 0,
   busy: false,
   events: null,
   sessionExpiryTimer: null,
@@ -141,11 +148,12 @@ function clearSessionUi() {
   state.items = [];
   state.continueIds = [];
   state.watchlistIds = [];
+  state.homeShelves = [];
   state.screens = [];
   state.transfers = [];
   state.rendered = [];
-  state.heroId = "";
   state.detailId = "";
+  state.page = null;
   state.subtitleAppearance = null;
   movieInfoRequests.clear();
   clearMovieInfoCache();
@@ -211,7 +219,7 @@ function renderPlaceholderHome() {
   const rows = document.createElement("div");
   rows.className = "rows is-plain";
   rows.setAttribute("aria-hidden", "true");
-  for (const count of [7, 7, 7]) {
+  for (const count of [5, 5, 5]) {
     const row = document.createElement("div");
     row.className = "placeholder-row";
     const title = document.createElement("span");
@@ -226,6 +234,7 @@ function renderPlaceholderHome() {
     row.append(title, strip);
     rows.append(row);
   }
+  $("home").className = "movie-sheet is-grid is-home";
   $("home").replaceChildren(rows);
 }
 
@@ -243,7 +252,6 @@ function setPairRole(role) {
 function showPairDialog(hostName, role = requestedRole) {
   document.body.classList.add("is-unpaired");
   renderPlaceholderHome();
-  syncTopbar();
   $("pairHostSubtitle").textContent = `Enter the 6-digit code shown on ${hostName || "Lumex"}.`;
   setPairRole($("rolePlayerInput").disabled ? "remote" : role || "player");
   $("pairError").hidden = true;
@@ -626,80 +634,139 @@ const continueItems = () => state.capabilities.allowHistory
   : [];
 const watchlistItems = () => listFrom(state.watchlistIds).filter((item) => item.inWatchlist);
 const favoriteItems = () => view.sortByTitle(state.items.filter((item) => item.favorite));
+// Recently Added and its file dates stay a paired-device list, as before; viewers never see it.
+const showRecent = () => !state.capabilities.isBrowser;
+const recentItems = () => showRecent()
+  ? state.items.filter((item) => view.isRecentMovie(item)).sort((a, b) => String(b.addedAt).localeCompare(String(a.addedAt)))
+  : [];
+const unwatchedItems = () => state.capabilities.allowHistory
+  ? view.sortByTitle(state.items.filter((item) => !item.watched))
+  : [];
 
-function chooseHero() {
-  const lists = {
-    continueItems: continueItems(),
-    watchlistItems: watchlistItems(),
-    favoriteItems: favoriteItems(),
-    allItems: state.items,
-  };
-  // Keep the same hero across re-renders (toggles, tab refocus) while it still qualifies.
-  const current = state.heroId && byId().get(state.heroId);
-  if (current?.backdrop) return current;
-  const hero = view.pickHero(lists, (list) => list[Math.floor(Math.random() * Math.min(list.length, 8))]);
-  state.heroId = hero?.id || "";
-  return hero;
+/** Sidebar lists and the header title each one shows, as on the desktop. */
+const VIEW_TITLES = Object.freeze({
+  continue: "Continue Watching",
+  favorites: "Favorites",
+  watchlist: "Watchlist",
+  recent: "Recently Added",
+  unwatched: "Unwatched",
+});
+const VIEW_EMPTY = Object.freeze({
+  continue: ["Nothing in progress", "Movies you start watching show up here."],
+  favorites: ["No favorites yet", "Star a movie on its page to add it here."],
+  watchlist: ["Your watchlist is empty", "Bookmark a movie on its page to watch it next."],
+  recent: ["Nothing new", "Movies added in the past few days show up here."],
+  unwatched: ["All caught up", "Every movie here has been watched."],
+});
+
+function itemsForView(id) {
+  if (id === "continue") return continueItems();
+  if (id === "favorites") return favoriteItems();
+  if (id === "watchlist") return watchlistItems();
+  if (id === "recent") return recentItems();
+  if (id === "unwatched") return unwatchedItems();
+  return view.sortByTitle(state.items);
+}
+
+/** The sidebar nav: Home and Continue Watching, then the Library lists with their counts. */
+function renderSidebar() {
+  const nav = $("sidebarNav");
+  if (!nav) return;
+  const allowHistory = state.capabilities.allowHistory;
+  nav.replaceChildren(...view.buildSidebarNav(document, {
+    active: state.query.trim() ? "" : state.view,
+    libraryExpanded: state.libraryExpanded,
+    show: { continue: allowHistory, recent: showRecent(), unwatched: allowHistory },
+    counts: {
+      all: state.items.length,
+      continue: continueItems().length,
+      favorites: favoriteItems().length,
+      watchlist: watchlistItems().length,
+      recent: recentItems().length,
+      unwatched: unwatchedItems().length,
+    },
+  }));
+}
+
+/** Home's shelves, as on the desktop: Continue Watching, Favorites, Watchlist, the host's generated shelves, then All Movies. */
+function homeSections(rendered) {
+  const sections = [];
+  const cont = continueItems();
+  if (cont.length) sections.push(view.buildHomeRow(document, "continue", "Continue Watching", cont, rendered, { resume: true }));
+  const favs = favoriteItems();
+  if (favs.length) sections.push(view.buildHomeRow(document, "favorites", "Favorites", favs, rendered));
+  const wl = watchlistItems();
+  if (wl.length) sections.push(view.buildHomeRow(document, "watchlist", "Watchlist", wl, rendered));
+  // Generated shelves (paired devices only); ids are prefixed so none can match "continue".
+  for (const shelf of state.homeShelves) {
+    const items = listFrom(shelf.movieIds);
+    if (items.length) sections.push(view.buildHomeRow(document, `shelf-${shelf.id}`, shelf.title, items, rendered));
+  }
+  sections.push(view.buildHomeGrid(document, "all", "All Movies", view.sortByTitle(state.items), rendered));
+  return sections;
 }
 
 function renderHome() {
   const home = $("home");
   const rendered = [];
   const query = state.query.trim();
-  const sections = [];
-  document.body.classList.toggle("has-hero", false);
+  let className = "movie-sheet is-grid";
+  let nodes;
+  let shown = state.items.length;
 
   if (query) {
     const matches = view.sortByTitle(view.searchItems(state.items, query));
-    if (matches.length) {
-      sections.push(view.buildGrid(document, "search", `Results for "${query}"`, matches, rendered,
-        `${matches.length} ${matches.length === 1 ? "movie" : "movies"}`));
-    } else {
-      sections.push(view.buildEmpty(document, `No matches for "${query}"`, "Try a different title or genre."));
-    }
+    shown = matches.length;
+    nodes = matches.length
+      ? view.buildCards(document, matches, rendered)
+      : [view.buildEmpty(document, `No matches for "${query}"`, "Try a different title, genre or name.")];
   } else if (!state.items.length) {
-    sections.push(view.buildEmpty(document, "No shared movies yet", "Choose movies to share in Lumex on the host computer."));
+    nodes = [view.buildEmpty(document, "No shared movies yet", "Choose movies to share in Lumex on the host computer.")];
+  } else if (state.view === "all") {
+    className += " is-home";
+    nodes = homeSections(rendered);
   } else {
-    const hero = chooseHero();
-    if (hero) {
-      sections.push(view.buildHero(document, hero, rendered.length));
-      rendered.push(hero);
-      document.body.classList.add("has-hero");
-    }
-    const cont = continueItems();
-    if (cont.length) sections.push(view.buildRow(document, "continue", "Continue Watching", cont, rendered, { wide: true }));
-    const wl = watchlistItems();
-    if (wl.length) sections.push(view.buildRow(document, "watchlist", state.capabilities.isBrowser ? "Watchlist" : "My Watchlist", wl, rendered));
-    const favs = favoriteItems();
-    if (favs.length) sections.push(view.buildRow(document, "favorites", "Favorites", favs, rendered));
-    const recent = view.recentlyAdded(state.items);
-    if (recent.length >= 4) sections.push(view.buildRow(document, "recent", "Recently Added", recent, rendered));
-    sections.push(view.buildGrid(document, "all", "All Movies", view.sortByTitle(state.items), rendered,
-      `${state.items.length} ${state.items.length === 1 ? "movie" : "movies"}`));
+    const items = itemsForView(state.view);
+    const landscape = state.view === "continue";
+    if (landscape) className += " is-continue-page";
+    shown = items.length;
+    const [title, hint] = VIEW_EMPTY[state.view] || ["Nothing here", ""];
+    nodes = items.length
+      ? view.buildCards(document, items, rendered, { landscape, resume: landscape })
+      : [view.buildEmpty(document, title, hint)];
   }
 
-  const rows = document.createElement("div");
-  rows.className = "rows";
-  const [first, ...rest] = sections;
-  if (first?.classList?.contains("hero")) {
-    rows.append(...rest);
-    home.replaceChildren(first, rows);
-  } else {
-    rows.classList.add("is-plain");
-    rows.append(...sections);
-    home.replaceChildren(rows);
-  }
+  home.className = className;
+  home.replaceChildren(...nodes);
   state.rendered = rendered;
-  home.querySelectorAll(".row-strip").forEach((strip) => strip.addEventListener("scroll", syncRowArrows, { passive: true }));
+  // Home shows the library stats in the header; every other list shows its title there instead.
+  document.body.classList.toggle("library-home", state.view === "all");
+  $("pageTitle").textContent = state.view === "all" ? "" : VIEW_TITLES[state.view] || "";
+  $("statsBar").replaceChildren(view.buildStats(document, shown, state.items.length));
+  renderSidebar();
+  home.querySelectorAll(".home-row-strip").forEach((strip) => strip.addEventListener("scroll", syncRowArrows, { passive: true }));
   queueMicrotask(syncRowArrows);
-  syncTopbar();
 }
 
-/** Arrows show only when a row overflows, and disable at either end. */
+/** Shows one sidebar list (or Home), leaving any search and movie page. */
+function setView(id) {
+  const next = id === "all" || VIEW_TITLES[id] ? id : "all";
+  if (state.detailId) {
+    if (history.state?.movieId) history.replaceState(null, "");
+    closeDetail(false);
+  }
+  state.view = next;
+  setSidebarOpen(false);
+  if (state.query) setQuery("");
+  else renderHome();
+  window.scrollTo(0, 0);
+}
+
+/** Arrows show only when a shelf overflows, and disable at either end. */
 function syncRowArrows() {
-  document.querySelectorAll("#home .row").forEach((row) => {
-    const strip = row.querySelector(".row-strip");
-    const nav = row.querySelector(".row-nav");
+  document.querySelectorAll("#home .home-row").forEach((row) => {
+    const strip = row.querySelector(".home-row-strip");
+    const nav = row.querySelector(".home-row-nav");
     if (!strip || !nav) return;
     const max = Math.max(0, strip.scrollWidth - strip.clientWidth);
     nav.hidden = max <= 2;
@@ -710,13 +777,29 @@ function syncRowArrows() {
 }
 
 function scrollRow(btn) {
-  const strip = btn.closest(".row")?.querySelector(".row-strip");
+  const strip = btn.closest(".home-row")?.querySelector(".home-row-strip");
   if (!strip) return;
-  const delta = Math.max(240, Math.round(strip.clientWidth * 0.85));
+  const delta = Math.max(240, Math.round(strip.clientWidth * 0.8));
   strip.scrollBy({ left: btn.dataset.rowScroll === "next" ? delta : -delta, behavior: reducedMotion() ? "auto" : "smooth" });
 }
 
-// ---------- Detail sheet ----------
+// ---------- Sidebar (collapses into an overlay below 960px, like the desktop) ----------
+
+const narrowLayout = window.matchMedia?.("(max-width: 959px)") || null;
+
+function setSidebarOpen(open) {
+  const collapsed = document.body.classList.contains("sidebar-collapsed");
+  const show = Boolean(open) && collapsed;
+  document.body.classList.toggle("sidebar-open", show);
+  $("sidebarOpenBtn")?.setAttribute("aria-expanded", String(show));
+}
+
+function syncSidebarLayout() {
+  document.body.classList.toggle("sidebar-collapsed", Boolean(narrowLayout?.matches));
+  if (!narrowLayout?.matches) setSidebarOpen(false);
+}
+
+// ---------- Movie page ----------
 
 function currentScreen() {
   return state.screens.find((s) => s.deviceId === state.selectedScreenId) || null;
@@ -733,13 +816,30 @@ function pickDefaultScreen() {
   storeScreen(first.deviceId);
 }
 
+/** Backdrops in a random order, like the desktop, so the page doesn't always open on the same one. */
+function shuffledBackdrops(item) {
+  const list = view.movieBackdrops(item);
+  for (let i = list.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [list[i], list[j]] = [list[j], list[i]];
+  }
+  return list;
+}
+
 function renderDetail() {
   if (!state.detailId) return;
   const item = byId().get(state.detailId);
   if (!item) return closeDetail(false);
+  const page = state.page;
+  // A library refresh can add or drop backdrops; keep the shuffled order while it still matches.
+  const backdrops = view.movieBackdrops(item);
+  if (page.backdrops.length !== backdrops.length || !backdrops.every((url) => page.backdrops.includes(url))) {
+    page.backdrops = shuffledBackdrops(item);
+    page.backdropIndex = 0;
+  }
   const focused = document.activeElement?.dataset?.action;
-  const sheet = $("detailSheet");
-  sheet.replaceChildren(view.buildDetail(document, item, {
+  const content = $("moviePageContent");
+  content.replaceChildren(view.buildMoviePage(document, item, {
     role: state.session?.role,
     screen: currentScreen(),
     canEdit: canEdit(),
@@ -747,8 +847,56 @@ function renderDetail() {
     canEditWatchlist: canEditWatchlist(),
     allowHistory: state.capabilities.allowHistory,
     busy: state.busy,
+    synopsisExpanded: page.synopsisExpanded,
+    castExpanded: page.castExpanded,
+    studiosExpanded: page.studiosExpanded,
+    backdrops: page.backdrops,
+    backdropIndex: page.backdropIndex,
   }));
-  if (focused) sheet.querySelector(`[data-action="${focused}"]`)?.focus({ preventScroll: true });
+  if (focused) content.querySelector(`[data-action="${focused}"]`)?.focus({ preventScroll: true });
+  scheduleBackdropRotation();
+}
+
+// Backdrops rotate every 8 s while the page is visible, as on the desktop (app/ambient.js).
+const BACKDROP_INTERVAL_MS = 8000;
+
+function scheduleBackdropRotation() {
+  clearTimeout(state.backdropTimer);
+  state.backdropTimer = 0;
+  const page = state.page;
+  if (!page || state.detailId !== page.id || page.backdrops.length < 2) return;
+  if (reducedMotion() || document.visibilityState === "hidden" || $("playerFrame")) return;
+  state.backdropTimer = setTimeout(() => {
+    if (state.page !== page || state.detailId !== page.id || $("playerFrame")) return;
+    const next = (page.backdropIndex + 1) % page.backdrops.length;
+    const img = $("moviePageContent").querySelectorAll(".movie-page-backdrop")[next];
+    if (img && !img.getAttribute("src") && img.dataset.src) img.src = img.dataset.src;
+    // Swap once decoded, so the fade never starts on a blank frame.
+    const decoded = typeof img?.decode === "function" ? img.decode().catch(() => {}) : Promise.resolve();
+    decoded.then(() => {
+      if (state.page === page && state.detailId === page.id) showBackdrop(next);
+    });
+  }, BACKDROP_INTERVAL_MS);
+}
+
+/** Steps the hero to backdrop `index` in place: the images stay, only the active one changes. */
+function showBackdrop(index) {
+  const page = state.page;
+  const count = page?.backdrops.length || 0;
+  if (count < 2) return;
+  page.backdropIndex = ((index % count) + count) % count;
+  const content = $("moviePageContent");
+  content.querySelectorAll(".movie-page-backdrop").forEach((img, i) => {
+    if (i === page.backdropIndex && !img.getAttribute("src") && img.dataset.src) img.src = img.dataset.src;
+    img.classList.toggle("is-active", i === page.backdropIndex);
+  });
+  const counter = content.querySelector(".movie-page-backdrop-count");
+  if (counter) {
+    counter.setAttribute("aria-label", `Next backdrop, showing ${page.backdropIndex + 1} of ${count}`);
+    const current = counter.querySelector(".movie-page-backdrop-current");
+    if (current) current.textContent = String(page.backdropIndex + 1);
+  }
+  scheduleBackdropRotation();
 }
 
 /** Adds what /api/movie/:id knows about the picture (4K, HDR); optional. */
@@ -760,43 +908,74 @@ function loadMovieInfo(item) {
     if (Number(pb.width) >= 3200) badges.add("4K");
     else if (Number(pb.width) >= 1200) badges.add("HD");
     if (typeof pb.hdr === "string" && pb.hdr !== "SDR") badges.add(pb.hdr);
-    item.badges = [...badges];
+    const next = [...badges];
+    if (next.length === item.badges.length) return;
+    item.badges = next;
     if (state.detailId === item.id) renderDetail();
   }).catch((err) => {
     if (err?.status === 401) handleAuthLost(err);
   });
 }
 
+/** Opens the desktop movie page in the pane, in place of the library. */
 function openDetail(item, { push = true } = {}) {
   if (!item) return;
-  if (!state.detailId) state.lastFocus = document.activeElement;
+  if (!state.detailId) {
+    state.lastFocus = document.activeElement;
+    state.libraryScrollY = window.scrollY || 0;
+  }
+  if (state.page?.id !== item.id) {
+    state.page = { id: item.id, synopsisExpanded: false, castExpanded: false, studiosExpanded: false, backdrops: shuffledBackdrops(item), backdropIndex: 0 };
+  }
   state.detailId = item.id;
-  $("detailLayer").hidden = false;
+  $("moviePage").hidden = false;
   document.body.classList.add("detail-open");
+  $("sidebarBackBtn").disabled = false;
+  setSidebarOpen(false);
   renderDetail();
-  $("detailSheet").scrollTop = 0;
+  window.scrollTo(0, 0);
   loadMovieInfo(item);
   prefetcher.detailOpened(item, () => state.detailId === item.id && !$("playerFrame"));
   if (push) history.pushState({ movieId: item.id }, "");
-  $("detailSheet").focus({ preventScroll: true });
+  $("moviePageTitle")?.focus({ preventScroll: true });
 }
 
 function closeDetail(restoreFocus = true) {
   if (!state.detailId) return;
+  const closedId = state.detailId;
   state.detailId = "";
+  clearTimeout(state.backdropTimer);
+  state.backdropTimer = 0;
   prefetcher.detailClosed();
-  $("detailLayer").hidden = true;
-  $("detailSheet").replaceChildren();
+  $("moviePage").hidden = true;
+  $("moviePageContent").replaceChildren();
   document.body.classList.remove("detail-open");
-  if (restoreFocus && state.lastFocus?.isConnected) state.lastFocus.focus({ preventScroll: true });
+  $("sidebarBackBtn").disabled = true;
+  window.scrollTo(0, state.libraryScrollY || 0);
+  if (restoreFocus) {
+    // The card that opened the page, or another card for the same movie after a library refresh.
+    const idx = state.rendered.findIndex((entry) => entry.id === closedId);
+    const target = state.lastFocus?.isConnected ? state.lastFocus : $("home").querySelector(`[data-idx="${idx}"]`);
+    target?.focus({ preventScroll: true });
+  }
   state.lastFocus = null;
 }
 
-/** UI close: unwind the history entry the sheet pushed, so browser Back and our close agree. */
+/** UI close: unwind the history entry the page pushed, so browser Back and our Back agree. */
 function navigateBack() {
   if (!state.detailId) return;
   if (history.state?.movieId) history.back();
   else closeDetail();
+}
+
+/** A cast name on the movie page searches the library for it, like the desktop. */
+function searchPerson(name) {
+  if (!name) return;
+  if (state.detailId) {
+    if (history.state?.movieId) history.replaceState(null, "");
+    closeDetail(false);
+  }
+  setQuery(name);
 }
 
 // ---------- Favorites & Watchlist ----------
@@ -977,6 +1156,7 @@ window.addEventListener("message", (e) => {
   const type = e.data?.type;
   if (type === "lumex-player-closed" && fromPlayer) {
     closeEmbeddedPlayer();
+    scheduleBackdropRotation();
     if (state.session && state.capabilities.useEvents && !state.events) startEvents(state.session);
     loadLibrary(); // resume points or catalog may have changed while it played
     prepareStandbyPlayer();
@@ -1059,31 +1239,26 @@ function openScreenDialog() {
   if (!$("screenDialog").open) $("screenDialog").showModal();
 }
 
-// ---------- Top bar, search, menu ----------
-
-function syncTopbar() {
-  const solid = window.scrollY > 24 || !document.body.classList.contains("has-hero");
-  $("topbar").classList.toggle("is-solid", solid);
-}
+// ---------- Search, menu ----------
 
 function setQuery(value) {
   state.query = value;
   if ($("searchInput").value !== value) $("searchInput").value = value;
-  $("searchClear").hidden = !value;
+  $("searchClear").classList.toggle("visible", Boolean(value));
   if (state.detailId && value) navigateBack();
   renderHome();
   window.scrollTo(0, 0);
 }
 
-function setSearchOpen(open) {
-  $("searchBox").classList.toggle("is-open", open);
-  if (open) $("searchInput").focus();
+/** "/" and a collapsed sidebar: open the overlay first, then focus the field. */
+function focusSearch() {
+  if (document.body.classList.contains("sidebar-collapsed")) setSidebarOpen(true);
+  $("searchInput").focus();
+  $("searchInput").select();
 }
 
 function goHome() {
-  if (state.detailId) navigateBack();
-  setQuery("");
-  setSearchOpen(false);
+  setView("all");
 }
 
 function setMenuOpen(open) {
@@ -1105,21 +1280,26 @@ function wireImages(root) {
     if (url) view.loadedImageUrls.add(url);
     e.target.classList.add("is-loaded");
   }, true);
+  // The desktop's fallbacks (app/card-art.js): a logo becomes its title text, a card backdrop the
+  // framed poster, a poster the film placeholder; format logos become their name.
   root.addEventListener("error", (e) => {
     const img = e.target;
     if (img?.tagName !== "IMG") return;
     const title = img.alt || "";
-    if (/(?:^|\s)(?:hero-title-logo|detail-title-logo)(?:\s|$)/.test(img.className)) {
-      img.replaceWith(document.createTextNode(title));
-    } else if (img.classList.contains("wide-logo")) {
+    const card = img.closest("[data-idx]");
+    const item = card ? state.rendered[Number(card.dataset.idx)] : null;
+    if (img.classList.contains("card-art-logo")) {
       const text = document.createElement("span");
-      text.className = "wide-title-text";
+      text.className = "card-art-title-text";
       text.textContent = title;
       img.replaceWith(text);
-    } else if (img.classList.contains("poster-img") || img.classList.contains("wide-img") || img.classList.contains("wide-poster")) {
-      const card = img.closest("[data-idx]");
-      const item = card ? state.rendered[Number(card.dataset.idx)] : null;
-      img.replaceWith(view.buildPosterFallback(document, view.titleOf(item)));
+    } else if (img.classList.contains("card-art-backdrop") || img.classList.contains("card-art-poster")) {
+      const fallback = { cardBackdrop: "", poster: img.classList.contains("card-art-poster") ? "" : item?.poster || "" };
+      img.closest(".card-art-media")?.replaceChildren(...view.buildCardArtMedia(document, fallback));
+    } else if (img.classList.contains("movie-page-format-logo")) {
+      img.replaceWith(document.createTextNode(title));
+    } else if (img.classList.contains("poster-img")) {
+      img.replaceWith(view.buildPosterFallback(document, view.displayTitle(item)));
     } else {
       img.remove();
     }
@@ -1132,7 +1312,7 @@ function bindEvents() {
   setupKeyboardNav();
   onUnpaired(handleAuthLost);
   wireImages($("home"));
-  wireImages($("detailSheet"));
+  wireImages($("moviePageContent"));
 
   $("home").addEventListener("click", (e) => {
     const retry = e.target.closest('[data-action="retry-library"]');
@@ -1143,12 +1323,7 @@ function bindEvents() {
     }
     const arrow = e.target.closest("button[data-row-scroll]");
     if (arrow) return scrollRow(arrow);
-    const heroAction = e.target.closest(".hero [data-action]");
-    if (heroAction) {
-      const item = state.rendered[Number(heroAction.closest(".hero").dataset.idx)];
-      return heroAction.dataset.action === "play" ? play(item, false) : openDetail(item);
-    }
-    const card = e.target.closest("[data-idx]:not(.hero)");
+    const card = e.target.closest("[data-idx]");
     if (!card) return;
     const item = state.rendered[Number(card.dataset.idx)];
     // Continue Watching cards resume right away, like the desktop.
@@ -1156,31 +1331,58 @@ function bindEvents() {
     else openDetail(item);
   });
   window.addEventListener("resize", syncRowArrows);
-  window.addEventListener("scroll", syncTopbar, { passive: true });
 
-  $("detailSheet").addEventListener("click", (e) => {
+  $("moviePageContent").addEventListener("click", (e) => {
     const btn = e.target.closest("[data-action]");
     if (!btn || btn.disabled) return;
     const item = state.detailId && byId().get(state.detailId);
+    const page = state.page;
     const action = btn.dataset.action;
     if (action === "close") navigateBack();
     else if (action === "play") play(item, false);
     else if (action === "play-start") play(item, true);
     else if (action === "favorite" || action === "watchlist") toggleList(item, action);
     else if (action === "choose-screen") openScreenDialog();
+    else if (action === "backdrop-next") showBackdrop((page?.backdropIndex || 0) + 1);
+    else if (action === "search-person") searchPerson(btn.dataset.person);
+    else if (page && (action === "toggle-synopsis" || action === "toggle-cast" || action === "toggle-studios")) {
+      const key = { "toggle-synopsis": "synopsisExpanded", "toggle-cast": "castExpanded", "toggle-studios": "studiosExpanded" }[action];
+      page[key] = !page[key];
+      renderDetail();
+    }
   });
-  $("detailScrim").addEventListener("click", navigateBack);
   window.addEventListener("popstate", (e) => {
     const item = e.state?.movieId && byId().get(e.state.movieId);
     if (item) openDetail(item, { push: false });
     else closeDetail();
   });
 
+  // Sidebar: lists, Library section, brand (Home), Back, and the overlay on narrow windows.
+  $("sidebarNav").addEventListener("click", (e) => {
+    const toggle = e.target.closest("[data-toggle-library]");
+    if (toggle) {
+      state.libraryExpanded = !state.libraryExpanded;
+      renderSidebar();
+      return;
+    }
+    const item = e.target.closest("[data-sidebar-filter]");
+    if (item) setView(item.dataset.sidebarFilter);
+  });
   $("brandBtn").addEventListener("click", goHome);
-  $("searchToggle").addEventListener("click", () => setSearchOpen(true));
+  $("sidebarBackBtn").addEventListener("click", navigateBack);
+  $("sidebarOpenBtn").addEventListener("click", () => setSidebarOpen(true));
+  $("sidebarCloseBtn").addEventListener("click", () => setSidebarOpen(false));
+  $("sidebarScrim").addEventListener("click", () => setSidebarOpen(false));
+  syncSidebarLayout();
+  narrowLayout?.addEventListener?.("change", syncSidebarLayout);
+
   $("searchInput").addEventListener("input", (e) => setQuery(e.target.value));
-  $("searchInput").addEventListener("blur", () => {
-    if (!state.query) setSearchOpen(false);
+  // On a phone the sidebar overlay covers the results: the keyboard's Search key closes it.
+  $("searchInput").addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" || !document.body.classList.contains("sidebar-open")) return;
+    e.preventDefault();
+    setSidebarOpen(false);
+    $("searchInput").blur();
   });
   $("searchClear").addEventListener("click", () => {
     setQuery("");
@@ -1209,16 +1411,14 @@ function bindEvents() {
     const inInput = /^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName || "");
     if (e.key === "/" && !inInput) {
       e.preventDefault();
-      setSearchOpen(true);
-      $("searchInput").select();
+      focusSearch();
     } else if (e.key === "Escape") {
       if (!$("menu").hidden) setMenuOpen(false);
       else if (!$("transfersPopover").hidden) setTransfersOpen(false);
+      else if (inInput && state.query) setQuery("");
+      else if (document.body.classList.contains("sidebar-open")) setSidebarOpen(false);
       else if (state.detailId) navigateBack();
-      else if (inInput) {
-        setQuery("");
-        $("searchInput").blur();
-      }
+      else if (inInput) $("searchInput").blur();
     }
   });
 
@@ -1285,8 +1485,10 @@ function bindEvents() {
 
   // Resume points and lists change elsewhere (desktop, other devices); refresh when the tab comes back.
   document.addEventListener("visibilitychange", () => {
+    // The backdrop rotation stops itself while the tab is hidden (scheduleBackdropRotation).
     if (document.visibilityState === "hidden") return prefetcher.paused();
     if (!state.session) return;
+    scheduleBackdropRotation();
     loadLibrary();
     if (canViewTransfers()) void loadTransfers();
     if (state.capabilities.usePrefetch) {
@@ -1302,6 +1504,7 @@ async function loadLibrary() {
     state.items = data.files;
     state.continueIds = state.capabilities.allowHistory ? data.continueWatching : [];
     state.watchlistIds = data.watchlist;
+    state.homeShelves = Array.isArray(data.homeShelves) ? data.homeShelves : [];
     renderHome();
     renderDetail();
   } catch (err) {

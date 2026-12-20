@@ -211,9 +211,15 @@ test("route allowlist: exact paths, methods, query keys and no ambiguous encodin
   assert.ok(ok("HEAD", `/s/${"a".repeat(32)}/media/m1`));
   assert.ok(ok("GET", `/s/${"a".repeat(32)}/hls/m1/a1-aac/12.m4s?quality=auto&start=12.5`));
   assert.ok(ok("GET", `/s/${"a".repeat(32)}/subs/m1/s0.vtt`));
+  assert.ok(ok("GET", `/s/${"a".repeat(32)}/subs/m1/s0.vtt?page=0`));
+  assert.ok(ok("GET", `/s/${"a".repeat(32)}/subs/m1/s0.vtt?page=42`));
+  assert.ok(ok("GET", `/s/${"a".repeat(32)}/subs/m1/s0.pgs?page=3`));
   const denied = [
     ["GET", "/player?standby=2"], ["GET", "/player?movieId=.."], ["GET", "/player?role=remote"],
-    ["GET", `/s/${"a".repeat(32)}/subs/m1/s0.pgs?page=3`],
+    ["GET", `/s/${"a".repeat(32)}/subs/m1/s0.srt?page=3`],
+    ["GET", `/s/${"a".repeat(32)}/subs/m1/s0.vtt?page=abc`],
+    ["GET", `/s/${"a".repeat(32)}/subs/m1/s0.vtt?page=100000`],
+    ["GET", `/s/${"a".repeat(32)}/subs/m1/s0.vtt?x=1`],
     ["GET", "/remote"], ["GET", "/api/events"], ["GET", "/api/transfers"], ["GET", "/api/screens"],
     ["GET", "/api/stream-rate"], ["POST", "/api/upload"], ["POST", "/api/command"], ["GET", "/i/x/poster/m1"],
     ["GET", `/s/${"a".repeat(32)}/live/m1`], ["HEAD", `/s/${"a".repeat(32)}/hls/m1/master.m3u8`],

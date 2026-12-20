@@ -70,6 +70,9 @@ test("viewer route allowlist admits only the browser player's routes, with the r
     ["GET", `/s/${TOKEN}/hls/${ID}/a2-flac/init.mp4`, "hls", "play"],
     ["GET", `/s/${TOKEN}/hls/${ID}/noaudio/42.m4s?quality=original`, "hls", "play"],
     ["GET", `/s/${TOKEN}/subs/${ID}/s3.vtt`, "subs", "play"],
+    ["GET", `/s/${TOKEN}/subs/${ID}/s3.vtt?page=0`, "subs", "play"],
+    ["GET", `/s/${TOKEN}/subs/${ID}/s3.vtt?page=42`, "subs", "play"],
+    ["GET", `/s/${TOKEN}/subs/${ID}/s3.pgs?page=7`, "subs", "play"],
     ["POST", "/api/favorite", "favorite", "editFavorites"],
     ["POST", "/api/watchlist", "watchlist", "editWatchlist"],
   ];
@@ -87,6 +90,9 @@ test("viewer route allowlist admits only the browser player's routes, with the r
   const master = matchViewerRoute("GET", `/s/${TOKEN}/hls/${ID}/master.m3u8?audio=a1`).route;
   assert.equal(master.hlsPath, "master.m3u8");
   assert.equal(master.query.get("audio"), "a1");
+  const pgsSub = matchViewerRoute("GET", `/s/${TOKEN}/subs/${ID}/s3.pgs?page=7`).route;
+  assert.equal(pgsSub.subtitleFormat, "pgs");
+  assert.equal(pgsSub.query.get("page"), "7");
 });
 
 test("everything private or unlisted is denied, whatever the method", () => {
@@ -98,7 +104,7 @@ test("everything private or unlisted is denied, whatever the method", () => {
     ["GET", "/remote"], ["GET", "/assets/remote.js"], ["GET", "/assets/remote.css"],
     ["GET", `/i/${TOKEN}/poster/${ID}`], ["GET", `/i/${TOKEN}/art/${ID}/logo`],
     ["GET", `/s/${TOKEN}/live/${ID}.ts`], ["HEAD", `/s/${TOKEN}/live/${ID}.ts`],
-    ["GET", `/s/${TOKEN}/subs/${ID}/s3.pgs?page=7`], ["GET", `/s/${TOKEN}/subs/${ID}/s1.pgs`],
+    ["GET", `/s/${TOKEN}/subs/${ID}/s3.srt?page=7`], ["GET", `/s/${TOKEN}/subs/${ID}/s1.ass`],
     ["GET", `/media/${ID}`], ["GET", `/file/${ID}`], ["GET", `/hls/${ID}/master.m3u8`], ["GET", `/subs/${ID}/s1.vtt`],
     ["HEAD", `/s/${TOKEN}/hls/${ID}/master.m3u8`], ["HEAD", `/s/${TOKEN}/subs/${ID}/s1.vtt`],
     ["HEAD", "/api/library"], ["HEAD", "/"], ["POST", "/api/library"], ["POST", `/s/${TOKEN}/media/${ID}`],
@@ -124,7 +130,9 @@ test("ambiguous encodings, path forms and query parameters are rejected", () => 
     `/s/${TOKEN}/hls/${ID}/master.m3u8?start=1&start=2`, `/s/${TOKEN}/hls/${ID}/master.m3u8?audio=a%201`,
     `/s/${TOKEN}/hls/${ID}/master.m3u8?audio=a+1`, `/s/${TOKEN}/hls/${ID}/master.m3u8?start=86401`,
     `/s/${TOKEN}/hls/${ID}/master.m3u8?quality=4k`, `/s/${TOKEN}/hls/${ID}/a1-aac/1.m4s?start=3`,
-    `/s/${TOKEN}/subs/${ID}/s1.vtt?page=1`, `/s/${TOKEN}/media/${ID}?x=1`,
+    `/s/${TOKEN}/subs/${ID}/s1.vtt?page=abc`, `/s/${TOKEN}/subs/${ID}/s1.vtt?page=-1`,
+    `/s/${TOKEN}/subs/${ID}/s1.vtt?page=100000`, `/s/${TOKEN}/subs/${ID}/s1.vtt?x=1`,
+    `/s/${TOKEN}/subs/${ID}/s1.vtt?page=1&page=2`, `/s/${TOKEN}/media/${ID}?x=1`,
     "/player?movieId=../x", "/player?role=remote", "/api/library\u00e9", "",
     `/${"a".repeat(2050)}`,
   ];
@@ -142,6 +150,7 @@ test("every query key and asset the current browser pages send passes the policy
   for (const key of ["start", "aacOnly", "audio", "quality", "video", "sound"]) {
     assert.match(player, new RegExp(`${key}=`), `player.js still sends ${key}`);
   }
+  assert.equal(matchViewerRoute("GET", `/s/${TOKEN}/subs/${ID}/s1.vtt?page=1`).ok, true);
   assert.equal(matchViewerRoute("GET", `/s/${TOKEN}/hls/${ID}/master.m3u8?start=0.000&aacOnly=1&audio=a0&quality=720p&video=h264&sound=flac`).ok, true);
   // Assets: the shell's whole asset graph (HTML references, module imports, stylesheet urls) is
   // exactly VIEWER_STATIC_ASSETS. A drift here means the enumerated list needs updating.
@@ -358,12 +367,12 @@ const POLLUTED_LIBRARY = {
 const BROWSER_MOVIE_KEYS = new Set([
   "id", "title", "year", "posterUrl", "durationSec", "playable", "delivery", "unplayableReason", "overview", "badges",
   "backdropUrl", "backdropUrls", "cardBackdropUrl", "logoUrl", "certification", "tagline", "director", "genres", "cast",
-  "rating", "addedAt", "episode", "favorite", "inWatchlist",
+  "rating", "addedAt", "episode", "favorite", "inWatchlist", "resumeSec", "watched",
 ]);
 
 test("catalog projection keeps only browser fields and takes list flags from the viewer profile", () => {
   const out = projectBrowserLibrary(POLLUTED_LIBRARY, { favorites: ["m2", "gone"], watchlist: ["m2", "gone", "m1"] });
-  assert.deepEqual(Object.keys(out).sort(), ["movies", "watchlist"]);
+  assert.deepEqual(Object.keys(out).sort(), ["continueWatching", "movies", "watchlist"]);
   assert.deepEqual(out.movies.map((m) => m.id), ["m1", "m2"]);
   for (const m of out.movies) {
     for (const key of Object.keys(m)) assert.ok(BROWSER_MOVIE_KEYS.has(key), `unexpected ${key}`);
@@ -372,7 +381,9 @@ test("catalog projection keeps only browser fields and takes list flags from the
   assert.equal(m1.favorite, false, "owner favorite never leaks");
   assert.equal(m1.inWatchlist, true);
   assert.equal(m2.favorite, true);
-  assert.equal("resumeSec" in m1 || "watched" in m1, false);
+  assert.equal(m1.resumeSec, 1200);
+  assert.equal(m1.watched, true);
+  assert.deepEqual(out.continueWatching, ["m1"]);
   assert.equal(m2.posterUrl, undefined, "unsafe URL dropped");
   assert.deepEqual(out.watchlist, ["m2", "m1"], "profile order, unshared ids removed");
   const raw = JSON.stringify(out);
@@ -479,7 +490,7 @@ test("viewer service: session, library and list writes stay on the viewer profil
 
 // ---------- Host adapter: read-only, isolated from owner state ----------
 
-test("host viewer adapter is read-only and never touches owner lists, history, sync or jobs", async (t) => {
+test("host viewer catalog reads progress without modifying owner lists, sync or jobs", async (t) => {
   const host = require(path.join(distMain, "web-share-host.js"));
   const store = require(path.join(distMain, "store.js"));
   const cloudSync = require(path.join(distMain, "cloud-sync.js"));
@@ -527,9 +538,10 @@ test("host viewer adapter is read-only and never touches owner lists, history, s
   const lib = await catalog.library();
   assert.equal(lib.movies.length, 2);
   for (const m of lib.movies) {
-    assert.equal("favorite" in m || "resumeSec" in m || "watched" in m || "inWatchlist" in m, false, JSON.stringify(m));
+    assert.equal("favorite" in m || "inWatchlist" in m, false, JSON.stringify(m));
   }
-  assert.deepEqual(lib.continueWatching, []);
+  assert.deepEqual(lib.continueWatching.sort(), lib.movies.map(m => m.id).sort());
+  assert.ok(lib.movies.every(m => m.resumeSec === 600 && m.watched));
   assert.equal("homeShelves" in lib, false);
   const arrival = host.movieIdFor(files[0].Path);
   assert.equal(catalog.isShared(arrival), true);
@@ -554,5 +566,5 @@ test("host viewer adapter is read-only and never touches owner lists, history, s
   // A fresh store (new session, restart) sees the same lists.
   assert.deepEqual(host.createWebShareViewerLists().read("shared", () => true).favorites, [arrival]);
 
-  assert.deepEqual(ownerWrites, [], `owner state touched: ${ownerWrites.join(", ")}`);
+  assert.deepEqual(ownerWrites.filter(name => name !== "getProgress"), [], `owner state touched: ${ownerWrites.join(", ")}`);
 });

@@ -14,7 +14,6 @@ import {
   clearSessionState,
   connectEvents,
   formatClock,
-  formatDurationHuman,
   getLibrary,
   getMovieInfo,
   getStreamToken,
@@ -30,6 +29,7 @@ import {
 } from "/assets/api.js";
 import { canPlayHlsNatively, codecErrorMessage, isNativeHlsPreferred, loadHls } from "/assets/hls-loader.js";
 import { buildPlaybackInfoRows, formatBitrate } from "/assets/playback-info.js";
+import { bufferAheadOf, createStreamStats } from "/assets/stream-stats.js";
 import {
   createKeepAwake,
   createMediaMetadataSetter,
@@ -39,7 +39,7 @@ import {
 } from "/assets/keep-awake.js";
 import { chooseVideoFormat, h264DeliveryLabel, h264ReasonText } from "/assets/video-format.js";
 import { chooseAudioFormat } from "/assets/audio-format.js";
-import { QUALITY_KEY, loadQuality, mediaEnv, pickDefaultAudio } from "/assets/hls-choice.js";
+import { QUALITY_KEY, effectiveHlsQuality, loadQuality, mediaEnv, pickDefaultAudio } from "/assets/hls-choice.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -76,6 +76,9 @@ const SKIP_ARROW_SEC = 5;
 const SEEK_RING_DELAY_MS = 200;
 
 const video = $("videoEl");
+const streamStats = createStreamStats(video);
+// Devtools: lumexStreamStats.records / .jsonl() (same data as "Copy stream log").
+window.lumexStreamStats = streamStats;
 const stage = $("playerStage");
 const seekRange = $("seekRange");
 const seekPreview = $("seekPreview");
@@ -129,11 +132,25 @@ const state = {
   lastPositionSec: 0,
   subStyle: { size: 1, brightness: 1, color: "white", background: false },
   subTrackEl: null,
+  subTrackBlobUrl: null,
+  subLoadSeq: 0,
+  subLoadedKey: null,
+  subCues: [],
+  subCueKeys: new Set(),
+  subPgsCues: [],
+  subPgsCueKeys: new Set(),
+  subPgsDrawSeq: 0,
+  lastRenderedPgsKey: "",
+  subPagesLoaded: new Set(),
+  subPagesInFlight: new Map(),
+  subPagesFailedAt: new Map(),
+  subAbort: null,
+  subErrorShown: false,
+  lastRenderedCueKey: "",
   nativeFullscreen: false,
   pseudoFullscreen: false, // iPhone: the stage (and its host frame) fills the screen; there is no element fullscreen
   forceLandscape: false, // iPhone: CSS 90deg rotated landscape while physically in portrait
   videoFill: false, // iPhone landscape: object-fit: cover zoom to eliminate windowboxing on scope remuxes
-  pictureInPicture: false, // iPhone: Picture in Picture shows; like native fullscreen, cues are drawn by the system
   openMenu: null,
 };
 
@@ -230,7 +247,6 @@ function handleSessionExpired() {
   stopMediaElement();
   stage.hidden = true;
   $("hudMovieTitle").textContent = "";
-  $("hudMovieMeta").textContent = "";
   $("infoRows").replaceChildren();
   if (state.events) {
     state.events.close();
@@ -353,6 +369,7 @@ function syncHeartbeat() {
 
 function setStatus(nextStatus, errorMsg = null, errorTitle = "Playback error") {
   state.status = nextStatus;
+  if (nextStatus === "paused" || nextStatus === "ended") saveViewerPosition();
   state.error = errorMsg;
   state.errorTitle = errorTitle || "Playback error";
   syncHeartbeat();
@@ -576,14 +593,13 @@ function syncRotateButton() {
 
 /**
  * iPhone only: Audio, Subtitles, Quality, and Info stay bottom-right; AirPlay (when available),
- * Picture in Picture, Fill screen (landscape), Rotate (portrait), and Apple's own fullscreen player
- * live top-right. Each iOS video API is called directly in its tap.
+ * Fill screen (landscape) and Rotate (portrait) live top-right.
+ * Each iOS video API is called directly in its tap.
  */
 function setupIosPresentationControls() {
   if (!nativeFullscreenOnly) return;
   stage.classList.add("ios-controls");
-  // Safari on iPhone has no page fullscreen: the player always fills the screen while a movie is open,
-  // and Apple's own fullscreen player is the top-right "Open in iOS player" button.
+  // Safari on iPhone has no page fullscreen: the player always fills the screen while a movie is open.
   $("fullscreenBtn").hidden = true;
   $("videoFillBtn")?.addEventListener("click", () => {
     closeMenus();
@@ -644,18 +660,6 @@ function setupIosPresentationControls() {
     }
   }
 
-  const nativeBtn = $("nativePlayerBtn");
-  nativeBtn.hidden = false;
-  nativeBtn.addEventListener("click", () => {
-    closeMenus();
-    setForceLandscape(false);
-    try {
-      video.webkitEnterFullscreen();
-    } catch {
-      showToast("The iOS player could not open.", "error");
-    }
-  });
-
   const airplayBtn = $("airplayBtn");
   if (window.WebKitPlaybackTargetAvailabilityEvent && typeof video.webkitShowPlaybackTargetPicker === "function") {
     video.addEventListener("webkitplaybacktargetavailabilitychanged", (event) => {
@@ -670,39 +674,6 @@ function setupIosPresentationControls() {
       }
     });
   }
-
-  const pipBtn = $("pipBtn");
-  const standardPip = typeof video.requestPictureInPicture === "function" && document.pictureInPictureEnabled !== false;
-  const webkitPip = typeof video.webkitSupportsPresentationMode === "function" &&
-    video.webkitSupportsPresentationMode("picture-in-picture") &&
-    typeof video.webkitSetPresentationMode === "function";
-  if (standardPip || webkitPip) {
-    pipBtn.hidden = false;
-    pipBtn.addEventListener("click", () => {
-      closeMenus();
-      try {
-        if (standardPip) {
-          const request = document.pictureInPictureElement === video
-            ? document.exitPictureInPicture()
-            : video.requestPictureInPicture();
-          request?.catch?.(() => showToast("Picture in Picture is not available right now.", "error"));
-        } else {
-          video.webkitSetPresentationMode(video.webkitPresentationMode === "picture-in-picture" ? "inline" : "picture-in-picture");
-        }
-      } catch {
-        showToast("Picture in Picture is not available right now.", "error");
-      }
-    });
-  }
-  const setPip = (on) => {
-    if (state.pictureInPicture === on) return;
-    state.pictureInPicture = on;
-    pipBtn.setAttribute("aria-pressed", on ? "true" : "false");
-    setSubtitleTrackMode();
-  };
-  video.addEventListener("enterpictureinpicture", () => setPip(true));
-  video.addEventListener("leavepictureinpicture", () => setPip(false));
-  video.addEventListener("webkitpresentationmodechanged", () => setPip(video.webkitPresentationMode === "picture-in-picture"));
 }
 
 function updateFullscreenButton() {
@@ -828,12 +799,6 @@ function renderMovieHeader(movieId) {
   $("hudMovieTitle").textContent = title;
   $("gestureMovieTitle").textContent = title;
   document.title = movie ? `${movie.title} · Lumex` : "Lumex · Player";
-
-  const metaParts = [];
-  if (movie && movie.year) metaParts.push(String(movie.year));
-  const dur = getFiniteDuration();
-  if (dur) metaParts.push(formatDurationHuman(dur));
-  $("hudMovieMeta").textContent = metaParts.join(" · ");
 }
 
 async function ensureMovieKnown(movieId) {
@@ -869,6 +834,7 @@ function stopMediaElement() {
     // Ignore pause errors
   }
   teardownHls();
+  streamStats.stop();
   removeSubtitleTrackElement();
   video.removeAttribute("src");
   video.load();
@@ -912,7 +878,8 @@ function hlsUrl(movieId, audioTrackId, quality, videoFormat, audioFormat, startS
   params.push(`start=${Number.isFinite(startSec) ? Math.min(86400, Math.max(0, startSec)).toFixed(3) : "0"}`);
   if (!isNativeHlsPreferred(video)) params.push("aacOnly=1");
   if (audioTrackId) params.push(`audio=${encodeURIComponent(audioTrackId)}`);
-  if (quality && quality !== "auto") params.push(`quality=${encodeURIComponent(quality)}`);
+  const effectiveQuality = effectiveHlsQuality(quality, state.info, videoFormat, isNativeHlsPreferred(video));
+  if (effectiveQuality && effectiveQuality !== "auto") params.push(`quality=${encodeURIComponent(effectiveQuality)}`);
   if (videoFormat === "h264") params.push("video=h264");
   if (audioFormat === "flac") params.push("sound=flac");
   return params.length ? `${base}?${params.join("&")}` : base;
@@ -1012,13 +979,31 @@ function parseHlsHttpError(data) {
 
 let leaseTimer = null;
 
+function viewerLease(token, stop) {
+  const positionSec = video.currentTime;
+  const status = state.status;
+  if (state.reloading || video.seeking || !Number.isFinite(positionSec) || positionSec <= 0 ||
+      !["playing", "paused", "ended"].includes(status)) return { token, stop };
+  return { token, stop, positionSec, durationSec: getFiniteDuration() ?? 0, status };
+}
+
+function saveViewerPosition() {
+  if (!state.capabilities.isBrowser || !state.streamToken) return;
+  const body = viewerLease(state.streamToken, false);
+  if (body.positionSec) void apiFetch("/api/playback", { method: "POST", body, keepalive: true }).catch(() => {});
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) saveViewerPosition();
+});
+
 function releaseViewerPlayback() {
   window.clearInterval(leaseTimer);
   leaseTimer = null;
   if (!state.capabilities.isBrowser || !state.streamToken) return;
   const token = state.streamToken;
   state.streamToken = null;
-  void apiFetch("/api/playback", { method: "POST", body: { token, stop: true }, keepalive: true }).catch(() => {});
+  return apiFetch("/api/playback", { method: "POST", body: viewerLease(token, true), keepalive: true }).catch(() => {});
 }
 
 window.addEventListener("pagehide", releaseViewerPlayback);
@@ -1028,6 +1013,23 @@ function failPlayback(message, title = "Playback error") {
   state.reloading = false;
   state.needsGesture = false;
   setStatus("error", message, title);
+}
+
+// Chrome caps a video SourceBuffer at about 150 MB. A 75 Mbps remux with hls.js defaults (30 s ahead,
+// unlimited back buffer) overruns it: hls.js gets QuotaExceeded, drops the fragment and downloads it
+// again, often several times. Size the buffer from the stream's bitrate instead.
+const MSE_BUFFER_BUDGET_BYTES = 120 * 1000 * 1000;
+const HLS_BACK_BUFFER_SEC = 6;
+const HLS_MIN_AHEAD_SEC = 8;
+const HLS_MAX_AHEAD_SEC = 30;
+
+function fitHlsBuffer(hls, level) {
+  const bps = level && (level.averageBitrate || level.bitrate);
+  if (!(bps > 0)) return;
+  const totalSec = (MSE_BUFFER_BUDGET_BYTES * 8) / bps;
+  const ahead = Math.max(HLS_MIN_AHEAD_SEC, Math.min(HLS_MAX_AHEAD_SEC, Math.floor(totalSec - HLS_BACK_BUFFER_SEC)));
+  hls.config.maxBufferLength = ahead;
+  hls.config.maxMaxBufferLength = ahead;
 }
 
 async function attachHlsJs(movieId, url, startSec, seq) {
@@ -1058,9 +1060,13 @@ async function attachHlsJs(movieId, url, startSec, seq) {
     enableWorker: false,
     startPosition: startSec > 0 ? startSec : -1,
     lowLatencyMode: false,
-    maxBufferLength: 30,
+    maxBufferLength: HLS_MAX_AHEAD_SEC,
+    maxMaxBufferLength: HLS_MAX_AHEAD_SEC,
+    maxBufferSize: MSE_BUFFER_BUDGET_BYTES,
+    backBufferLength: HLS_BACK_BUFFER_SEC,
   });
   state.hls = hls;
+  streamStats.attachHls(hls, Hls);
 
   hls.on(Hls.Events.MANIFEST_LOADED, (_event, data) => {
     const level = data && data.levels && data.levels[0];
@@ -1075,16 +1081,9 @@ async function attachHlsJs(movieId, url, startSec, seq) {
       redirectToPairing({ status: 401, code: httpErr.code || "unauthenticated" });
       return;
     }
-    // Two real playback stalls within two minutes on the source rung: step down to the lower rung.
-    if (data.details === Hls.ErrorDetails.BUFFER_STALLED_ERROR && hls.levels && hls.levels.length > 1
-      && hls.loadLevel === hls.levels.length - 1) {
-      const now = Date.now();
-      state.hlsStalls = (state.hlsStalls || []).filter((t) => now - t < 120_000).concat(now);
-      if (state.hlsStalls.length >= 2) {
-        state.hlsStalls = [];
-        hls.nextLevel = hls.levels.length - 2;
-      }
-    }
+    // Like the desktop player, Auto never steps down to a transcode on its own: it buffers instead.
+    // A transcode costs host GPU and CPU, and stalls were mostly host restarts, now fixed. 1080p and
+    // 720p stay available in the quality menu.
     // A non-fatal error (for example a busy adaptive rung) leaves hls.js on its current level.
     if (!data.fatal) return;
     if (httpErr && (httpErr.status === 429 || httpErr.status === 503 || httpErr.status === 404)) {
@@ -1135,18 +1134,19 @@ async function attachHlsJs(movieId, url, startSec, seq) {
   });
   // play() before MSE is attached would be aborted by the source swap, so start once the manifest is parsed.
   hls.on(Hls.Events.MANIFEST_PARSED, (_event, data) => {
-    // Auto with a lower rung: hold the top rung (the source copy; hls.js sorts levels by bandwidth)
-    // and step down only on real stalls (see the ERROR handler). hls.js's bandwidth estimate is
-    // wrong here in both directions: segments are produced on demand, so the first sample includes
-    // pipeline start-up and lower-rung samples measure encoder speed, not the connection. Left to
-    // ABR, the player abandons the source after one segment and never climbs back.
+    // Auto with a lower rung: lock the top rung (the source copy; hls.js sorts levels by bandwidth),
+    // like the desktop player, which never transcodes. hls.js's bandwidth estimate is wrong here:
+    // segments are produced on demand, so a sample includes pipeline start-up and encoder speed.
     const levels = data && data.levels;
+    if (state.hls === hls && levels && levels.length) fitHlsBuffer(hls, levels[levels.length - 1]);
     if (state.hls === hls && levels && levels.length > 1) {
-      state.hlsStalls = [];
       hls.startLevel = levels.length - 1;
       hls.loadLevel = levels.length - 1;
     }
     if (state.hls === hls && seq === state.sessionSeq && state.resumePlaying) attemptPlay();
+  });
+  hls.on(Hls.Events.LEVEL_SWITCHED, (_event, data) => {
+    if (state.hls === hls && data && hls.levels) fitHlsBuffer(hls, hls.levels[data.level]);
   });
   hls.on(Hls.Events.MEDIA_ATTACHED, () => {
     if (state.hls === hls) hls.loadSource(url);
@@ -1218,7 +1218,7 @@ async function attachSource(startSec, seq) {
   if (state.capabilities.isBrowser) {
     window.clearInterval(leaseTimer);
     leaseTimer = window.setInterval(() => {
-      void apiFetch("/api/playback", { method: "POST", body: { token, stop: false } }).catch((err) => {
+      void apiFetch("/api/playback", { method: "POST", body: state.status === "playing" ? viewerLease(token, false) : { token, stop: false } }).catch((err) => {
         if (state.streamToken !== token || err.status !== 403) return;
         stopMediaElement();
         failPlayback("Start playback again to renew this stream.");
@@ -1227,6 +1227,14 @@ async function attachSource(startSec, seq) {
   }
   teardownHls();
   video.removeAttribute("src");
+  streamStats.start({
+    delivery: state.delivery,
+    quality: state.quality,
+    video: state.videoFormat || undefined,
+    audio: state.audioFormat || undefined,
+    startSec: Math.round(startSec || 0),
+    player: state.delivery !== "hls" ? "direct" : isNativeHlsPreferred(video) ? "native-hls" : "hls.js",
+  });
   if (state.delivery !== "hls") {
     video.src = streamUrl("media", movieId);
     video.load();
@@ -1293,6 +1301,7 @@ async function startMovie(movieId, startSec = 0) {
   if (seq !== state.sessionSeq || state.movieId !== movieId) return;
 
   state.info = info;
+  applySubtitlePosition(readLocalSubtitlePosition(movieId) ?? (info && info.subtitlePosition), false);
   state.delivery = deliveryFor(movieId, info);
   state.audioTrackId = pickDefaultAudio(info);
   await decideVideoFormat();
@@ -1370,7 +1379,7 @@ async function reloadHls(apply) {
 }
 
 async function stopPlayback() {
-  releaseViewerPlayback();
+  const finalReport = releaseViewerPlayback();
   state.sessionSeq += 1;
   state.movieId = null;
   state.pendingStartSec = null;
@@ -1390,6 +1399,8 @@ async function stopPlayback() {
 
   stopMediaElement();
   await exitFullscreen();
+  // Let the parent reload the library after the host has stored the final resume point.
+  if (finalReport) await Promise.race([finalReport, new Promise(resolve => setTimeout(resolve, 1200))]);
 
   // Tell the host (and any remote) playback stopped before leaving, then go back to the home page.
   state.status = "ready";
@@ -1656,6 +1667,7 @@ function bindVideoEvents() {
     updateTimelineUi();
     updateBufferedUi();
     applySubtitleTrack();
+    syncSubtitlesForTime(reportedPosition());
     flushStateReport();
   });
 
@@ -1692,6 +1704,7 @@ function bindVideoEvents() {
     if (!state.movieId) return;
     endSeekLoad();
     updateTimelineUi();
+    syncSubtitlesForTime(reportedPosition());
     flushStateReport();
   });
 
@@ -1704,6 +1717,7 @@ function bindVideoEvents() {
       setStatus("playing");
     }
     updateBufferedUi();
+    syncSubtitlesForTime(Number.isFinite(video.currentTime) ? video.currentTime : 0);
     if (state.draggingSeek) return;
     updateTimelineUi();
   });
@@ -1857,6 +1871,9 @@ function bindControls() {
   });
   bindRotatedRangeTouch($("subBrightness"), {
     onInput: () => applySubtitleStyle({ brightness: Number($("subBrightness").value) / 100 }, true),
+  });
+  bindRotatedRangeTouch($("subHeight"), {
+    onInput: () => applySubtitlePosition(100 - Number($("subHeight").value), true),
   });
   seekRange.addEventListener("change", () => finishSeek(true));
   seekRange.addEventListener("pointerup", () => finishSeek(true));
@@ -2055,6 +2072,7 @@ function bindControls() {
 // ---------- Subtitles (cues rendered in our own overlay) ----------
 
 const SUB_STYLE_KEY_PREFIX = "lumex.webshare.subtitleStyle.";
+const SUB_PAGE_RETRY_MS = 5000;
 
 function clampNumber(value, min, max, fallback) {
   const n = Number(value);
@@ -2064,6 +2082,106 @@ function clampNumber(value, min, max, fallback) {
 
 function subtitleTracks() {
   return (state.info && state.info.subtitleTracks) || [];
+}
+
+function isPgsSubtitleTrack(track) {
+  return Boolean(track && track.pgsOverlay && !track.available);
+}
+
+function isSubtitleSelectable(track) {
+  return Boolean(track && (track.available || track.pgsOverlay));
+}
+
+function subtitlePageSeconds(track) {
+  if (!track) return 0;
+  if (Number.isFinite(track.pageSeconds) && track.pageSeconds > 0) return track.pageSeconds;
+  return isPgsSubtitleTrack(track) ? 30 : 0;
+}
+
+function parseVttTimestamp(raw) {
+  const m = /^(?:(\d{1,3}):)?(\d{2}):(\d{2})[.,](\d{1,3})$/.exec(String(raw || "").trim());
+  if (!m) return null;
+  const h = m[1] ? Number(m[1]) : 0;
+  const min = Number(m[2]);
+  const sec = Number(m[3]);
+  const ms = Number(m[4].padEnd(3, "0").slice(0, 3));
+  if (min >= 60 || sec >= 60) return null;
+  return h * 3600 + min * 60 + sec + ms / 1000;
+}
+
+function parseVttCues(vttText) {
+  const cues = [];
+  const text = String(vttText || "").replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+  for (const block of text.split(/\n{2,}/)) {
+    const lines = block.split("\n");
+    const timingIdx = lines.findIndex((l) => l.includes("-->"));
+    if (timingIdx < 0) continue;
+    const timing = lines[timingIdx].trim();
+    const m = /^(\S+)\s*-->\s*(\S+)/.exec(timing);
+    if (!m) continue;
+    const start = parseVttTimestamp(m[1]);
+    const end = parseVttTimestamp(m[2]);
+    if (start === null || end === null || end <= start) continue;
+    const body = lines.slice(timingIdx + 1).join("\n").trim();
+    if (!body) continue;
+    cues.push({ start, end, text: body });
+  }
+  return cues;
+}
+
+function decodeVttEntities(text) {
+  return text
+    .replace(/&nbsp;/g, "\u00a0")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&");
+}
+
+function appendCueLineNodes(container, rawText) {
+  const stack = [container];
+  const tokenRe = /<(\/?)(b|i|u)>/gi;
+  let last = 0;
+  let match;
+  while ((match = tokenRe.exec(rawText)) !== null) {
+    if (match.index > last) {
+      stack[stack.length - 1].appendChild(document.createTextNode(decodeVttEntities(rawText.slice(last, match.index))));
+    }
+    const closing = match[1] === "/";
+    const tag = match[2].toLowerCase();
+    if (closing) {
+      for (let i = stack.length - 1; i >= 1; i -= 1) {
+        if ((stack[i].tagName || stack[i].nodeName || "").toLowerCase() === tag) {
+          stack.length = i;
+          break;
+        }
+      }
+    } else {
+      const el = document.createElement(tag);
+      stack[stack.length - 1].appendChild(el);
+      stack.push(el);
+    }
+    last = tokenRe.lastIndex;
+  }
+  if (last < rawText.length) {
+    stack[stack.length - 1].appendChild(document.createTextNode(decodeVttEntities(rawText.slice(last))));
+  }
+}
+
+function formatVttTimestamp(sec) {
+  const totalMs = Math.max(0, Math.round(sec * 1000));
+  const h = Math.floor(totalMs / 3_600_000);
+  const m = Math.floor(totalMs / 60_000) % 60;
+  const s = Math.floor(totalMs / 1000) % 60;
+  const ms = totalMs % 1000;
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}.${String(ms).padStart(3, "0")}`;
+}
+
+function serializeCuesToVtt(cues) {
+  const out = ["WEBVTT", ""];
+  for (const cue of cues) {
+    out.push(`${formatVttTimestamp(cue.start)} --> ${formatVttTimestamp(cue.end)}`, cue.text, "");
+  }
+  return out.join("\n");
 }
 
 function renderCue(nodes) {
@@ -2097,54 +2215,329 @@ function renderActiveCues(textTrack) {
   renderCue(lines);
 }
 
-function removeSubtitleTrackElement() {
+function clearPgsCanvas() {
+  state.subPgsDrawSeq += 1;
+  state.lastRenderedPgsKey = "";
+  const canvas = $("subtitlePgsCanvas");
+  if (!canvas) return;
+  if (!canvas.hidden) canvas.hidden = true;
+  if (typeof canvas.getContext === "function") {
+    const ctx = canvas.getContext("2d");
+    if (ctx && canvas.width > 0 && canvas.height > 0) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+    }
+  }
+}
+
+function renderActivePgsSubtitles(timeSec = Number.isFinite(video.currentTime) ? video.currentTime : 0) {
+  if (state.nativeFullscreen || !state.subtitleTrackId || state.subPgsCues.length === 0) {
+    if (state.lastRenderedPgsKey !== "") clearPgsCanvas();
+    return;
+  }
+  const active = state.subPgsCues.filter((cue) => cue.start <= timeSec && timeSec < cue.end);
+  const key = active.map((c) => `${c.start}:${c.end}:${(c.items || []).length}`).join("|");
+  if (key === state.lastRenderedPgsKey) return;
+  if (active.length === 0) {
+    clearPgsCanvas();
+    return;
+  }
+  const canvas = $("subtitlePgsCanvas");
+  if (!canvas || typeof canvas.getContext !== "function") return;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+
+  state.lastRenderedPgsKey = key;
+  const drawSeq = (state.subPgsDrawSeq += 1);
+  const cw = active[0].cw || 1920;
+  const ch = active[0].ch || 1080;
+  const items = [];
+  for (const cue of active) {
+    for (const item of cue.items || []) {
+      if (item && typeof item.src === "string" && item.src.startsWith("data:image/")) items.push(item);
+    }
+  }
+  if (items.length === 0) {
+    clearPgsCanvas();
+    return;
+  }
+  const loadImage = (src) => new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
+  void Promise.all(items.map((item) => loadImage(item.src))).then((images) => {
+    if (drawSeq !== state.subPgsDrawSeq) return;
+    if (canvas.width !== cw) canvas.width = cw;
+    if (canvas.height !== ch) canvas.height = ch;
+    ctx.clearRect(0, 0, cw, ch);
+    let drew = false;
+    for (let i = 0; i < items.length; i += 1) {
+      const img = images[i];
+      if (!img) continue;
+      const item = items[i];
+      ctx.drawImage(img, item.x || 0, item.y || 0, item.w || img.width, item.h || img.height);
+      drew = true;
+    }
+    canvas.hidden = !drew;
+  });
+}
+
+function renderActiveSubtitles(timeSec = Number.isFinite(video.currentTime) ? video.currentTime : 0) {
+  const meta = state.subtitleTrackId ? subtitleTracks().find((t) => t.id === state.subtitleTrackId) : null;
+  if (isPgsSubtitleTrack(meta)) {
+    if (state.lastRenderedCueKey !== "") {
+      state.lastRenderedCueKey = "";
+      renderCue(null);
+    }
+    renderActivePgsSubtitles(timeSec);
+    return;
+  }
+  if (state.lastRenderedPgsKey !== "") clearPgsCanvas();
+  if (state.nativeFullscreen || !state.subtitleTrackId || state.subCues.length === 0) {
+    if (state.lastRenderedCueKey !== "") {
+      state.lastRenderedCueKey = "";
+      renderCue(null);
+    }
+    return;
+  }
+  const active = state.subCues.filter((cue) => cue.start <= timeSec && timeSec < cue.end);
+  const key = active.map((c) => `${c.start}:${c.end}:${c.text}`).join("\0");
+  if (key === state.lastRenderedCueKey) return;
+  state.lastRenderedCueKey = key;
+  if (active.length === 0) {
+    renderCue(null);
+    return;
+  }
+  const lines = active.map((cue) => {
+    const line = document.createElement("div");
+    line.className = "sub-line";
+    appendCueLineNodes(line, cue.text);
+    return line;
+  });
+  renderCue(lines);
+}
+
+function detachNativeTrackElement() {
   if (state.subTrackEl) {
     state.subTrackEl.remove();
     state.subTrackEl = null;
   }
+  if (state.subTrackBlobUrl) {
+    try { URL.revokeObjectURL(state.subTrackBlobUrl); } catch { /* ignore */ }
+    state.subTrackBlobUrl = null;
+  }
 }
 
-function setSubtitleTrackMode() {
-  if (!state.subTrackEl) return;
-  const textTrack = state.subTrackEl.track;
-  if (!textTrack) return;
-  // "hidden" still loads cues and fires cuechange, but the browser draws nothing; we draw them.
-  const systemCues = state.nativeFullscreen || state.pictureInPicture;
-  textTrack.mode = systemCues ? "showing" : "hidden";
-  if (systemCues) renderCue(null);
-  else renderActiveCues(textTrack);
+function removeSubtitleTrackElement() {
+  state.subLoadSeq += 1;
+  state.subLoadedKey = null;
+  state.subErrorShown = false;
+  state.lastRenderedCueKey = "";
+  if (state.subAbort) {
+    state.subAbort.abort();
+    state.subAbort = null;
+  }
+  for (const ctrl of state.subPagesInFlight.values()) ctrl.abort();
+  state.subPagesInFlight.clear();
+  state.subPagesLoaded.clear();
+  state.subPagesFailedAt.clear();
+  state.subCues = [];
+  state.subCueKeys.clear();
+  state.subPgsCues = [];
+  state.subPgsCueKeys.clear();
+  clearPgsCanvas();
+  detachNativeTrackElement();
 }
 
-function applySubtitleTrack() {
-  removeSubtitleTrackElement();
-  renderCue(null);
-  const id = state.subtitleTrackId;
-  if (!id || !state.movieId) return;
-  const meta = subtitleTracks().find((t) => t.id === id);
-  if (!meta || !meta.available) return;
-
+function syncNativeSubtitleTrack() {
+  detachNativeTrackElement();
+  if (!state.nativeFullscreen || !state.subtitleTrackId || state.subCues.length === 0) return;
+  const meta = subtitleTracks().find((t) => t.id === state.subtitleTrackId);
+  if (!meta) return;
+  const vtt = serializeCuesToVtt(state.subCues);
+  const blobUrl = URL.createObjectURL(new Blob([vtt], { type: "text/vtt" }));
   const el = document.createElement("track");
   el.kind = "subtitles";
   el.label = meta.label || "Subtitles";
   if (meta.language) el.srclang = meta.language;
-  if (!state.streamToken) return;
-  el.src = streamUrl("subs", state.movieId, `/${encodeURIComponent(id)}.vtt`);
+  el.default = true;
+  el.src = blobUrl;
   video.appendChild(el);
   state.subTrackEl = el;
-  setSubtitleTrackMode();
-  el.addEventListener("load", setSubtitleTrackMode);
-  if (el.track) {
-    el.track.addEventListener("cuechange", () => {
-      if (!state.nativeFullscreen && !state.pictureInPicture) renderActiveCues(el.track);
-    });
+  state.subTrackBlobUrl = blobUrl;
+  if (el.track) el.track.mode = "showing";
+  el.addEventListener("load", () => {
+    if (state.subTrackEl === el && el.track) {
+      el.track.mode = state.nativeFullscreen ? "showing" : "disabled";
+    }
+  });
+}
+
+function setSubtitleTrackMode() {
+  if (state.nativeFullscreen) {
+    state.lastRenderedCueKey = "";
+    renderCue(null);
+    clearPgsCanvas();
+    syncNativeSubtitleTrack();
+  } else {
+    detachNativeTrackElement();
+    renderActiveSubtitles();
   }
+}
+
+function mergeSubtitleCues(parsed) {
+  let added = false;
+  for (const cue of parsed) {
+    const key = `${cue.start}:${cue.end}:${cue.text}`;
+    if (state.subCueKeys.has(key)) continue;
+    state.subCueKeys.add(key);
+    state.subCues.push(cue);
+    added = true;
+  }
+  if (added) {
+    state.subCues.sort((a, b) => a.start - b.start || a.end - b.end);
+    if (state.nativeFullscreen) syncNativeSubtitleTrack();
+    else renderActiveSubtitles();
+  }
+}
+
+function mergePgsCues(cues) {
+  let added = false;
+  for (const cue of Array.isArray(cues) ? cues : []) {
+    if (!cue || !Number.isFinite(cue.start) || !Number.isFinite(cue.end) || cue.end <= cue.start) continue;
+    const key = `${cue.start}:${cue.end}:${(cue.items || []).length}`;
+    if (state.subPgsCueKeys.has(key)) continue;
+    state.subPgsCueKeys.add(key);
+    state.subPgsCues.push(cue);
+    added = true;
+  }
+  if (added) {
+    state.subPgsCues.sort((a, b) => a.start - b.start || a.end - b.end);
+    renderActiveSubtitles();
+  }
+}
+
+async function fetchSubtitleVtt(url, signal) {
+  const res = await fetch(url, { credentials: "same-origin", signal });
+  if (res.status === 401) {
+    redirectToPairing({ status: 401, code: "unauthenticated" });
+    return null;
+  }
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.text();
+}
+
+function ensureSubtitlePage(page, prefetch) {
+  if (!Number.isInteger(page) || page < 0) return;
+  const id = state.subtitleTrackId;
+  if (!id || !state.movieId || !state.streamToken) return;
+  if (state.subPagesLoaded.has(page) || state.subPagesInFlight.has(page)) return;
+  const failedAt = state.subPagesFailedAt.get(page);
+  if (failedAt !== undefined && performance.now() - failedAt < SUB_PAGE_RETRY_MS) return;
+
+  const meta = subtitleTracks().find((track) => track.id === id);
+  const pgs = isPgsSubtitleTrack(meta);
+  const ext = pgs ? "pgs" : "vtt";
+  const seq = state.subLoadSeq;
+  const controller = new AbortController();
+  state.subPagesInFlight.set(page, controller);
+  const url = streamUrl("subs", state.movieId, `/${encodeURIComponent(id)}.${ext}?page=${page}`);
+  void fetchSubtitleVtt(url, controller.signal).then((body) => {
+    if (seq !== state.subLoadSeq) return;
+    state.subPagesInFlight.delete(page);
+    if (body === null) return;
+    state.subPagesFailedAt.delete(page);
+    state.subPagesLoaded.add(page);
+    if (pgs) {
+      const parsed = JSON.parse(body);
+      mergePgsCues(parsed && Array.isArray(parsed.cues) ? parsed.cues : []);
+    } else {
+      mergeSubtitleCues(parseVttCues(body));
+    }
+    if (!prefetch) ensureSubtitlePage(page + 1, true);
+  }).catch((err) => {
+    if (seq !== state.subLoadSeq) return;
+    state.subPagesInFlight.delete(page);
+    if (err && err.name === "AbortError") return;
+    state.subPagesFailedAt.set(page, performance.now());
+    if (!prefetch && !state.subErrorShown) {
+      state.subErrorShown = true;
+      showToast("Could not load subtitles.", "error");
+    }
+  });
+}
+
+function syncSubtitlesForTime(timeSec) {
+  if (!state.subtitleTrackId || !state.movieId) return;
+  const t = Number.isFinite(timeSec) && timeSec >= 0 ? timeSec : 0;
+  renderActiveSubtitles(t);
+  const meta = subtitleTracks().find((track) => track.id === state.subtitleTrackId);
+  const pageSec = subtitlePageSeconds(meta);
+  if (!pageSec || !state.streamToken) return;
+  const page = Math.max(0, Math.floor(t / pageSec));
+  ensureSubtitlePage(page, false);
+  if (state.subPagesLoaded.has(page) || (t - page * pageSec) >= Math.max(0, pageSec - 10)) {
+    ensureSubtitlePage(page + 1, true);
+  }
+}
+
+function applySubtitleTrack() {
+  const id = state.subtitleTrackId;
+  if (!id || !state.movieId) {
+    removeSubtitleTrackElement();
+    renderCue(null);
+    return;
+  }
+  const meta = subtitleTracks().find((t) => t.id === id);
+  if (!isSubtitleSelectable(meta) || !state.streamToken) {
+    removeSubtitleTrackElement();
+    renderCue(null);
+    return;
+  }
+  const loadKey = `${state.movieId}|${id}|${state.streamToken}`;
+  if (state.subLoadedKey === loadKey) {
+    setSubtitleTrackMode();
+    syncSubtitlesForTime(reportedPosition());
+    return;
+  }
+
+  removeSubtitleTrackElement();
+  renderCue(null);
+  state.subLoadedKey = loadKey;
+  const seq = state.subLoadSeq;
+
+  if (subtitlePageSeconds(meta) > 0) {
+    syncSubtitlesForTime(reportedPosition());
+    return;
+  }
+
+  const controller = new AbortController();
+  state.subAbort = controller;
+  const url = streamUrl("subs", state.movieId, `/${encodeURIComponent(id)}.vtt`);
+  void fetchSubtitleVtt(url, controller.signal).then((vtt) => {
+    if (seq !== state.subLoadSeq) return;
+    state.subAbort = null;
+    if (vtt === null) return;
+    mergeSubtitleCues(parseVttCues(vtt));
+    renderActiveSubtitles(reportedPosition());
+  }).catch((err) => {
+    if (seq !== state.subLoadSeq) return;
+    state.subAbort = null;
+    if (err && err.name === "AbortError") return;
+    state.subLoadedKey = null;
+    if (!state.subErrorShown) {
+      state.subErrorShown = true;
+      showToast("Could not load subtitles.", "error");
+    }
+  });
 }
 
 function selectSubtitle(trackId) {
   if (!state.movieId) return;
   if (trackId !== null) {
     const meta = subtitleTracks().find((t) => t.id === trackId);
-    if (!meta || !meta.available) return;
+    if (!isSubtitleSelectable(meta)) return;
     state.lastSubtitleTrackId = trackId;
   }
   state.subtitleTrackId = trackId;
@@ -2155,7 +2548,7 @@ function selectSubtitle(trackId) {
 }
 
 function toggleSubtitlesQuick() {
-  const usable = subtitleTracks().filter((t) => t.available);
+  const usable = subtitleTracks().filter((t) => isSubtitleSelectable(t));
   if (usable.length === 0) return;
   if (state.subtitleTrackId) {
     selectSubtitle(null);
@@ -2163,6 +2556,39 @@ function toggleSubtitlesQuick() {
   }
   const remembered = usable.find((t) => t.id === state.lastSubtitleTrackId);
   selectSubtitle((remembered || usable.find((t) => t.default) || usable[0]).id);
+}
+
+/** The desktop player's height for this movie (mpv sub-pos: 100 = bottom, lower raises by that % of the frame). */
+// A height picked in this browser wins over the desktop's for the same movie.
+const SUB_POS_KEY_PREFIX = "lumex.webshare.subtitlePosition.";
+
+function readLocalSubtitlePosition(movieId) {
+  if (!canPersistLocalPrefs()) return state.localSubPos?.movieId === movieId ? state.localSubPos.pos : undefined;
+  try {
+    const pos = Number(localStorage.getItem(SUB_POS_KEY_PREFIX + movieId));
+    return localStorage.getItem(SUB_POS_KEY_PREFIX + movieId) !== null && pos >= 20 && pos <= 100 ? pos : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function applySubtitlePosition(pos, persist) {
+  const valid = Number.isFinite(pos) && pos >= 20 && pos <= 100;
+  const raise = valid ? Math.round(100 - pos) : 0;
+  stage.style.setProperty("--sub-raise", String(raise));
+  $("subHeight").value = String(raise);
+  $("subHeightOut").textContent = `${raise}%`;
+  setRangeFill($("subHeight"));
+  if (!persist || !state.movieId) return;
+  if (!canPersistLocalPrefs()) {
+    state.localSubPos = { movieId: state.movieId, pos: 100 - raise };
+    return;
+  }
+  try {
+    localStorage.setItem(SUB_POS_KEY_PREFIX + state.movieId, String(100 - raise));
+  } catch {
+    // Storage may be blocked; the height still applies for this session.
+  }
 }
 
 function loadSubtitleStyle(movieId) {
@@ -2264,11 +2690,12 @@ function renderTrackMenus() {
   if (subs.length > 0) {
     appendOption(subList, { label: "Off", checked: !state.subtitleTrackId, onSelect: () => selectSubtitle(null) });
     for (const track of subs) {
+      const selectable = isSubtitleSelectable(track);
       appendOption(subList, {
         label: track.label,
-        note: track.available ? "" : "Not available in browser",
+        note: selectable ? "" : "Not available in browser",
         checked: track.id === state.subtitleTrackId,
-        disabled: !track.available,
+        disabled: !selectable,
         onSelect: () => selectSubtitle(track.id),
       });
     }
@@ -2319,25 +2746,29 @@ function currentSegmentKbps() {
 }
 
 function bufferAheadSec() {
-  const t = video.currentTime;
-  const ranges = video.buffered;
-  for (let i = 0; i < ranges.length; i += 1) {
-    if (t >= ranges.start(i) - 0.25 && t <= ranges.end(i)) return Math.max(0, ranges.end(i) - t);
-  }
-  return 0;
+  return bufferAheadOf(video);
 }
 
 function liveInfoRows() {
   const rows = [];
   const kbps = currentSegmentKbps();
   if (kbps) rows.push(["Current bitrate", formatBitrate(kbps)]);
-  const estimate = state.hls && state.hls.bandwidthEstimate;
-  if (Number.isFinite(estimate) && estimate > 0) rows.push(["Connection", formatBitrate(estimate / 1000)]);
   rows.push(["Buffer ahead", `${Math.round(bufferAheadSec())} s`]);
+  const health = streamStats.summary();
+  if (health.fragments) {
+    // Delivery speed below 1× drains the buffer; the host wait is mostly segment production.
+    rows.push(["Delivery speed", `${health.speedX.toFixed(1)}× real time (min ${health.minSpeedX.toFixed(1)}×)`]);
+    if (health.xferMbps) rows.push(["Segment transfer", formatBitrate(health.xferMbps * 1000)]);
+    if (health.ttfbMs !== null) rows.push(["Host wait", `${Math.round(health.ttfbMs)} ms`]);
+    if (health.appendMs !== null) rows.push(["Buffer append", `${Math.round(health.appendMs)} ms`]);
+  }
+  const estimate = state.hls && state.hls.bandwidthEstimate;
+  if (Number.isFinite(estimate) && estimate > 0) rows.push(["Player estimate", formatBitrate(estimate / 1000)]);
+  rows.push(["Stalls", health.stalls ? `${health.stalls} (${health.stallSec.toFixed(1)} s)` : "None"]);
   if (video.videoWidth > 0 && video.videoHeight > 0) rows.push(["Decoded size", `${video.videoWidth} × ${video.videoHeight}`]);
   const quality = typeof video.getVideoPlaybackQuality === "function" ? video.getVideoPlaybackQuality() : null;
   if (quality && quality.totalVideoFrames > 0) {
-    rows.push(["Dropped frames", `${quality.droppedVideoFrames} / ${quality.totalVideoFrames}`]);
+    rows.push(["Dropped frames", `${quality.droppedVideoFrames} / ${quality.totalVideoFrames}${health.recentDrops ? ` (+${health.recentDrops} in 10 s)` : ""}`]);
   }
   return rows;
 }
@@ -2383,6 +2814,29 @@ function renderInfoPanel() {
     dd.textContent = value;
     dl.append(dt, dd);
   }
+  streamStats.drawGraph($("streamGraph"));
+}
+
+async function copyStreamLog() {
+  const text = streamStats.jsonl();
+  const button = $("streamLogCopy");
+  let ok = false;
+  try {
+    await navigator.clipboard.writeText(text);
+    ok = true;
+  } catch {
+    // Clipboard API can be blocked inside the frame: fall back to a selected textarea.
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.className = "stream-log-scratch";
+    document.body.append(area);
+    area.select();
+    try { ok = document.execCommand("copy"); } catch { ok = false; }
+    area.remove();
+  }
+  button.textContent = ok ? "Copied" : "Copy failed";
+  window.setTimeout(() => { button.textContent = "Copy stream log"; }, 1600);
 }
 
 function bindTrackControls() {
@@ -2394,6 +2848,7 @@ function bindTrackControls() {
     bumpHud();
   });
   $("infoClose").addEventListener("click", () => setInfoPanelOpen(false));
+  $("streamLogCopy").addEventListener("click", () => { void copyStreamLog(); });
   document.addEventListener("pointerdown", (event) => {
     if (state.openMenu && !event.target.closest(".hud-menu-wrap")) {
       closeMenus();
@@ -2402,6 +2857,9 @@ function bindTrackControls() {
   });
   $("subBrightness").addEventListener("input", () => {
     applySubtitleStyle({ brightness: Number($("subBrightness").value) / 100 }, true);
+  });
+  $("subHeight").addEventListener("input", () => {
+    applySubtitlePosition(100 - Number($("subHeight").value), true);
   });
 }
 

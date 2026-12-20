@@ -73,7 +73,7 @@ Paths may contain only unreserved characters. Percent-encoding, backslashes, dot
 | `GET /`, `GET /player` | Only the player accepts `movieId`, `startSec` and `standby` parameters. Without a session, 303 to `/login`. |
 | `GET /assets/<name>` (other files) | Proxied and needs a session. At most two folder levels and only `js`, `css`, `png`, `svg`, `ico`, `woff2` or `webmanifest` files. |
 | `GET /api/library`, `/api/movie/:id`, `/api/poster/:id`, `/api/stream/:id`, `/api/art/:id/:kind` | Proxied. |
-| `POST /api/playback` | Exact origin, session CSRF and `{token, stop}`. Renew or release playback without extending the login idle timeout. |
+| `POST /api/playback` | Exact origin and session CSRF. Send `{token, stop}` to renew or release without extending login idle time. Include `positionSec`, `durationSec` and `status` together to update shared progress for the movie bound to this session’s token. |
 | `POST /api/favorite`, `POST /api/watchlist` | Exact `Origin`, session CSRF, and exactly `{movieId, on}`, re-serialized before forwarding. |
 | `GET`/`HEAD /s/:token/media/:id`, `/s/:token/file/:id` | Proxied media. Allows one `Range` only. Status 200, 206 and 416 and the length and range headers pass through. HEAD sends no body. |
 | `GET /s/:token/hls/:id/<host HLS path>` | Proxied. Allowed query keys: `quality`, `video`, `sound`, `audio`, `aacOnly`, `start`. |

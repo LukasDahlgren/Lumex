@@ -257,6 +257,8 @@ export interface Fmp4Fragment {
 interface Fmp4FragmentParserOptions {
   onFragment(frag: Fmp4Fragment): void;
   shouldPause(): boolean;
+  /** Diagnostics: the parser held FFmpeg's stdout for this long before resuming. */
+  onResumed?(pausedMs: number): void;
 }
 
 /**
@@ -274,15 +276,22 @@ export class Fmp4FragmentParser extends Writable {
   private videoMeta?: VideoTrackMeta;
   private pendingMoof?: { buf: Buffer; info: ParsedMoof };
   private pausedCb: ((err?: Error | null) => void) | null = null;
+  private pausedAt = 0;
 
   constructor(private readonly opts: Fmp4FragmentParserOptions) {
     super({ highWaterMark: 256 * 1024 });
+  }
+
+  /** True while FFmpeg's stdout is held for backpressure. */
+  get paused(): boolean {
+    return this.pausedCb !== null;
   }
 
   resumeIfNeeded(): void {
     if (this.pausedCb && !this.destroyed && !this.opts.shouldPause()) {
       const cb = this.pausedCb;
       this.pausedCb = null;
+      this.opts.onResumed?.(performance.now() - this.pausedAt);
       cb();
     }
   }
@@ -332,6 +341,7 @@ export class Fmp4FragmentParser extends Writable {
       if (this.destroyed) return;
       if (this.opts.shouldPause()) {
         this.pausedCb = cb;
+        this.pausedAt = performance.now();
       } else {
         cb();
       }

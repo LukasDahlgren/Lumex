@@ -1,33 +1,45 @@
 /**
  * DOM builders for the Web Sharing home page (app.html, styled by app-ui/app.css).
  *
- * A deliberately simple take on the desktop library: a hero, horizontal rows (Continue Watching,
- * Watchlist, Favorites, Recently Added), an All Movies grid and a detail sheet. Untrusted text only
- * ever goes through textContent; icons are built with createElementNS from the constant path data
- * below, and dynamic sizes use CSSOM (`el.style.width`), which the site's CSP (style-src 'self') allows.
+ * The desktop library on the web: the same sidebar, Home shelves of landscape cards, poster grid and
+ * movie page as src/renderer (app.js, app/card-art.js, app/movie-page.js). Class names match the
+ * desktop's so app.css can mirror styles.css rule for rule. Untrusted text only ever goes through
+ * textContent; icons are built with createElementNS from the constant path data below, and dynamic
+ * sizes use CSSOM (`el.style.width`), which the site's CSP (style-src 'self') allows.
  *
  * No imports, so Node tests can load it with a tiny DOM stub.
  */
 
 const SVG_NS = "http://www.w3.org/2000/svg";
+const CIRCLE_9 = "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z";
 
-/** Line icons (24×24 viewBox). Only these constants become SVG; nothing is parsed as HTML. */
+/**
+ * Line icons (24×24 viewBox), path data copied from the desktop (src/renderer/app/icons.js and
+ * discover-watchlist.js). `sw` is the stroke width; a `{ d, fill: true }` entry is a filled shape
+ * inside a line icon; `fill: true` makes the whole icon solid; `solid` fills and strokes it.
+ * Only these constants become SVG; nothing is parsed as HTML.
+ */
 const ICON_PATHS = Object.freeze({
   play: { fill: true, d: ["M8 5.14v13.72a1 1 0 0 0 1.52.85l11.02-6.86a1 1 0 0 0 0-1.7L9.52 4.29A1 1 0 0 0 8 5.14z"] },
-  info: { d: ["M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Z", "M12 16v-4", "M12 8h.01"] },
-  film: { d: ["M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z", "M7 3v18M17 3v18M3 7.5h4M3 12h18M3 16.5h4M17 7.5h4M17 16.5h4"] },
-  heart: { d: ["M19.5 12.6 12 20l-7.5-7.4A4.8 4.8 0 0 1 12 6.3a4.8 4.8 0 0 1 7.5 6.3Z"] },
-  heartFilled: { fill: true, d: ["M19.5 12.6 12 20l-7.5-7.4A4.8 4.8 0 0 1 12 6.3a4.8 4.8 0 0 1 7.5 6.3Z"] },
-  plus: { d: ["M12 5v14", "M5 12h14"] },
-  check: { d: ["m5 12.5 4.5 4.5L19 7.5"] },
-  restart: { d: ["M3 12a9 9 0 1 0 3-6.7L3 8", "M3 3v5h5"] },
-  close: { d: ["M18 6 6 18", "M6 6l12 12"] },
-  chevronLeft: { d: ["m15 18-6-6 6-6"] },
-  chevronRight: { d: ["m9 18 6-6-6-6"] },
-  tv: { d: ["M4 7h16a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z", "m17 2-5 5-5-5"] },
+  home: { sw: 1.8, d: ["M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8", "M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"] },
+  playCircle: { sw: 1.8, d: [CIRCLE_9, { d: "M10 8 16 12 10 16Z", fill: true }] },
+  star: { sw: 1.8, d: ["m12 3 2.8 5.7 6.3.9-4.6 4.5 1.1 6.3-5.6-3-5.6 3 1.1-6.3-4.6-4.5 6.3-.9Z"] },
+  bookmark: { sw: 1.9, d: ["m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"] },
+  bookmarkFill: { sw: 1.8, solid: true, d: ["m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"] },
+  clock: { sw: 1.8, d: [CIRCLE_9, "M12 7v5l3.5 2"] },
+  eye: { sw: 2, d: ["M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z", "M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z"] },
+  film: { sw: 1.8, d: ["M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z", "M7 3v18M17 3v18M3 7.5h4M3 12h18M3 16.5h4M17 7.5h4M17 16.5h4"] },
+  chevronLeft: { sw: 2.2, d: ["m15 18-6-6 6-6"] },
+  chevronRight: { sw: 2.2, d: ["m9 18 6-6-6-6"] },
+  sectionChevron: { sw: 2, d: ["m9 18 6-6-6-6"] },
+  back: { sw: 2, d: ["m15 18-6-6 6-6"] },
+  tv: { sw: 1.9, d: ["M4 7h16a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z", "m17 2-5 5-5-5"] },
+  restart: { sw: 2, d: ["M3 12a9 9 0 1 0 3-6.7L3 8", "M3 3v5h5"] },
+  close: { sw: 2, d: ["M18 6 6 18", "M6 6l12 12"] },
 });
 
-export function icon(doc, name, size = 18) {
+/** `extraClass` joins "icon" on the <svg> (e.g. the sidebar section chevron). */
+export function icon(doc, name, size = 18, extraClass = "") {
   const spec = ICON_PATHS[name];
   if (!spec) throw new Error(`Unknown icon ${name}`);
   const svg = doc.createElementNS(SVG_NS, "svg");
@@ -35,22 +47,26 @@ export function icon(doc, name, size = 18) {
   svg.setAttribute("width", String(size));
   svg.setAttribute("height", String(size));
   svg.setAttribute("aria-hidden", "true");
-  svg.setAttribute("class", "icon");
+  svg.setAttribute("class", extraClass ? `icon ${extraClass}` : "icon");
   // tokens.css sizes every .icon at 18px; CSSOM (CSP-safe) keeps the size asked for.
   svg.style.width = `${size}px`;
   svg.style.height = `${size}px`;
   if (spec.fill) {
     svg.setAttribute("fill", "currentColor");
   } else {
-    svg.setAttribute("fill", "none");
+    svg.setAttribute("fill", spec.solid ? "currentColor" : "none");
     svg.setAttribute("stroke", "currentColor");
-    svg.setAttribute("stroke-width", "1.9");
+    svg.setAttribute("stroke-width", String(spec.sw || 1.9));
     svg.setAttribute("stroke-linecap", "round");
     svg.setAttribute("stroke-linejoin", "round");
   }
-  for (const d of spec.d) {
+  for (const entry of spec.d) {
     const path = doc.createElementNS(SVG_NS, "path");
-    path.setAttribute("d", d);
+    path.setAttribute("d", typeof entry === "string" ? entry : entry.d);
+    if (typeof entry === "object" && entry.fill) {
+      path.setAttribute("fill", "currentColor");
+      path.setAttribute("stroke", "none");
+    }
     svg.append(path);
   }
   return svg;
@@ -78,13 +94,20 @@ export function formatDuration(sec) {
   return h > 0 ? `${h}h ${m}m` : `${m}m`;
 }
 
-/** "Resume" when there is a resume point, else "Play". */
+/** The desktop movie page's label: "Resume 62:03" (minutes:seconds) with a resume point, else "Play". */
 export function playLabel(item) {
-  return resumePosition(item?.progress) ? "Resume" : "Play";
+  const resume = resumePosition(item?.progress);
+  if (!resume) return "Play";
+  return `Resume ${Math.floor(resume / 60)}:${String(Math.floor(resume % 60)).padStart(2, "0")}`;
 }
 
 export function titleOf(item) {
   return item?._parsed?.title || item?.name || "";
+}
+
+/** The desktop shows TMDB's original title on cards and the movie page when it has one. */
+export function displayTitle(item) {
+  return item?.originalTitle || titleOf(item);
 }
 
 /** Progress shown on cards: the resume point, total runtime, watched fraction and "… left". */
@@ -97,7 +120,14 @@ export function cardProgress(item) {
 }
 
 export function sortByTitle(items) {
-  return [...items].sort((a, b) => titleOf(a).localeCompare(titleOf(b), undefined, { sensitivity: "base", numeric: true }));
+  return [...items].sort((a, b) => displayTitle(a).localeCompare(displayTitle(b), undefined, { sensitivity: "base", numeric: true }));
+}
+
+/** Movies the desktop's Recently Added counts: added in the past five days. */
+export const RECENT_MOVIE_DAYS = 5;
+export function isRecentMovie(item, now = Date.now()) {
+  const at = Date.parse(item?.addedAt || "");
+  return Number.isFinite(at) && at >= now - RECENT_MOVIE_DAYS * 24 * 60 * 60 * 1000 && at <= now;
 }
 
 /** Newest first by the date the movie joined the library; undated movies are left out. */
@@ -108,18 +138,19 @@ export function recentlyAdded(items, limit = 20) {
     .slice(0, limit);
 }
 
-/** Search over title, year, overview and genres. */
+/** Search over title, original title, year, overview, genres and credits. */
 export function searchItems(items, query) {
   const terms = String(query || "").trim().toLowerCase().split(/\s+/).filter(Boolean);
   if (!terms.length) return [...items];
   return items.filter((item) => {
-    const text = [titleOf(item), item?._parsed?.year, item?.overview, ...(item?.genres || [])]
+    const text = [titleOf(item), item?.originalTitle, item?._parsed?.year, item?.overview, ...(item?.genres || []),
+      ...(item?.cast || []), item?.director, ...(item?.writers || []), ...(item?.roles || []).flatMap((r) => [r.name, r.character])]
       .filter(Boolean).join(" ").toLowerCase();
     return terms.every((term) => text.includes(term));
   });
 }
 
-/** Short facts: year · runtime · 4K/HD · HDR/DV. */
+/** Short facts: year · runtime. */
 export function factsFor(item) {
   const facts = [];
   if (item?._parsed?.year) facts.push(item._parsed.year);
@@ -138,17 +169,24 @@ export function qualityBadges(item) {
   return out;
 }
 
-/**
- * The hero movie: something in progress with art first, then the Watchlist, Favorites, and finally
- * anything with a backdrop. `pick` chooses within a tier (tests pass a fixed one).
- */
-export function pickHero({ continueItems = [], watchlistItems = [], favoriteItems = [], allItems = [] }, pick = (list) => list[0]) {
-  const hasArt = (item) => Boolean(item?.backdrop);
-  for (const tier of [continueItems.slice(0, 1), watchlistItems, favoriteItems, allItems]) {
-    const withArt = tier.filter(hasArt);
-    if (withArt.length) return pick(withArt);
-  }
-  return null;
+/** The movie page synopsis excerpt: the first 235 characters, cut at a word, with an ellipsis. */
+export const SYNOPSIS_EXCERPT = 235;
+export function synopsisExcerpt(text) {
+  const overview = String(text || "").trim();
+  if (overview.length <= SYNOPSIS_EXCERPT) return overview;
+  return overview.slice(0, SYNOPSIS_EXCERPT).replace(/\s+\S*$/, "").trimEnd() + "…";
+}
+
+function castInitials(name) {
+  const words = name.split(/\s+/).filter(Boolean);
+  return ((words[0]?.[0] || "") + (words.length > 1 ? words.at(-1)[0] : "")).toUpperCase();
+}
+
+/** "(voice)" and "(uncredited)" become a muted tag so the character name scans cleanly. */
+function splitCastCharacter(character = "") {
+  const notes = [];
+  const name = character.replace(/\s*\(([^()]{1,24})\)/g, (_, note) => { notes.push(note.trim()); return ""; }).trim();
+  return { name, notes: notes.filter(Boolean) };
 }
 
 // ---------- DOM builders ----------
@@ -179,14 +217,8 @@ function button(doc, className, label) {
   return node;
 }
 
-export function buildPosterFallback(doc, title) {
-  const wrap = el(doc, "div", "art-fallback");
-  wrap.append(icon(doc, "film", 22), el(doc, "span", "art-fallback-title", title));
-  return wrap;
-}
-
-function progressBar(doc, fraction) {
-  const bar = el(doc, "div", "progress");
+function progressBar(doc, className, fraction) {
+  const bar = el(doc, "div", className);
   bar.setAttribute("role", "progressbar");
   bar.setAttribute("aria-label", "Watched");
   bar.setAttribute("aria-valuemin", "0");
@@ -198,92 +230,168 @@ function progressBar(doc, fraction) {
   return bar;
 }
 
+// ---------- Sidebar ----------
+
+/** One sidebar row: icon, label and count, like the desktop's .sidebar-item. */
+export function buildSidebarItem(doc, { id, label, iconName, count, active = false, title = "" }) {
+  const item = el(doc, "button", active ? "sidebar-item active" : "sidebar-item");
+  item.type = "button";
+  item.dataset.sidebarFilter = id;
+  item.setAttribute("aria-pressed", active ? "true" : "false");
+  if (title) item.title = title;
+  item.append(icon(doc, iconName, 18), el(doc, "span", "sidebar-item-label", label));
+  if (count !== undefined) item.append(el(doc, "span", "chip-count", String(count)));
+  return item;
+}
+
+/**
+ * The sidebar nav: Home and Continue Watching, then the collapsible Library section (Favorites,
+ * Watchlist, Recently Added, Unwatched). `counts` carries each list's size; `show` which rows apply.
+ */
+export function buildSidebarNav(doc, { active = "all", counts = {}, show = {}, libraryExpanded = true } = {}) {
+  const top = el(doc, "div", "sidebar-group");
+  top.append(buildSidebarItem(doc, { id: "all", label: "Home", iconName: "home", count: counts.all ?? 0, active: active === "all", title: "Home" }));
+  if (show.continue && (counts.continue > 0 || active === "continue")) {
+    top.append(buildSidebarItem(doc, {
+      id: "continue", label: "Continue Watching", iconName: "playCircle", count: counts.continue ?? 0,
+      active: active === "continue", title: "Movies with saved resume progress",
+    }));
+  }
+  const rows = [
+    { id: "favorites", label: "Favorites", iconName: "star", always: true },
+    { id: "watchlist", label: "Watchlist", iconName: "bookmark", always: true, title: "Movies to watch next" },
+    ...(show.recent ? [{ id: "recent", label: "Recently Added", iconName: "clock", title: `Movies added in the past ${RECENT_MOVIE_DAYS} days` }] : []),
+    ...(show.unwatched ? [{ id: "unwatched", label: "Unwatched", iconName: "eye" }] : []),
+  ].filter((row) => row.always || counts[row.id] > 0 || active === row.id);
+
+  const section = el(doc, "div", "sidebar-section");
+  const head = el(doc, "div", "sidebar-section-head");
+  const toggle = button(doc, "sidebar-section-toggle", "Toggle Library");
+  toggle.dataset.toggleLibrary = "true";
+  toggle.setAttribute("aria-expanded", libraryExpanded ? "true" : "false");
+  toggle.append(icon(doc, "sectionChevron", 12, "sidebar-section-chevron"), el(doc, "span", "", "Library"));
+  head.append(toggle);
+  const items = el(doc, "div", "sidebar-section-items");
+  items.hidden = !libraryExpanded;
+  for (const row of rows) {
+    items.append(buildSidebarItem(doc, { ...row, count: counts[row.id] ?? 0, active: active === row.id }));
+  }
+  section.append(head, items);
+  return [top, section];
+}
+
+// ---------- Cards and shelves ----------
+
 function cardShell(doc, item, idx, className) {
   const card = el(doc, "button", className);
   card.type = "button";
   card.dataset.idx = String(idx);
-  const title = titleOf(item);
+  const title = displayTitle(item);
   card.setAttribute("aria-label", item?._parsed?.year ? `${title} (${item._parsed.year})` : title);
   return card;
 }
 
+export function buildPosterFallback(doc, title) {
+  const wrap = el(doc, "div", "poster-fallback");
+  wrap.append(icon(doc, "film", 18), el(doc, "span", "poster-fallback-title", title));
+  return wrap;
+}
+
 /** Portrait poster card: artwork only, with a thin progress bar when partly watched. */
 export function buildPosterCard(doc, item, idx) {
-  const card = cardShell(doc, item, idx, "poster-card");
-  const frame = el(doc, "div", "poster-frame");
-  if (item.poster) frame.append(img(doc, "poster-img", item.poster));
-  else frame.append(buildPosterFallback(doc, titleOf(item)));
+  const card = cardShell(doc, item, idx, "movie-card");
   const { progress } = cardProgress(item);
-  if (progress) frame.append(progressBar(doc, progress));
+  const frame = el(doc, "div", progress ? "card-poster has-progress" : "card-poster");
+  if (item.poster) frame.append(img(doc, "poster-img", item.poster, displayTitle(item)));
+  else frame.append(buildPosterFallback(doc, displayTitle(item)));
+  if (progress) frame.append(progressBar(doc, "card-poster-progress", progress));
   card.append(frame);
   return card;
 }
 
-/** Continue Watching card: wide art with a title logo, progress and time left. Clicking resumes. */
-export function buildWideCard(doc, item, idx) {
-  const card = cardShell(doc, item, idx, "wide-card");
-  card.dataset.resume = "true";
-  const frame = el(doc, "div", "wide-frame");
-  const art = item.cardBackdrop || item.backdrop;
-  if (art) {
-    frame.append(img(doc, "wide-img", art));
-    if (item.logo) frame.append(img(doc, "wide-logo", item.logo, titleOf(item)));
-    else frame.append(el(doc, "span", "wide-title-text", titleOf(item)));
-  } else if (item.poster) {
-    frame.classList.add("is-poster");
-    frame.append(img(doc, "wide-poster", item.poster), el(doc, "span", "wide-title-text", titleOf(item)));
-  } else {
-    frame.append(buildPosterFallback(doc, titleOf(item)));
+/**
+ * A landscape card's artwork: the card backdrop; else the poster over a blurred, darkened copy of
+ * itself; else the film placeholder. Image errors fall back through the same steps.
+ */
+export function buildCardArtMedia(doc, item) {
+  if (item.cardBackdrop) return [img(doc, "card-art-backdrop poster-img", item.cardBackdrop)];
+  if (item.poster) {
+    const blur = img(doc, "card-art-poster-blur", item.poster);
+    blur.setAttribute("aria-hidden", "true");
+    return [blur, img(doc, "card-art-poster poster-img", item.poster)];
   }
-  const play = el(doc, "span", "wide-play");
-  play.append(icon(doc, "play", 16));
-  frame.append(play);
+  const placeholder = el(doc, "div", "card-art-placeholder");
+  placeholder.append(icon(doc, "film", 18));
+  return [placeholder];
+}
+
+/**
+ * Landscape (16:9) Home shelf card, as on the desktop: TMDB's card backdrop, or the poster framed over
+ * a blurred copy of itself; the title logo (or text); time left and a progress line when partly watched.
+ * `resume` marks Continue Watching cards, which play right away.
+ */
+export function buildLandscapeCard(doc, item, idx, { resume = false } = {}) {
+  const card = cardShell(doc, item, idx, "movie-card is-landscape");
+  if (resume) card.dataset.resume = "true";
+  const frame = el(doc, "div", "card-poster card-art");
+  const media = el(doc, "div", "card-art-media");
+  media.append(...buildCardArtMedia(doc, item));
+  const overlay = el(doc, "div", "card-art-overlay");
+  const titleSlot = el(doc, "div", "card-art-title");
+  if (item.logo) titleSlot.append(img(doc, "card-art-logo", item.logo, displayTitle(item)));
+  else titleSlot.append(el(doc, "span", "card-art-title-text", displayTitle(item)));
+  overlay.append(titleSlot);
   const { progress, timeLeft } = cardProgress(item);
-  if (progress) frame.append(progressBar(doc, progress));
-  const caption = el(doc, "span", "wide-caption");
-  caption.append(el(doc, "span", "wide-caption-title", titleOf(item)));
-  if (timeLeft) caption.append(el(doc, "span", "wide-caption-meta", timeLeft));
-  card.append(frame, caption);
+  if (timeLeft) {
+    const row = el(doc, "div", "card-art-row");
+    row.append(el(doc, "span", "card-art-meta", timeLeft));
+    overlay.append(row);
+  }
+  if (progress) overlay.append(progressBar(doc, "card-art-progress", progress));
+  frame.append(media, overlay);
+  card.append(frame);
   return card;
 }
 
-/** A titled, horizontally scrolling row. Pushes each item to `rendered` so data-idx stays in order. */
-export function buildRow(doc, id, title, items, rendered, { wide = false } = {}) {
-  const section = el(doc, "section", "row");
-  section.dataset.row = id;
-  const head = el(doc, "div", "row-head");
-  const heading = el(doc, "h2", "row-title", title);
-  heading.id = `row-${id}`;
+/** A Home shelf: title, scroll arrows and a strip of landscape cards. Pushes each item to `rendered`. */
+export function buildHomeRow(doc, id, title, items, rendered, { resume = false } = {}) {
+  const section = el(doc, "section", "home-row");
+  section.dataset.homeRow = id;
+  const head = el(doc, "div", "home-section-head");
+  const heading = el(doc, "h2", "home-row-title", title);
+  heading.id = `homeRowTitle-${id}`;
   section.setAttribute("aria-labelledby", heading.id);
-  const nav = el(doc, "div", "row-nav");
-  const prev = button(doc, "row-arrow", `Scroll ${title} left`);
+  const nav = el(doc, "div", "home-row-nav");
+  nav.hidden = true;
+  const prev = button(doc, "home-row-scroll-btn", `Scroll ${title} left`);
   prev.dataset.rowScroll = "prev";
-  prev.append(icon(doc, "chevronLeft", 18));
-  const next = button(doc, "row-arrow", `Scroll ${title} right`);
+  prev.title = "Scroll left";
+  prev.append(icon(doc, "chevronLeft", 12));
+  const next = button(doc, "home-row-scroll-btn", `Scroll ${title} right`);
   next.dataset.rowScroll = "next";
-  next.append(icon(doc, "chevronRight", 18));
+  next.title = "Scroll right";
+  next.append(icon(doc, "chevronRight", 12));
   nav.append(prev, next);
   head.append(heading, nav);
-  const strip = el(doc, "div", wide ? "row-strip is-wide" : "row-strip");
+  const strip = el(doc, "div", "home-row-strip is-landscape");
   for (const item of items) {
-    strip.append(wide ? buildWideCard(doc, item, rendered.length) : buildPosterCard(doc, item, rendered.length));
+    strip.append(buildLandscapeCard(doc, item, rendered.length, { resume }));
     rendered.push(item);
   }
   section.append(head, strip);
   return section;
 }
 
-/** Poster grid (All Movies, search results). */
-export function buildGrid(doc, id, title, items, rendered, countLabel = "") {
-  const section = el(doc, "section", "grid-section");
-  section.dataset.row = id;
-  const head = el(doc, "div", "row-head");
-  const heading = el(doc, "h2", "row-title", title);
-  heading.id = `row-${id}`;
+/** Home's All Movies section: a heading over the poster grid. */
+export function buildHomeGrid(doc, id, title, items, rendered) {
+  const section = el(doc, "section", "home-section");
+  section.dataset.homeRow = id;
+  const head = el(doc, "div", "home-section-head");
+  const heading = el(doc, "h2", "home-row-title", title);
+  heading.id = `homeRowTitle-${id}`;
   section.setAttribute("aria-labelledby", heading.id);
   head.append(heading);
-  if (countLabel) head.append(el(doc, "span", "row-count", countLabel));
-  const grid = el(doc, "div", "poster-grid");
+  const grid = el(doc, "div", "home-grid");
   for (const item of items) {
     grid.append(buildPosterCard(doc, item, rendered.length));
     rendered.push(item);
@@ -292,12 +400,23 @@ export function buildGrid(doc, id, title, items, rendered, countLabel = "") {
   return section;
 }
 
+/** Cards for a list page (Favorites, a search…): poster cards, or landscape ones for Continue Watching. */
+export function buildCards(doc, items, rendered, { landscape = false, resume = false } = {}) {
+  return items.map((item) => {
+    const card = landscape ? buildLandscapeCard(doc, item, rendered.length, { resume }) : buildPosterCard(doc, item, rendered.length);
+    rendered.push(item);
+    return card;
+  });
+}
+
 export function buildEmpty(doc, title, hint, retryLabel = "") {
   const wrap = el(doc, "div", "empty");
-  wrap.append(icon(doc, "film", 28), el(doc, "p", "empty-title", title));
-  if (hint) wrap.append(el(doc, "p", "empty-hint", hint));
+  const iconBox = el(doc, "div", "empty-icon");
+  iconBox.append(icon(doc, "film", 18));
+  wrap.append(iconBox, el(doc, "strong", "", title));
+  if (hint) wrap.append(el(doc, "span", "", hint));
   if (retryLabel) {
-    const retry = button(doc, "btn btn-quiet");
+    const retry = button(doc, "btn btn-primary empty-action");
     retry.dataset.action = "retry-library";
     retry.textContent = retryLabel;
     wrap.append(retry);
@@ -305,153 +424,320 @@ export function buildEmpty(doc, title, hint, retryLabel = "") {
   return wrap;
 }
 
-function titleBlock(doc, item, className, headingTag) {
-  const heading = el(doc, headingTag, className);
-  if (item.logo) heading.append(img(doc, `${className}-logo`, item.logo, titleOf(item)));
-  else heading.textContent = titleOf(item);
-  return heading;
+/** The header's library stats: "<strong>12</strong> movies", or "<strong>3</strong> of 12" on a list page. */
+export function buildStats(doc, shown, total) {
+  const text = el(doc, "span", "library-stats-text");
+  if (shown !== total) text.append(el(doc, "strong", "", String(shown)), ` of ${total}`);
+  else text.append(el(doc, "strong", "", String(total)), ` ${total === 1 ? "movie" : "movies"}`);
+  return text;
 }
 
-function metaLine(doc, item) {
-  const line = el(doc, "div", "meta-line");
+// ---------- Movie page ----------
+
+const FORMAT_LOGOS = Object.freeze({
+  "Dolby Vision": "/assets/renderer/format-logos/dolby-vision.png",
+  HDR: "/assets/renderer/format-logos/hdr.svg",
+});
+
+/** The hero's mono facts line: ★ 8.3 IMDb · 1995 · 2h 50m · 15 · 4K · Dolby Vision. */
+function heroFacts(doc, item) {
+  const parts = [];
   if (typeof item.rating === "number" && Number.isFinite(item.rating)) {
-    line.append(el(doc, "span", "meta-rating", `★ ${item.rating.toFixed(1)}`));
+    const rating = el(doc, "span", "movie-page-imdb");
+    rating.title = "IMDb rating";
+    const star = el(doc, "span", "movie-rating-star", "★");
+    star.setAttribute("aria-hidden", "true");
+    rating.append(star, ` ${item.rating.toFixed(1)} `, el(doc, "span", "movie-page-imdb-label", "IMDb"));
+    parts.push(rating);
   }
-  for (const fact of factsFor(item)) line.append(el(doc, "span", "meta-fact", fact));
-  for (const badge of qualityBadges(item)) line.append(el(doc, "span", "meta-badge", badge));
+  for (const fact of factsFor(item)) parts.push(fact);
+  if (item.certification) {
+    const age = el(doc, "span", "movie-age-rating", item.certification);
+    age.title = "Age rating (Sweden)";
+    parts.push(age);
+  }
+  for (const badge of qualityBadges(item)) {
+    if (badge === "4K") {
+      parts.push(el(doc, "span", "movie-page-uhd", "4K"));
+    } else if (FORMAT_LOGOS[badge]) {
+      const logo = el(doc, "img", "movie-page-format-logo");
+      logo.alt = badge;
+      logo.decoding = "async";
+      logo.src = FORMAT_LOGOS[badge];
+      parts.push(logo);
+    } else {
+      parts.push(badge);
+    }
+  }
+  if (!parts.length) return null;
+  const line = el(doc, "p", "movie-page-facts");
+  parts.forEach((part, i) => {
+    if (i) line.append(" · ");
+    line.append(part);
+  });
   return line;
 }
 
-/** Labelled icon toggle for Favorites / Watchlist. `on` sets aria-pressed. */
-function listToggle(doc, action, on, labels) {
-  const btn = button(doc, "btn btn-round");
+/** Bare icon toggle (Favorite, Watchlist) with aria-pressed; state shows only as icon color. */
+function heroToggle(doc, action, on, { label, title, iconName }) {
+  const btn = button(doc, "btn movie-page-favorite", label);
   btn.dataset.action = action;
   btn.setAttribute("aria-pressed", on ? "true" : "false");
-  btn.setAttribute("aria-label", on ? labels.on : labels.off);
-  btn.title = on ? labels.on : labels.off;
-  btn.append(icon(doc, on ? labels.iconOn : labels.iconOff, 18));
+  btn.title = title;
+  btn.append(icon(doc, iconName, 17));
   return btn;
 }
 
-/** Big home hero: backdrop, logo or title, facts, short overview, Play/Resume and More Info. */
-export function buildHero(doc, item, idx) {
-  const hero = el(doc, "section", "hero");
-  hero.dataset.idx = String(idx);
-  hero.setAttribute("aria-label", `Featured: ${titleOf(item)}`);
-  const media = el(doc, "div", "hero-media");
-  media.append(img(doc, "hero-img", item.backdrop));
-  hero.append(media, el(doc, "div", "hero-shade"));
-  const body = el(doc, "div", "hero-body");
-  body.append(titleBlock(doc, item, "hero-title", "h1"), metaLine(doc, item));
-  if (item.overview) body.append(el(doc, "p", "hero-overview", item.overview));
-  const actions = el(doc, "div", "hero-actions");
-  const play = button(doc, "btn btn-primary");
-  play.dataset.action = "play";
-  play.append(icon(doc, "play", 16), el(doc, "span", "", playLabel(item)));
-  const info = button(doc, "btn btn-glass");
-  info.dataset.action = "info";
-  info.append(icon(doc, "info", 18), el(doc, "span", "", "More info"));
-  actions.append(play, info);
-  const { progress, timeLeft } = cardProgress(item);
-  if (progress) {
-    const wrap = el(doc, "div", "hero-progress");
-    wrap.append(progressBar(doc, progress), el(doc, "span", "", timeLeft));
-    body.append(actions, wrap);
-  } else {
-    body.append(actions);
+function heroIconButton(doc, action, label, iconName) {
+  const btn = button(doc, "btn movie-page-icon-button", label);
+  btn.dataset.action = action;
+  btn.title = label;
+  btn.append(icon(doc, iconName, 17));
+  return btn;
+}
+
+const MOVIE_CAST_PREVIEW = 8;
+const MOVIE_STUDIOS_PREVIEW = 2;
+
+function buildCast(doc, roles, expanded) {
+  const wrap = el(doc, "div", "movie-about-cast");
+  const sub = el(doc, "div", "movie-about-subheading");
+  sub.append(el(doc, "h3", "", "Cast"));
+  if (roles.length > MOVIE_CAST_PREVIEW) {
+    const more = button(doc, "btn movie-about-more");
+    more.dataset.action = "toggle-cast";
+    more.setAttribute("aria-expanded", expanded ? "true" : "false");
+    more.setAttribute("aria-controls", "moviePageCast");
+    more.textContent = expanded ? "Show less" : `Show all ${roles.length}`;
+    sub.append(more);
   }
-  hero.append(body);
-  return hero;
+  const list = el(doc, "ul", "movie-cast-list");
+  list.id = "moviePageCast";
+  for (const { name, character } of expanded ? roles : roles.slice(0, MOVIE_CAST_PREVIEW)) {
+    const role = splitCastCharacter(character || "");
+    const person = el(doc, "li", "movie-cast-person");
+    const link = button(doc, "movie-cast-link");
+    link.dataset.action = "search-person";
+    link.dataset.person = name;
+    link.title = `Find ${name} in the library`;
+    const photo = el(doc, "span", "movie-cast-photo");
+    photo.setAttribute("aria-hidden", "true");
+    photo.append(el(doc, "span", "movie-cast-initials", castInitials(name)));
+    link.append(photo, el(doc, "span", "movie-cast-name", name));
+    if (role.name) link.append(el(doc, "span", "movie-cast-role", role.name));
+    for (const note of role.notes) link.append(el(doc, "span", "movie-cast-note", note));
+    person.append(link);
+    list.append(person);
+  }
+  wrap.append(sub, list);
+  return wrap;
+}
+
+function aboutFacts(doc, item, studiosExpanded) {
+  const facts = [];
+  const directors = String(item.director || "").split(/,\s*/).filter(Boolean);
+  if (directors.length) facts.push([directors.length > 1 ? "Directors" : "Director", directors.join(", ")]);
+  if (item.writers?.length) facts.push(["Writers", item.writers.join(", ")]);
+  if (item.releaseDate) {
+    const date = new Date(`${item.releaseDate}T00:00:00Z`);
+    if (Number.isFinite(date.getTime())) {
+      facts.push(["Released", new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeZone: "UTC" }).format(date)]);
+    }
+  }
+  if (item.certification) facts.push(["Age rating (Sweden)", el(doc, "span", "movie-age-rating", item.certification)]);
+  if (typeof item.rating === "number" && Number.isFinite(item.rating)) {
+    const rating = el(doc, "span", "movie-about-rating");
+    const star = el(doc, "span", "movie-rating-star", "★");
+    star.setAttribute("aria-hidden", "true");
+    rating.append(star, el(doc, "strong", "", item.rating.toFixed(1)), el(doc, "span", "movie-about-rating-scale", "/ 10"));
+    facts.push(["IMDb rating", rating]);
+  }
+  if (item.originalLanguage) {
+    let language = "";
+    try {
+      language = new Intl.DisplayNames(undefined, { type: "language", fallback: "none" }).of(item.originalLanguage) || "";
+    } catch {
+      // Unknown language code: leave the row out.
+    }
+    if (language) facts.push(["Original language", language]);
+  }
+  const studios = item.studios || [];
+  if (studios.length) {
+    const hidden = studiosExpanded ? 0 : Math.max(0, studios.length - MOVIE_STUDIOS_PREVIEW);
+    const value = el(doc, "span", "", studios.slice(0, studios.length - hidden).join(", "));
+    if (studios.length > MOVIE_STUDIOS_PREVIEW) {
+      const more = button(doc, "btn movie-about-more is-inline");
+      more.dataset.action = "toggle-studios";
+      more.setAttribute("aria-expanded", studiosExpanded ? "true" : "false");
+      more.textContent = hidden ? `+${hidden} more` : "Less";
+      value.append(" ", more);
+    }
+    facts.push([studios.length > 1 ? "Studios" : "Studio", value]);
+  }
+  if (!facts.length) return null;
+  const list = el(doc, "dl", "movie-about-facts");
+  for (const [label, value] of facts) {
+    const row = el(doc, "div", "movie-about-fact");
+    const dd = el(doc, "dd");
+    dd.append(value);
+    row.append(el(doc, "dt", "", label), dd);
+    list.append(row);
+  }
+  return list;
+}
+
+/** "About the movie": the cast (initials, as the desktop shows without a photo), then label/value facts. */
+export function buildMovieAbout(doc, item, { castExpanded = false, studiosExpanded = false } = {}) {
+  const roles = item.roles?.length ? item.roles : (item.cast || []).map((name) => ({ name, character: "" }));
+  const facts = aboutFacts(doc, item, studiosExpanded);
+  if (!roles.length && !facts) return null;
+  const section = el(doc, "section", "movie-page-about movie-page-detail-section");
+  section.setAttribute("aria-labelledby", "moviePageAboutTitle");
+  const heading = el(doc, "div", "movie-page-detail-heading");
+  const h2 = el(doc, "h2", "", "About the movie");
+  h2.id = "moviePageAboutTitle";
+  heading.append(h2);
+  section.append(heading);
+  if (roles.length) section.append(buildCast(doc, roles, castExpanded));
+  if (facts) section.append(facts);
+  if (typeof item.rating === "number" && Number.isFinite(item.rating)) {
+    section.append(el(doc, "p", "movie-page-attribution", "Information courtesy of IMDb (https://www.imdb.com). Used with permission."));
+  }
+  if (item.roles?.length || item.releaseDate) {
+    section.append(el(doc, "p", "movie-page-attribution", "Cast, credits and photos from TMDB. This product uses the TMDB API but is not endorsed or certified by TMDB."));
+  }
+  return section;
+}
+
+/** Every backdrop for the movie page hero, the main one first. */
+export function movieBackdrops(item) {
+  return [...new Set([item?.backdrop, ...(item?.backdrops || [])].filter(Boolean))];
 }
 
 /**
- * Detail sheet content. `ctx`: { role, screen, canEdit, canEditFavorites, canEditWatchlist, allowHistory, busy }.
- * Actions carry data-action: play, play-start, favorite, watchlist, choose-screen, close.
+ * The desktop movie page (app/movie-page.js): backdrop hero with a 1 / N counter, title, genres, the
+ * mono facts line, synopsis with More, Play plus bare icon toggles, Starring, and About the movie.
+ * `ctx`: { role, screen, canEdit, canEditFavorites, canEditWatchlist, allowHistory, busy, synopsisExpanded,
+ * castExpanded, studiosExpanded, backdrops, backdropIndex }. Actions carry data-action: play, play-start, favorite,
+ * watchlist, choose-screen, close, toggle-synopsis, toggle-cast, toggle-studios, backdrop-next, search-person.
  */
-export function buildDetail(doc, item, ctx = {}) {
+export function buildMoviePage(doc, item, ctx = {}) {
   const allowHistory = ctx.allowHistory !== false;
   const canEditWatchlist = ctx.canEditWatchlist !== undefined ? Boolean(ctx.canEditWatchlist) : Boolean(ctx.canEdit);
   const canEditFavorites = ctx.canEditFavorites !== undefined ? Boolean(ctx.canEditFavorites) : Boolean(ctx.canEdit);
+  const title = displayTitle(item);
+  // The page passes its own (shuffled) order; it holds the same images as movieBackdrops(item).
+  const backdrops = Array.isArray(ctx.backdrops) ? ctx.backdrops : movieBackdrops(item);
+  const activeIndex = backdrops.length ? Math.min(Math.max(0, ctx.backdropIndex || 0), backdrops.length - 1) : 0;
 
-  const wrap = el(doc, "div", "detail-inner");
-  const top = el(doc, "div", item.backdrop ? "detail-art" : "detail-art is-empty");
-  if (item.backdrop) top.append(img(doc, "detail-img", item.backdrop));
-  else if (item.poster) top.append(img(doc, "detail-img is-poster", item.poster));
-  top.append(el(doc, "div", "detail-shade"));
-  const close = button(doc, "btn btn-round detail-close", "Close");
-  close.dataset.action = "close";
-  close.append(icon(doc, "close", 18));
-  top.append(close);
+  const overview = el(doc, "div", "movie-page-overview");
+  const hero = el(doc, "div", backdrops.length ? "movie-page-hero has-backdrop" : "movie-page-hero");
+  backdrops.forEach((url, i) => {
+    const active = i === activeIndex;
+    const backdrop = el(doc, "img", active ? "movie-page-backdrop is-active" : "movie-page-backdrop");
+    backdrop.alt = "";
+    backdrop.decoding = "async";
+    // Only the shown backdrop loads now; the others load right before rotation shows them.
+    if (active || loadedImageUrls.has(url)) backdrop.src = url;
+    else backdrop.dataset.src = url;
+    hero.append(backdrop);
+  });
+  if (backdrops.length > 1) {
+    const nav = el(doc, "div", "movie-page-backdrop-nav");
+    const count = button(doc, "movie-page-backdrop-count", `Next backdrop, showing ${activeIndex + 1} of ${backdrops.length}`);
+    count.dataset.action = "backdrop-next";
+    count.title = "Next backdrop";
+    count.append(el(doc, "span", "movie-page-backdrop-current", String(activeIndex + 1)), ` / ${backdrops.length}`);
+    nav.append(count);
+    hero.append(nav);
+  }
+  const back = button(doc, "btn movie-page-back-button", "Back to library");
+  back.dataset.action = "close";
+  back.title = "Back to library";
+  back.append(icon(doc, "back", 16));
+  hero.append(back);
 
-  const head = el(doc, "div", "detail-head");
-  const title = titleBlock(doc, item, "detail-title", "h2");
-  title.id = "detailTitle";
-  head.append(title);
+  const intro = el(doc, "div", "movie-page-intro");
+  if (item.poster) intro.append(img(doc, "movie-page-poster", item.poster));
+  const copy = el(doc, "div", "movie-page-copy");
+  const summary = el(doc, "div", "movie-page-summary");
+  const h1 = el(doc, "h1", "", title);
+  h1.id = "moviePageTitle";
+  h1.tabIndex = -1;
+  summary.append(h1);
+  if (item.genres?.length) summary.append(el(doc, "p", "movie-page-genres", item.genres.join(" · ")));
+  const facts = heroFacts(doc, item);
+  if (facts) summary.append(facts);
+  const synopsisText = String(item.overview || "").trim();
+  if (synopsisText) {
+    const excerpt = synopsisExcerpt(synopsisText);
+    const synopsis = el(doc, "p", "movie-page-synopsis");
+    const textSpan = el(doc, "span", "", ctx.synopsisExpanded ? synopsisText : excerpt);
+    textSpan.id = "moviePageSynopsis";
+    synopsis.append(textSpan);
+    if (excerpt !== synopsisText) {
+      const more = button(doc, "btn movie-page-more");
+      more.dataset.action = "toggle-synopsis";
+      more.setAttribute("aria-controls", "moviePageSynopsis");
+      more.setAttribute("aria-expanded", ctx.synopsisExpanded ? "true" : "false");
+      more.textContent = ctx.synopsisExpanded ? "Less" : "More";
+      synopsis.append(" ", more);
+    }
+    summary.append(synopsis);
+  }
 
-  const actions = el(doc, "div", "detail-actions");
+  const actions = el(doc, "div", "movie-page-actions movie-page-hero-actions");
   const resume = allowHistory ? resumePosition(item.progress) : 0;
   const play = button(doc, "btn btn-primary");
   play.dataset.action = "play";
   play.disabled = !item.playable || Boolean(ctx.busy);
-  play.append(icon(doc, "play", 16), el(doc, "span", "", allowHistory ? playLabel(item) : "Play"));
+  if (ctx.busy) play.setAttribute("aria-busy", "true");
+  play.append(icon(doc, "play", 12), el(doc, "span", "", allowHistory ? playLabel(item) : "Play"));
   actions.append(play);
   if (resume && item.playable) {
-    const restart = button(doc, "btn btn-round", "Play from the beginning");
-    restart.title = "Play from the beginning";
-    restart.dataset.action = "play-start";
+    const restart = heroIconButton(doc, "play-start", "Play from the beginning", "restart");
     restart.disabled = Boolean(ctx.busy);
-    restart.append(icon(doc, "restart", 18));
     actions.append(restart);
   }
-  if (canEditWatchlist) {
-    actions.append(
-      listToggle(doc, "watchlist", item.inWatchlist === true, {
-        on: "Remove from Watchlist", off: "Add to Watchlist", iconOn: "check", iconOff: "plus",
-      }),
-    );
-  }
   if (canEditFavorites) {
-    actions.append(
-      listToggle(doc, "favorite", item.favorite === true, {
-        on: "Remove from Favorites", off: "Add to Favorites", iconOn: "heartFilled", iconOff: "heart",
-      }),
-    );
+    const on = item.favorite === true;
+    actions.append(heroToggle(doc, "favorite", on, {
+      label: "Favorite", title: on ? "Remove from Favorites" : "Add to Favorites", iconName: "star",
+    }));
   }
-  head.append(actions);
-  top.append(head);
-  wrap.append(top);
-
-  const body = el(doc, "div", "detail-body");
-  body.append(metaLine(doc, item));
-  if (allowHistory) {
-    const { progress, timeLeft } = cardProgress(item);
-    if (progress) {
-      const p = el(doc, "div", "detail-progress");
-      p.append(progressBar(doc, progress), el(doc, "span", "", timeLeft));
-      body.append(p);
-    }
-  }
-  if (item.tagline) body.append(el(doc, "p", "detail-tagline", item.tagline));
-  if (item.overview) body.append(el(doc, "p", "detail-overview", item.overview));
-  if (item.genres?.length) body.append(el(doc, "p", "detail-genres", item.genres.join(" · ")));
-  if (!item.playable) {
-    body.append(el(doc, "p", "detail-notice", item.unplayableReason || "This movie can't play in a browser."));
+  if (canEditWatchlist) {
+    const on = item.inWatchlist === true;
+    const label = on ? "Remove from Watchlist" : "Add to Watchlist";
+    actions.append(heroToggle(doc, "watchlist", on, { label, title: label, iconName: on ? "bookmarkFill" : "bookmark" }));
   }
   if (ctx.role === "remote") {
-    const row = el(doc, "div", "detail-screen");
-    row.append(el(doc, "span", "detail-screen-label", "Play on"));
-    const pick = button(doc, "btn btn-quiet");
-    pick.dataset.action = "choose-screen";
-    const dot = el(doc, "span", ctx.screen?.online ? "status-dot is-online" : "status-dot");
-    pick.append(icon(doc, "tv", 16), el(doc, "span", "", ctx.screen?.name || "Choose a screen"), dot);
-    row.append(pick);
-    body.append(row);
+    actions.append(heroIconButton(doc, "choose-screen", ctx.screen?.name ? `Play on ${ctx.screen.name}` : "Choose a screen", "tv"));
   }
-  wrap.append(body);
-  return wrap;
+  summary.append(actions);
+  if (ctx.role === "remote") {
+    const line = el(doc, "p", "movie-page-meta movie-page-screen");
+    const name = ctx.screen?.name || "";
+    line.append(
+      el(doc, "span", ctx.screen?.online ? "status-dot is-online" : "status-dot"),
+      el(doc, "span", "", name ? `Plays on ${name}${ctx.screen.online ? "" : " (offline)"}` : "Choose a screen to play on"),
+    );
+    summary.append(line);
+  }
+  if (!item.playable) {
+    summary.append(el(doc, "p", "movie-page-meta movie-page-notice", item.unplayableReason || "This movie can't play in a browser."));
+  }
+  copy.append(summary);
+  if (item.cast?.length) copy.append(el(doc, "p", "movie-page-starring", `Starring ${item.cast.join(", ")}`));
+  intro.append(copy);
+  hero.append(intro);
+  overview.append(hero);
+  const about = buildMovieAbout(doc, item, ctx);
+  if (about) overview.append(about);
+  return overview;
 }
 
-/** One row of the screen picker dialog. */
+// ---------- Dialogs and transfers ----------
+
 export function buildScreenChoice(doc, screen, selected) {
   const label = el(doc, "label", "screen-choice");
   const input = el(doc, "input");
@@ -464,6 +750,7 @@ export function buildScreenChoice(doc, screen, selected) {
   label.append(input, text, el(doc, "span", screen.online ? "status-dot is-online" : "status-dot"));
   return label;
 }
+
 
 const BYTE_UNITS = ["B", "KB", "MB", "GB", "TB"];
 const TRANSFER_STATUS_LABELS = Object.freeze({

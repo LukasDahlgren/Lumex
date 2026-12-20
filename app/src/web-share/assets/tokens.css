@@ -10,6 +10,7 @@
 }
 
 :root {
+  --touch-target: 44px;
   --bg: #000000;
   --surface: #0e0e0e;
   --surface-2: #141414;

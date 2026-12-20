@@ -19,12 +19,13 @@ if (process.arch !== "arm64") {
 
 const args = new Set(process.argv.slice(2));
 const noLaunch = args.has("--no-launch");
+const skipGateway = args.has("--skip-gateway");
 // Keep accepting the legacy flag. The emitting build already checks types.
 // --fast is accepted for parity with update:win; macOS already copies the unpacked app.
 for (const arg of args) {
-  if (arg !== "--no-launch" && arg !== "--skip-typecheck" && arg !== "--fast") {
+  if (arg !== "--no-launch" && arg !== "--skip-typecheck" && arg !== "--fast" && arg !== "--skip-gateway") {
     console.error(`Unknown option: ${arg}`);
-    console.error("Use: npm run update:mac -- [--no-launch] [--skip-typecheck]");
+    console.error("Use: npm run update:mac -- [--no-launch] [--skip-gateway] [--skip-typecheck]");
     process.exit(1);
   }
 }
@@ -72,6 +73,25 @@ function stopRunningLumex() {
   }
 }
 
+function isGatewayServiceInstalled() {
+  return (
+    existsSync("/Library/LaunchDaemons/com.lumex.web-share.gateway.plist") ||
+    existsSync(path.join(os.homedir(), "Library", "LaunchAgents", "com.lumex.web-share.gateway.plist"))
+  );
+}
+
+function updateGatewayIfInstalled() {
+  if (skipGateway || !isGatewayServiceInstalled()) return;
+  console.log("[update:mac] Updating and restarting com.lumex.web-share.gateway...");
+  const res = spawnSync(process.execPath, [path.join(__dirname, "update-gateway.mjs")], {
+    cwd: appRoot,
+    stdio: "inherit",
+  });
+  if (res.status !== 0) {
+    console.warn(`[update:mac] Gateway update exited with code ${res.status ?? 1}; continuing.`);
+  }
+}
+
 console.log("[update:mac] Cleaning old builds, typechecking, and building Lumex.app...");
 run("npm", ["run", "clean"]);
 run("npm", ["run", "build"]);
@@ -112,6 +132,8 @@ const homeApp = path.join(os.homedir(), "Applications", "Lumex.app");
 if (targetApp !== homeApp && existsSync(homeApp)) {
   spawnSync("rm", ["-rf", homeApp], { stdio: "ignore" });
 }
+
+updateGatewayIfInstalled();
 
 if (!noLaunch) {
   console.log("[update:mac] Launching Lumex...");

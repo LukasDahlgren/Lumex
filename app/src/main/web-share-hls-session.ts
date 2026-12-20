@@ -7,6 +7,8 @@ import { type Fmp4Fragment, Fmp4FragmentParser, extractInitSegment } from "./web
 import { BlockSlicer, type MatroskaLayout } from "./web-share-hls-matroska";
 import { type HlsSegment } from "./web-share-hls-playlist";
 import { type Worker, type WorkerLaunch, abortError, feedWorker, once, startWorker } from "./web-share-hls-workers";
+import { playbackMemoryPlan } from "./playback-memory";
+import { allocateProfileSessionId, isWebShareProfiling, profileEvent, type ProfiledSession } from "./web-share-profile";
 
 export const SEGMENT_FIRST_BYTE_TIMEOUT_MS = 45_000;
 
@@ -14,12 +16,24 @@ export const SEGMENT_FIRST_BYTE_TIMEOUT_MS = 45_000;
 const BOUNDARY_TOLERANCE_SEC = 0.005;
 /** Requests further than this ahead of the session's active position trigger a seek restart. */
 const SESSION_MAX_AHEAD_SEGMENTS = 2;
-/** Prebuffer at most this many segments ahead of the client before applying backpressure. */
+/** Prebuffer at most this many segments ahead of a claimed prewarm's client (page-open sessions use fewer). */
 const SESSION_PREBUFFER_SEGMENTS = 4;
 /** Keep at most this many completed segments behind the client while within the RAM cap. */
 const SESSION_RETAIN_BEHIND = 1;
-/** Hard in-memory rolling buffer cap per continuous playback session (no disk cache). */
-const SESSION_MAX_BUFFER_BYTES = 160 * 1024 * 1024;
+/**
+ * Read-ahead held in RAM past the client's latest request: the desktop player's mpv demuxer cache
+ * (playback-memory.ts: 30 s / 192 MiB, or 35 s / 256 MiB from 16 GB). Browsers cap MSE buffers near
+ * 150 MB, so the host keeps this read-ahead and the browser fetches finished segments from RAM.
+ */
+const READ_AHEAD = playbackMemoryPlan();
+const SESSION_AHEAD_BUFFER_BYTES = READ_AHEAD.forwardMiB * 1024 * 1024;
+const SESSION_AHEAD_SECS = READ_AHEAD.readaheadSecs;
+/**
+ * Hard in-memory cap per session (no disk cache): the read-ahead plus room for the requested and
+ * retained-behind segments, so a high-bitrate read-ahead never evicts a segment the browser may ask
+ * for again (that forced a pipeline restart and a ~1.2 s wait).
+ */
+const SESSION_MAX_BUFFER_BYTES = SESSION_AHEAD_BUFFER_BYTES + 96 * 1024 * 1024;
 /** Close an idle continuous session after this long with no active consumer or waiter. */
 const SESSION_IDLE_TIMEOUT_MS = 40_000;
 
@@ -38,6 +52,9 @@ interface BufferedSegment {
   complete: boolean;
   hasData: boolean;
   consumers: Set<SegmentConsumer>;
+  /** Profiling: when its first fragment arrived, and how long FFmpeg was held while producing it. */
+  firstAt?: number;
+  pausedMs?: number;
 }
 
 interface SegmentWaiter {
@@ -139,6 +156,11 @@ export class ContinuousHlsSession {
   private readonly windowScale: number;
   private prewarm: boolean;
   private reportedSegments = 0;
+  /** Profiling only (`--profile-web-share`): 0 when disabled. */
+  readonly profileId: number;
+  private lastCompleteAt = 0;
+  /** Backpressure time held between segments, credited to the next one. */
+  private pendingPausedMs = 0;
 
   constructor(private readonly deps: ContinuousSessionDeps) {
     this.client = deps.client;
@@ -155,6 +177,21 @@ export class ContinuousHlsSession {
     const last = segments[segments.length - 1];
     this.windowScale = last && (last.start + last.duration) / segments.length < 3 ? 2 : 1;
     this.prebufferSegments = deps.prewarmSegments ?? SESSION_PREBUFFER_SEGMENTS * this.windowScale;
+    this.profileId = isWebShareProfiling() ? allocateProfileSessionId() : 0;
+  }
+
+  /** Live state for the profiler tick. */
+  profileSnapshot(): ProfiledSession {
+    return {
+      id: this.profileId,
+      requested: this.highestRequested,
+      producing: this.producingIndex,
+      bufferedBytes: this.totalBufferedBytes,
+      waiters: this.waiters.size,
+      activeStreams: this.activeStreams.size,
+      paused: Boolean(this.parser?.paused),
+      prewarm: this.prewarm,
+    };
   }
 
   /** True while this is an unclaimed speculative (page-open) session. */
@@ -167,10 +204,35 @@ export class ContinuousHlsSession {
     return this.producingIndex;
   }
 
+  /** Read-only progress and buffer telemetry for the host Sharing dashboard. */
+  getTelemetry(): {
+    positionSec?: number;
+    durationSec?: number;
+    bufferedBytes: number;
+    variant: string;
+    segmentIndex: number;
+    totalSegments: number;
+    isPrewarm: boolean;
+  } {
+    const segments = this.deps.layout.segments;
+    const seg = segments[this.highestRequested];
+    const last = segments[segments.length - 1];
+    return {
+      ...(seg ? { positionSec: seg.start } : {}),
+      ...(last ? { durationSec: last.start + last.duration } : {}),
+      bufferedBytes: this.totalBufferedBytes,
+      variant: this.variant,
+      segmentIndex: this.highestRequested,
+      totalSegments: segments.length,
+      isPrewarm: this.prewarm,
+    };
+  }
+
   /** A real playback request took over this prewarmed session: lift the small prebuffer limit. */
   claim(): void {
     if (!this.prewarm) return;
     this.prewarm = false;
+    if (this.profileId) profileEvent("session-claim", { sid: this.profileId, producing: this.producingIndex });
     this.prebufferSegments = SESSION_PREBUFFER_SEGMENTS * this.windowScale;
     this.updateBackpressure();
   }
@@ -223,13 +285,22 @@ export class ContinuousHlsSession {
 
     const seg = this.segments.get(index);
     if (seg && seg.hasData && !seg.prefixDropped) {
+      if (this.profileId) this.profileRequest(index, seg.complete ? "complete" : "partial", 0);
       return Promise.resolve(this.createConsumerStream(seg));
     }
     if (this.workerEnded) {
       return Promise.reject(new Error("Segment failed"));
     }
 
-    return new Promise<Readable>((resolve, reject) => {
+    const waitStart = performance.now();
+    return new Promise<Readable>((outerResolve, reject) => {
+      const resolve = (stream: Readable) => {
+        if (this.profileId) {
+          const ready = this.segments.get(index);
+          this.profileRequest(index, ready?.complete ? "waited-complete" : "waited", performance.now() - waitStart);
+        }
+        outerResolve(stream);
+      };
       const cleanup = () => {
         clearTimeout(timer);
         signal?.removeEventListener("abort", onAbort);
@@ -259,6 +330,7 @@ export class ContinuousHlsSession {
   destroy(): void {
     if (this.closed) return;
     this.closed = true;
+    if (this.profileId) profileEvent("session-end", { sid: this.profileId, requested: this.highestRequested, producing: this.producingIndex, failed: this.failed });
     this.clearIdleTimer();
     this.abort.abort();
     const err = abortError();
@@ -282,6 +354,12 @@ export class ContinuousHlsSession {
       return;
     }
     this.releaseSlotsFn = release;
+    if (this.profileId) {
+      profileEvent("session-start", {
+        sid: this.profileId, startIndex: this.startIndex, variant: this.variant, cap: this.capKey,
+        prewarm: this.prewarm, gpu: Boolean(this.deps.startGpu), segments: this.deps.layout.segments.length,
+      });
+    }
 
     const startSeg = this.deps.layout.segments[this.startIndex];
     const lastSeg = this.deps.layout.segments[this.deps.layout.segments.length - 1];
@@ -311,6 +389,11 @@ export class ContinuousHlsSession {
     const parser = new Fmp4FragmentParser({
       onFragment: (frag) => this.onFragment(frag),
       shouldPause: () => this.shouldPause(),
+      ...(this.profileId ? { onResumed: (ms: number) => {
+        const current = this.segments.get(this.producingIndex);
+        if (current && !current.complete) current.pausedMs = (current.pausedMs ?? 0) + ms;
+        else this.pendingPausedMs += ms;
+      } } : {}),
     });
     this.parser = parser;
 
@@ -399,8 +482,10 @@ export class ContinuousHlsSession {
         complete: false,
         hasData: false,
         consumers: new Set(),
+        ...(this.profileId ? { firstAt: performance.now(), pausedMs: this.pendingPausedMs } : {}),
       };
       this.segments.set(idx, seg);
+      this.pendingPausedMs = 0;
     }
 
     seg.producedBytes += frag.bytes;
@@ -434,6 +519,7 @@ export class ContinuousHlsSession {
     const seg = this.segments.get(index);
     if (!seg || seg.complete) return;
     seg.complete = true;
+    if (this.profileId) this.profileProduced(seg);
     if (seg.hasData && this.reportedSegments < REPORTED_SEGMENTS) {
       this.reportedSegments += 1;
       this.deps.onSegmentComplete?.(index, seg.producedBytes);
@@ -504,6 +590,37 @@ export class ContinuousHlsSession {
     return stream;
   }
 
+  private profileRequest(index: number, state: string, waitMs: number): void {
+    const layoutSeg = this.deps.layout.segments[index];
+    profileEvent("seg-request", {
+      sid: this.profileId, index, state, waitMs,
+      durSec: layoutSeg?.duration,
+      // Segments the client is ahead of production (negative) or behind it (positive).
+      ahead: this.producingIndex - index,
+    });
+  }
+
+  private profileProduced(seg: BufferedSegment): void {
+    const now = performance.now();
+    const layoutSeg = this.deps.layout.segments[seg.index];
+    const durSec = layoutSeg?.duration ?? 0;
+    // From the previous segment's end (or this one's first fragment) to now, minus backpressure holds.
+    const startedAt = this.lastCompleteAt && seg.index !== this.startIndex ? this.lastCompleteAt : (seg.firstAt ?? now);
+    this.lastCompleteAt = now;
+    const ms = now - startedAt;
+    const pausedMs = Math.min(ms, seg.pausedMs ?? 0);
+    const activeMs = Math.max(1, ms - pausedMs);
+    profileEvent("seg-produced", {
+      sid: this.profileId, index: seg.index, durSec, mib: seg.producedBytes / 1048576,
+      ms, pausedMs, activeMs,
+      // Production speed while not held: below 1 means FFmpeg/Drive cannot keep up with playback.
+      speedX: durSec > 0 ? (durSec * 1000) / activeMs : undefined,
+      outMbps: (seg.producedBytes * 8) / activeMs / 1000,
+      requested: this.highestRequested,
+      waiters: this.waiters.size,
+    });
+  }
+
   private hasWaiterFor(index: number): boolean {
     for (const w of this.waiters) if (w.index === index) return true;
     return false;
@@ -554,7 +671,11 @@ export class ContinuousHlsSession {
         if (c.backpressured) return true;
       }
     }
-    if (this.producingIndex > this.highestRequested + this.prebufferSegments) {
+    if (this.prewarm && this.producingIndex > this.highestRequested + this.prebufferSegments) {
+      return true;
+    }
+    if (this.producingIndex > this.highestRequested + 1
+      && (this.secondsAhead() >= SESSION_AHEAD_SECS || this.bytesAhead() >= SESSION_AHEAD_BUFFER_BYTES)) {
       return true;
     }
     if (this.totalBufferedBytes >= SESSION_MAX_BUFFER_BYTES) {
@@ -564,6 +685,21 @@ export class ContinuousHlsSession {
       }
     }
     return false;
+  }
+
+  /** Media seconds produced past the end of the client's latest requested segment. */
+  private secondsAhead(): number {
+    const segs = this.deps.layout.segments;
+    const requested = segs[this.highestRequested];
+    const producing = segs[this.producingIndex];
+    if (!requested || !producing) return 0;
+    return producing.start - (requested.start + requested.duration);
+  }
+
+  private bytesAhead(): number {
+    let bytes = 0;
+    for (const [idx, seg] of this.segments) if (idx > this.highestRequested) bytes += seg.bufferedBytes;
+    return bytes;
   }
 
   private updateBackpressure(): void {

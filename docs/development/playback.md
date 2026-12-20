@@ -25,6 +25,18 @@ From `app/`, run `npm run dev -- --profile-windows` on Windows and follow the sa
 - `frames dropped=` lines are sampled every 0.5 s for 10 s after Play and after each hold release, otherwise every 2 s, and add `presentation-delay=` (mpv's `vo-presentation-delay`: how late the last frame reached the display). The bundled libmpv (shinchiro 20261207, mpv `afd386480`) includes mpv's November 2026 timed-frame rework: it relearns the display's vsync grid and its own present lead after every pause change, and drops a frame on purpose to drain a queue it could not hide. Each startup and resize hold ends with an unpause, so a few VO drops right after `player hold: ... released` are mpv recalibrating, not decoding or audio falling behind (`decoder-dropped` stays 0). They are still visible: each one holds the previous frame for an extra ~42 ms at 23.976 fps, so 4-6 of them read as brief judder. To A/B, put `framedrop=no`, `video-sync=display-resample` or `swapchain-depth=<n>` in `mpv-debug-options.txt`.
 - The media broker buffers up to 256 KiB of each proxy range on its side (`highWaterMark`) and the player uses a 512 KiB `stream-buffer-size`, so steady playback reads up to 256 KiB per pipe round trip instead of about 64 KiB. Check the `broker at ...` summary: `avg N KiB returned / M KiB requested`.
 
+## Web Share streaming profile
+
+Start Lumex with `--profile-web-share` (or `LUMEX_PROFILE_WEB_SHARE=1`). For an installed build, run `Lumex.exe --profile-web-share`. Lumex then writes `diagnostics/web-share-profile.log` in JSON Lines. It holds no titles, paths, movie IDs or tokens. Sessions are numbered (`sid`).
+
+- `seg-produced`: FFmpeg finished a segment. `speedX` is segment duration divided by production time, not counting time held by backpressure (`pausedMs`). Below 1 means the source (Drive), or the encoder, cannot keep up with playback.
+- `seg-request`: the player asked for a segment. `state` is `complete` (sent from RAM), `partial` (still being produced, so it streams at production speed) or `waited`. `ahead` is the producing index minus the requested one.
+- `send`: one browser response. `readyMs` is the wait before the body opened. `sendMs`/`sendMbps` cover writing the body. `limiterMs` is time held by the 300 Mbps egress and Drive caps.
+- `session-start`, `session-claim`, `session-drop` (`reason`: `seek-to-N`, `variant`, `quality`, `other-movie` …), `session-end`. A drop during steady playback without a seek is a pipeline restart.
+- `tick` (every 2 s while streaming): `egressMbps`, `sourceMbps` (Drive reads), main-process CPU, and event-loop lag (`loopP99Ms`, `loopMaxMs`). Per session it also logs requested and producing indexes and the RAM buffer.
+
+In the browser, the player's info panel (**I**) shows delivery speed (segment duration ÷ load time), segment transfer rate, host wait (time to first byte), MSE append time, stalls and recent dropped frames. It also draws a 2-minute graph and has **Copy stream log**, which copies the same data as JSON Lines. `lumexStreamStats.jsonl()` returns it in devtools. Both logs use ISO timestamps. **Player estimate** is hls.js's `bandwidthEstimate`. It divides bytes by the whole request time, so it reports production speed as well as the network.
+
 ## Playback behavior
 
 - Run `npm run test:stream` from `app/` for a real `rclone` test against a local encrypted HTTP fixture. Use a local video for UI and `mpv` smoke tests that do not need cloud access.

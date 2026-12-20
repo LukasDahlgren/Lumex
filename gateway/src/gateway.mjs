@@ -441,6 +441,19 @@ export function createGateway({ config, now = () => Date.now(), logger = () => {
     return sendJson(res, 200, { ok: true });
   }
 
+  function viewerIsListening() {
+    return new Promise((resolve) => {
+      const socket = net.createConnection(config.backend);
+      const finish = (available) => {
+        socket.destroy();
+        resolve(available);
+      };
+      socket.once("connect", () => finish(true));
+      socket.once("error", () => finish(false));
+      socket.setTimeout(1000, () => finish(false));
+    });
+  }
+
   function serveLoginPage(res) {
     const challenge = prelogin.issue();
     res.appendHeader("Set-Cookie", cookie(COOKIES.prelogin, challenge.cookieValue, L.preloginTtlMs / 1000));
@@ -554,6 +567,12 @@ export function createGateway({ config, now = () => Date.now(), logger = () => {
     if (!cookies) return sendJson(res, 400, { ok: false, error: "bad_request" });
     if (cookies.has(COOKIES.legacy)) res.appendHeader("Set-Cookie", `${COOKIES.legacy}=; Path=/; HttpOnly; SameSite=Strict; Secure; Max-Age=0`);
 
+    // Browser access owns the loopback viewer listener. Check it before issuing
+    // a login challenge or redirecting a page request to sign in.
+    if ((kind === "page" || kind === "login-page") && !(await viewerIsListening())) {
+      return sendJson(res, 503, { ok: false, error: "unavailable" });
+    }
+
     switch (kind) {
       case "login-asset": {
         const asset = login.assets.get(c.path);
@@ -584,12 +603,20 @@ export function createGateway({ config, now = () => Date.now(), logger = () => {
       }
       if (!isJsonType(req)) return sendJson(res, 400, { ok: false, error: "bad_request" });
       const lease = c.path === "/api/playback";
-      const parsed = parseExactJson(await readBody(req, L.maxApiBodyBytes), lease ? ["token", "stop"] : ["movieId", "on"]);
+      const raw = await readBody(req, L.maxApiBodyBytes);
+      const parsed = lease
+        ? parseExactJson(raw, ["token", "stop"]) ?? parseExactJson(raw, ["token", "stop", "positionSec", "durationSec", "status"])
+        : parseExactJson(raw, ["movieId", "on"]);
       if (lease) {
         if (!parsed || typeof parsed.token !== "string" || !/^[\w-]{32}$/.test(parsed.token) || typeof parsed.stop !== "boolean") {
           return sendJson(res, 400, { ok: false, error: "bad_request" });
         }
-        body = Buffer.from(JSON.stringify({ token: parsed.token, stop: parsed.stop }));
+        if ("positionSec" in parsed && (!Number.isFinite(parsed.positionSec) || parsed.positionSec <= 0 ||
+            parsed.positionSec > 604800 || !Number.isFinite(parsed.durationSec) || parsed.durationSec < 0 ||
+            parsed.durationSec > 604800 || !["playing", "paused", "ended"].includes(parsed.status))) {
+          return sendJson(res, 400, { ok: false, error: "bad_request" });
+        }
+        body = Buffer.from(JSON.stringify(parsed));
       } else {
         if (!parsed || typeof parsed.movieId !== "string" || !MOVIE_ID_RE.test(parsed.movieId) || typeof parsed.on !== "boolean") {
           return sendJson(res, 400, { ok: false, error: "bad_request" });

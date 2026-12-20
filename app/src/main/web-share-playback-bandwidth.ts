@@ -97,6 +97,8 @@ export interface ThrottleOptions {
   chunkBytes?: number;
   onSourceBytes?(n: number): void;
   onDeliveredBytes?(n: number): void;
+  /** Diagnostics: time spent waiting on the limiters. Only measured when set. */
+  onLimiterWaitMs?(ms: number): void;
 }
 
 /**
@@ -144,11 +146,23 @@ export function throttlePlayback(source: Readable, opts: ThrottleOptions): Reada
           const raw = typeof next.value === "string" ? Buffer.from(next.value) : next.value;
           if (!raw.length) continue;
           opts.onSourceBytes?.(raw.length);
-          await opts.limiters.source?.take(raw.length, signal);
+          if (opts.onLimiterWaitMs && opts.limiters.source) {
+            const waitStart = performance.now();
+            await opts.limiters.source.take(raw.length, signal);
+            opts.onLimiterWaitMs(performance.now() - waitStart);
+          } else {
+            await opts.limiters.source?.take(raw.length, signal);
+          }
           pending = raw;
         }
         const piece: Buffer = pending.length > chunkBytes ? pending.subarray(0, chunkBytes) : pending;
-        await opts.limiters.egress?.take(piece.length, signal);
+        if (opts.onLimiterWaitMs && opts.limiters.egress) {
+          const waitStart = performance.now();
+          await opts.limiters.egress.take(piece.length, signal);
+          opts.onLimiterWaitMs(performance.now() - waitStart);
+        } else {
+          await opts.limiters.egress?.take(piece.length, signal);
+        }
         if (out.destroyed) return;
         pending = piece.length < pending.length ? pending.subarray(piece.length) : null;
         opts.onDeliveredBytes?.(piece.length);

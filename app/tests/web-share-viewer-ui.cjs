@@ -3,7 +3,7 @@
  * Covers:
  * - Login page template, CSP hygiene, anonymous assets, gateway interface doc, and login.js controller
  * - BrowserSession (viewer) vs future admin vs legacy paired capabilities in api.js & bridge.js
- * - Viewer home UI (app.js): shared lists, playback launch, suppression of transfers/private calls/history,
+ * - Viewer home UI (app.js): shared lists, playback launch, suppression of transfers/private calls,
  *   sign-out (POST /logout), session expiry cleanup -> /login, and future admin preservation
  * - Viewer player UI (player.js): viewer playback, busy (429/503) & unavailable states, expired session
  *   stop/clear -> /login, in-memory playhead/track/quality choices (zero localStorage/state/SSE writes)
@@ -446,7 +446,7 @@ test("login.html enforces strict CSP hygiene, minimal anonymous assets, and gate
   assert.ok(remTag, "rememberDeviceInput exists");
   assert.match(remTag[0], /\btype="checkbox"/);
   assert.match(remTag[0], /\bname="rememberDevice"/);
-  assert.doesNotMatch(remTag[0], /\bchecked\b/i, "rememberDevice must be opt-in (unchecked by default)");
+  assert.match(remTag[0], /\bchecked\b/i, "rememberDevice is checked by default");
 
   // Every class in login.html is styled by tokens.css + login.css, and reduced motion is respected
   const styles = tokens + css;
@@ -483,7 +483,7 @@ async function buildLoginHarness({ csrfValue = "prelogin-csrf-abc", fetchHandler
     loginForm: "form",
     csrfTokenInput: { tag: "input", type: "hidden", name: "csrfToken", value: csrfValue },
     passwordInput: { tag: "input", type: "password", name: "password", value: "" },
-    rememberDeviceInput: { tag: "input", type: "checkbox", name: "rememberDevice", checked: true },
+    rememberDeviceInput: { tag: "input", type: "checkbox", name: "rememberDevice", checked: false },
     passwordToggleBtn: "button",
     loginSubmitBtn: "button",
     loginReloadBtn: { tag: "button", hidden: true },
@@ -532,16 +532,15 @@ test("login.js submits POST /login JSON { password, rememberDevice } with x-lume
     fetchHandler: () => makeJsonResponse(200, { ok: true, session: VIEWER_SESSION }),
   });
 
-  // Notice rendered once and cleared from sessionStorage; rememberDevice forced unchecked by default.
+  // Notice rendered once and cleared from sessionStorage; rememberDevice checked by default.
   assert.equal(h.byId.get("loginNotice").hidden, false);
   assert.match(h.byId.get("loginNotice").textContent, /session expired/i);
   assert.equal(h.storage.map.size, 0, "notice cleared immediately");
-  assert.equal(h.byId.get("rememberDeviceInput").checked, false, "rememberDevice defaults off");
+  assert.equal(h.byId.get("rememberDeviceInput").checked, true, "rememberDevice defaults on");
 
   // Long passphrase with spaces sent verbatim (never trimmed or truncated).
   const passphrase = "  correct horse battery staple lumex cinema 2026 passphrase with spaces  ";
   h.byId.get("passwordInput").value = passphrase;
-  h.byId.get("rememberDeviceInput").checked = true;
 
   const result = await h.controller.submit();
   assert.equal(result.ok, true);
@@ -655,7 +654,7 @@ test("api.js capability model isolates viewer, future admin, and legacy paired s
   assert.equal(viewerCaps.reportState, false);
   assert.equal(viewerCaps.usePrefetch, false);
   assert.equal(viewerCaps.persistTrackChoices, false);
-  assert.equal(viewerCaps.allowHistory, false);
+  assert.equal(viewerCaps.allowHistory, true);
   assert.equal(viewerCaps.allowRemoteControls, false);
   assert.equal(viewerCaps.authRedirectUrl, "/login");
 
@@ -738,7 +737,7 @@ test("api.js caches BrowserSession CSRF token and logoutSession sends bodyless P
   }
 });
 
-test("bridge.js suppresses viewer transfers locally, strips host history, and preserves future admin transfers", async () => {
+test("bridge.js suppresses viewer transfers locally, shares playback history, and preserves future admin transfers", async () => {
   const api = await loadWebShare("assets/api.js", "?run=bridge-1");
   const { createWebBridge, BridgeError } = await loadWebShare("app-ui/bridge.js", "?run=bridge-1");
 
@@ -776,8 +775,8 @@ test("bridge.js suppresses viewer transfers locally, strips host history, and pr
 
   const lib = await viewerBridge.getLibrary();
   assert.equal(lib.files.length, 1);
-  assert.equal(lib.files[0].progress, null, "viewer strips host resumeSec/progress");
-  assert.deepEqual(lib.continueWatching, [], "viewer strips host continueWatching");
+  assert.equal(lib.files[0].progress.positionSec, 1200);
+  assert.deepEqual(lib.continueWatching, ["m1"]);
 
   const info = await viewerBridge.getMovieInfo("m1");
   assert.equal("remembered" in info, false, "viewer strips host remembered track history");
@@ -823,7 +822,7 @@ test("view.js omits resume/progress controls when allowHistory is false", async 
     inWatchlist: true,
     badges: ["4K"],
   };
-  const detail = view.buildDetail(doc, item, {
+  const detail = view.buildMoviePage(doc, item, {
     role: "viewer",
     canEdit: true,
     canEditFavorites: true,
@@ -834,7 +833,7 @@ test("view.js omits resume/progress controls when allowHistory is false", async 
   const playBtn = all.find((n) => n.dataset.action === "play");
   assert.equal(playBtn.textContent, "Play", "never says Resume when history is off");
   assert.equal(all.find((n) => n.dataset.action === "play-start"), undefined, "no restart button when history is off");
-  assert.equal(all.find((n) => n.classList.contains("detail-progress")), undefined, "no progress bar when history is off");
+  assert.equal(all.find((n) => n.classList.contains("card-poster-progress")), undefined, "no progress bar when history is off");
   assert.ok(all.find((n) => n.dataset.action === "favorite"));
   assert.ok(all.find((n) => n.dataset.action === "watchlist"));
 });
@@ -843,12 +842,18 @@ test("view.js omits resume/progress controls when allowHistory is false", async 
 
 async function runAppScenario(runId, { fetchHandler, initialSearch = "", initialHash = "" }) {
   const { doc, byId } = createFakeDocument({
-    topbar: "header",
+    sidebar: "aside",
+    sidebarBackBtn: { tag: "button", disabled: true },
     brandBtn: "button",
+    sidebarCloseBtn: "button",
+    sidebarNav: "nav",
+    sidebarScrim: "div",
+    sidebarRail: "div",
+    sidebarOpenBtn: "button",
     searchBox: "div",
-    searchToggle: "button",
     searchInput: "input",
-    searchClear: { tag: "button", hidden: true },
+    searchClear: "button",
+    searchKbd: "span",
     addMovieBtn: { tag: "button", hidden: true },
     transfersWrap: { tag: "div", hidden: true },
     transfersBtn: "button",
@@ -872,11 +877,14 @@ async function runAppScenario(runId, { fetchHandler, initialSearch = "", initial
     disconnectBtnLabel: "span",
     connectionStatus: "p",
     connectionText: "span",
+    mainPane: "div",
+    libraryView: "div",
+    pageTitle: "h2",
+    statsBar: "span",
     home: "main",
     loading: "div",
-    detailLayer: { tag: "div", hidden: true },
-    detailScrim: "div",
-    detailSheet: "div",
+    moviePage: { tag: "section", hidden: true },
+    moviePageContent: "div",
     settingsDialog: "dialog",
     settingsClose: "button",
     subtitleSettings: "form",
@@ -1017,7 +1025,7 @@ async function runAppScenario(runId, { fetchHandler, initialSearch = "", initial
   };
 }
 
-test("app.js viewer session: shared lists work, transfers/private calls/history suppressed, sign-out & expiry return to /login", async () => {
+test("app.js viewer session: shared lists work, transfers/private calls suppressed, sign-out & expiry return to /login", async () => {
   let favoriteOn = false;
   let watchlistOn = false;
   const h = await runAppScenario("app-viewer-1", {
@@ -1031,7 +1039,7 @@ test("app.js viewer session: shared lists work, transfers/private calls/history 
               title: "Interstellar",
               year: 2014,
               durationSec: 10140,
-              resumeSec: 3600, // Even if sent, viewer must suppress history!
+              resumeSec: 3600,
               playable: true,
               delivery: "hls",
               posterUrl: "/api/poster/m1",
@@ -1079,19 +1087,19 @@ test("app.js viewer session: shared lists work, transfers/private calls/history 
     assert.equal(h.byId.get("disconnectBtnLabel").textContent, "Sign out");
     assert.equal(h.byId.get("pairDialog").open, false);
 
-    // No Continue Watching row rendered even though mock payload included resumeSec & continueWatching.
+    // Shared progress is visible and resumes from the movie page.
     const rows = h.byId.get("home").querySelectorAll("section");
-    assert.equal(rows.some((r) => r.dataset.row === "continue"), false, "no Continue Watching for viewer");
-    assert.equal(h.byId.get("home").querySelectorAll(".progress").length, 0, "no progress bars for viewer");
+    assert.equal(rows.some((r) => r.dataset.homeRow === "continue"), true, "Continue Watching for viewer");
+    assert.ok(h.byId.get("home").querySelectorAll(".card-art-progress").length > 0);
 
     // Open detail sheet and toggle Favorites + Watchlist.
-    const card = h.byId.get("home").querySelector(".poster-card");
+    const card = h.byId.get("home").querySelector(".home-grid .movie-card");
     assert.ok(card, "poster card rendered");
     card.click();
     await flushMicrotasks();
 
-    const favBtn = h.byId.get("detailSheet").querySelector('[data-action="favorite"]');
-    const wlBtn = h.byId.get("detailSheet").querySelector('[data-action="watchlist"]');
+    const favBtn = h.byId.get("moviePageContent").querySelector('[data-action="favorite"]');
+    const wlBtn = h.byId.get("moviePageContent").querySelector('[data-action="watchlist"]');
     assert.ok(favBtn && wlBtn, "viewer can edit Favorites and Watchlist");
     favBtn.click();
     await flushMicrotasks();
@@ -1106,12 +1114,12 @@ test("app.js viewer session: shared lists work, transfers/private calls/history 
     assert.equal(wlReq.init.headers["x-lumex-csrf"], VIEWER_SESSION.csrfToken);
     assert.deepEqual(JSON.parse(wlReq.init.body), { movieId: "m1", on: true });
 
-    // Click Play -> opens embedded /player iframe synchronously without startSec.
-    const playBtn = h.byId.get("detailSheet").querySelector('[data-action="play"]');
+    // Click Play -> opens embedded /player iframe with the shared startSec.
+    const playBtn = h.byId.get("moviePageContent").querySelector('[data-action="play"]');
     playBtn.click();
     const frame = h.doc.getElementById("playerFrame");
     assert.ok(frame, "embedded player frame opened");
-    assert.equal(frame.src, "/player?movieId=m1");
+    assert.equal(frame.src, "/player?movieId=m1&startSec=3600");
 
     // Save subtitle settings in viewer mode -> kept in page memory, NEVER written to localStorage!
     h.byId.get("settingsBtn").click();
@@ -1206,6 +1214,8 @@ async function runPlayerScenario(runId, { search = "?movieId=m1", fetchHandler, 
     infoPanel: { tag: "aside", hidden: true },
     infoClose: "button",
     infoRows: "dl",
+    streamGraph: "canvas",
+    streamLogCopy: "button",
     bufferingOverlay: { tag: "div", hidden: true },
     gestureOverlay: { tag: "div", hidden: true },
     gestureMovieTitle: "p",
@@ -1238,6 +1248,8 @@ async function runPlayerScenario(runId, { search = "?movieId=m1", fetchHandler, 
     subtitleList: "div",
     subBrightness: { tag: "input", value: "100" },
     subBrightnessOut: "output",
+    subHeight: { tag: "input", value: "0" },
+    subHeightOut: "output",
     qualityWrap: { tag: "div", hidden: true },
     qualityBtn: "button",
     qualityMenu: { tag: "div", hidden: true },
@@ -1245,7 +1257,6 @@ async function runPlayerScenario(runId, { search = "?movieId=m1", fetchHandler, 
     infoBtn: "button",
     airplayBtn: { tag: "button", hidden: true },
     pipBtn: { tag: "button", hidden: true },
-    nativePlayerBtn: { tag: "button", hidden: true },
     rotateBtn: { tag: "button", hidden: true },
     fullscreenBtn: "button",
     fullscreenPath: "path",
@@ -1494,12 +1505,12 @@ test("app.js handles embedded player expiry, unavailable library retry, and lega
     libraryDown = false;
     retryBtn.click();
     await flushMicrotasks();
-    assert.ok(h.byId.get("home").querySelector(".poster-card"), "library loads on retry");
+    assert.ok(h.byId.get("home").querySelector(".movie-card"), "library loads on retry");
 
     // Open embedded player and simulate lumex-player-expired message from iframe.
-    h.byId.get("home").querySelector(".poster-card").click();
+    h.byId.get("home").querySelector(".movie-card").click();
     await flushMicrotasks();
-    h.byId.get("detailSheet").querySelector('[data-action="play"]').click();
+    h.byId.get("moviePageContent").querySelector('[data-action="play"]').click();
     const frame = h.doc.getElementById("playerFrame");
     assert.ok(frame);
     const fakeFrameWindow = {};
@@ -1545,7 +1556,7 @@ test("app.js handles embedded player expiry, unavailable library retry, and lega
     assert.equal(legacy.byId.get("connectPhoneBtn").hidden, false, "legacy player keeps Connect phone");
     assert.equal(legacy.byId.get("disconnectBtnLabel").textContent, "Disconnect");
     assert.equal(legacy.sseUrls.includes("/api/events"), true, "legacy player keeps SSE events");
-    assert.equal(legacy.byId.get("home").querySelectorAll('[data-row="continue"]').length, 1, "legacy player keeps Continue Watching");
+    assert.equal(legacy.byId.get("home").querySelectorAll('[data-home-row="continue"]').length, 1, "legacy player keeps Continue Watching");
     assert.equal(legacy.byId.get("addMovieBtn").hidden, true, "legacy canUpload grant ignored");
     assert.equal(legacy.byId.get("transfersWrap").hidden, true, "legacy canUpload grant ignored");
     assert.equal(legacy.mockFetch.calls.some((c) => c.url === "/api/transfers"), false, "no /api/transfers call for legacy canUpload");
@@ -1624,4 +1635,85 @@ test("bridge.js refreshes a stale CSRF token once for list edits", async () => {
   });
   await assert.rejects(stuck.setFavorite("m1", true));
   assert.equal(refreshes, 2);
+});
+
+test("player.js fetches paged WebVTT subtitles, renders active cues, and loads new pages on seek", async () => {
+  const token = "S".repeat(32);
+  const subRequests = [];
+  const makeVttResponse = (vtt) => ({
+    ok: true,
+    status: 200,
+    headers: { get: (k) => (k.toLowerCase() === "content-type" ? "text/vtt; charset=utf-8" : null) },
+    text: async () => vtt,
+    json: async () => { throw new Error("not json"); },
+  });
+  const env = await runPlayerScenario("player-paged-subs-1", {
+    hostFrame: { lumexInitialMovie: { id: "m1", title: "Arrival", delivery: "original" } },
+    fetchHandler: (url) => {
+      if (url === "/api/session") return makeJsonResponse(200, VIEWER_SESSION);
+      if (url === "/api/movie/m1") {
+        return makeJsonResponse(200, {
+          movieId: "m1",
+          delivery: "original",
+          audioTracks: [],
+          subtitleTracks: [{ id: "s0", label: "English", available: true, language: "eng", pageSeconds: 30 }],
+          playback: { mode: "original", container: "MKV", videoCodec: "H.264" },
+        });
+      }
+      if (url === "/api/stream/m1") return makeJsonResponse(200, { token, idleTimeoutSec: 30 });
+      if (url === `/s/${token}/subs/m1/s0.vtt?page=0`) {
+        subRequests.push(url);
+        return makeVttResponse("WEBVTT\n\n00:00:01.000 --> 00:00:04.000\n<i>Hello</i> &amp; welcome\n");
+      }
+      if (url === `/s/${token}/subs/m1/s0.vtt?page=1`) {
+        subRequests.push(url);
+        return makeVttResponse("WEBVTT\n\n00:00:31.000 --> 00:00:34.000\nSecond page\n");
+      }
+      if (url === `/s/${token}/subs/m1/s0.vtt?page=4`) {
+        subRequests.push(url);
+        return makeVttResponse("WEBVTT\n\n00:02:04.000 --> 00:02:07.000\nAfter seek\n");
+      }
+      if (url === `/s/${token}/subs/m1/s0.vtt?page=5`) {
+        subRequests.push(url);
+        return makeVttResponse("WEBVTT\n");
+      }
+      return makeJsonResponse(404, { ok: false, error: "not_found" });
+    },
+  });
+  try {
+    const video = env.byId.get("videoEl");
+    const subText = env.byId.get("subtitleText");
+    const subList = env.byId.get("subtitleList");
+    // Subtitle menu has "Off" and "English"
+    assert.equal(subList.children.length, 2);
+    video.currentTime = 2;
+    // Select English (second option)
+    subList.children[1].click();
+    await new Promise((r) => setTimeout(r, 30));
+
+    assert.equal(subRequests.includes(`/s/${token}/subs/m1/s0.vtt?page=0`), true, "fetches page 0");
+    assert.equal(subRequests.includes(`/s/${token}/subs/m1/s0.vtt?page=1`), true, "prefetches page 1");
+    assert.equal(subText.hidden, false, "renders active cue at t=2s");
+    assert.equal(subText.children.length, 1);
+    assert.equal(subText.children[0].textContent, "Hello & welcome");
+
+    // Advance past cue end -> clears overlay
+    video.currentTime = 10;
+    video.dispatchEvent({ type: "timeupdate", bubbles: false });
+    assert.equal(subText.hidden, true, "hides overlay when no cue is active");
+
+    // Seek to 125s -> fetches page 4 and renders its cue
+    video.currentTime = 125;
+    video.dispatchEvent({ type: "seeked", bubbles: false });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(subRequests.includes(`/s/${token}/subs/m1/s0.vtt?page=4`), true, "fetches page 4 on seek");
+    assert.equal(subText.hidden, false, "renders active cue at t=125s");
+    assert.equal(subText.children[0].textContent, "After seek");
+
+    // Turn subtitles off -> clears overlay
+    subList.children[0].click();
+    assert.equal(subText.hidden, true, "clears overlay when Off selected");
+  } finally {
+    env.cleanup();
+  }
 });

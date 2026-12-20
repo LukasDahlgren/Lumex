@@ -67,6 +67,20 @@ function names(value, max, maxLen = 80) {
   return out;
 }
 
+/** Billed cast as { name, character } (character "" when unknown), up to twelve. */
+function roles(value) {
+  if (!Array.isArray(value)) return [];
+  const out = [];
+  for (const entry of value) {
+    if (!entry || typeof entry !== "object") continue;
+    const name = shortString(entry.name, 80).trim();
+    if (!name || out.some((r) => r.name === name)) continue;
+    out.push({ name, character: shortString(entry.character, 80).trim() });
+    if (out.length >= 12) break;
+  }
+  return out;
+}
+
 function isoDate(value) {
   if (typeof value !== "string" || value.length > 40) return "";
   const ms = Date.parse(value);
@@ -122,13 +136,25 @@ export function toLibraryItem(movie, { allowHistory = true } = {}) {
     badges: Array.isArray(movie.badges)
       ? movie.badges.filter((b) => typeof b === "string" && b.length <= 24).slice(0, 8)
       : [],
+    watched: allowHistory && movie.watched === true,
     backdrop: artUrl(movie, "backdropUrl"),
+    backdrops: Array.isArray(movie.backdropUrls) ? movie.backdropUrls.filter(url =>
+      ["backdrop", "backdrop-1", "backdrop-2", "backdrop-3", "backdrop-4"]
+        .some(kind => url === `/api/art/${movie.id}/${kind}`)) : [],
     cardBackdrop: artUrl(movie, "cardBackdropUrl"),
     logo: artUrl(movie, "logoUrl"),
     tagline: shortString(movie.tagline, 200).trim(),
     director,
     genres,
     cast,
+    // Movie page "About the movie", from the host's cached TMDB description.
+    certification: shortString(movie.certification, 16).trim(),
+    originalTitle: shortString(movie.originalTitle, 200).trim(),
+    writers: names(movie.writers, 4),
+    studios: names(movie.studios, 4),
+    releaseDate: typeof movie.releaseDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(movie.releaseDate) ? movie.releaseDate : "",
+    originalLanguage: typeof movie.originalLanguage === "string" && /^[a-z]{2,3}$/.test(movie.originalLanguage) ? movie.originalLanguage : "",
+    roles: roles(movie.roles),
     ...(rating !== undefined ? { rating } : {}),
     ...(facets ? { facets } : {}),
   };
@@ -267,7 +293,17 @@ export function createWebBridge({ fetch: fetchImpl, csrfToken = () => "", refres
         : [];
       const watchlist = [...new Set((Array.isArray(data?.watchlist) ? data.watchlist : [])
         .filter((id) => typeof id === "string" && ids.has(id)))];
-      return { files, continueWatching, watchlist };
+      // The desktop's generated Home shelves (paired devices only; browser viewers never get them).
+      const homeShelves = [];
+      for (const shelf of Array.isArray(data?.homeShelves) ? data.homeShelves : []) {
+        if (!shelf || typeof shelf !== "object" || homeShelves.length >= 12) continue;
+        const id = typeof shelf.id === "string" && /^[A-Za-z0-9_-]{1,40}$/.test(shelf.id) ? shelf.id : "";
+        const title = shortString(shelf.title, 80).trim();
+        const movieIds = [...new Set((Array.isArray(shelf.movieIds) ? shelf.movieIds : [])
+          .filter((movieId) => typeof movieId === "string" && ids.has(movieId)))].slice(0, 40);
+        if (id && title && movieIds.length) homeShelves.push({ id, title, movieIds });
+      }
+      return { files, continueWatching, watchlist, homeShelves };
     },
 
     /** WebShareMovieInfo for one movie, or null when the host has none (or doesn't serve the route yet). */
@@ -276,7 +312,7 @@ export function createWebBridge({ fetch: fetchImpl, csrfToken = () => "", refres
       if (typeof movieId !== "string" || !MOVIE_ID_RE.test(movieId)) throw new BridgeError("bad_movie_id");
       const info = await getJson(`/api/movie/${movieId}`);
       if (!info || typeof info !== "object" || Array.isArray(info)) return null;
-      if (!historyAllowed() && "remembered" in info) {
+      if ((!historyAllowed() || currentCaps()?.isBrowser) && "remembered" in info) {
         const { remembered: _ignored, ...rest } = info;
         return rest;
       }

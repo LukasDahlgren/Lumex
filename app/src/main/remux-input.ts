@@ -1,3 +1,4 @@
+import { attachCudaJitCache } from "./cuda-jit-cache";
 import {
   watchMacWorkerMemory,
   MAC_WORKER_MEMORY_MIB,
@@ -146,7 +147,7 @@ export function launchRemuxTool(
  */
 export function launchNvdecTool(bin: string, args: string[]) {
   if (process.platform !== "win32") return launchRemuxTool(bin, args);
-  const sandbox = prepareWindowsMediaSandbox(bin, args);
+  const sandbox = attachCudaJitCache(prepareWindowsMediaSandbox(bin, args), bin);
   return { ...sandbox, args: ["--nvdec", ...sandbox.args] };
 }
 

@@ -43,6 +43,8 @@ const ART_WARM_MAX_PER_SESSION = 450;
 const ART_WARM_TIMEOUT_MS = 8_000;
 const MAX_GENRES = 8;
 const MAX_CAST = 5;
+const MAX_ROLES = 12;
+const MAX_CREDITS = 4;
 const MAX_NAME_CHARS = 80;
 const ART_CACHE_EXTS = ["jpg", "png", "webp"] as const;
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -86,6 +88,13 @@ export interface RichMovieMeta {
   genres?: string[];
   cast?: string[];
   rating?: number;
+  /** Movie-page "About the movie" facts from the same cached TMDB description. */
+  originalTitle?: string;
+  writers?: string[];
+  releaseDate?: string;
+  originalLanguage?: string;
+  studios?: string[];
+  roles?: { name: string; character?: string }[];
   favorite?: boolean;
   addedAt?: string;
   /** Remote TMDB URLs the host may warm into the disk cache; never sent to browsers. */
@@ -219,6 +228,21 @@ export function resolveRichMovieMeta(
   const rawTagline = (desc as { tagline?: unknown } | null)?.tagline;
   const tagline = typeof rawTagline === "string" ? rawTagline.trim().slice(0, 200) : "";
   const rating = desc ? peekSavedImdbRating(desc.imdbId) : null;
+  const details = desc?.details;
+  const writers = cleanNames(details?.writers, MAX_CREDITS);
+  const studios = cleanNames(details?.studios, MAX_CREDITS);
+  const releaseDate = typeof details?.releaseDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(details.releaseDate) ? details.releaseDate : "";
+  const originalLanguage = typeof details?.originalLanguage === "string" && /^[a-z]{2,3}$/i.test(details.originalLanguage)
+    ? details.originalLanguage.toLowerCase() : "";
+  const originalTitle = cleanName(desc?.originalTitle).slice(0, 200);
+  const roles: { name: string; character?: string }[] = [];
+  for (const role of Array.isArray(details?.roles) ? details.roles : []) {
+    const name = cleanName(role?.name);
+    if (!name || roles.some((r) => r.name === name)) continue;
+    const character = cleanName(role?.character);
+    roles.push(character ? { name, character } : { name });
+    if (roles.length >= MAX_ROLES) break;
+  }
   const favorite = getOverride(entry.relPath)?.favorite === true;
   const addedAt = isoDate(entry.addedAt) ?? isoDate(entry.modTime);
 
@@ -236,6 +260,12 @@ export function resolveRichMovieMeta(
     ...(genres.length ? { genres } : {}),
     ...(cast.length ? { cast } : {}),
     ...(typeof rating === "number" && Number.isFinite(rating) && rating >= 0 && rating <= 10 ? { rating } : {}),
+    ...(originalTitle ? { originalTitle } : {}),
+    ...(writers.length ? { writers } : {}),
+    ...(releaseDate ? { releaseDate } : {}),
+    ...(originalLanguage ? { originalLanguage } : {}),
+    ...(studios.length ? { studios } : {}),
+    ...(roles.length ? { roles } : {}),
     ...(favorite ? { favorite: true } : {}),
     ...(addedAt ? { addedAt } : {}),
     remoteArtUrls,

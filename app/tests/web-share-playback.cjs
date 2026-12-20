@@ -456,6 +456,27 @@ describe("delivery and cleanup", () => {
     assert.equal(a.stats().openRanges, 0);
   });
 
+  test("onDone reports delivered bytes and timing once", async () => {
+    const clock = fakeClock();
+    const a = admission(clock);
+    const s = session("s", clock);
+    const p = a.tryAcquire(s, "m", false);
+    const range = a.openRange(s, p.playbackId).range;
+    const out = sink();
+    const reports = [];
+    const body = Buffer.alloc(200 * 1024, 7);
+    const outcome = await deliverPlaybackRange({
+      range, destination: out.stream, limiters: createPlaybackLimiters(),
+      open: () => Readable.from([body]),
+      onDone: (stats) => reports.push(stats),
+    });
+    assert.equal(outcome, "complete");
+    assert.equal(reports.length, 1);
+    assert.equal(reports[0].outcome, "complete");
+    assert.equal(reports[0].bytes, body.length);
+    assert.ok(reports[0].sendMs >= 0 && reports[0].openMs >= 0 && reports[0].limiterMs >= 0);
+  });
+
   describe("loopback HTTP fixture", () => {
     const fixture = path.join(tmpRoot, "fixture.mkv");
     const bytes = crypto.randomBytes(3 * 1024 * 1024 + 123);

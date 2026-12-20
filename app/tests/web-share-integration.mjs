@@ -31,9 +31,11 @@ const open = async () => ({ size: media.length, contentType: "video/mp4",
 async function stack(t) {
   const stateDir = tempDir();
   const cancelled = [];
+  const progress = [];
   const host = await listenViewer({
     key: SERVICE_KEY, port: 0, pagesDir, lists: new WebShareViewerLists(), limiters: createPlaybackLimiters(),
     cancelClient: id => cancelled.push(id),
+    onViewerProgress: (...args) => progress.push(args),
     catalog: {
       library: async () => ({ movies: [movie], continueWatching: [movie.id] }),
       isShared: id => id === movie.id, isMoviePlayable: () => true,
@@ -55,7 +57,7 @@ async function stack(t) {
   const management = createWebShareManagementClient({ port: gw.managementServer.address().port,
     env: { LUMEX_GATEWAY_MANAGEMENT_KEY_FILE: key } });
   assert.equal((await management.setPassword(PASSWORD)).ok, true);
-  return { stateDir, host, management, port: gw.publicServer.address().port, cancelled };
+  return { stateDir, host, management, port: gw.publicServer.address().port, cancelled, progress };
 }
 
 async function login(send) {
@@ -69,7 +71,7 @@ async function login(send) {
 }
 
 test("gateway, management and host enforce viewer ownership and revoke active playback", async t => {
-  const { host, port, management, cancelled } = await stack(t);
+  const { host, port, management, cancelled, progress } = await stack(t);
   const jar = new Map();
   const send = options => request(port, { jar, ...options });
   assert.equal((await send({ path: "/api/library" })).status, 401);
@@ -101,6 +103,12 @@ test("gateway, management and host enforce viewer ownership and revoke active pl
   assert.equal((await playlist(b)).status, 200);
   assert.equal((await playlist(a)).status, 429);
   assert.equal((await send({ path: "/s/" + b + "/hls/fixture/master.m3u8?quality=auto" })).status, 200);
+  const report = { token: a, stop: false, positionSec: 92, durationSec: 600, status: "paused" };
+  const save = json => send({ path: "/api/playback", method: "POST", headers, json });
+  assert.equal((await save({ ...report, movieId: "other" })).status, 400);
+  assert.equal((await save({ ...report, positionSec: -1 })).status, 400);
+  assert.equal((await save(report)).status, 200);
+  assert.deepEqual(progress, [["fixture", a, 92, 600, "paused", false]]);
   for (const stop of [false, true]) {
     assert.equal((await send({ path: "/api/playback", method: "POST", headers, json: { token: a, stop } })).status, 200);
   }
@@ -181,7 +189,9 @@ test("real Caddy TLS through the gateway to the browser listener", { skip: !tlsA
     assert.equal((await send({path: "/api/watchlist", method: "POST", headers, json: { movieId: "fixture", on: true } })).status, 200);
     const lib = (await send({path: "/api/library"})).json;
     assert.deepEqual(lib.watchlist, ["fixture"]);
-    assert.equal(lib.movies[0].resumeSec, undefined);
+    assert.equal(lib.movies[0].resumeSec, 42);
+    assert.equal(lib.movies[0].watched, true);
+    assert.deepEqual(lib.continueWatching, ["fixture"]);
     const { token } = (await send({path: "/api/stream/fixture"})).json;
     const stream = await send({path: "/s/" + token + "/file/fixture", headers: { range: "bytes=3-5" }});
     assert.equal(stream.status, 206);

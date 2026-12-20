@@ -9,11 +9,12 @@ type Absent<T, Keys extends string> = Extract<Keys, keyof T> extends never ? tru
 
 export type BrowserContractChecks = [
   Assert<BrowserSessionContext["role"] extends "viewer" ? true : false>,
-  Assert<WebShareBrowserConfig["adminEnabled" | "historyEnabled"] extends false ? true : false>,
+  Assert<WebShareBrowserConfig["adminEnabled"] extends false ? true : false>,
   Assert<Absent<BrowserSession, "sessionId" | "credential" | "canUpload" | "imageToken">>,
+  Assert<WebShareBrowserConfig["historyEnabled"]>,
   Assert<Absent<BrowserProfile, "password" | "sessionId" | "deviceId" | "progress">>,
-  Assert<Absent<BrowserLibrary, "continueWatching" | "transfers">>,
-  Assert<Absent<BrowserMovie, "resumeSec" | "watched">>,
+  Assert<Absent<BrowserLibrary, "transfers">>,
+  Assert<Absent<BrowserMovie, "lastPlayedAt" | "relPath">>,
   Assert<Absent<BrowserMovieInfo, "remembered">>,
   Assert<Absent<WebShareBrowserApi, "GET /api/transfers" | "POST /api/transfers/url" | "POST /api/transfers/cancel">>,
   Assert<Absent<WebShareBrowserApi["POST /login"]["body"], "role" | "profileId" | "canUpload">>,

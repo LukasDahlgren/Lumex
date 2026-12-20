@@ -25,6 +25,6 @@
   padding: 0.13em 0.39em;
   border-radius: 0.17em;
   filter: brightness(var(--sub-brightness));
-  text-shadow: 0 0 3px #000, 0 1px 3px #000, 0 2px 6px rgba(0, 0, 0, 0.9);
+  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.9);
   white-space: pre-wrap;
 }

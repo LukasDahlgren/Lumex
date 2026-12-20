@@ -850,12 +850,55 @@ export interface SharingActivityClient {
   player?: { status: string; positionSec: number; durationSec?: number; error?: string };
 }
 
+export interface BrowserViewerStream {
+  playbackId: string;
+  sessionId: string;
+  movieId: string;
+  relPath?: string;
+  title?: string;
+  delivery: SharingDelivery;
+  quality?: string;
+  videoCodec?: string;
+  audioFormat?: string;
+  resolution?: string;
+  startedAt: number;
+  lastActivityAt: number;
+  openRanges: number;
+  requests: number;
+  bytesSent: number;
+  sourceBytes: number;
+  bitsPerSecond: number;
+  positionSec?: number;
+  durationSec?: number;
+  status?: "playing" | "paused" | "ended";
+  bufferedBytes?: number;
+}
+
+export interface BrowserViewerActivity {
+  enabled: boolean;
+  publicUrl?: string;
+  streams: BrowserViewerStream[];
+  limits: { maxStreams: number; maxTranscodes: number };
+  totals: {
+    activeStreams: number;
+    activeTranscodes: number;
+    openRanges: number;
+    bitsPerSecond: number;
+    sourceBitsPerSecond: number;
+    bytesSent: number;
+    sourceBytes: number;
+    requests: number;
+    rejectedBusy: number;
+  };
+}
+
 export interface SharingActivity {
   generatedAt: number;
   dlnaRunning: boolean;
   webRunning: boolean;
   totals: { activeStreams: number; bitsPerSecond: number; bytesSent: number; clientsOnline: number };
   clients: SharingActivityClient[];
+  browser?: BrowserViewerActivity;
 }
 
 export type WebShareManagementErrorCode =
@@ -977,6 +1020,7 @@ export interface LumexBridge {
   revokeWebShareSession: (sessionId: string) => Promise<WebShareManagementActionResult>;
   revokeWebShareRememberedDevice: (deviceId: string) => Promise<WebShareManagementActionResult>;
   revokeAllWebShareSessions: () => Promise<WebShareManagementActionResult>;
+  stopWebShareBrowserStream: (playbackId: string) => Promise<{ ok: boolean; stopped?: boolean; error?: string; message?: string }>;
   getSharingActivity: () => Promise<SharingActivity>;
   getDlnaSettings: () => Promise<DlnaSettings>;
   updateDlnaSettings: (patch: Partial<DlnaSettings>) => Promise<DlnaSettings>;

@@ -6,7 +6,7 @@ import type { SharingActivity, SharingActivityClient, SharingDelivery } from "..
 import { getDlnaState } from "./dlna";
 import { sharingActivity } from "./sharing-activity";
 import { getWebShareDeviceActivity, getWebShareState } from "./web-share";
-import { resolveWebShareMovieRelPath } from "./web-share-host";
+import { getWebShareViewerActivity, resolveWebShareMovieRelPath } from "./web-share-host";
 
 /** A DLNA renderer with no open stream still counts as connected this long after its last request. */
 const DLNA_ONLINE_MS = 60_000;
@@ -85,5 +85,11 @@ export function getSharingActivity(now = Date.now()): SharingActivity {
     totals.bytesSent += c.bytesSent;
     totals.clientsOnline += c.online ? 1 : 0;
   }
-  return { generatedAt: now, dlnaRunning, webRunning, totals, clients };
+  const browser = typeof getWebShareViewerActivity === "function" ? getWebShareViewerActivity() : undefined;
+  if (browser?.enabled) {
+    totals.activeStreams += browser.totals.activeStreams;
+    totals.bitsPerSecond += browser.totals.bitsPerSecond;
+    totals.bytesSent += browser.totals.bytesSent;
+  }
+  return { generatedAt: now, dlnaRunning, webRunning, totals, clients, ...(browser ? { browser } : {}) };
 }

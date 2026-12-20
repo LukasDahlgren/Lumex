@@ -1,4 +1,5 @@
 // FFmpeg transcode helpers shared by Web Sharing (HLS / live MPEG-TS), GPU live encoding, Deep Clean and DLNA.
+import { cudaJitCacheReady, warmCudaJitCache } from "./cuda-jit-cache";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { diagnosticLog } from "./diagnostic-log";
@@ -328,8 +329,17 @@ async function canRunEncoder(ffmpegBin: string, encoder: LiveVideoEncoder, tenBi
 }
 
 const cudaScaleBins = new Set<string>();
+/**
+ * scale_cuda keeps a scaled transcode zero-copy on the GPU. Without a warm CUDA JIT cache each
+ * sandboxed worker spends ~9.7 s compiling it, so it is used once cuda-jit-cache.ts has built one.
+ * LUMEX_CUDA_SCALE=1 forces it on, and LUMEX_CUDA_SCALE=0 forces it off.
+ */
 export function hasLiveCudaScale(bin: string): boolean {
-  return cudaScaleBins.has(bin);
+  if (!cudaScaleBins.has(bin)) return false;
+  const forced = process.env.LUMEX_CUDA_SCALE;
+  if (forced === "1") return true;
+  if (forced === "0") return false;
+  return cudaJitCacheReady(bin);
 }
 
 /**
@@ -353,11 +363,16 @@ export async function detectLiveVideoEncoder(ffmpegBin: string): Promise<LiveVid
     for (const candidate of HARDWARE_ENCODER_PRIORITY) {
       if (!available.includes(candidate)) continue;
       if (await canRunEncoder(ffmpegBin, candidate)) {
-        // The isolated Windows worker can pay ~9 s of CUDA filter startup on every
-        // seek. Keep scaling opt-in until that cost is gone. Unscaled NVDEC is unaffected.
-        if (candidate === "hevc_nvenc" && process.env.LUMEX_CUDA_SCALE === "1") {
+        // scale_cuda pays ~9.7 s of CUDA JIT in each fresh sandbox. Warm a persistent cache in the
+        // background; hasLiveCudaScale turns scaling on once it exists.
+        if (candidate === "hevc_nvenc" && process.env.LUMEX_CUDA_SCALE !== "0") {
           const filters = await runEncoderCheck(ffmpegBin, ["-hide_banner", "-filters"], 5_000).catch(() => "");
-          if (/^\s*\S+\s+scale_cuda\s/m.test(filters)) cudaScaleBins.add(ffmpegBin);
+          if (/^\s*\S+\s+scale_cuda\s/m.test(filters)) {
+            cudaScaleBins.add(ffmpegBin);
+            if (process.platform === "win32") {
+              setTimeout(() => { void warmCudaJitCache(ffmpegBin); }, 10_000).unref();
+            }
+          }
         }
         encoderCache.set(ffmpegBin, candidate);
         diagnosticLog("app", `[LiveTranscode] Using hardware video encoder: ${candidate}`);

@@ -106,10 +106,14 @@ test("app.html installs as a Home Screen web app", () => {
   assert.ok(manifest.icons.some((icon) => icon.purpose === "maskable"), "Android maskable icon");
 });
 
-test("home page uses a top bar, not the desktop sidebar", () => {
-  assert.match(APP_HTML, /<header class="topbar"/);
-  assert.doesNotMatch(APP_HTML, /class="sidebar/);
-  for (const id of ["searchInput", "screenChip", "menuBtn", "modeLink", "disconnectBtn", "home", "detailSheet", "screenDialog", "toast"]) {
+test("home page uses the desktop layout: a sidebar beside a raised pane", () => {
+  assert.match(APP_HTML, /<aside class="sidebar" id="sidebar"/);
+  assert.match(APP_HTML, /<div class="main-pane" id="mainPane">/);
+  assert.doesNotMatch(APP_HTML, /class="topbar/);
+  for (const id of [
+    "searchInput", "sidebarNav", "sidebarBackBtn", "sidebarOpenBtn", "sidebarCloseBtn", "sidebarScrim", "screenChip", "menuBtn",
+    "modeLink", "disconnectBtn", "settingsBtn", "pageTitle", "statsBar", "home", "moviePage", "moviePageContent", "screenDialog", "toast",
+  ]) {
     assert.match(APP_HTML, new RegExp(`id="${id}"`), id);
   }
 });
@@ -339,95 +343,140 @@ async function items() {
   };
 }
 
-test("poster and wide cards render text-only titles and progress", async () => {
+test("poster and landscape cards render text-only titles and progress", async () => {
   const view = await load("web-share/app-ui/view.js");
   const { alien, xss, heat } = await items();
 
   const poster = view.buildPosterCard(doc, alien, 3);
   assert.equal(poster.tagName, "BUTTON");
+  assert.ok(poster.classList.contains("movie-card"));
   assert.equal(poster.dataset.idx, "3");
   assert.equal(poster.attributes["aria-label"], "Alien (1979)");
   assert.equal(poster.find("poster-img")[0].src, "/api/poster/a1");
-  assert.equal(poster.find("progress").length, 1);
+  assert.equal(poster.find("card-poster-progress").length, 1);
 
   const fallback = view.buildPosterCard(doc, xss, 0);
   assert.equal(fallback.find("poster-img").length, 0);
-  assert.equal(fallback.find("art-fallback-title")[0].textContent, "<img src=x onerror=alert(1)>");
+  assert.equal(fallback.find("poster-fallback-title")[0].textContent, "<img src=x onerror=alert(1)>");
 
-  const wide = view.buildWideCard(doc, heat, 1);
+  const wide = view.buildLandscapeCard(doc, heat, 1, { resume: true });
   assert.equal(wide.dataset.resume, "true");
-  assert.equal(wide.find("wide-img")[0].src, "/api/art/r1/card-backdrop");
-  assert.equal(wide.find("wide-logo")[0].alt, "Heat");
-  assert.match(wide.find("wide-caption-meta")[0].textContent, /left$/);
+  assert.ok(wide.classList.contains("is-landscape"));
+  assert.equal(wide.find("card-art-backdrop")[0].src, "/api/art/r1/card-backdrop");
+  assert.equal(wide.find("card-art-logo")[0].alt, "Heat");
+  assert.match(wide.find("card-art-meta")[0].textContent, /left$/);
+  assert.equal(wide.find("card-art-progress").length, 1);
+  assert.equal(view.buildLandscapeCard(doc, heat, 1).dataset.resume, undefined, "only Continue Watching resumes");
 });
 
-test("rows keep data-idx in render order", async () => {
+test("Home shelves and the All Movies grid keep data-idx in render order", async () => {
   const view = await load("web-share/app-ui/view.js");
   const { alien, heat } = await items();
   const rendered = [];
-  const row = view.buildRow(doc, "watchlist", "My Watchlist", [alien, heat], rendered);
-  const grid = view.buildGrid(doc, "all", "All Movies", [heat], rendered, "1 movie");
+  const row = view.buildHomeRow(doc, "watchlist", "Watchlist", [alien, heat], rendered);
+  const grid = view.buildHomeGrid(doc, "all", "All Movies", [heat], rendered);
   assert.deepEqual(rendered.map((i) => i.id), ["a1", "r1", "r1"]);
-  assert.deepEqual(row.find("poster-card").map((c) => c.dataset.idx), ["0", "1"]);
-  assert.deepEqual(grid.find("poster-card").map((c) => c.dataset.idx), ["2"]);
-  assert.equal(row.find("row-title")[0].textContent, "My Watchlist");
+  assert.deepEqual(row.find("movie-card").map((c) => c.dataset.idx), ["0", "1"]);
+  assert.deepEqual(grid.find("movie-card").map((c) => c.dataset.idx), ["2"]);
+  assert.equal(row.find("home-row-title")[0].textContent, "Watchlist");
+  assert.equal(row.find("home-row-scroll-btn").length, 2);
 });
 
-test("hero shows art, logo, facts and resume", async () => {
+test("sidebar lists Home, Continue Watching and the Library lists with counts", async () => {
   const view = await load("web-share/app-ui/view.js");
-  const { heat } = await items();
-  const hero = view.buildHero(doc, heat, 0);
-  assert.equal(hero.find("hero-img")[0].src, "/api/art/r1/backdrop");
-  assert.equal(hero.find("hero-title-logo")[0].alt, "Heat");
-  assert.match(hero.textContent, /1995/);
-  assert.match(hero.textContent, /2h 50m/);
-  assert.match(hero.textContent, /4K/);
-  assert.match(hero.textContent, /Dolby Vision/);
-  assert.match(hero.action("play").textContent, /Resume/);
-  assert.equal(hero.find("hero-overview")[0].textContent, "<b>bold</b>", "overview stays text");
+  const [group, section] = view.buildSidebarNav(doc, {
+    active: "favorites",
+    counts: { all: 12, continue: 2, favorites: 3, watchlist: 0, recent: 1 },
+    show: { continue: true, recent: true, unwatched: false },
+  });
+  const items = [...group.all(), ...section.all()].filter((n) => n.dataset.sidebarFilter);
+  assert.deepEqual(items.map((n) => n.dataset.sidebarFilter), ["all", "continue", "favorites", "watchlist", "recent"]);
+  assert.ok(items.find((n) => n.dataset.sidebarFilter === "favorites").classList.contains("active"));
+  assert.equal(items.find((n) => n.dataset.sidebarFilter === "all").classList.contains("active"), false);
 });
 
-test("detail sheet shows list toggles only when the device may edit", async () => {
+test("movie page shows the desktop hero, facts and About the movie", async () => {
+  const view = await load("web-share/app-ui/view.js");
+  const { toLibraryItem } = await load("web-share/app-ui/bridge.js");
+  const heat = toLibraryItem({
+    ...RICH,
+    backdropUrls: ["/api/art/r1/backdrop", "/api/art/r1/backdrop-2"],
+    certification: "15",
+    director: "Michael Mann",
+    writers: ["Michael Mann"],
+    releaseDate: "1995-12-15",
+    originalLanguage: "en",
+    studios: ["Warner Bros.", "Regency", "Forward Pass"],
+    cast: ["Al Pacino", "Robert De Niro"],
+    roles: [{ name: "Al Pacino", character: "Vincent Hanna" }, { name: "Robert De Niro" }],
+  });
+  const page = view.buildMoviePage(doc, heat, { role: "player", canEdit: true });
+  const backdrops = page.find("movie-page-backdrop");
+  assert.equal(backdrops.length, 2, "every TMDB backdrop, deduplicated");
+  assert.ok(backdrops[0].classList.contains("is-active"));
+  assert.equal(backdrops[1].src, undefined, "later backdrops load right before they show");
+  assert.equal(backdrops[1].dataset.src, "/api/art/r1/backdrop-2");
+  assert.match(page.action("backdrop-next").textContent, /^1 \/ 2$/);
+  assert.equal(page.all().find((n) => n.id === "moviePageTitle").textContent, "Heat");
+  assert.match(page.find("movie-page-facts")[0].textContent, /1995/);
+  assert.match(page.find("movie-page-facts")[0].textContent, /2h 50m/);
+  assert.match(page.find("movie-page-facts")[0].textContent, /4K/);
+  assert.match(page.action("play").textContent, /^Resume/);
+  assert.ok(page.action("play").classList.contains("btn-primary"), "Play is the filled control");
+  assert.equal(page.find("movie-page-genres")[0].textContent, "Crime · Drama");
+  assert.match(page.find("movie-page-synopsis")[0].textContent, /<b>bold<\/b>/, "overview stays text");
+
+  const about = page.find("movie-page-about")[0];
+  assert.match(about.textContent, /About the movie/);
+  assert.match(about.textContent, /Michael Mann/);
+  assert.match(about.textContent, /Vincent Hanna/);
+  assert.match(about.textContent, /15/);
+  assert.deepEqual(page.find("movie-cast-link").map((n) => n.dataset.person), ["Al Pacino", "Robert De Niro"]);
+  assert.match(page.find("movie-page-starring")[0].textContent, /Starring Al Pacino, Robert De Niro/);
+});
+
+test("movie page shows list toggles only when the device may edit", async () => {
   const view = await load("web-share/app-ui/view.js");
   const { heat, xss } = await items();
-  const owner = view.buildDetail(doc, heat, { role: "player", canEdit: true });
+  const owner = view.buildMoviePage(doc, heat, { role: "player", canEdit: true });
   assert.equal(owner.action("favorite").attributes["aria-pressed"], "true");
-  assert.equal(owner.action("favorite").attributes["aria-label"], "Remove from Favorites");
+  assert.equal(owner.action("favorite").attributes["aria-label"], "Favorite");
+  assert.equal(owner.action("favorite").title, "Remove from Favorites");
   assert.equal(owner.action("watchlist").attributes["aria-pressed"], "false");
+  assert.equal(owner.action("watchlist").attributes["aria-label"], "Add to Watchlist");
   assert.ok(owner.action("play-start"), "resume offers start over");
   assert.equal(owner.action("choose-screen"), null, "players don't pick screens");
-  assert.doesNotMatch(owner.textContent, /Michael Mann|Al Pacino/, "no credits");
 
-  const guest = view.buildDetail(doc, heat, { role: "remote", canEdit: false, screen: { name: "TV", online: true } });
+  const guest = view.buildMoviePage(doc, heat, { role: "remote", canEdit: false, screen: { name: "TV", online: true } });
   assert.equal(guest.action("favorite"), null);
   assert.equal(guest.action("watchlist"), null);
-  assert.match(guest.action("choose-screen").textContent, /TV/);
+  assert.equal(guest.action("choose-screen").attributes["aria-label"], "Play on TV");
+  assert.match(guest.find("movie-page-screen")[0].textContent, /Plays on TV/);
 
-  const unplayable = view.buildDetail(doc, xss, { canEdit: true });
+  const unplayable = view.buildMoviePage(doc, xss, { canEdit: true });
   assert.equal(unplayable.action("play").disabled, true);
-  assert.equal(unplayable.find("detail-notice").length, 1);
+  assert.equal(unplayable.find("movie-page-notice").length, 1);
 });
 
-test("pure helpers: resume rules, hero pick, recently added, search", async () => {
+test("pure helpers: resume rules, recently added, search", async () => {
   const view = await load("web-share/app-ui/view.js");
   assert.equal(view.resumePosition({ positionSec: 3, durationSec: 100 }), 0);
   assert.equal(view.resumePosition({ positionSec: 6990, durationSec: 7020 }), 0, "finished");
   assert.equal(view.resumePosition({ positionSec: 1800, durationSec: 7020 }), 1800);
   assert.equal(view.formatDuration(7020), "1h 57m");
-  assert.equal(view.playLabel({ progress: { positionSec: 1800, durationSec: 7020 } }), "Resume");
+  assert.equal(view.playLabel({ progress: { positionSec: 1800, durationSec: 7020 } }), "Resume 30:00");
   assert.equal(view.playLabel({}), "Play");
-
-  const a = { id: "a", backdrop: "" }; const b = { id: "b", backdrop: "/x" }; const c = { id: "c", backdrop: "/y" };
-  assert.equal(view.pickHero({ continueItems: [a, c], watchlistItems: [b], allItems: [a, b, c] }).id, "b", "only the first in-progress movie leads");
-  assert.equal(view.pickHero({ continueItems: [c], watchlistItems: [b] }).id, "c");
-  assert.equal(view.pickHero({ allItems: [a] }), null);
 
   const recent = view.recentlyAdded([{ id: "o", addedAt: "2020-01-01" }, { id: "n", addedAt: "2026-01-01" }, { id: "u" }]);
   assert.deepEqual(recent.map((i) => i.id), ["n", "o"]);
+  const now = Date.parse("2026-12-10T00:00:00Z");
+  assert.equal(view.isRecentMovie({ addedAt: "2026-12-08T00:00:00Z" }, now), true);
+  assert.equal(view.isRecentMovie({ addedAt: "2026-11-01T00:00:00Z" }, now), false);
 
   const { heat, alien } = await items();
   assert.deepEqual(view.searchItems([heat, alien], "crime").map((i) => i.id), ["r1"]);
   assert.deepEqual(view.searchItems([heat, alien], "alien 1979").map((i) => i.id), ["a1"]);
+  assert.equal(view.synopsisExcerpt("x".repeat(300)).length <= view.SYNOPSIS_EXCERPT + 1, true);
 });
 
 test("app glue wires toggles, guests and resume", () => {
@@ -469,10 +518,9 @@ test("iPhone Play hands the tap to a preloaded player frame, which plays inline 
   assert.doesNotMatch(player, /wantNativeFullscreen|native-launch/);
   assert.doesNotMatch(read("web-share/assets/player.css"), /native-launch/);
   assert.match(read("web-share/player.html"), /<video id="videoEl" class="player-video" playsinline /);
-  const enterCalls = [...player.matchAll(/video\.webkitEnterFullscreen\(\)/g)];
-  assert.equal(enterCalls.length, 1, "Apple's player opens from one place only");
+  assert.doesNotMatch(player, /video\.webkitEnterFullscreen\(\)/, "Apple's fullscreen player is not offered");
   const iosControls = player.slice(player.indexOf("function setupIosPresentationControls"), player.indexOf("function updateFullscreenButton"));
-  assert.match(iosControls, /\$\("nativePlayerBtn"\)[\s\S]*addEventListener\("click", \(\) => \{[\s\S]*video\.webkitEnterFullscreen\(\)/);
+  assert.doesNotMatch(iosControls, /nativePlayerBtn/);
   // Done in Apple's player returns to our HUD instead of ending playback.
   const endHandler = player.slice(player.indexOf('"webkitendfullscreen"'), player.indexOf("setupIosPresentationControls();"));
   assert.doesNotMatch(endHandler, /stopPlayback/);
@@ -495,13 +543,13 @@ test("iPhone fullscreen fills the screen in our HUD; element fullscreen is uncha
   assert.match(iosControls, /^function setupIosPresentationControls\(\) \{\s*if \(!nativeFullscreenOnly\) return;/);
   assert.match(iosControls, /webkitplaybacktargetavailabilitychanged[\s\S]*event\.availability !== "available"/);
   assert.match(iosControls, /webkitShowPlaybackTargetPicker\(\)/);
-  assert.match(iosControls, /requestPictureInPicture\(\)/);
-  assert.match(iosControls, /webkitSetPresentationMode\(/);
+  assert.doesNotMatch(iosControls, /requestPictureInPicture\(\)/);
+  assert.doesNotMatch(iosControls, /webkitSetPresentationMode\(/);
   const html = read("web-share/player.html");
-  for (const id of ["airplayBtn", "pipBtn", "videoFillBtn", "rotateBtn", "nativePlayerBtn"]) {
+  for (const id of ["airplayBtn", "videoFillBtn", "rotateBtn"]) {
     assert.match(html, new RegExp(`<button class="hud-btn" id="${id}" type="button" aria-label="[^"]+"[^>]* hidden>`), id);
   }
-  assert.match(html, /<div class="hud-top-right" id="hudTopRight">[\s\S]*?id="airplayBtn"[\s\S]*?id="pipBtn"[\s\S]*?id="nativePlayerBtn"/);
+  assert.doesNotMatch(html, /nativePlayerBtn/);
   // Pseudo-fullscreen fills the dynamic viewport; the HUD pads by the host page's safe areas in a frame.
   const css = read("web-share/assets/player.css");
   assert.match(css, /\.player-stage\.video-fill \.player-video \{[^}]*object-fit: cover;/);
@@ -952,4 +1000,15 @@ test("home page and player choose the HLS stream with the same shared helpers", 
   assert.match(player, /hlsUrl\(movieId, state.audioTrackId, state.quality, state.videoFormat, state.audioFormat, startSec\)/);
   assert.match(player, /startPosition: startSec > 0 \? startSec : -1/);
   assert.match(choice, /QUALITY_VALUES = Object\.freeze\(\["auto", "original", "1080p", "720p"\]\)/);
+});
+
+test("native HLS on Auto requests original quality when uncapped so iPhone opens in 4K", async () => {
+  const { effectiveHlsQuality } = await load("web-share/assets/hls-choice.js");
+  const uncapped = { delivery: "hls", playback: { mode: "compatible" } };
+  const capped = { delivery: "hls", playback: { mode: "transcoded" } };
+  assert.equal(effectiveHlsQuality("auto", uncapped, "auto", true), "original");
+  assert.equal(effectiveHlsQuality("auto", capped, "auto", true), "auto", "host caps stay respected");
+  assert.equal(effectiveHlsQuality("auto", uncapped, "h264", true), "auto", "SDR tone-mapping fallback stays intact");
+  assert.equal(effectiveHlsQuality("1080p", uncapped, "auto", true), "1080p", "explicit 1080p choice is honored");
+  assert.equal(effectiveHlsQuality("auto", uncapped, "auto", false), "auto", "hls.js keeps its stall-fallback Auto rung");
 });

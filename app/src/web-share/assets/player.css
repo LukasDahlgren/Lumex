@@ -63,19 +63,25 @@ html.pseudo-fullscreen body {
   padding-bottom: calc(14px + var(--safe-bottom));
 }
 
-.player-stage.force-landscape .subtitle-overlay {
-  padding: 0 6% calc(4.5% + var(--safe-bottom));
+.player-stage.force-landscape .hud-menu {
+  left: auto;
+  right: 0;
+  width: min(320px, calc(100% - 32px));
+  max-height: calc(100vw - 108px);
+  max-height: calc(100dvw - 108px);
 }
 
-.player-stage.force-landscape .hud-menu {
-  width: min(300px, 86%);
-  max-height: min(65vw, 250px);
-  max-height: calc(100dvw - 140px);
+.player-stage.force-landscape .hud-menu .menu-option {
+  min-height: 36px;
+  padding: 5px 10px 5px 8px;
 }
 
 .player-stage.force-landscape .info-panel {
-  width: min(360px, calc(100% - 32px));
-  max-height: calc(100% - 120px);
+  top: calc(48px + var(--safe-top));
+  left: auto;
+  right: max(16px, var(--safe-right));
+  width: min(380px, calc(100% - 32px));
+  max-height: calc(100% - 110px);
 }
 
 /* ---------- Cinema video stage ---------- */
@@ -87,6 +93,8 @@ html.pseudo-fullscreen body {
   align-items: center;
   justify-content: center;
   overflow: hidden;
+  /* Subtitles size against the stage like the app's player does against its window. */
+  container-type: size;
 }
 
 .player-stage.cursor-hidden {
@@ -150,18 +158,16 @@ html.pseudo-fullscreen body {
 
 .gesture-card {
   width: min(420px, 100%);
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.085) 0%, rgba(255, 255, 255, 0.02) 100%),
-    rgba(28, 28, 30, 0.88);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  border-radius: 16px;
+  background: var(--pop-bg);
+  border: 1px solid var(--pop-border);
+  border-radius: var(--pop-radius);
   padding: 26px 24px;
   text-align: center;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 12px;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 24px 64px rgba(0, 0, 0, 0.65);
+  box-shadow: var(--pop-shadow);
 }
 
 .gesture-title {
@@ -360,7 +366,7 @@ body.keyboard-nav .hud-center-btn:focus-visible {
 
 .hud-movie-title {
   margin: 0;
-  font-size: 20px;
+  font-size: 18px;
   font-weight: 600;
   letter-spacing: -0.015em;
   color: #ffffff;
@@ -370,21 +376,12 @@ body.keyboard-nav .hud-center-btn:focus-visible {
   white-space: nowrap;
 }
 
-.hud-movie-meta {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-size: 13px;
-  color: rgba(228, 228, 228, 0.78);
-  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
-  white-space: nowrap;
-}
-
 /* Bottom row: elapsed · seek line · remaining (exact player-hud.h) */
 .timeline-wrap {
   position: relative;
   display: grid;
-  grid-template-columns: 58px 1fr 58px;
+  grid-template-columns: 9ch minmax(0, 1fr) 9ch;
+  font: 12px var(--font-mono);
   align-items: center;
   gap: 6px;
   min-height: 28px;
@@ -392,7 +389,8 @@ body.keyboard-nav .hud-center-btn:focus-visible {
 }
 
 .timeline-time {
-  font-size: 12.5px;
+  font-family: var(--font-mono);
+  font-size: 12px;
   color: rgba(228, 228, 228, 0.88);
   text-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
   white-space: nowrap;
@@ -408,16 +406,15 @@ body.keyboard-nav .hud-center-btn:focus-visible {
   transform: translateX(-50%);
   white-space: nowrap;
   padding: 5px 11px;
-  border-radius: 999px;
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.085) 0%, rgba(255, 255, 255, 0.02) 100%),
-    rgba(28, 28, 30, 0.88);
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: var(--pop-radius);
+  font-family: var(--font-mono);
+  background: var(--pop-bg);
+  border: 1px solid var(--pop-border);
   color: #ffffff;
   font-size: 12px;
   font-weight: 600;
   pointer-events: none;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 8px 20px rgba(0, 0, 0, 0.5);
+  box-shadow: var(--pop-shadow);
 }
 
 .timeline-range,
@@ -585,7 +582,10 @@ body.keyboard-nav .hud-btn:focus-visible {
   z-index: 10;
   display: flex;
   justify-content: center;
-  padding: 0 6vw calc(4.5vh + var(--safe-bottom));
+  /* App geometry (subtitle-appearance.ts / tv.css .sub-layer): 160 px sides, 90 px up on a 1920x1080 frame. */
+  --sub-frame: min(1cqh, 0.5625cqw);
+  --sub-base-size: calc(4.26 * var(--sub-frame));
+  padding: 0 8.33cqw calc((8.33 + var(--sub-raise, 0)) * var(--sub-frame) + var(--safe-bottom));
   pointer-events: none;
   transition: transform 0.22s var(--sidebar-ease);
 }
@@ -606,6 +606,25 @@ video::cue {
   display: none;
 }
 
+.subtitle-pgs-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  pointer-events: none;
+  z-index: 10;
+  opacity: var(--sub-brightness, 1);
+}
+
+.subtitle-pgs-canvas[hidden] {
+  display: none;
+}
+
+.player-stage.video-fill .subtitle-pgs-canvas {
+  object-fit: cover;
+}
+
 .subtitle-text .sub-line + .sub-line {
   margin-top: 0.15em;
 }
@@ -617,7 +636,7 @@ video::cue {
 
 .hud-menu,
 .info-panel {
-  background: rgba(8, 8, 8, 0.96);
+  background: var(--pop-bg);
   border: 1px solid var(--pop-border);
   border-radius: var(--pop-radius);
   box-shadow: var(--pop-shadow);
@@ -745,6 +764,11 @@ body.keyboard-nav .menu-option:focus-visible .menu-option-note {
   color: var(--text-2);
 }
 
+.menu-slider .volume-range {
+  width: 100%;
+  min-width: 0;
+}
+
 .menu-slider output {
   text-align: right;
   color: var(--text);
@@ -780,8 +804,46 @@ body.keyboard-nav .menu-option:focus-visible .menu-option-note {
 
 .info-rows dd {
   margin: 0;
+  min-width: 0;
   color: var(--text);
   overflow-wrap: anywhere;
+}
+
+.stream-health {
+  padding: 8px 10px 2px;
+  display: grid;
+  gap: 8px;
+}
+
+.stream-graph {
+  display: block;
+  width: 100%;
+  height: 72px;
+  border: 1px solid var(--pop-sep);
+  border-radius: var(--pop-control-radius);
+}
+
+.stream-log-copy {
+  justify-self: start;
+  min-height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--pop-border);
+  border-radius: var(--pop-control-radius);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.stream-log-copy:hover {
+  background: var(--pop-hover);
+}
+
+.stream-log-scratch {
+  position: fixed;
+  left: -9999px;
+  top: 0;
+  opacity: 0;
 }
 
 .info-close {
@@ -806,10 +868,25 @@ body.keyboard-nav .menu-option:focus-visible .menu-option-note {
   }
 
   .hud-menu {
-    width: min(300px, 100%);
-    background:
-      linear-gradient(180deg, rgba(255, 255, 255, 0.085) 0%, rgba(255, 255, 255, 0.02) 100%),
-      rgba(28, 28, 30, 0.97);
+    left: 0;
+    right: 0;
+    width: auto;
+    max-height: min(65vh, 420px);
+    max-height: min(65dvh, 420px);
+    padding: 6px;
+  }
+
+  .hud-menu .menu-option {
+    min-height: 44px;
+    padding: 8px 12px 8px 10px;
+  }
+
+  .info-panel {
+    left: 12px;
+    right: 12px;
+    width: auto;
+    top: calc(56px + var(--safe-top));
+    max-height: calc(100% - 140px);
   }
 }
 
@@ -828,9 +905,23 @@ body.keyboard-nav .menu-option:focus-visible .menu-option-note {
   }
 }
 
-/* Narrow iPhones: keep title clean alongside Audio / Subtitles / Quality / Info. */
-@media (max-width: 400px) {
-  .player-stage.ios-controls .hud-movie-meta {
-    display: none;
+/* Short landscape mobile viewports (phones held horizontally). */
+@media (max-height: 500px) {
+  .hud-menu {
+    width: min(320px, calc(100vw - 32px));
+    max-height: calc(100vh - 108px);
+    max-height: calc(100dvh - 108px);
+  }
+
+  .hud-menu .menu-option {
+    min-height: 36px;
+    padding: 5px 10px 5px 8px;
+  }
+
+  .info-panel {
+    top: calc(48px + var(--safe-top));
+    right: max(16px, var(--safe-right));
+    width: min(380px, calc(100vw - 32px));
+    max-height: calc(100% - 110px);
   }
 }

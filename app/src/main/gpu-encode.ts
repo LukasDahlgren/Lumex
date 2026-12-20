@@ -1,3 +1,4 @@
+import { attachCudaJitCache } from "./cuda-jit-cache";
 import { subtitleBurnInFilterGraph } from "./subtitle-burn";
 import { DOWNLOAD_PROGRESS_ARGS, watchDownloadProgress, type ConversionListener } from "./download-progress";
 import type { DownloadQuality, TransferJob } from "../shared/types";
@@ -28,7 +29,8 @@ const DECODER_THREADS = "0";
 export type DownloadDecoder = NonNullable<TransferJob["downloadDecoder"]>;
 
 function launchRawEncoder(bin: string, args: string[]) {
-  const launch = prepareWindowsMediaSandbox(bin, args);
+  // The zero-copy worker (NVDEC + scale_cuda + NVENC) runs in this role and needs the warm JIT cache.
+  const launch = attachCudaJitCache(prepareWindowsMediaSandbox(bin, args), bin);
   return { ...launch, args: ["--encode-raw", ...launch.args] };
 }
 

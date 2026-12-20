@@ -5,9 +5,9 @@
  * early (web-share-hls.ts prewarmHls). If the two ever disagreed the host would discard the prewarm
  * and start cold, so both sides must use these helpers.
  */
-import { chooseAudioFormat } from "/assets/audio-format.js";
-import { isNativeHlsPreferred } from "/assets/hls-loader.js";
-import { chooseVideoFormat } from "/assets/video-format.js";
+import { chooseAudioFormat } from "./audio-format.js";
+import { isNativeHlsPreferred } from "./hls-loader.js";
+import { chooseVideoFormat } from "./video-format.js";
 
 export const QUALITY_KEY = "lumex.webShare.quality";
 export const QUALITY_VALUES = Object.freeze(["auto", "original", "1080p", "720p"]);
@@ -42,6 +42,18 @@ export function mediaEnv(video, win = globalThis.window) {
 }
 
 /**
+ * Effective `?quality=` for the HLS master playlist. On native HLS (Safari/iPhone), Auto's extra
+ * 1080p adaptive rung makes AVPlayer open in 1080p (screen-size cap + cold-start ABR) and never
+ * climb back to 4K; requesting "original" omits that rung whenever no host cap or H.264 fallback
+ * applies. Explicit 1080p/720p choices and host caps remain unchanged.
+ */
+export function effectiveHlsQuality(quality, info, videoFormat, nativeHls) {
+  const capped = Boolean(info && info.playback && info.playback.mode === "transcoded");
+  if (nativeHls && (!quality || quality === "auto") && !capped && videoFormat !== "h264") return "original";
+  return quality || "auto";
+}
+
+/**
  * The /api/prefetch `hls` body for a fresh start of `info` at `startSec`, exactly as startMovie
  * would request it, or null when the movie isn't delivered over HLS.
  */
@@ -63,5 +75,6 @@ export async function hlsPrewarmParams(info, startSec, quality, env) {
     sound = "auto";
   }
   const start = Number.isFinite(startSec) && startSec > 0 ? Math.min(86400, startSec) : 0;
-  return { start, ...(!env.nativeHls ? { aacOnly: true } : {}), ...(audio ? { audio } : {}), quality, video, sound };
+  const effectiveQuality = effectiveHlsQuality(quality, info, video, Boolean(env && env.nativeHls));
+  return { start, ...(!env.nativeHls ? { aacOnly: true } : {}), ...(audio ? { audio } : {}), quality: effectiveQuality, video, sound };
 }

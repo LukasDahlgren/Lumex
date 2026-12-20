@@ -1,3 +1,4 @@
+import { isSubtitlePosition } from "./subtitle-position";
 // Validates what browsers send to Web Sharing and trims what the host sends back to them.
 import {
   type WebShareCommand,
@@ -157,6 +158,30 @@ export function sanitizeLibrary(lib: WebShareLibrary): WebShareLibrary {
     if (typeof m.rating === "number" && Number.isFinite(m.rating) && m.rating > 0 && m.rating <= 10) {
       out.rating = Math.round(m.rating * 10) / 10;
     }
+    const originalTitle = cleanLabel(m.originalTitle, 200);
+    if (originalTitle) out.originalTitle = originalTitle;
+    const labels = (value: unknown, maxLen: number, max: number) => Array.isArray(value)
+      ? value.map((x) => cleanLabel(x, maxLen)).filter((x): x is string => Boolean(x)).slice(0, max)
+      : [];
+    const writers = labels(m.writers, 80, 4);
+    if (writers.length) out.writers = writers;
+    const studios = labels(m.studios, 80, 4);
+    if (studios.length) out.studios = studios;
+    if (typeof m.releaseDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(m.releaseDate) && !Number.isNaN(Date.parse(m.releaseDate))) {
+      out.releaseDate = m.releaseDate;
+    }
+    if (typeof m.originalLanguage === "string" && /^[a-z]{2,3}$/.test(m.originalLanguage)) out.originalLanguage = m.originalLanguage;
+    if (Array.isArray(m.roles)) {
+      const roles: NonNullable<WebShareMovie["roles"]> = [];
+      for (const role of m.roles) {
+        const name = cleanLabel(role?.name, 80);
+        if (!name) continue;
+        const character = cleanLabel(role?.character, 80);
+        roles.push(character ? { name, character } : { name });
+        if (roles.length >= 12) break;
+      }
+      if (roles.length) out.roles = roles;
+    }
     if (m.favorite === true) out.favorite = true;
     if (m.inWatchlist === true) out.inWatchlist = true;
     if (typeof m.addedAt === "string" && m.addedAt.length <= 40 && !Number.isNaN(Date.parse(m.addedAt))) {
@@ -275,5 +300,6 @@ export function sanitizeMovieInfo(info: WebShareMovieInfo, movieId: string): Web
     }
     if (Object.keys(remembered).length) out.remembered = remembered;
   }
+  if (isSubtitlePosition(info.subtitlePosition)) out.subtitlePosition = info.subtitlePosition;
   return out;
 }

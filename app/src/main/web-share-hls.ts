@@ -60,7 +60,7 @@ import {
   type ProbeOutput,
   type WebShareClassification,
 } from "./web-share-media-info";
-import { buildSubtitleArgs, MAX_SUBTITLE_BYTES, SubtitleCache, srtToVtt } from "./web-share-subs";
+import { buildSubtitleArgs, MAX_SUBTITLE_BYTES, SubtitleCache, srtToVtt, subtitleToVtt } from "./web-share-subs";
 import {
   MatroskaSubtitleBlockCache,
   extractMatroskaPgsSubtitle,
@@ -102,6 +102,7 @@ import {
   variantName,
 } from "./web-share-hls-playlist";
 import { ContinuousHlsSession, SEGMENT_FIRST_BYTE_TIMEOUT_MS } from "./web-share-hls-session";
+import { isWebShareProfiling, profileEvent, registerProfileSessions } from "./web-share-profile";
 import {
   Semaphore,
   SharedWork,
@@ -455,6 +456,7 @@ export class WebShareHls implements WebShareStreaming {
     this.global = new Semaphore(opts.maxConcurrentWorkers ?? DEFAULT_MAX_WORKERS);
     this.short = opts.maxShortWorkers ? new Semaphore(opts.maxShortWorkers) : null;
     if (!opts.detectEncoder && this.gpuWorkers()) prewarmLiveGpu(opts.ffmpegPath ?? findFfmpeg());
+    if (isWebShareProfiling()) registerProfileSessions(() => [...this.sessions].map((s) => s.profileSnapshot()));
   }
 
   /** Cancel all work and drop caches (sharing stopped). The instance stays usable. */
@@ -793,6 +795,31 @@ export class WebShareHls implements WebShareStreaming {
     this.cancelPrewarmHls(undefined, client);
     if (this.prewarmedLive?.client === client) this.cancelPrewarmLive(undefined, client);
     for (const session of [...this.sessions]) if (session.client === client) this.dropSession(session, "cancel");
+  }
+
+  /** Read-only telemetry for one active HLS playback client (used by the host Sharing dashboard). */
+  getClientTelemetry(client: string): {
+    positionSec?: number;
+    durationSec?: number;
+    bufferedBytes: number;
+    variant: string;
+    segmentIndex: number;
+    totalSegments: number;
+  } | null {
+    if (!client) return null;
+    for (const session of this.sessions) {
+      if (session.client !== client || session.isPrewarm) continue;
+      const t = session.getTelemetry();
+      return {
+        ...(t.positionSec !== undefined ? { positionSec: t.positionSec } : {}),
+        ...(t.durationSec !== undefined ? { durationSec: t.durationSec } : {}),
+        bufferedBytes: t.bufferedBytes,
+        variant: t.variant,
+        segmentIndex: t.segmentIndex,
+        totalSegments: t.totalSegments,
+      };
+    }
+    return null;
   }
 
   private armHlsPrewarmTtl(pw: PrewarmedHls): void {
@@ -1980,6 +2007,7 @@ export class WebShareHls implements WebShareStreaming {
 
   private dropSession(session: ContinuousHlsSession, reason = "dropped"): void {
     this.sessions.delete(session);
+    if (session.profileId) profileEvent("session-drop", { sid: session.profileId, reason: reason.slice(0, 40) });
     if (session.isPrewarm) {
       for (const pw of this.prewarmedHls.values()) {
         if (pw.session === session) {
@@ -2145,7 +2173,10 @@ export class WebShareHls implements WebShareStreaming {
         // Seek, movie change, variant change, or quality-cap change for this client.
         this.dropSession(existing, existing.isPrewarm
           ? prewarmMismatch(existing, movieId, entryKey, vName, capKey, seg.index)
-          : undefined);
+          : existing.movieId !== movieId || existing.entryKey !== entryKey ? "other-movie"
+          : existing.variant !== vName ? "variant"
+          : existing.capKey !== capKey ? "quality"
+          : `seek-to-${seg.index}`);
       } else if (client === "" && existing.matches("", movieId, entryKey, vName, capKey)) {
         // Anonymous request sought outside its previous continuous session's window.
         this.dropSession(existing);
@@ -2348,7 +2379,7 @@ async function readSidecarVtt(track: WebShareSidecarSubtitle): Promise<string> {
     throw new Error("Could not read subtitles");
   }
   if (typeof text !== "string" || text.length > MAX_SIDECAR_SRT_CHARS) throw new Error("Could not read subtitles");
-  const vtt = srtToVtt(text);
+  const vtt = subtitleToVtt(text);
   if (Buffer.byteLength(vtt, "utf8") > MAX_SUBTITLE_BYTES) throw new Error("Subtitles are too large");
   return vtt;
 }

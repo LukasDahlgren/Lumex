@@ -263,6 +263,24 @@ describe("subtitles", () => {
     assert.equal(vtt, "WEBVTT\n\n00:00:01.500 --> 00:00:03.000\n<i>Hello</i> there\nA -&gt; B &amp; C\n\n00:02:00.000 --> 00:02:01.000\nx\n");
   });
 
+  test("WebVTT short MM:SS.mmm timestamps and ASS/SSA sidecars convert to WebVTT", () => {
+    const vttShort = subs.subtitleToVtt("WEBVTT\n\nNOTE ignore me\n\n01:02.500 --> 01:04.250 align:middle\n<i>Short</i> time\n");
+    assert.equal(vttShort, "WEBVTT\n\n00:01:02.500 --> 00:01:04.250\n<i>Short</i> time\n");
+
+    const ass = [
+      "[Script Info]",
+      "Title: Test",
+      "[Events]",
+      "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+      "Dialogue: 0,0:00:01.50,0:00:03.25,Default,,0,0,0,,{\\i1}Hello{\\i0}\\NWorld & <b>friends</b>",
+      "Dialogue: 0,0:00:04.00,0:00:05.00,Default,,0,0,0,,{\\p1}m 0 0 l 100 100{\\p0}",
+    ].join("\n");
+    assert.equal(
+      subs.subtitleToVtt(ass),
+      "WEBVTT\n\n00:00:01.500 --> 00:00:03.250\n<i>Hello</i>\nWorld &amp; <b>friends</b>\n",
+    );
+  });
+
   test("subtitle cache is bounded", () => {
     const cache = new subs.SubtitleCache(100);
     cache.set("a", "x".repeat(60));

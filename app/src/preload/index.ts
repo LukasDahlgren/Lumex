@@ -51,6 +51,7 @@ const api: LumexBridge = {
   revokeWebShareSession: (sessionId: string) => ipcRenderer.invoke("lumex:revokeWebShareSession", sessionId),
   revokeWebShareRememberedDevice: (deviceId: string) => ipcRenderer.invoke("lumex:revokeWebShareRememberedDevice", deviceId),
   revokeAllWebShareSessions: () => ipcRenderer.invoke("lumex:revokeAllWebShareSessions"),
+  stopWebShareBrowserStream: (playbackId: string) => ipcRenderer.invoke("lumex:stopWebShareBrowserStream", playbackId),
   getSharingActivity: () => ipcRenderer.invoke("lumex:getSharingActivity"),
   getDlnaSettings: () => ipcRenderer.invoke("lumex:getDlnaSettings"),
   updateDlnaSettings: (patch: Partial<DlnaSettings>) =>

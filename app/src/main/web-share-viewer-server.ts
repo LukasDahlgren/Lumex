@@ -10,12 +10,15 @@ import { checkViewerRequestShape, matchViewerRoute, roleCan, validateViewerSessi
 import { WebSharePlaybackAdmission, type PlaybackRange } from "./web-share-playback-admission";
 import { deliverPlaybackRange, PlaybackWorkLimiter } from "./web-share-playback-stream";
 import type { PlaybackLimiters } from "./web-share-playback-bandwidth";
+import { isWebShareProfiling, profileEvent } from "./web-share-profile";
 
 interface Options extends WebShareViewerServiceOptions {
   key: string;
   pagesDir: string;
   limiters: PlaybackLimiters;
   cancelClient(id: string): void;
+  onViewerProgress?(id: string, token: string, position: number, duration: number | undefined, status: "playing" | "paused" | "ended", stop: boolean): void;
+  onViewerEnd?(id: string, token: string): void;
   port?: number;
 }
 
@@ -29,6 +32,25 @@ function parseJson(raw: Buffer): any {
   try { return JSON.parse(raw.toString()); } catch { throw new ViewerApiError(400, "bad_request"); }
 }
 const digest = (body: Buffer) => crypto.createHash("sha256").update(body).digest("hex");
+
+/** `--profile-web-share`: one line per media response. HLS waits (`readyMs`) are mostly segment production. */
+function profileDelivery(kind: string, hlsPath: string | undefined, requestedAt: number, readyMs: number) {
+  const segment = hlsPath ? /\/(\d{1,6})\.m4s$/.exec(hlsPath) : null;
+  const part = kind !== "hls" ? kind : segment ? "segment" : hlsPath?.endsWith("init.mp4") ? "init" : "playlist";
+  return (stats: import("./web-share-playback-stream").DeliveryStats) => {
+    const totalMs = performance.now() - requestedAt;
+    const sendMs = stats.sendMs;
+    profileEvent("send", {
+      kind: part,
+      index: segment ? Number(segment[1]) : undefined,
+      outcome: stats.outcome,
+      mib: stats.bytes / 1048576,
+      readyMs, sendMs, limiterMs: stats.limiterMs, totalMs,
+      // Rate while the response body was being written (includes waiting on a segment still being produced).
+      sendMbps: sendMs > 0 ? (stats.bytes * 8) / sendMs / 1000 : undefined,
+    });
+  };
+}
 
 async function readBody(req: http.IncomingMessage, max: number): Promise<Buffer> {
   const size = Number(req.headers["content-length"] || 0);
@@ -47,7 +69,10 @@ export async function listenViewer(opts: Options) {
   const admission = new WebSharePlaybackAdmission({ newId: () => crypto.randomBytes(24).toString("base64url"), maxRangesPerPlayback: 5 });
   const probes = new PlaybackWorkLimiter({ perKey: 3, total: 6 });
   const active = new Map<string, string>();
-  admission.onPlaybackEnd(({ playbackId }) => {
+  const completed = new Set<string>();
+  admission.onPlaybackEnd(({ playbackId, movieId }) => {
+    opts.onViewerEnd?.(movieId, playbackId);
+    completed.delete(playbackId);
     active.delete(playbackId);
     opts.cancelClient(playbackId);
   });
@@ -162,7 +187,26 @@ export async function listenViewer(opts: Options) {
       case "lease": {
         const body = parseJson(raw);
         if (typeof body?.token !== "string" || typeof body.stop !== "boolean") return fail(400, "bad_request");
-        if (!admission.renew(session, body.token).ok) return deny();
+        const lease = admission.renew(session, body.token);
+        if (!lease.ok) return deny();
+        if (body.positionSec !== undefined) {
+          const { positionSec, durationSec, status } = body;
+          if (!Number.isFinite(positionSec) || positionSec <= 0 || positionSec > 604800 ||
+              !Number.isFinite(durationSec) || durationSec < 0 || durationSec > 604800 ||
+              !["playing", "paused", "ended"].includes(status)) return fail(400, "bad_request");
+          if (!catalog.isShared(lease.movieId)) return missing();
+          admission.recordDelivery(lease.playbackId, {
+            positionSec,
+            ...(durationSec > 0 ? { durationSec } : {}),
+            status: status as "playing" | "paused" | "ended",
+          });
+          // Ended, pagehide and Stop may all report the same completion.
+          if (status !== "ended") completed.delete(lease.playbackId);
+          if (!completed.has(lease.playbackId)) {
+            opts.onViewerProgress?.(lease.movieId, lease.playbackId, positionSec, durationSec || undefined, status, body.stop);
+            if (status === "ended") completed.add(lease.playbackId);
+          }
+        }
         if (body.stop) admission.release(sid, body.token);
         return json({ ok: true });
       }
@@ -172,15 +216,26 @@ export async function listenViewer(opts: Options) {
     const lease = admission.renew(session, token, id);
     if (!lease.ok) return deny();
     const direct = r.kind === "media" || r.kind === "file";
-    if (r.kind === "hls") {
+    if (direct) {
+      admission.recordDelivery(token, { delivery: "direct", quality: "original" });
+    } else if (r.kind === "hls") {
       const quality = r.query.get("quality");
-      const transcode = r.query.get("video") === "h264" || quality === "720p" || quality === "1080p";
+      const video = r.query.get("video");
+      const audio = r.query.get("audio");
+      const transcode = video === "h264" || quality === "720p" || quality === "1080p";
       // The master playlist states the chosen quality, so only it may give the transcode slot back.
       // Variant and segment requests only upgrade, so adaptive switching cannot thrash the slot.
       if (transcode || r.hlsPath === "master.m3u8") {
         const change = admission.setTranscode(session, token, transcode);
         if (!change.ok) return change.error === "busy" ? busy(change.retryAfterSec) : deny();
       }
+      const variantAudio = r.hlsPath?.match(/^a\d+-(copy|aac|flac)\//)?.[1];
+      admission.recordDelivery(token, {
+        delivery: transcode ? "transcode" : "remux",
+        ...(quality ? { quality } : (!transcode ? { quality: "original" } : {})),
+        ...(video === "h264" ? { videoCodec: "H.264" } : {}),
+        ...((variantAudio || audio) ? { audioFormat: (variantAudio || audio || "").toUpperCase() } : {}),
+      });
     }
     let range: PlaybackRange | null = null;
     const openRange = (): boolean => {
@@ -193,6 +248,8 @@ export async function listenViewer(opts: Options) {
       res.once("close", () => opened.range.close());
       return true;
     };
+    let requestedAt = performance.now();
+    let readyMs = 0;
     try {
       let open: (signal: AbortSignal) => Readable | Promise<Readable>;
       let limiters: PlaybackLimiters = { egress: opts.limiters.egress };
@@ -232,10 +289,16 @@ export async function listenViewer(opts: Options) {
         };
       } else {
         if (!openRange()) return;
+        requestedAt = performance.now();
         const call = { signal: range!.signal, client: token };
+        const subPage = r.kind === "subs" ? r.query.get("page") : null;
         const result = r.kind === "hls"
           ? await catalog.streaming.hls(id, r.hlsPath!, new URLSearchParams([...r.query]), call)
-          : await catalog.streaming.subtitle(id, r.trackId!, { ...call, subtitleFormat: "vtt" });
+          : await catalog.streaming.subtitle(id, r.trackId!, {
+            ...call,
+            subtitleFormat: r.subtitleFormat ?? "vtt",
+            ...(subPage !== null ? { subtitlePage: Number(subPage) } : {}),
+          });
         if (!result) return missing();
         if (call.signal.aborted || !catalog.isShared(id)) {
           if (!Buffer.isBuffer(result.body)) result.body.destroy();
@@ -244,9 +307,11 @@ export async function listenViewer(opts: Options) {
         res.setHeader("Content-Type", result.contentType);
         if (Buffer.isBuffer(result.body)) res.setHeader("Content-Length", result.body.length);
         open = () => Buffer.isBuffer(result.body) ? Readable.from([result.body]) : result.body;
+        readyMs = performance.now() - requestedAt;
       }
       if (!range) return missing();
-      const outcome = await deliverPlaybackRange({ range, destination: res, open, limiters, meterSource });
+      const onDone = isWebShareProfiling() ? profileDelivery(r.kind, r.hlsPath, requestedAt, readyMs) : undefined;
+      const outcome = await deliverPlaybackRange({ range, destination: res, open, limiters, meterSource, ...(onDone ? { onDone } : {}) });
       if (outcome === "failed" && !res.destroyed) fail(503, "unavailable");
     } finally { (range as PlaybackRange | null)?.close(); }
   }
@@ -269,6 +334,8 @@ export async function listenViewer(opts: Options) {
     /** Drive bytes read by HLS inputs, which are not tied to one response. */
     recordSourceBytes: (n: number) => admission.addSourceBytes(n),
     stats: () => admission.stats(),
+    snapshot: () => admission.snapshot(),
+    stopPlayback: (playbackId: string) => admission.stopPlayback(playbackId),
     close() {
       closed = true;
       clearInterval(sweep);

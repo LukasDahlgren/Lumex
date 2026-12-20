@@ -3,7 +3,7 @@
  * projection and the two viewer list writes, behind the viewer policy. HTTP-agnostic: the integration
  * owner routes matched requests here with a validated BrowserSessionContext.
  *
- * The catalog adapter is read-only by construction (WebShareViewerCatalog): no progress, history,
+ * The catalog adapter is read-only by construction (WebShareViewerCatalog): no progress writes,
  * track memory, prefetch, owner list, Drive mutation, job or transfer callbacks exist on it.
  */
 import type { Readable } from "node:stream";
@@ -62,7 +62,7 @@ export interface WebShareViewerStreaming {
  * prefetch, cancelPrefetch, listTransfers, uploadUrl, cancelTransfer.
  */
 export interface WebShareViewerCatalog {
-  /** Shared titles with display metadata only. Owner progress and lists are never read. */
+  /** Shared titles with account progress. List membership comes from the profile. */
   library(): Promise<WebShareLibrary>;
   /** Whether the id names a currently shared title (playable or not). */
   isShared(movieId: string): boolean;
@@ -87,8 +87,7 @@ const TEXT_SAFE = (v: unknown, max: number): string | undefined => {
 };
 
 /**
- * Build the browser catalog from allowed fields only. Owner-only fields (resumeSec, watched, the
- * owner's favorite and Watchlist flags, Continue Watching and Home shelves) never pass. Favorites and
+ * Build the browser catalog from allowed fields only. Private fields (owner list flags and Home shelves) never pass. Favorites and
  * Watchlist come from the viewer profile, restricted to titles in this catalog.
  */
 export function projectBrowserLibrary(
@@ -108,6 +107,8 @@ export function projectBrowserLibrary(
       favorite: favorites.has(m.id),
       inWatchlist: onWatchlist.has(m.id),
     };
+    if (m.resumeSec !== undefined) out.resumeSec = m.resumeSec;
+    if (m.watched) out.watched = true;
     if (m.year !== undefined) out.year = m.year;
     if (m.posterUrl !== undefined) out.posterUrl = m.posterUrl;
     if (m.durationSec !== undefined) out.durationSec = m.durationSec;
@@ -125,6 +126,12 @@ export function projectBrowserLibrary(
     if (m.genres !== undefined) out.genres = [...m.genres];
     if (m.cast !== undefined) out.cast = [...m.cast];
     if (m.rating !== undefined) out.rating = m.rating;
+    if (m.originalTitle !== undefined) out.originalTitle = m.originalTitle;
+    if (m.writers !== undefined) out.writers = [...m.writers];
+    if (m.releaseDate !== undefined) out.releaseDate = m.releaseDate;
+    if (m.originalLanguage !== undefined) out.originalLanguage = m.originalLanguage;
+    if (m.studios !== undefined) out.studios = [...m.studios];
+    if (m.roles !== undefined) out.roles = m.roles.map((r) => (r.character !== undefined ? { name: r.name, character: r.character } : { name: r.name }));
     if (m.addedAt !== undefined) out.addedAt = m.addedAt;
     if (m.episode !== undefined) {
       const e = m.episode;
@@ -132,7 +139,7 @@ export function projectBrowserLibrary(
     }
     return out;
   });
-  return { movies, watchlist };
+  return { movies, watchlist, continueWatching: clean.continueWatching.filter(id => ids.has(id)) };
 }
 
 function projectSourceVideo(raw: unknown): WebShareSourceVideo | undefined {
@@ -162,6 +169,7 @@ export function projectBrowserMovieInfo(info: WebShareMovieInfo, movieId: string
     subtitleTracks: clean.subtitleTracks,
     playback: clean.playback,
     ...(sourceVideo ? { sourceVideo } : {}),
+    ...(clean.subtitlePosition !== undefined ? { subtitlePosition: clean.subtitlePosition } : {}),
   };
 }
 

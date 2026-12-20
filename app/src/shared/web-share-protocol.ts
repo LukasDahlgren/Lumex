@@ -189,6 +189,17 @@ export interface WebShareMovie {
   genres?: string[];
   cast?: string[];
   rating?: number;
+  /** TMDB's original title (the desktop movie page heading), when it differs from nothing. */
+  originalTitle?: string;
+  /** "About the movie" facts from the cached TMDB description. */
+  writers?: string[];
+  /** YYYY-MM-DD. */
+  releaseDate?: string;
+  /** ISO 639 code, e.g. "en". */
+  originalLanguage?: string;
+  studios?: string[];
+  /** Billed cast with their characters, up to twelve. */
+  roles?: WebShareCastRole[];
   favorite?: boolean;
   /** On the owner's Watchlist (synced through Lumex's Railway state). */
   inWatchlist?: boolean;
@@ -197,6 +208,11 @@ export interface WebShareMovie {
   watched?: boolean;
   /** TV episodes: lets clients group a show and offer the next episode. */
   episode?: WebShareEpisode;
+}
+
+export interface WebShareCastRole {
+  name: string;
+  character?: string;
 }
 
 export interface WebShareEpisode {
@@ -289,6 +305,8 @@ export interface WebShareMovieInfo {
    * subtitleTrackId null = subtitles were turned off. Absent = nothing remembered.
    */
   remembered?: { audioTrackId?: string; subtitleTrackId?: string | null };
+  /** The desktop player's subtitle height for this movie (mpv sub-pos, 20-100; 100 = bottom). */
+  subtitlePosition?: number;
 }
 
 /** POST /api/tracks (player role, not guests): remember this movie's audio/subtitle choice for every player. */

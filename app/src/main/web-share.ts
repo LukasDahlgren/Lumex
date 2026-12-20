@@ -137,6 +137,8 @@ export interface WebShareDependencies {
   ): void;
   /** Optional: the desktop player's per-movie track memory (WebShareMovieInfo.remembered, POST /api/tracks). */
   readTrackMemory?(movieId: string): { audio?: TrackChoice; subtitle?: TrackChoice } | null;
+  /** The desktop player's remembered subtitle height for this movie, if any. */
+  readSubtitlePosition?(movieId: string): number | undefined;
   /** Resolve false when the movie is not shared. */
   saveTrackMemory?(movieId: string, patch: { audio?: TrackChoice; subtitle?: TrackChoice }): boolean;
   /** Optional: POST /api/favorite. Resolve false when the movie is not shared. Absent = 404. */
@@ -1174,6 +1176,8 @@ class WebShareServer {
       if (subtitleTrackId !== undefined) remembered.subtitleTrackId = subtitleTrackId;
       if (Object.keys(remembered).length) clean.remembered = remembered;
     }
+    const subtitlePosition = this.opts.readSubtitlePosition?.(movieId);
+    if (subtitlePosition !== undefined) clean.subtitlePosition = subtitlePosition;
     this.playbackInfo.set(device.deviceId, { movieId, playback: clean.playback });
     return sendJson(ctx.res, 200, clean);
   }

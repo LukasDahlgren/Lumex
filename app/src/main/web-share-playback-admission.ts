@@ -40,6 +40,44 @@ export interface PlaybackAdmissionStats {
   totals: PlaybackMeters;
 }
 
+export interface PlaybackDeliveryMeta {
+  delivery?: "direct" | "remux" | "transcode";
+  quality?: string;
+  videoCodec?: string;
+  audioFormat?: string;
+  positionSec?: number;
+  durationSec?: number;
+  status?: "playing" | "paused" | "ended";
+}
+
+export interface PlaybackSnapshotItem {
+  playbackId: string;
+  sessionId: string;
+  movieId: string;
+  startedAt: number;
+  lastActivityAt: number;
+  transcode: boolean;
+  delivery: "direct" | "remux" | "transcode";
+  quality?: string;
+  videoCodec?: string;
+  audioFormat?: string;
+  positionSec?: number;
+  durationSec?: number;
+  status?: "playing" | "paused" | "ended";
+  openRanges: number;
+  requests: number;
+  deliveredBytes: number;
+  sourceBytes: number;
+  bitsPerSecond: number;
+}
+
+export interface PlaybackAdmissionSnapshot {
+  playbacks: PlaybackSnapshotItem[];
+  limits: { maxStreams: number; maxTranscodes: number };
+  stats: PlaybackAdmissionStats;
+  totals: PlaybackMeters & { bitsPerSecond: number; sourceBitsPerSecond: number };
+}
+
 type TimerHandle = { unref?(): unknown } | number;
 
 export interface PlaybackAdmissionOptions {
@@ -105,12 +143,22 @@ interface PlaybackRecord {
   readonly playbackId: string;
   readonly sessionId: string;
   readonly movieId: string;
+  readonly startedAt: number;
+  lastActivityAt: number;
   transcode: boolean;
+  delivery: "direct" | "remux" | "transcode";
+  quality?: string;
+  videoCodec?: string;
+  audioFormat?: string;
+  positionSec?: number;
+  durationSec?: number;
+  status?: "playing" | "paused" | "ended";
   readonly abort: AbortController;
   leaseExpiresAt: number;
   leaseTimer: TimerHandle | null;
   readonly ranges: RangeRecord[];
   readonly meters: PlaybackMeters;
+  readonly deliveredBuckets: Array<[number, number]>;
 }
 
 interface SessionRecord {
@@ -123,6 +171,28 @@ const MOVIE_ID_MAX = 200;
 const ID_MAX = 200;
 /** Timers above this overflow Node's 32-bit delay and fire immediately. */
 const MAX_TIMER_MS = 2_147_000_000;
+const RATE_WINDOW_MS = 5_000;
+const RATE_BUCKET_MS = 40;
+
+function addRateBucket(buckets: Array<[number, number]>, now: number, bytes: number): void {
+  const bucket = now - (now % RATE_BUCKET_MS);
+  const tail = buckets[buckets.length - 1];
+  if (tail && tail[0] === bucket) tail[1] += bytes;
+  else buckets.push([bucket, bytes]);
+  pruneRateBuckets(buckets, now);
+}
+
+function pruneRateBuckets(buckets: Array<[number, number]>, now: number): void {
+  const cutoff = now - RATE_WINDOW_MS;
+  while (buckets.length && buckets[0][0] + RATE_BUCKET_MS <= cutoff) buckets.shift();
+}
+
+function rateBps(buckets: Array<[number, number]>, now: number): number {
+  pruneRateBuckets(buckets, now);
+  let bytes = 0;
+  for (let i = 0; i < buckets.length; i += 1) bytes += buckets[i][1];
+  return Math.round((bytes * 8 * 1000) / RATE_WINDOW_MS);
+}
 
 function validId(value: unknown, max = ID_MAX): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= max;
@@ -165,6 +235,8 @@ export class WebSharePlaybackAdmission implements BrowserPlaybackAdmission {
   private rejectedBusy = 0;
   private rejectedRanges = 0;
   private readonly totals: PlaybackMeters = { requests: 0, sourceBytes: 0, deliveredBytes: 0 };
+  private readonly totalDeliveredBuckets: Array<[number, number]> = [];
+  private readonly totalSourceBuckets: Array<[number, number]> = [];
   private closed = false;
 
   constructor(opts: PlaybackAdmissionOptions = {}) {
@@ -231,12 +303,16 @@ export class WebSharePlaybackAdmission implements BrowserPlaybackAdmission {
       playbackId,
       sessionId: session.sessionId,
       movieId,
+      startedAt: now,
+      lastActivityAt: now,
       transcode,
+      delivery: transcode ? "transcode" : "direct",
       abort: new AbortController(),
       leaseExpiresAt: now + this.leaseMs,
       leaseTimer: null,
       ranges: [],
       meters: { requests: 0, sourceBytes: 0, deliveredBytes: 0 },
+      deliveredBuckets: [],
     };
     this.playbacks.set(playbackId, playback);
     if (transcode) this.transcodes += 1;
@@ -253,9 +329,11 @@ export class WebSharePlaybackAdmission implements BrowserPlaybackAdmission {
     const found = this.owned(session, playbackId, movieId);
     if (!found.ok) return found;
     const playback = found.playback;
+    const now = this.now();
     playback.meters.requests += 1;
     this.totals.requests += 1;
-    playback.leaseExpiresAt = this.now() + this.leaseMs;
+    playback.lastActivityAt = now;
+    playback.leaseExpiresAt = now + this.leaseMs;
     return { ok: true, playbackId, movieId: playback.movieId, transcode: playback.transcode, signal: playback.abort.signal };
   }
 
@@ -274,8 +352,12 @@ export class WebSharePlaybackAdmission implements BrowserPlaybackAdmission {
       return { ok: false, error: "busy", retryAfterSec: this.retryAfterSec() };
     }
     playback.transcode = transcode;
+    if (transcode) playback.delivery = "transcode";
+    else if (playback.delivery === "transcode") playback.delivery = "remux";
     this.transcodes += transcode ? 1 : -1;
-    playback.leaseExpiresAt = this.now() + this.leaseMs;
+    const now = this.now();
+    playback.lastActivityAt = now;
+    playback.leaseExpiresAt = now + this.leaseMs;
     return { ok: true };
   }
 
@@ -309,14 +391,20 @@ export class WebSharePlaybackAdmission implements BrowserPlaybackAdmission {
       signal: abort.signal,
       addSourceBytes: (n) => {
         if (!(n > 0)) return;
+        const now = this.now();
         playback.meters.sourceBytes += n;
         this.totals.sourceBytes += n;
+        addRateBucket(this.totalSourceBuckets, now, n);
       },
       addDeliveredBytes: (n) => {
         if (!(n > 0)) return;
+        const now = this.now();
         playback.meters.deliveredBytes += n;
         this.totals.deliveredBytes += n;
-        if (open && !abort.signal.aborted) playback.leaseExpiresAt = this.now() + this.leaseMs;
+        playback.lastActivityAt = now;
+        addRateBucket(playback.deliveredBuckets, now, n);
+        addRateBucket(this.totalDeliveredBuckets, now, n);
+        if (open && !abort.signal.aborted) playback.leaseExpiresAt = now + this.leaseMs;
       },
       close: () => {
         if (!open) return;
@@ -347,12 +435,38 @@ export class WebSharePlaybackAdmission implements BrowserPlaybackAdmission {
     return playback && playback.sessionId === sessionId ? { ...playback.meters } : null;
   }
 
+  /** Record delivery/codec/quality metadata for an admitted playback (host dashboard telemetry). */
+  recordDelivery(playbackId: string, meta: PlaybackDeliveryMeta): void {
+    const playback = this.playbacks.get(playbackId);
+    if (!playback) return;
+    if (meta.delivery) playback.delivery = playback.transcode ? "transcode" : meta.delivery;
+    if (meta.quality !== undefined) playback.quality = meta.quality;
+    if (meta.videoCodec !== undefined) playback.videoCodec = meta.videoCodec;
+    if (meta.audioFormat !== undefined) playback.audioFormat = meta.audioFormat;
+    if (meta.positionSec !== undefined && Number.isFinite(meta.positionSec)) playback.positionSec = meta.positionSec;
+    if (meta.durationSec !== undefined && Number.isFinite(meta.durationSec)) playback.durationSec = meta.durationSec;
+    if (meta.status !== undefined) playback.status = meta.status;
+    playback.lastActivityAt = this.now();
+  }
+
+  /** Stop one active playback by id (host dashboard Stop action). */
+  stopPlayback(playbackId: string): boolean {
+    if (!validId(playbackId)) return false;
+    const playback = this.playbacks.get(playbackId);
+    if (!playback) return false;
+    this.endPlayback(playback, "released");
+    return true;
+  }
+
   /**
    * Drive bytes read by shared HLS inputs. FFmpeg's input is not tied to one response, so these
    * count toward the totals only.
    */
   addSourceBytes(n: number): void {
-    if (Number.isFinite(n) && n > 0) this.totals.sourceBytes += n;
+    if (Number.isFinite(n) && n > 0) {
+      this.totals.sourceBytes += n;
+      addRateBucket(this.totalSourceBuckets, this.now(), n);
+    }
   }
 
   stats(): PlaybackAdmissionStats {
@@ -364,6 +478,45 @@ export class WebSharePlaybackAdmission implements BrowserPlaybackAdmission {
       rejectedBusy: this.rejectedBusy,
       rejectedRanges: this.rejectedRanges,
       totals: { ...this.totals },
+    };
+  }
+
+  /** Read-only snapshot of active browser playbacks, limits, and live throughput for the Sharing dashboard. */
+  snapshot(): PlaybackAdmissionSnapshot {
+    const now = this.now();
+    const playbacks: PlaybackSnapshotItem[] = [];
+    for (const p of this.playbacks.values()) {
+      playbacks.push({
+        playbackId: p.playbackId,
+        sessionId: p.sessionId,
+        movieId: p.movieId,
+        startedAt: p.startedAt,
+        lastActivityAt: p.lastActivityAt,
+        transcode: p.transcode,
+        delivery: p.transcode ? "transcode" : p.delivery,
+        ...(p.quality ? { quality: p.quality } : {}),
+        ...(p.videoCodec ? { videoCodec: p.videoCodec } : {}),
+        ...(p.audioFormat ? { audioFormat: p.audioFormat } : {}),
+        ...(p.positionSec !== undefined ? { positionSec: p.positionSec } : {}),
+        ...(p.durationSec !== undefined ? { durationSec: p.durationSec } : {}),
+        ...(p.status ? { status: p.status } : {}),
+        openRanges: p.ranges.length,
+        requests: p.meters.requests,
+        deliveredBytes: p.meters.deliveredBytes,
+        sourceBytes: p.meters.sourceBytes,
+        bitsPerSecond: rateBps(p.deliveredBuckets, now),
+      });
+    }
+    playbacks.sort((a, b) => a.startedAt - b.startedAt || a.playbackId.localeCompare(b.playbackId));
+    return {
+      playbacks,
+      limits: { maxStreams: this.maxStreams, maxTranscodes: this.maxTranscodes },
+      stats: this.stats(),
+      totals: {
+        ...this.totals,
+        bitsPerSecond: rateBps(this.totalDeliveredBuckets, now),
+        sourceBitsPerSecond: rateBps(this.totalSourceBuckets, now),
+      },
     };
   }
 

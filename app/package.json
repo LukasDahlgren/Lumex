@@ -40,6 +40,7 @@
     "update": "node scripts/update.mjs",
     "update:win": "node scripts/update-win.mjs",
     "update:mac": "node scripts/update-mac.mjs",
+    "update:gateway": "node scripts/update-gateway.mjs",
     "ship": "node scripts/ship.mjs",
     "test:track-labels": "clang -fobjc-arc -fblocks -framework Foundation tests/native-track-labels.m -o /tmp/gwatch-track-label-tests && /tmp/gwatch-track-label-tests",
     "test:mac-player": "node scripts/run-native-mac-player.mjs",

@@ -7,7 +7,8 @@ import { listenViewer } from "./web-share-viewer-server";
 import { createPlaybackLimiters, throttlePlayback } from "./web-share-playback-bandwidth";
 import fs from "node:fs";
 import path from "node:path";
-import type { DlnaSettings, LibraryFacets, MediaMeta, MovieProgress, TransferJob } from "../shared/types";
+import type { BrowserViewerActivity, BrowserViewerStream, DlnaSettings, LibraryFacets, MediaMeta, MovieProgress, TransferJob } from "../shared/types";
+import { WEB_SHARE_BROWSER_DEFAULTS } from "../shared/web-share-browser";
 import {
   PAIR_LINK_PARAM,
   type WebShareHomeShelf,
@@ -43,7 +44,7 @@ import {
 } from "./playback-prefetch";
 import { allowPlaybackPrefetch, ensureStreamServer, openPlaybackRangeStream } from "./rclone";
 import { matchWatchlistWithLibrary, type OwnedMovieIdentity } from "./recommendations";
-import { findSidecarSubtitles, MAX_SIDECAR_SUBTITLE_BYTES } from "./sidecar-subtitles";
+import { findSidecarSubtitles, MAX_SIDECAR_SUBTITLE_BYTES, SIDECAR_SUBTITLE_EXTS } from "./sidecar-subtitles";
 import {
   getDlnaSettings,
   getLibrarySnapshot,
@@ -89,6 +90,7 @@ import { lanAddressFromUrls, syncCloudflareARecord } from "./web-share-dns";
 import type { WebShareTrustData, WebShareTrustStore } from "./web-share-pairing";
 import { WebShareViewerLists, type ViewerListsData } from "./web-share-viewer-lists";
 import type { WebShareViewerCatalog, WebShareViewerStreaming } from "./web-share-viewer";
+import { profileSourceBytes } from "./web-share-profile";
 import {
   ensureVerifiedHeader,
   inFlightHeaderChecks,
@@ -679,22 +681,27 @@ async function buildLibrary(): Promise<WebShareLibrary> {
 }
 
 /**
- * Every shared title with display metadata only, for browser viewers. Unlike buildLibrary it never
- * reads the owner's progress, watched flags, favorites, Watchlist, recent order or Home preferences.
+ * Browser viewers share account progress. Remote-only controllers receive metadata only.
+ * Neither catalog includes desktop lists or Home preferences.
  */
-async function buildViewerCatalog(hls: WebShareHls | null): Promise<WebShareLibrary> {
+async function buildViewerCatalog(hls: WebShareHls | null, history = false): Promise<WebShareLibrary> {
   const movies: WebShareMovie[] = [];
   const cacheDir = getWebSharePosterCacheDir();
-  for (const [id, entry] of sharedEntries(true)) {
+  const entries = sharedEntries(true);
+  for (const [id, entry] of entries) {
     const meta = resolveMovieMetadata(entry);
     const hasPoster = meta.remotePosterUrl !== null && findCachedPosterFile(cacheDir, meta.remotePosterUrl) !== null;
     const cachedMedia = lookupMetaCached(`${entry.relPath}|${entry.size}|${entry.modTime ?? ""}`);
     const cls = classifySharedEntry(id, entry, cachedMedia, hls);
-    const durationSec = cachedMedia?.duration && cachedMedia.duration > 0 ? cachedMedia.duration : undefined;
+    const progress = history ? getProgress(entry.relPath) : null;
+    const durationSec = durationForEntry(entry, progress?.durationSec);
+    const resumeSec = resumeSecForEntry(entry, progress, durationSec);
     const { remoteArtUrls: _remoteArtUrls, favorite: _ownerFavorite, ...richMeta } = resolveRichMovieMeta(entry, id);
     const episode = episodeForPath(entry.relPath, entry.localPath);
     movies.push({
       id,
+      ...(resumeSec ? { resumeSec } : {}),
+      ...(progress?.watched ? { watched: true } : {}),
       title: meta.title,
       ...(meta.year !== undefined ? { year: meta.year } : {}),
       ...(hasPoster ? { posterUrl: `/api/poster/${id}` } : {}),
@@ -719,7 +726,7 @@ async function buildViewerCatalog(hls: WebShareHls | null): Promise<WebShareLibr
     });
   }
   movies.sort((a, b) => a.title.localeCompare(b.title));
-  return { movies, continueWatching: [] };
+  return { movies, continueWatching: history ? buildContinueWatchingIds(entries) : [] };
 }
 
 async function openArt(movieId: string, kind: string): Promise<WebSharePoster | null> {
@@ -742,7 +749,7 @@ async function listSidecarSubtitles(movieId: string): Promise<WebShareSidecarSub
       return [];
     }
     const files = dirents
-      .filter((d) => d.isFile() && d.name.toLowerCase().endsWith(".srt"))
+      .filter((d) => d.isFile() && SIDECAR_SUBTITLE_EXTS.has(path.extname(d.name).toLowerCase()))
       .map((d) => ({ Path: d.name }));
     const matched = findSidecarSubtitles(base, files);
     return matched.map((sub, i) => ({
@@ -761,8 +768,8 @@ async function listSidecarSubtitles(movieId: string): Promise<WebShareSidecarSub
     }));
   }
 
-  const srtFiles = getLibrarySnapshot().files.filter((f) => f.Path.toLowerCase().endsWith(".srt"));
-  const matched = findSidecarSubtitles(entry.relPath, srtFiles);
+  const subFiles = getLibrarySnapshot().files.filter((f) => SIDECAR_SUBTITLE_EXTS.has(path.extname(f.Path).toLowerCase()));
+  const matched = findSidecarSubtitles(entry.relPath, subFiles);
   return matched.map((sub, i) => ({
     id: `sc${i}`,
     label: sub.title,
@@ -889,7 +896,10 @@ export async function openHlsSource(movieId: string): Promise<WebShareSource | n
 const viewerStreaming: WebShareViewerStreaming = Object.freeze({
   async movieInfo(movieId, call) {
     const hls = activeHls;
-    return hls && sharedEntry(movieId) ? hls.movieInfo(movieId, { signal: call?.signal, client: call?.client }) : null;
+    if (!hls || !sharedEntry(movieId)) return null;
+    const info = await hls.movieInfo(movieId, { signal: call?.signal, client: call?.client });
+    const subtitlePosition = readSubtitlePosition(movieId);
+    return info && subtitlePosition !== undefined ? { ...info, subtitlePosition } : info;
   },
   async hls(movieId, subPath, query, call) {
     const hls = activeHls;
@@ -910,12 +920,12 @@ const viewerStreaming: WebShareViewerStreaming = Object.freeze({
 
 /**
  * The only host surface a browser viewer may reach: shared-title lookup, read-only media and
- * streaming. No progress, history, track memory, prefetch, owner lists, Drive mutation, job or
+ * streaming. No progress writes, track memory, prefetch, owner lists, Drive mutation, job or
  * transfer callback is reachable from it. Viewer lists live in createWebShareViewerLists().
  */
 export function createWebShareViewerCatalog(streaming: WebShareViewerStreaming = viewerStreaming): WebShareViewerCatalog {
   return Object.freeze({
-    library: () => buildViewerCatalog(streaming instanceof WebShareHls ? streaming : null),
+    library: () => buildViewerCatalog(streaming instanceof WebShareHls ? streaming : null, true),
     isShared: (movieId: string) => typeof movieId === "string" && sharedEntry(movieId) !== undefined,
     isMoviePlayable: (id: string) => isSharedMoviePlayable(id, streaming instanceof WebShareHls ? streaming : null),
     openMedia,
@@ -955,7 +965,13 @@ export function createWebShareViewerLists(): WebShareViewerLists {
   });
 }
 
-let viewer: { close(): void } | undefined;
+interface ActiveBrowserViewer {
+  close(): void;
+  getActivity(): BrowserViewerActivity;
+  stopPlayback(playbackId: string): boolean;
+}
+
+let viewer: ActiveBrowserViewer | undefined;
 let viewerChange = Promise.resolve();
 /** Bumped on every disable so an enable still in flight closes what it opened. */
 let viewerEpoch = 0;
@@ -967,6 +983,45 @@ function viewerKeyFile(): string {
 
 export function isWebShareViewerEnabled(): boolean {
   return !!viewer;
+}
+
+function configuredPublicViewerUrl(): string | undefined {
+  const domain = getConfiguredCustomDomain();
+  return domain ? `https://${domain}/` : undefined;
+}
+
+/** Read-only snapshot of live Browser access streams, throughput, and slot usage for the Sharing dashboard. */
+export function getWebShareViewerActivity(): BrowserViewerActivity {
+  const publicUrl = configuredPublicViewerUrl();
+  if (!viewer) {
+    return {
+      enabled: false,
+      ...(publicUrl ? { publicUrl } : {}),
+      streams: [],
+      limits: {
+        maxStreams: WEB_SHARE_BROWSER_DEFAULTS.maxStreams,
+        maxTranscodes: WEB_SHARE_BROWSER_DEFAULTS.maxTranscodes,
+      },
+      totals: {
+        activeStreams: 0,
+        activeTranscodes: 0,
+        openRanges: 0,
+        bitsPerSecond: 0,
+        sourceBitsPerSecond: 0,
+        bytesSent: 0,
+        sourceBytes: 0,
+        requests: 0,
+        rejectedBusy: 0,
+      },
+    };
+  }
+  const snap = viewer.getActivity();
+  return publicUrl && !snap.publicUrl ? { ...snap, publicUrl } : snap;
+}
+
+/** Stop one active browser stream by playbackId (aborts open responses and cancels its FFmpeg worker). */
+export function stopWebShareViewerPlayback(playbackId: string): boolean {
+  return viewer ? viewer.stopPlayback(playbackId) : false;
 }
 
 /** Closes the browser viewer and its HLS workers immediately. Safe on synchronous quit paths. */
@@ -1004,7 +1059,7 @@ export function setWebShareViewerEnabled(enabled: boolean): Promise<void> {
         return { ...source, async createStream(start, end) {
           return throttlePlayback(await source.createStream(start, end), {
             limiters: { source: limiters.source },
-            onSourceBytes: (n) => recordSourceBytes(n),
+            onSourceBytes: (n) => { recordSourceBytes(n); profileSourceBytes(n); },
           });
         } };
       },
@@ -1012,11 +1067,76 @@ export function setWebShareViewerEnabled(enabled: boolean): Promise<void> {
     try {
       const listener = await listenViewer({
         key, limiters, pagesDir: path.join(__dirname, "..", "web-share"),
+        onViewerProgress(id, token, position, duration, status, stop) {
+          const screenId = "browser-" + token;
+          onProgress(id, position, duration, { screenId, sessionSeq: 0, status, final: stop || status !== "playing" });
+        },
+        onViewerEnd(id, token) { progressSessions.delete(`browser-${token}:0:${id}`); },
         catalog: createWebShareViewerCatalog(hls), lists: createWebShareViewerLists(),
         cancelClient: id => hls.cancelClient(id),
       });
       recordSourceBytes = listener.recordSourceBytes;
-      const instance = { close() { listener.close(); hls.close(); } };
+      const instance: ActiveBrowserViewer = {
+        close() { listener.close(); hls.close(); },
+        stopPlayback: (playbackId: string) => listener.stopPlayback(playbackId),
+        getActivity(): BrowserViewerActivity {
+          const snap = listener.snapshot();
+          const publicUrl = configuredPublicViewerUrl();
+          const streams: BrowserViewerStream[] = snap.playbacks.map((p) => {
+            const entry = sharedEntry(p.movieId);
+            const relPath = entry?.relPath ?? resolveWebShareMovieRelPath(p.movieId);
+            const meta = entry ? resolveMovieMetadata(entry) : undefined;
+            const cachedMedia = entry ? lookupMetaCached(`${entry.relPath}|${entry.size}|${entry.modTime ?? ""}`) : null;
+            const hlsTelemetry = hls.getClientTelemetry(p.playbackId);
+            const positionSec = p.positionSec ?? hlsTelemetry?.positionSec;
+            const durationSec = p.durationSec ?? hlsTelemetry?.durationSec ?? (cachedMedia?.duration && cachedMedia.duration > 0 ? cachedMedia.duration : undefined);
+            const videoCodec = p.videoCodec ?? (p.delivery !== "transcode" ? cachedMedia?.vcodec ?? undefined : undefined);
+            const resolution = p.quality === "720p" || p.quality === "1080p"
+              ? p.quality
+              : (cachedMedia?.resolution ?? undefined);
+            return {
+              playbackId: p.playbackId,
+              sessionId: p.sessionId,
+              movieId: p.movieId,
+              ...(relPath ? { relPath } : {}),
+              ...(meta?.title ? { title: meta.title } : {}),
+              delivery: p.delivery,
+              ...(p.quality ? { quality: p.quality } : {}),
+              ...(videoCodec ? { videoCodec } : {}),
+              ...(p.audioFormat ? { audioFormat: p.audioFormat } : {}),
+              ...(resolution ? { resolution } : {}),
+              startedAt: p.startedAt,
+              lastActivityAt: p.lastActivityAt,
+              openRanges: p.openRanges,
+              requests: p.requests,
+              bytesSent: p.deliveredBytes,
+              sourceBytes: p.sourceBytes,
+              bitsPerSecond: p.bitsPerSecond,
+              ...(positionSec !== undefined ? { positionSec } : {}),
+              ...(durationSec !== undefined ? { durationSec } : {}),
+              ...(p.status ? { status: p.status } : {}),
+              ...(hlsTelemetry ? { bufferedBytes: hlsTelemetry.bufferedBytes } : {}),
+            };
+          });
+          return {
+            enabled: true,
+            ...(publicUrl ? { publicUrl } : {}),
+            streams,
+            limits: snap.limits,
+            totals: {
+              activeStreams: snap.stats.streams,
+              activeTranscodes: snap.stats.transcodes,
+              openRanges: snap.stats.openRanges,
+              bitsPerSecond: snap.totals.bitsPerSecond,
+              sourceBitsPerSecond: snap.totals.sourceBitsPerSecond,
+              bytesSent: snap.totals.deliveredBytes,
+              sourceBytes: snap.totals.sourceBytes,
+              requests: snap.totals.requests,
+              rejectedBusy: snap.stats.rejectedBusy,
+            },
+          };
+        },
+      };
       if (epoch !== viewerEpoch) {
         instance.close();
         return;
@@ -1103,6 +1223,11 @@ function readTrackMemory(movieId: string): { audio?: TrackChoice; subtitle?: Tra
   if (!entry) return null;
   const saved = readMoviePlaybackSettings(entry.relPath);
   return saved.audio || saved.subtitle ? { audio: saved.audio, subtitle: saved.subtitle } : null;
+}
+
+function readSubtitlePosition(movieId: string): number | undefined {
+  const entry = sharedEntry(movieId);
+  return entry ? readMoviePlaybackSettings(entry.relPath).subPos : undefined;
 }
 
 function saveTrackMemory(movieId: string, patch: { audio?: TrackChoice; subtitle?: TrackChoice }): boolean {
@@ -1501,6 +1626,7 @@ export async function startWebShareHost(
       : {}),
     onProgress,
     readTrackMemory,
+    readSubtitlePosition,
     saveTrackMemory,
     setFavorite,
     setWatchlist,

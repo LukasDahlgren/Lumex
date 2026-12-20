@@ -801,6 +801,16 @@ test("live offline loopback stack enforces TLS SNI, header stripping, X-Lumex-Ed
   });
   assert.equal(offlineRes.status, 503);
   assert.deepEqual(JSON.parse(offlineRes.text), { ok: false, error: "unavailable" });
+  const offlinePage = await httpsRequest({
+    port: httpsPort,
+    servername: stagingHost,
+    reqPath: "/",
+    headers: { Cookie: sessionCookiePair },
+    ca: caCert,
+  });
+  assert.equal(offlinePage.status, 503);
+  assert.match(offlinePage.headers["content-type"], /^text\/html/);
+  assert.match(offlinePage.text, /Browser access is unavailable/);
   backend.setOffline(false);
 
   // 11b. Logout clears session cookie and invalidates session; loopback emergency revoke revokes new sessions.
@@ -860,6 +870,15 @@ test("live offline loopback stack enforces TLS SNI, header stripping, X-Lumex-Ed
   });
   assert.equal(gwDownRes.status, 503);
   assert.deepEqual(JSON.parse(gwDownRes.text), { ok: false, error: "unavailable" });
+
+  for (const reqPath of ["/", "/login", "/player"]) {
+    const page = await httpsRequest({ port: httpsPort, servername: stagingHost, reqPath, ca: caCert });
+    assert.equal(page.status, 503);
+    assert.match(page.headers["content-type"], /^text\/html/);
+    assert.equal(page.headers["cache-control"], "no-store");
+    assert.match(page.text, /Browser access is unavailable/);
+    assert.doesNotMatch(page.text, /<form/);
+  }
 
   // 13. Redacted JSON access log verification: zero secrets, cookies, tokens, or query strings.
   const accessLogPath = path.join(logDir, "caddy-access.log");

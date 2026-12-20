@@ -649,3 +649,248 @@ test("renderer sharing-page management controls handle toggle, password, revocat
   await new Promise((r) => setImmediate(r));
   assert.equal(nodes.get("webSharePasswordFormWrap").hidden, true);
 });
+
+test("playback admission snapshot tracks live throughput, delivery metadata, and stopPlayback", () => {
+  const { WebSharePlaybackAdmission } = require("../dist/main/web-share-playback-admission");
+  let now = 1_000_000;
+  const admission = new WebSharePlaybackAdmission({ now: () => now });
+  const session = { sessionId: "aaaa1111bbbb2222cccc3333dddd4444", profileId: "viewer", role: "viewer", expiresAtMs: now + 60_000 };
+  const acquired = admission.tryAcquire(session, "movie-1", false);
+  assert.equal(acquired.ok, true);
+  admission.recordDelivery(acquired.playbackId, {
+    delivery: "remux",
+    quality: "original",
+    videoCodec: "HEVC",
+    audioFormat: "AAC",
+    positionSec: 120,
+    durationSec: 7200,
+    status: "playing",
+  });
+  const opened = admission.openRange(session, acquired.playbackId, "movie-1");
+  assert.equal(opened.ok, true);
+  opened.range.addDeliveredBytes(1_000_000);
+  opened.range.addSourceBytes(1_500_000);
+
+  const snap = admission.snapshot();
+  assert.equal(snap.playbacks.length, 1);
+  assert.equal(snap.playbacks[0].delivery, "remux");
+  assert.equal(snap.playbacks[0].videoCodec, "HEVC");
+  assert.equal(snap.playbacks[0].audioFormat, "AAC");
+  assert.equal(snap.playbacks[0].positionSec, 120);
+  assert.equal(snap.playbacks[0].durationSec, 7200);
+  assert.equal(snap.playbacks[0].status, "playing");
+  assert.equal(snap.playbacks[0].deliveredBytes, 1_000_000);
+  assert.ok(snap.playbacks[0].bitsPerSecond > 0);
+  assert.ok(snap.totals.bitsPerSecond > 0);
+  assert.ok(snap.totals.sourceBitsPerSecond > 0);
+
+  assert.equal(admission.stopPlayback(acquired.playbackId), true);
+  assert.equal(admission.stopPlayback(acquired.playbackId), false);
+  assert.equal(admission.snapshot().playbacks.length, 0);
+  admission.close();
+});
+
+test("renderer sharing-page renders browser dashboard stats, live streams, and stop action", async () => {
+  function makeNode(tag, id = "") {
+    const listeners = new Map();
+    const classes = new Set();
+    const node = {
+      tagName: String(tag).toUpperCase(),
+      id,
+      className: "",
+      textContent: "",
+      innerHTML: "",
+      value: "",
+      type: "",
+      title: "",
+      hidden: false,
+      disabled: false,
+      dataset: {},
+      style: {},
+      children: [],
+      attributes: {},
+      get firstChild() { return this.children[0] || null; },
+      get nextSibling() { return null; },
+      classList: {
+        add: (...c) => c.forEach((x) => classes.add(x)),
+        remove: (...c) => c.forEach((x) => classes.delete(x)),
+        toggle: (c, force) => (force === undefined ? (classes.has(c) ? classes.delete(c) : classes.add(c)) : (force ? classes.add(c) : classes.delete(c))),
+        contains: (c) => classes.has(c),
+      },
+      setAttribute(k, v) { this.attributes[k] = String(v); },
+      getAttribute(k) { return this.attributes[k]; },
+      append(...items) { this.children.push(...items); },
+      appendChild(item) { this.children.push(item); return item; },
+      insertBefore(item, ref) {
+        const idx = this.children.indexOf(item);
+        if (idx >= 0) this.children.splice(idx, 1);
+        const refIdx = ref ? this.children.indexOf(ref) : -1;
+        if (refIdx >= 0) this.children.splice(refIdx, 0, item);
+        else this.children.push(item);
+        return item;
+      },
+      replaceChildren(...items) { this.children = [...items]; },
+      querySelector(sel) {
+        const cls = sel.startsWith(".") ? sel.slice(1) : "";
+        return this.children.find((c) => c.className && c.className.split(/\s+/).includes(cls)) || null;
+      },
+      remove() {},
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      async trigger(type, event = { preventDefault() {} }) {
+        for (const fn of listeners.get(type) || []) await fn(event);
+      },
+    };
+    return node;
+  }
+
+  const ids = [
+    "sharingPage", "sharingClients", "sharingPairedGroup", "webShareDevices",
+    "sharingClientsTitle", "sharingSummary", "sharingDlnaStatus", "sharingDlnaStatusSub",
+    "sharingDlnaLanRow", "sharingDlnaNote", "sharingDlnaError",
+    "webShareMgmtCard", "webShareViewerStatusPill", "webShareGatewayStatusPill",
+    "webShareMgmtSummary", "webShareMgmtRefreshBtn", "webShareViewerToggleBtn",
+    "webShareMgmtError", "webSharePublicUrlRow", "webSharePublicUrl", "webSharePublicCopyBtn",
+    "webShareStatStreams", "webShareStatStreamsSub", "webShareStatThroughput", "webShareStatThroughputSub",
+    "webShareStatDrive", "webShareStatDriveSub", "webShareStatSessions", "webShareStatSessionsSub",
+    "webShareStreamsHeading", "webShareStreamsMeta", "webShareStreamsList",
+    "webShareSessionsHeading", "webShareRevokeAllBtn", "webShareSessionsList",
+    "webShareRememberedHeading", "webShareRememberedDevicesList",
+    "webSharePasswordExpandBtn", "webSharePasswordFormWrap", "webSharePasswordForm",
+    "webSharePasswordInput", "webSharePasswordConfirmInput", "webSharePasswordToggleBtn",
+    "webSharePasswordSubmitBtn", "webSharePasswordError",
+    "sharingNavLive", "sharingNavBtn",
+  ];
+  const nodes = new Map(ids.map((id) => [id, makeNode("div", id)]));
+  const now = Date.now();
+  const stoppedIds = [];
+  let copiedUrl = "";
+
+  const activity = {
+    generatedAt: now,
+    dlnaRunning: false,
+    webRunning: false,
+    totals: { activeStreams: 1, bitsPerSecond: 14_500_000, bytesSent: 52_428_800, clientsOnline: 0 },
+    clients: [],
+    browser: {
+      enabled: true,
+      publicUrl: "https://watch.example.com/",
+      limits: { maxStreams: 2, maxTranscodes: 1 },
+      totals: {
+        activeStreams: 1,
+        activeTranscodes: 1,
+        openRanges: 2,
+        bitsPerSecond: 14_500_000,
+        sourceBitsPerSecond: 22_000_000,
+        bytesSent: 52_428_800,
+        sourceBytes: 83_886_080,
+        requests: 19,
+        rejectedBusy: 0,
+      },
+      streams: [
+        {
+          playbackId: "pb_1234567890abcdef",
+          sessionId: "aaaa1111bbbb2222cccc3333dddd4444",
+          movieId: "m1",
+          relPath: "Movies/Arrival.mkv",
+          title: "Arrival",
+          delivery: "transcode",
+          quality: "1080p",
+          videoCodec: "H.264",
+          audioFormat: "AAC",
+          resolution: "1080p",
+          startedAt: now - 120_000,
+          lastActivityAt: now,
+          openRanges: 2,
+          requests: 19,
+          bytesSent: 52_428_800,
+          sourceBytes: 83_886_080,
+          bitsPerSecond: 14_500_000,
+          positionSec: 600,
+          durationSec: 6960,
+          status: "playing",
+          bufferedBytes: 12 * 1024 * 1024,
+        },
+      ],
+    },
+  };
+
+  const mgmt = {
+    viewerEnabled: true,
+    gateway: { reachable: true, passwordConfigured: true, sessionCount: 1, deviceCount: 2 },
+    sessions: [
+      {
+        sessionId: "aaaa1111bbbb2222cccc3333dddd4444",
+        deviceId: null,
+        createdAtMs: now - 300_000,
+        lastActiveAtMs: now - 5_000,
+        expiresAtMs: now + 3_600_000,
+        absoluteExpiresAtMs: now + 7_200_000,
+      },
+    ],
+    devices: [],
+  };
+
+  const sandbox = {
+    window: {},
+    navigator: { clipboard: { writeText: async (txt) => { copiedUrl = txt; } } },
+    document: {
+      hidden: false,
+      createElement: (tag) => makeNode(tag),
+      addEventListener: () => {},
+    },
+    setInterval: () => 1,
+    clearInterval: () => {},
+    Date, Math, JSON, Number, String, Boolean, Array, Map, Set,
+  };
+  const src = fs.readFileSync(path.join(__dirname, "../src/renderer/sharing-page.js"), "utf8");
+  vm.runInNewContext(src, sandbox, { filename: "sharing-page.js" });
+
+  const ctl = sandbox.window.LumexSharingPage.init({
+    $: (id) => nodes.get(id) || null,
+    lumex: {
+      getSharingActivity: async () => activity,
+      getDlnaState: async () => ({ status: "stopped" }),
+      onDlnaState: () => () => {},
+      getWebShareState: async () => ({ running: false, urls: [], devices: [] }),
+      onWebShareState: () => () => {},
+      getWebShareManagementState: async () => mgmt,
+      stopWebShareBrowserStream: async (id) => { stoppedIds.push(id); return { ok: true, stopped: true }; },
+    },
+    showToast: () => {},
+    getAllMovies: () => [],
+    posterUrl: () => "",
+    openSettingsToTab: () => {},
+  });
+
+  ctl.show();
+  await new Promise((r) => setImmediate(r));
+
+  assert.equal(nodes.get("webSharePublicUrlRow").hidden, false);
+  assert.equal(nodes.get("webSharePublicUrl").textContent, "https://watch.example.com/");
+  assert.equal(nodes.get("webShareStatStreams").textContent, "1 / 2");
+  assert.equal(nodes.get("webShareStatStreamsSub").textContent, "1 / 1 transcoding");
+  assert.equal(nodes.get("webShareStatThroughput").textContent, "14.5 Mbps");
+  assert.equal(nodes.get("webShareStatDrive").textContent, "22.0 Mbps");
+  assert.equal(nodes.get("webShareStatSessions").textContent, "1 active");
+  assert.equal(nodes.get("webShareStreamsHeading").textContent, "Streaming now · 1");
+  assert.equal(nodes.get("webShareStreamsList").children.length, 1);
+
+  const streamRow = nodes.get("webShareStreamsList").children[0];
+  assert.equal(streamRow._parts.primary.textContent, "Arrival");
+  assert.equal(streamRow._parts.mode.textContent, "Transcode");
+  assert.equal(streamRow._parts.spec.textContent, "1080p · H.264 · AAC");
+  assert.match(streamRow._parts.secondary.textContent, /Session aaaa1111/);
+  assert.match(streamRow._parts.secondary.textContent, /10:00 \/ 1:56:00/);
+  assert.equal(streamRow._parts.progress.hidden, false);
+
+  // Stop stream button triggers IPC
+  await streamRow._parts.action.trigger("click");
+  assert.deepEqual(stoppedIds, ["pb_1234567890abcdef"]);
+
+  // Copy public link button copies URL
+  await nodes.get("webSharePublicCopyBtn").trigger("click");
+  assert.equal(copiedUrl, "https://watch.example.com/");
+});

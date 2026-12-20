@@ -322,7 +322,7 @@ function initSharingPage(host) {
   const renderSummary = (activity) => {
     const summary = $("sharingSummary");
     if (!summary) return;
-    const viewer = Boolean(mgmtState?.viewerEnabled);
+    const viewer = Boolean(mgmtState?.viewerEnabled || activity?.browser?.enabled);
     const web = Boolean(activity?.webRunning ?? webRunning);
     const tv = Boolean(activity?.dlnaRunning ?? (dlnaState?.status === "running"));
     const active = [];
@@ -334,7 +334,7 @@ function initSharingPage(host) {
       return;
     }
     const parts = [active.join(" · ")];
-    if (web || tv) {
+    if (viewer || web || tv) {
       const t = activity?.totals || {};
       parts.push(`${formatRate(t.bitsPerSecond)} out`, `${formatBytes(t.bytesSent)} sent this session`);
     }
@@ -426,6 +426,7 @@ function initSharingPage(host) {
       renderEmpty("No local devices online. Pick Lumex in your TV's DLNA player.");
     }
     renderPaired();
+    renderBrowserActivity(activity.browser, now);
   };
 
   const poll = async () => {
@@ -462,6 +463,276 @@ function initSharingPage(host) {
   let mgmtLoading = false;
   let sessionsSig = "";
   let devicesSig = "";
+  const browserStreamRows = new Map();
+  let activeBrowserSessionIds = new Set();
+  let lastBrowserActivity = null;
+
+  const browserStreamSpec = (s) => {
+    const parts = [];
+    const res = s.resolution || (s.quality && s.quality !== "original" ? s.quality : "");
+    if (res) parts.push(res);
+    if (s.videoCodec) parts.push(s.videoCodec);
+    if (s.audioFormat) parts.push(s.audioFormat);
+    return parts.join(" · ");
+  };
+
+  const browserStreamStatusLine = (s, now) => {
+    const parts = [`Session ${shortId(s.sessionId)}`];
+    const label = s.status ? (PLAYER_STATUS[s.status] || s.status) : (s.openRanges > 0 ? "Streaming" : "Active");
+    if (typeof s.positionSec === "number" && Number.isFinite(s.positionSec)) {
+      const pos = formatClock(s.positionSec);
+      parts.push(s.durationSec ? `${label} · ${pos} / ${formatClock(s.durationSec)}` : `${label} · ${pos}`);
+    } else if (s.startedAt) {
+      parts.push(`${label} · ${formatDuration(now - s.startedAt)}`);
+    } else {
+      parts.push(label);
+    }
+    if (s.bufferedBytes > 0) parts.push(`${formatBytes(s.bufferedBytes)} buffer`);
+    return parts.join(" · ");
+  };
+
+  const buildBrowserStreamRow = (s) => {
+    const row = el("div", "sharing-client web-share-stream-row");
+    row.dataset.key = s.playbackId;
+    const art = el("div", "sharing-client-art");
+    art.setAttribute("aria-hidden", "true");
+    const main = el("div", "sharing-client-main");
+    const head = el("div", "sharing-client-head");
+    const primary = el("strong", "sharing-client-name");
+    const mode = el("span", "sharing-mode-pill");
+    const spec = el("span", "sharing-kv-mono web-share-stream-spec");
+    head.append(primary, mode, spec);
+    const secondary = el("div", "sharing-client-status");
+    const progress = el("div", "sharing-client-progress");
+    const progressFill = el("i");
+    progress.appendChild(progressFill);
+    progress.setAttribute("aria-hidden", "true");
+    main.append(head, secondary, progress);
+
+    const metrics = el("div", "sharing-client-metrics");
+    const rate = el("span", "sharing-metric sharing-metric-rate");
+    const sent = el("span", "sharing-metric");
+    metrics.append(rate, sent);
+
+    const actions = el("div", "sharing-head-actions");
+    const action = el("button", "btn btn-danger-ghost sharing-client-action", "Stop");
+    action.type = "button";
+    action.title = "Stop this browser stream immediately";
+    action.addEventListener("click", async () => {
+      const stream = row._stream;
+      if (!stream || typeof lumex.stopWebShareBrowserStream !== "function") return;
+      action.disabled = true;
+      try {
+        const res = await lumex.stopWebShareBrowserStream(stream.playbackId);
+        if (!res?.ok) {
+          showToast(res?.message || "Could not stop browser stream", "err");
+          action.disabled = false;
+          return;
+        }
+        showToast(`Stopped ${stream.title || "browser stream"}`, "ok");
+        void poll();
+      } catch (err) {
+        action.disabled = false;
+        showToast(err?.message || "Could not stop browser stream", "err");
+      }
+    });
+    actions.append(action);
+    row.append(art, main, metrics, actions);
+    row._parts = { art, primary, mode, spec, secondary, progress, progressFill, rate, sent, action };
+    return row;
+  };
+
+  const updateBrowserStreamRow = (row, s, now) => {
+    row._stream = s;
+    const p = row._parts;
+    const movie = movieFor(s.relPath);
+    const title = s.title || titleFor(s.relPath, movie) || "Browser stream";
+    const poster = movie && typeof posterUrl === "function" ? posterUrl(movie) : "";
+    const isPlaying = s.status !== "paused" && s.status !== "ended" && (s.openRanges > 0 || s.bitsPerSecond > 0 || s.status === "playing");
+    row.classList.toggle("is-streaming", isPlaying);
+    setArt(p.art, poster, "screen");
+
+    p.primary.textContent = title;
+    p.primary.title = title;
+
+    const delivery = s.delivery || "direct";
+    p.mode.hidden = false;
+    p.mode.textContent = DELIVERY_LABEL[delivery] || delivery;
+    p.mode.dataset.delivery = delivery;
+    p.mode.title = [DELIVERY_TITLE[delivery], s.videoCodec, s.audioFormat].filter(Boolean).join(" · ");
+
+    const specText = browserStreamSpec(s);
+    p.spec.hidden = !specText;
+    p.spec.textContent = specText;
+
+    const statusText = browserStreamStatusLine(s, now);
+    p.secondary.textContent = statusText;
+    p.secondary.title = [
+      `Session ${shortId(s.sessionId)}`,
+      s.openRanges ? `${s.openRanges} open range${s.openRanges === 1 ? "" : "s"}` : "",
+      s.requests ? `${s.requests} requests` : "",
+      s.sourceBytes ? `${formatBytes(s.sourceBytes)} Drive read` : "",
+    ].filter(Boolean).join(" · ");
+
+    const dur = Number(s.durationSec) || 0;
+    const hasPos = typeof s.positionSec === "number" && Number.isFinite(s.positionSec);
+    p.progress.hidden = !(dur > 0 && hasPos);
+    if (!p.progress.hidden) {
+      p.progressFill.style.width = `${Math.min(100, Math.max(0, (s.positionSec / dur) * 100))}%`;
+    }
+
+    p.rate.textContent = formatRate(s.bitsPerSecond);
+    p.rate.title = "Current output throughput (last 5 seconds)";
+    p.sent.textContent = formatBytes(s.bytesSent);
+    p.sent.title = [
+      `${formatBytes(s.bytesSent)} sent to browser`,
+      s.sourceBytes ? `${formatBytes(s.sourceBytes)} read from Drive` : "",
+    ].filter(Boolean).join(" · ");
+
+    p.action.hidden = typeof lumex.stopWebShareBrowserStream !== "function";
+    p.action.setAttribute("aria-label", `Stop ${title}`);
+  };
+
+  const renderBrowserStats = (browser, state) => {
+    const viewerOn = Boolean(browser?.enabled ?? state?.viewerEnabled);
+    const totals = browser?.totals || {
+      activeStreams: 0,
+      activeTranscodes: 0,
+      openRanges: 0,
+      bitsPerSecond: 0,
+      sourceBitsPerSecond: 0,
+      bytesSent: 0,
+      sourceBytes: 0,
+      requests: 0,
+      rejectedBusy: 0,
+    };
+    const limits = browser?.limits || { maxStreams: 2, maxTranscodes: 1 };
+    const sessions = Array.isArray(state?.sessions) ? state.sessions : [];
+    const devices = Array.isArray(state?.devices) ? state.devices : [];
+    const gwReachable = Boolean(state?.gateway?.reachable);
+
+    const urlRow = $("webSharePublicUrlRow");
+    const urlText = $("webSharePublicUrl");
+    const publicUrl = browser?.publicUrl || "";
+    if (urlRow) urlRow.hidden = !publicUrl;
+    if (urlText && publicUrl) urlText.textContent = publicUrl;
+
+    const statStreams = $("webShareStatStreams");
+    const statStreamsSub = $("webShareStatStreamsSub");
+    if (statStreams) {
+      statStreams.textContent = `${totals.activeStreams} / ${limits.maxStreams}`;
+      statStreams.dataset.state = totals.activeTranscodes > 0 ? "warn" : (totals.activeStreams > 0 ? "on" : "");
+    }
+    if (statStreamsSub) {
+      if (!viewerOn) {
+        statStreamsSub.textContent = "Browser access off";
+        statStreamsSub.dataset.state = "";
+      } else if (totals.activeTranscodes > 0) {
+        statStreamsSub.textContent = `${totals.activeTranscodes} / ${limits.maxTranscodes} transcoding`;
+        statStreamsSub.dataset.state = "warn";
+      } else if (totals.activeStreams > 0) {
+        statStreamsSub.textContent = `${totals.openRanges || totals.activeStreams} active range${(totals.openRanges || totals.activeStreams) === 1 ? "" : "s"}`;
+        statStreamsSub.dataset.state = "";
+      } else {
+        statStreamsSub.textContent = "Idle";
+        statStreamsSub.dataset.state = "";
+      }
+    }
+
+    const statThroughput = $("webShareStatThroughput");
+    const statThroughputSub = $("webShareStatThroughputSub");
+    if (statThroughput) {
+      statThroughput.textContent = formatRate(totals.bitsPerSecond);
+      statThroughput.dataset.state = totals.bitsPerSecond > 0 ? "on" : "";
+    }
+    if (statThroughputSub) {
+      statThroughputSub.textContent = `${formatBytes(totals.bytesSent)} sent`;
+    }
+
+    const statDrive = $("webShareStatDrive");
+    const statDriveSub = $("webShareStatDriveSub");
+    if (statDrive) {
+      statDrive.textContent = formatRate(totals.sourceBitsPerSecond);
+    }
+    if (statDriveSub) {
+      statDriveSub.textContent = `${formatBytes(totals.sourceBytes)} read`;
+    }
+
+    const statSessions = $("webShareStatSessions");
+    const statSessionsSub = $("webShareStatSessionsSub");
+    if (statSessions) {
+      statSessions.textContent = gwReachable ? `${sessions.length} active` : "Offline";
+      statSessions.dataset.state = gwReachable && sessions.length > 0 ? "on" : "";
+    }
+    if (statSessionsSub) {
+      statSessionsSub.textContent = gwReachable ? `${devices.length} remembered` : "Gateway unreachable";
+    }
+  };
+
+  const renderBrowserActivity = (browser, now = Date.now()) => {
+    lastBrowserActivity = browser || null;
+    renderBrowserStats(browser, mgmtState);
+
+    const streams = Array.isArray(browser?.streams) ? browser.streams : [];
+    const nextActiveSessions = new Set(streams.map((s) => s.sessionId));
+    const sessionsChanged = nextActiveSessions.size !== activeBrowserSessionIds.size ||
+      [...nextActiveSessions].some((id) => !activeBrowserSessionIds.has(id));
+    activeBrowserSessionIds = nextActiveSessions;
+
+    const heading = $("webShareStreamsHeading");
+    if (heading) {
+      heading.textContent = streams.length ? `Streaming now · ${streams.length}` : "Streaming now";
+    }
+    const metaEl = $("webShareStreamsMeta");
+    if (metaEl) {
+      const metaParts = [];
+      const totalBuf = streams.reduce((sum, s) => sum + (Number(s.bufferedBytes) || 0), 0);
+      if (totalBuf > 0) metaParts.push(`${formatBytes(totalBuf)} RAM buffer`);
+      if (browser?.totals?.rejectedBusy > 0) metaParts.push(`${browser.totals.rejectedBusy} busy`);
+      metaEl.textContent = metaParts.join(" · ");
+    }
+
+    const listEl = $("webShareStreamsList");
+    if (listEl) {
+      const seen = new Set();
+      let previous = null;
+      for (const s of streams) {
+        seen.add(s.playbackId);
+        let row = browserStreamRows.get(s.playbackId);
+        if (!row) {
+          row = buildBrowserStreamRow(s);
+          browserStreamRows.set(s.playbackId, row);
+        }
+        updateBrowserStreamRow(row, s, now);
+        const expected = previous ? previous.nextSibling : listEl.firstChild;
+        if (expected !== row) listEl.insertBefore(row, expected);
+        previous = row;
+      }
+      for (const [id, row] of browserStreamRows) {
+        if (seen.has(id)) continue;
+        row.remove();
+        browserStreamRows.delete(id);
+      }
+      let empty = listEl.querySelector(".web-share-mgmt-empty");
+      if (streams.length) {
+        empty?.remove();
+      } else {
+        if (!empty) {
+          empty = el("p", "web-share-mgmt-empty");
+          listEl.appendChild(empty);
+        }
+        const viewerOn = Boolean(browser?.enabled ?? mgmtState?.viewerEnabled);
+        empty.textContent = viewerOn
+          ? "No active browser streams."
+          : "Enable browser access to stream movies to browsers.";
+      }
+    }
+
+    if (sessionsChanged && mgmtState) {
+      sessionsSig = "";
+      renderMgmtState(mgmtState);
+    }
+  };
 
   const clearPasswordFields = () => {
     const pw = $("webSharePasswordInput");
@@ -571,6 +842,7 @@ function initSharingPage(host) {
       const nextSig = JSON.stringify([
         minute,
         gw.reachable,
+        [...activeBrowserSessionIds].sort(),
         sessions.map((s) => [s.sessionId, s.deviceId, s.lastActiveAtMs, s.expiresAtMs]),
       ]);
       if (nextSig !== sessionsSig) {
@@ -585,6 +857,11 @@ function initSharingPage(host) {
             const main = el("div", "sharing-client-main");
             const head = el("div", "sharing-client-head");
             head.append(el("strong", "sharing-client-name sharing-kv-mono", `Session ${shortId(s.sessionId)}`));
+            if (activeBrowserSessionIds.has(s.sessionId)) {
+              const livePill = el("span", "web-share-mgmt-pill", "Streaming");
+              livePill.dataset.state = "on";
+              head.append(livePill);
+            }
             if (s.deviceId) head.append(el("span", "web-share-role-pill", "Remembered"));
             const detail = `Active ${formatAgo(now - s.lastActiveAtMs)} · Expires ${formatRemaining(s.expiresAtMs - now)}`;
             main.append(head, el("div", "sharing-client-status", detail));
@@ -662,6 +939,7 @@ function initSharingPage(host) {
         }
       }
     }
+    renderBrowserStats(lastBrowserActivity, state);
     renderSummary(lastActivity);
     syncNavIndicator();
   };
@@ -692,9 +970,21 @@ function initSharingPage(host) {
   };
 
   if (hasMgmtApi) {
+    $("webSharePublicCopyBtn")?.addEventListener("click", async () => {
+      const url = lastBrowserActivity?.publicUrl;
+      if (!url) return;
+      try {
+        await navigator.clipboard?.writeText(url);
+        showToast("Copied browser link", "ok");
+      } catch {
+        showToast("Could not copy browser link", "err");
+      }
+    });
+
     $("webShareMgmtRefreshBtn")?.addEventListener("click", () => {
       mgmtActionError = "";
       void refreshMgmt();
+      void poll();
     });
 
     $("webShareViewerToggleBtn")?.addEventListener("click", async () => {

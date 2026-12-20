@@ -32,6 +32,12 @@ if (existsSync(srcWebShare)) {
   const destWebRenderer = path.join(distWebShare, "assets", "renderer");
   mkdirSync(destWebRenderer, { recursive: true });
   cpSync(path.resolve(appRoot, "build", "icons", "icon.png"), path.join(destWebRenderer, "icon.png"));
+  // The movie page's facts line shows the desktop's Dolby Vision and HDR marks.
+  const destFormatLogos = path.join(destWebRenderer, "format-logos");
+  mkdirSync(destFormatLogos, { recursive: true });
+  for (const name of ["dolby-vision.png", "hdr.svg"]) {
+    cpSync(path.join(srcRenderer, "format-logos", name), path.join(destFormatLogos, name));
+  }
 }
 
 // hls.js is vendored (no CDN) and only loaded by player.js when HLS delivery needs it.

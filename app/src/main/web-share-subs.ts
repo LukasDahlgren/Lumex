@@ -10,17 +10,19 @@ export const MAX_SUBTITLE_BYTES = 4 * 1024 * 1024;
 export const MAX_SUBTITLE_CACHE_BYTES = 24 * 1024 * 1024;
 
 const SRT_TIME = /(\d{1,3}):(\d{2}):(\d{2})[,.](\d{1,3})/g;
+const VTT_SHORT_TIME = /(^|\s)(\d{2}):(\d{2})[,.](\d{1,3})(?=\s|$)/g;
 
-/** SRT (as FFmpeg writes it) to WebVTT. Markup other than <b>/<i>/<u> is dropped. */
+/** SRT or WebVTT to sanitized WebVTT. Markup other than <b>/<i>/<u> is dropped. */
 export function srtToVtt(srt: string): string {
-  const text = srt.replace(/^﻿/, "").replace(/\r\n?/g, "\n");
+  const text = srt.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
   const out: string[] = ["WEBVTT", ""];
   for (const block of text.split(/\n{2,}/)) {
     const lines = block.split("\n").filter((l, i, all) => !(i === 0 && /^\d+$/.test(l.trim()) && all.length > 1));
     const timingIdx = lines.findIndex((l) => l.includes("-->"));
     if (timingIdx < 0) continue;
-    const timing = lines[timingIdx].replace(SRT_TIME, (_m, h, m, s, ms) =>
-      `${String(h).padStart(2, "0")}:${m}:${s}.${String(ms).padEnd(3, "0")}`);
+    const timing = lines[timingIdx]
+      .replace(SRT_TIME, (_m, h, m, s, ms) => `${String(h).padStart(2, "0")}:${m}:${s}.${String(ms).padEnd(3, "0")}`)
+      .replace(VTT_SHORT_TIME, (_m, lead, m, s, ms) => `${lead}00:${m}:${s}.${String(ms).padEnd(3, "0")}`);
     const times = /^\s*(\d{2,3}:\d{2}:\d{2}\.\d{3})\s*-->\s*(\d{2,3}:\d{2}:\d{2}\.\d{3})/.exec(timing);
     if (!times) continue;
     const body = lines.slice(timingIdx + 1)
@@ -30,6 +32,90 @@ export function srtToVtt(srt: string): string {
     out.push(`${times[1]} --> ${times[2]}`, ...body, "");
   }
   return out.join("\n");
+}
+
+function assTimeToVtt(raw: string): string | null {
+  const m = /^(\d{1,3}):(\d{2}):(\d{2})[.:](\d{1,3})$/.exec(raw.trim());
+  if (!m) return null;
+  const frac = m[4].length === 2 ? `${m[4]}0` : m[4].padEnd(3, "0").slice(0, 3);
+  return `${String(m[1]).padStart(2, "0")}:${m[2]}:${m[3]}.${frac}`;
+}
+
+function assDialogueToLines(dialogue: string): string[] {
+  if (/\{[^}]*\\p[1-9]/.test(dialogue)) return [];
+  let open = { i: false, b: false, u: false };
+  const styled = dialogue.replace(/\{([^}]*)\}/g, (_m, tags: string) => {
+    let html = "";
+    for (const m of tags.matchAll(/\\([ibu])(\d)/g)) {
+      const tag = m[1] as "i" | "b" | "u";
+      const on = m[2] !== "0";
+      if (on && !open[tag]) html += `<${tag}>`;
+      if (!on && open[tag]) html += `</${tag}>`;
+      open = { ...open, [tag]: on };
+    }
+    if (/\\r(?![a-z])/.test(tags)) {
+      for (const tag of ["u", "b", "i"] as const) if (open[tag]) html += `</${tag}>`;
+      open = { i: false, b: false, u: false };
+    }
+    return html;
+  }).replace(/\\N|\\n/g, "\n").replace(/\\h/g, " ");
+  const closing = (["u", "b", "i"] as const).filter((t) => open[t]).map((t) => `</${t}>`).join("");
+  return (styled + closing)
+    .split("\n")
+    .map((l) => sanitizeCueText(l.trim()))
+    .filter((l) => l.length > 0);
+}
+
+/** ASS/SSA script to sanitized WebVTT. */
+export function assToVtt(ass: string): string {
+  const text = ass.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+  const out: string[] = ["WEBVTT", ""];
+  let startIdx = 1;
+  let endIdx = 2;
+  let textIdx = 9;
+  for (const rawLine of text.split("\n")) {
+    const line = rawLine.trim();
+    if (/^Format:/i.test(line)) {
+      const cols = line.slice(line.indexOf(":") + 1).split(",").map((c) => c.trim().toLowerCase());
+      const s = cols.indexOf("start");
+      const e = cols.indexOf("end");
+      const t = cols.indexOf("text");
+      if (s >= 0 && e >= 0 && t >= 0) {
+        startIdx = s;
+        endIdx = e;
+        textIdx = t;
+      }
+      continue;
+    }
+    if (!/^Dialogue:/i.test(line)) continue;
+    const payload = line.slice(line.indexOf(":") + 1);
+    const fields: string[] = [];
+    let pos = 0;
+    for (let i = 0; i < textIdx; i += 1) {
+      const comma = payload.indexOf(",", pos);
+      if (comma < 0) { pos = -1; break; }
+      fields.push(payload.slice(pos, comma));
+      pos = comma + 1;
+    }
+    if (pos < 0) continue;
+    fields.push(payload.slice(pos));
+    const start = assTimeToVtt(fields[startIdx] ?? "");
+    const end = assTimeToVtt(fields[endIdx] ?? "");
+    if (!start || !end) continue;
+    const body = assDialogueToLines(fields[textIdx] ?? "");
+    if (!body.length) continue;
+    out.push(`${start} --> ${end}`, ...body, "");
+  }
+  return out.join("\n");
+}
+
+/** Convert SRT, WebVTT, or ASS/SSA text to sanitized WebVTT. */
+export function subtitleToVtt(raw: string): string {
+  const trimmed = raw.replace(/^\uFEFF/, "");
+  if (!trimmed.includes("-->") && /(?:^|\r?\n)\s*(?:\[Events\]|Dialogue:)/i.test(trimmed)) {
+    return assToVtt(trimmed);
+  }
+  return srtToVtt(trimmed);
 }
 
 function sanitizeCueText(line: string): string {

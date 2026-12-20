@@ -13,6 +13,7 @@ if (process.platform !== "win32") {
 
 const args = new Set(process.argv.slice(2));
 const noLaunch = args.has("--no-launch");
+const skipGateway = args.has("--skip-gateway");
 // --fast skips the NSIS installer (~45s) and copies the unpacked app over the existing install.
 // It does not refresh the uninstall entry's version and leaves files later builds no longer ship.
 const fast = args.has("--fast");
@@ -20,9 +21,9 @@ const installDir = path.join(process.env.LOCALAPPDATA || "", "Programs", "Lumex"
 const installedExe = path.join(installDir, "Lumex.exe");
 // Keep accepting the legacy flag. The emitting build already checks types.
 for (const arg of args) {
-  if (arg !== "--no-launch" && arg !== "--skip-typecheck" && arg !== "--fast") {
+  if (arg !== "--no-launch" && arg !== "--skip-typecheck" && arg !== "--fast" && arg !== "--skip-gateway") {
     console.error(`Unknown option: ${arg}`);
-    console.error("Use: npm run update:win -- [--fast] [--no-launch] [--skip-typecheck]");
+    console.error("Use: npm run update:win -- [--fast] [--no-launch] [--skip-gateway] [--skip-typecheck]");
     process.exit(1);
   }
 }
@@ -79,6 +80,26 @@ if (fast && !useFast) {
   console.warn(`[update:win] --fast needs an existing install at ${installDir}; using the installer instead.`);
 }
 
+function isGatewayServiceInstalled() {
+  const res = spawnSync("sc.exe", ["query", "LumexWebShareGateway"], {
+    stdio: "ignore",
+    windowsHide: true,
+  });
+  return res.status === 0;
+}
+
+function updateGatewayIfInstalled() {
+  if (skipGateway || !isGatewayServiceInstalled()) return;
+  console.log("[update:win] Updating and restarting LumexWebShareGateway...");
+  const res = spawnSync(process.execPath, [path.join(__dirname, "update-gateway.mjs")], {
+    cwd: appRoot,
+    stdio: "inherit",
+  });
+  if (res.status !== 0) {
+    console.warn(`[update:win] Gateway update exited with code ${res.status ?? 1}; continuing.`);
+  }
+}
+
 if (useFast) {
   console.log("[update:win] Cleaning old builds, building, and packaging the unpacked app...");
   runTool("npm", ["run", "clean"]);
@@ -119,6 +140,8 @@ if (useFast) {
   console.log(`[update:win] Silently installing ${setupFile} in place...`);
   execFileSync(setupPath, ["/S"], { stdio: "inherit" });
 }
+
+updateGatewayIfInstalled();
 
 if (!noLaunch) {
   if (existsSync(installedExe)) {

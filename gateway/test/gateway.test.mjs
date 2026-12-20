@@ -306,6 +306,17 @@ test("a browser that lost its session cookie keeps one session and one device", 
   assert.equal(h.gateway.sessions.list().length, 0);
 }));
 
+test("browser pages skip sign-in when the desktop viewer listener closes", () => withHarness({}, async (h) => {
+  assert.equal((await h.request({ path: "/login" })).status, 200);
+  await h.fakeHost.close();
+  for (const path of ["/", "/login", "/player"]) {
+    const res = await h.request({ path });
+    assert.equal(res.status, 503);
+    assert.equal(res.headers.location, undefined);
+    assert.equal(res.headers["set-cookie"], undefined);
+  }
+}));
+
 test("backend failure fails closed with a generic 503", () => withHarness({}, async (h) => {
   const { jar } = await h.login();
   h.fakeHost.down = true;

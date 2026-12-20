@@ -102,7 +102,7 @@ export function getSessionCapabilities(session) {
       reportState: false,
       usePrefetch: false,
       persistTrackChoices: false,
-      allowHistory: false,
+      allowHistory: perms.has("browse"),
       allowRemoteControls: false,
       authRedirectUrl: "/login",
     });

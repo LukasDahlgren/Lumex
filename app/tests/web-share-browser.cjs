@@ -18,11 +18,11 @@ test("Web Share reserves transfer permissions for a disabled future admin", () =
   assert.ok(Object.isFrozen(permissions) && Object.values(permissions).every(Object.isFrozen));
 });
 
-test("one shared profile, no public exposure or history, and aggregate playback limits", () => {
+test("one shared profile, shared history without public exposure, and aggregate playback limits", () => {
   assert.equal(WEB_SHARE_PROFILE_ID, "shared");
   assert.ok(Object.isFrozen(defaults));
   assert.equal(defaults.publicAccessEnabled, false);
-  assert.equal(defaults.historyEnabled, false);
+  assert.equal(defaults.historyEnabled, true);
   assert.equal(defaults.maxStreams, 2);
   assert.equal(defaults.maxTranscodes, 1);
   assert.equal(defaults.aggregateMbps, 300);

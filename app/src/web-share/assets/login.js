@@ -303,7 +303,7 @@ export function createLoginController({
 
   function init() {
     bindKeyboardNav();
-    rememberInput.checked = false;
+    rememberInput.checked = true;
 
     const notice = describeLoginNotice(consumeNotice(storage));
     if (notice && noticeEl) {

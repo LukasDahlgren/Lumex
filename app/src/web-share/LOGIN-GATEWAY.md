@@ -33,7 +33,7 @@ Serve only the login document and these four local files without an authenticate
   - Headers: `Accept: application/json`, `Content-Type: application/json`, `x-lumex-csrf: <csrfToken>`
   - Body (`BrowserLoginRequest`): `{ "password": string, "rememberDevice": boolean }`
     - `password` is sent verbatim (never trimmed or truncated by the client).
-    - `rememberDevice` defaults to `false` (unchecked by default).
+    - `rememberDevice` defaults to `true` (checked by default for a 30-day remembered session; can be unchecked on shared/temporary devices).
 - Expected JSON response (`BrowserLoginResponse`, from `app/src/shared/web-share-browser.ts`):
   - `200`: `{ "ok": true, "session": BrowserSession }` plus the `Set-Cookie` header for the HttpOnly `__Host-` session cookie. On success, `login.js` clears the password input and calls `window.location.replace("/")`.
   - `401`: `{ "ok": false, "error": "invalid_credentials" }`

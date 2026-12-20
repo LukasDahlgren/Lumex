@@ -324,6 +324,10 @@
                 <span class="web-share-mgmt-pill" id="webShareGatewayStatusPill" data-state="muted">Checking…</span>
               </div>
               <p class="sharing-rail-hint" id="webShareMgmtSummary">Watch from any browser at home or away through the HTTPS gateway.</p>
+              <div class="web-share-public-url" id="webSharePublicUrlRow" hidden>
+                <span class="sharing-kv-mono web-share-public-url-text" id="webSharePublicUrl"></span>
+                <button class="btn btn-ghost sharing-client-action" id="webSharePublicCopyBtn" type="button">Copy link</button>
+              </div>
             </div>
             <div class="sharing-head-actions">
               <button class="btn btn-ghost" id="webShareMgmtRefreshBtn" type="button">Refresh</button>
@@ -332,17 +336,50 @@
           </div>
           <p class="folder-error web-share-error web-share-mgmt-error" id="webShareMgmtError" role="alert"></p>
 
-          <div class="web-share-mgmt-section">
-            <div class="web-share-mgmt-section-head">
-              <h6 class="sharing-rail-label" id="webShareSessionsHeading">Active browser sessions</h6>
-              <button class="btn btn-danger-ghost sharing-client-action" id="webShareRevokeAllBtn" type="button" disabled>Sign out everywhere</button>
+          <div class="web-share-stat-strip" id="webShareDashboardStats" aria-label="Browser streaming overview">
+            <div class="web-share-stat">
+              <span class="web-share-stat-label">Streams</span>
+              <strong class="web-share-stat-value" id="webShareStatStreams">0 / 2</strong>
+              <span class="web-share-stat-sub" id="webShareStatStreamsSub">Idle</span>
             </div>
-            <div class="web-share-mgmt-list" id="webShareSessionsList"></div>
+            <div class="web-share-stat">
+              <span class="web-share-stat-label">Output</span>
+              <strong class="web-share-stat-value" id="webShareStatThroughput">0 Mbps</strong>
+              <span class="web-share-stat-sub" id="webShareStatThroughputSub">0 B sent</span>
+            </div>
+            <div class="web-share-stat">
+              <span class="web-share-stat-label">Drive read</span>
+              <strong class="web-share-stat-value" id="webShareStatDrive">0 Mbps</strong>
+              <span class="web-share-stat-sub" id="webShareStatDriveSub">0 B read</span>
+            </div>
+            <div class="web-share-stat">
+              <span class="web-share-stat-label">Sessions</span>
+              <strong class="web-share-stat-value" id="webShareStatSessions">0 active</strong>
+              <span class="web-share-stat-sub" id="webShareStatSessionsSub">0 remembered</span>
+            </div>
           </div>
 
-          <div class="web-share-mgmt-section">
-            <h6 class="sharing-rail-label" id="webShareRememberedHeading">Remembered devices</h6>
-            <div class="web-share-mgmt-list" id="webShareRememberedDevicesList"></div>
+          <div class="web-share-mgmt-section web-share-streams-section" id="webShareStreamsSection">
+            <div class="web-share-mgmt-section-head">
+              <h6 class="sharing-rail-label" id="webShareStreamsHeading">Streaming now</h6>
+              <span class="sharing-kv-mono web-share-streams-meta" id="webShareStreamsMeta"></span>
+            </div>
+            <div class="web-share-streams-list" id="webShareStreamsList"></div>
+          </div>
+
+          <div class="web-share-access-grid">
+            <div class="web-share-mgmt-section">
+              <div class="web-share-mgmt-section-head">
+                <h6 class="sharing-rail-label" id="webShareSessionsHeading">Active browser sessions</h6>
+                <button class="btn btn-danger-ghost sharing-client-action" id="webShareRevokeAllBtn" type="button" disabled>Sign out everywhere</button>
+              </div>
+              <div class="web-share-mgmt-list" id="webShareSessionsList"></div>
+            </div>
+
+            <div class="web-share-mgmt-section">
+              <h6 class="sharing-rail-label" id="webShareRememberedHeading">Remembered devices</h6>
+              <div class="web-share-mgmt-list" id="webShareRememberedDevicesList"></div>
+            </div>
           </div>
 
           <div class="web-share-mgmt-section">
