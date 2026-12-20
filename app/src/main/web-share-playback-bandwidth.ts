@@ -6,7 +6,8 @@ import { Readable } from "node:stream";
 import { setTimeout as sleepTimer } from "node:timers/promises";
 import { WEB_SHARE_BROWSER_DEFAULTS } from "../shared/web-share-browser";
 
-export const PLAYBACK_CHUNK_BYTES = 64 * 1024;
+export const PLAYBACK_CHUNK_BYTES = 256 * 1024;
+const MIN_BURST_BYTES = 64 * 1024;
 
 export interface RateLimiterOptions {
   bytesPerSecond: number;
@@ -45,7 +46,7 @@ export class AggregateRateLimiter {
   constructor(opts: RateLimiterOptions) {
     if (!(opts.bytesPerSecond > 0) || !Number.isFinite(opts.bytesPerSecond)) throw new RangeError("bytesPerSecond must be positive");
     this.bytesPerSecond = opts.bytesPerSecond;
-    const burst = opts.burstBytes ?? Math.max(PLAYBACK_CHUNK_BYTES, opts.bytesPerSecond / 4);
+    const burst = opts.burstBytes ?? Math.max(MIN_BURST_BYTES, opts.bytesPerSecond / 4);
     this.burstMs = (Math.max(0, burst) * 1000) / opts.bytesPerSecond;
     this.now = opts.now ?? (() => performance.now());
     this.sleep = opts.sleep ?? ((ms, signal) => sleepTimer(ms, undefined, { signal }));
@@ -108,10 +109,53 @@ export interface ThrottleOptions {
  * `signal`) cancels any wait and destroys the source.
  */
 export function throttlePlayback(source: Readable, opts: ThrottleOptions): Readable {
-  const chunkBytes = Math.max(1024, Math.floor(opts.chunkBytes ?? PLAYBACK_CHUNK_BYTES));
+  // Keep the old 64 KiB floor on slow links, then scale up to a quarter second of data.
+  const rate = opts.limiters.egress?.bytesPerSecond ?? Infinity;
+  const defaultChunk = Math.min(PLAYBACK_CHUNK_BYTES, Math.max(MIN_BURST_BYTES, rate / 4));
+  const chunkBytes = Math.max(1024, Math.floor(opts.chunkBytes ?? defaultChunk));
   const stop = new AbortController();
   const signal = opts.signal ? AbortSignal.any([opts.signal, stop.signal]) : stop.signal;
-  const iterator = source[Symbol.asyncIterator]() as AsyncIterator<Buffer | string>;
+  // Take the source's chunks one by one from "data" events, pausing it once a chunk is queued.
+  // (Readable.read() and its async iterator join every buffered chunk into a new buffer, which
+  // copied every streamed byte once more.)
+  const queue: Buffer[] = [];
+  let queued = 0;
+  let sourceEnded = false;
+  let sourceError: Error | null = null;
+  let wake: (() => void) | null = null;
+  const notify = () => {
+    const w = wake;
+    wake = null;
+    w?.();
+  };
+  source.on("data", (chunk: Buffer | string) => {
+    const buf = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+    if (!buf.length) return;
+    queue.push(buf);
+    queued += buf.length;
+    if (queued >= chunkBytes) source.pause();
+    notify();
+  });
+  source.once("end", () => { sourceEnded = true; notify(); });
+  source.on("error", (err) => { sourceError ??= err; notify(); });
+  source.once("close", () => {
+    if (!sourceEnded) sourceError ??= Object.assign(new Error("Premature close"), { code: "ERR_STREAM_PREMATURE_CLOSE" });
+    notify();
+  });
+  source.pause();
+  async function nextChunk(): Promise<Buffer | null> {
+    while (!queue.length) {
+      if (sourceError) throw sourceError;
+      if (sourceEnded) return null;
+      await new Promise<void>((resolve) => {
+        wake = resolve;
+        source.resume();
+      });
+    }
+    const buf = queue.shift()!;
+    queued -= buf.length;
+    return buf;
+  }
   let pending: Buffer | null = null;
   let pumping = false;
 
@@ -125,6 +169,8 @@ export function throttlePlayback(source: Readable, opts: ThrottleOptions): Reada
       stop.abort();
       opts.signal?.removeEventListener("abort", onAbort);
       pending = null;
+      queue.length = 0;
+      notify();
       if (!source.destroyed) source.destroy();
       callback(err);
     },
@@ -137,21 +183,19 @@ export function throttlePlayback(source: Readable, opts: ThrottleOptions): Reada
     try {
       while (!out.destroyed) {
         if (!pending) {
-          const next = await iterator.next();
+          const raw = await nextChunk();
           if (out.destroyed) return;
-          if (next.done) {
+          if (!raw) {
             out.push(null);
             return;
           }
-          const raw = typeof next.value === "string" ? Buffer.from(next.value) : next.value;
-          if (!raw.length) continue;
           opts.onSourceBytes?.(raw.length);
           if (opts.onLimiterWaitMs && opts.limiters.source) {
             const waitStart = performance.now();
             await opts.limiters.source.take(raw.length, signal);
             opts.onLimiterWaitMs(performance.now() - waitStart);
-          } else {
-            await opts.limiters.source?.take(raw.length, signal);
+          } else if (opts.limiters.source) {
+            await opts.limiters.source.take(raw.length, signal);
           }
           pending = raw;
         }
@@ -160,8 +204,8 @@ export function throttlePlayback(source: Readable, opts: ThrottleOptions): Reada
           const waitStart = performance.now();
           await opts.limiters.egress.take(piece.length, signal);
           opts.onLimiterWaitMs(performance.now() - waitStart);
-        } else {
-          await opts.limiters.egress?.take(piece.length, signal);
+        } else if (opts.limiters.egress) {
+          await opts.limiters.egress.take(piece.length, signal);
         }
         if (out.destroyed) return;
         pending = piece.length < pending.length ? pending.subarray(piece.length) : null;

@@ -1808,6 +1808,50 @@ describe("FFmpeg integration", { skip: canIntegrate ? false : "ffmpeg/ffprobe or
     }
   });
 
+  test("HLS audio switches reuse cloud input and return to the previous worker", async () => {
+    const mkv = path.join(tmpRoot, "continuous-two-audio.mkv");
+    const r = spawnSync(ffmpeg, ["-v", "error", "-y", "-i", fixture, "-map", "0:v:0",
+      "-map", "0:a:0", "-map", "0:a:0", "-c", "copy", mkv]);
+    assert.equal(r.status, 0, String(r.stderr));
+    const { launchRemuxTool } = require(path.join(distMain, "remux-input.js"));
+    const calls = [];
+    const base = localSource(mkv);
+    const source = {
+      ...base,
+      local: false,
+      createStream(start, end) {
+        calls.push([start, end]);
+        return base.createStream(start, end);
+      },
+    };
+    let workers = 0;
+    const host = new hls.WebShareHls({
+      openSource: async () => source,
+      ffmpegPath: ffmpeg,
+      ffprobePath: ffprobe,
+      launch(bin, args, kind) {
+        if (kind === "segment") workers += 1;
+        return process.platform === "darwin" ? launchRemuxTool(bin, args)
+          : { command: bin, args, env: process.env, cleanup() {} };
+      },
+    });
+    const client = { client: "audio-switch" };
+    const fetch = async (name, query) => readAll(await host.hls("fx", name, new URLSearchParams(query), client));
+    try {
+      await fetch("a0-copy/index.m3u8");
+      calls.length = 0;
+      assert.equal((await fetch("a0-copy/0.m4s")).toString("latin1", 4, 8), "moof");
+      assert.equal(calls.length, 1);
+      assert.equal((await fetch("a1-copy/0.m4s")).toString("latin1", 4, 8), "moof");
+      assert.ok(calls.slice(1).every(([start]) => start > calls[0][0]), "audio switch starts from cached bytes");
+      assert.equal(workers, 2);
+      assert.equal((await fetch("a0-copy/1.m4s", "quality=original")).toString("latin1", 4, 8), "moof");
+      assert.equal(workers, 2, "returning to the previous audio and equivalent copy quality keeps its pipeline");
+    } finally {
+      host.close();
+    }
+  });
+
   test("live() evicts prior active and concurrent in-flight live streams for the same client", async () => {
     const mkv = path.join(tmpRoot, "live-evict.mkv");
     const r = spawnSync(ffmpeg, ["-v", "error", "-y", "-i", fixture, "-c", "copy", mkv]);
@@ -2581,6 +2625,114 @@ test("continuous init observation captures split ftyp/moov once before fragments
   observeSessionInit(stream, () => assert.fail());
   stream.emit("data", Buffer.alloc(4 * 1024 * 1024));
   assert.equal(stream.listenerCount("data"), 0);
+});
+
+test("worker pressure evicts a parked rendition before another viewer's current stream", () => {
+  const host = new hls.WebShareHls({ openSource: async () => null });
+  const dropped = [];
+  function add(name, isParked, idle) {
+    host.sessions.add({ holdingSlots: true, isParked, isIdle: () => idle, destroy: () => dropped.push(name) });
+  }
+  add("current", false, true);
+  add("draining", true, false);
+  add("spare", true, true);
+  try {
+    assert.equal(host.evictIdleSession(), true);
+    assert.deepEqual(dropped, ["spare"]);
+  } finally {
+    host.close();
+  }
+});
+
+test("HLS source cache replays overlapping input and requests only missing ranges", async () => {
+  const { Readable } = require("node:stream");
+  const { HlsSourceCache } = require(path.join(distMain, "web-share-hls-source-cache.js"));
+  const cache = new HlsSourceCache();
+  const bytes = Buffer.from("0123456789abcdefghijklmnopqrstuvwxyz");
+  const calls = [];
+  const source = {
+    local: false,
+    createStream(start, end) {
+      calls.push([start, end]);
+      return Readable.from([bytes.subarray(start, end + 1)]);
+    },
+  };
+  const entry = { key: "movie-v1" };
+  const read = async (version, start, end) => {
+    const body = await cache.open(version, source, start, end);
+    const chunks = [];
+    for await (const chunk of body) chunks.push(chunk);
+    return Buffer.concat(chunks).toString();
+  };
+  assert.equal(await read(entry, 10, 15), "abcdef");
+  assert.equal(await read(entry, 6, 18), "6789abcdefghi");
+  assert.deepEqual(calls, [[10, 15], [6, 9], [16, 18]]);
+  assert.equal(await read(entry, 9, 17), "9abcdefgh");
+  assert.equal(calls.length, 3);
+  assert.equal(await read({ key: "movie-v2" }, 10, 15), "abcdef");
+  entry.closed = true;
+  cache.forget(entry);
+  assert.equal(await read({ key: entry.key }, 10, 15), "abcdef");
+  assert.deepEqual(calls.slice(3), [[10, 15], [10, 15]]);
+});
+
+test("HLS source cache stays bounded and keeps the requested segment through read-ahead", async () => {
+  const { Readable } = require("node:stream");
+  const { HlsSourceCache } = require(path.join(distMain, "web-share-hls-source-cache.js"));
+  const cache = new HlsSourceCache();
+  const MiB = 1024 * 1024;
+  const entry = { key: "movie", sourcePlayhead: 0 };
+  const calls = [];
+  const source = {
+    local: false,
+    createStream(start, end) {
+      calls.push([start, end]);
+      return Readable.from((function* () {
+        for (let offset = start; offset <= end; offset += MiB) {
+          yield Buffer.alloc(Math.min(MiB, end - offset + 1), 0x7d);
+        }
+      })());
+    },
+  };
+  const read = async (start, end) => {
+    let length = 0;
+    for await (const chunk of cache.open(entry, source, start, end)) {
+      assert.equal(chunk[0], 0x7d);
+      length += chunk.length;
+    }
+    assert.equal(length, end - start + 1);
+  };
+  await read(0, 25 * MiB - 1);
+  assert.equal([...cache.pages.values()].reduce((sum, page) => sum + page.data.length, 0), 16 * MiB);
+  await read(0, MiB - 1);
+  await read(24 * MiB, 25 * MiB - 1);
+  assert.equal(calls.length, 1);
+  await read(8 * MiB, 9 * MiB - 1);
+  assert.deepEqual(calls[1], [8 * MiB, 9 * MiB - 1]);
+});
+
+test("closing HLS cached input aborts a pending upstream open", async () => {
+  const { once } = require("node:events");
+  const { HlsSourceCache } = require(path.join(distMain, "web-share-hls-source-cache.js"));
+  const cache = new HlsSourceCache();
+  let upstream;
+  let markOpened;
+  const opened = new Promise((resolve) => { markOpened = resolve; });
+  const body = cache.open({ key: "movie" }, {
+    local: false,
+    createStream(_start, _end, signal) {
+      upstream = signal;
+      markOpened();
+      return new Promise((_, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      });
+    },
+  }, 0, 10);
+  await opened;
+  const closed = once(body, "close");
+  body.destroy();
+  await closed;
+  assert.equal(upstream.aborted, true);
 });
 
 test("short HLS sessions expand seek tolerance and renew GPU IDR coverage before exhaustion", () => {

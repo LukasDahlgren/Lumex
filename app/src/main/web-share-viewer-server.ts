@@ -11,13 +11,19 @@ import { WebSharePlaybackAdmission, type PlaybackRange } from "./web-share-playb
 import { deliverPlaybackRange, PlaybackWorkLimiter } from "./web-share-playback-stream";
 import type { PlaybackLimiters } from "./web-share-playback-bandwidth";
 import { isWebShareProfiling, profileEvent } from "./web-share-profile";
+import { holdDownloadsForPlayback } from "./playback-bandwidth";
+
+type ViewerProgressStatus = "playing" | "paused" | "ended";
+const isProgressStatus = (status: unknown): status is ViewerProgressStatus =>
+  status === "playing" || status === "paused" || status === "ended";
 
 interface Options extends WebShareViewerServiceOptions {
   key: string;
   pagesDir: string;
   limiters: PlaybackLimiters;
   cancelClient(id: string): void;
-  onViewerProgress?(id: string, token: string, position: number, duration: number | undefined, status: "playing" | "paused" | "ended", stop: boolean): void;
+  onViewerProgress?(id: string, token: string, position: number, duration: number | undefined, status: ViewerProgressStatus, stop: boolean): void;
+  onViewerPlayed?(id: string): void;
   onViewerEnd?(id: string, token: string): void;
   port?: number;
 }
@@ -70,10 +76,32 @@ export async function listenViewer(opts: Options) {
   const probes = new PlaybackWorkLimiter({ perKey: 3, total: 6 });
   const active = new Map<string, string>();
   const completed = new Set<string>();
+  const played = new Set<string>();
+  const latestReport = new Map<string, number>();
+  const buffering = new Map<string, NodeJS.Timeout>();
+  function releaseDownloadHold(playbackId: string): void {
+    const timer = buffering.get(playbackId);
+    if (!timer) return;
+    clearTimeout(timer);
+    buffering.delete(playbackId);
+    holdDownloadsForPlayback(timer, false);
+  }
+  function updateDownloadHold(playbackId: string, waiting: boolean): void {
+    releaseDownloadHold(playbackId);
+    if (!waiting) return;
+    // An open media response can outlive browser status reports. Expire the hold independently.
+    const expiry = setTimeout(() => releaseDownloadHold(playbackId), admission.leaseMs);
+    expiry.unref();
+    buffering.set(playbackId, expiry);
+    holdDownloadsForPlayback(expiry, true);
+  }
   admission.onPlaybackEnd(({ playbackId, movieId }) => {
-    opts.onViewerEnd?.(movieId, playbackId);
+    releaseDownloadHold(playbackId);
+    played.delete(playbackId);
+    latestReport.delete(playbackId);
     completed.delete(playbackId);
     active.delete(playbackId);
+    opts.onViewerEnd?.(movieId, playbackId);
     opts.cancelClient(playbackId);
   });
   const used = new Map<string, number>();
@@ -187,28 +215,47 @@ export async function listenViewer(opts: Options) {
       case "lease": {
         const body = parseJson(raw);
         if (typeof body?.token !== "string" || typeof body.stop !== "boolean") return fail(400, "bad_request");
+        const { positionSec, durationSec, status, reportSeq } = body;
+        if (status !== undefined && status !== "buffering" && !isProgressStatus(status)) return fail(400, "bad_request");
+        if (reportSeq !== undefined && (status === undefined || !Number.isSafeInteger(reportSeq) || reportSeq <= 0)) {
+          return fail(400, "bad_request");
+        }
+        if (positionSec !== undefined && (!isProgressStatus(status) ||
+            !Number.isFinite(positionSec) || positionSec <= 0 || positionSec > 604800 ||
+            !Number.isFinite(durationSec) || durationSec < 0 || durationSec > 604800)) return fail(400, "bad_request");
         const lease = admission.renew(session, body.token);
         if (!lease.ok) return deny();
-        if (body.positionSec !== undefined) {
-          const { positionSec, durationSec, status } = body;
-          if (!Number.isFinite(positionSec) || positionSec <= 0 || positionSec > 604800 ||
-              !Number.isFinite(durationSec) || durationSec < 0 || durationSec > 604800 ||
-              !["playing", "paused", "ended"].includes(status)) return fail(400, "bad_request");
-          if (!catalog.isShared(lease.movieId)) return missing();
+        try {
+          if (status === undefined) return json({ ok: true });
+          if (!catalog.isShared(lease.movieId)) {
+            admission.release(sid, body.token);
+            return missing();
+          }
+          if (status === "playing" && !played.has(lease.playbackId)) {
+            opts.onViewerPlayed?.(lease.movieId);
+            played.add(lease.playbackId);
+          }
+          // A delayed buffering report must not undo playback recovery or a pause.
+          if (reportSeq !== undefined) {
+            if (reportSeq <= (latestReport.get(lease.playbackId) ?? 0)) return json({ ok: true });
+            latestReport.set(lease.playbackId, reportSeq);
+          }
+          updateDownloadHold(lease.playbackId, !body.stop && status === "buffering");
+          if (!isProgressStatus(status)) return json({ ok: true });
           admission.recordDelivery(lease.playbackId, {
-            positionSec,
-            ...(durationSec > 0 ? { durationSec } : {}),
-            status: status as "playing" | "paused" | "ended",
+            ...(positionSec !== undefined ? { positionSec, ...(durationSec > 0 ? { durationSec } : {}) } : {}),
+            status,
           });
           // Ended, pagehide and Stop may all report the same completion.
           if (status !== "ended") completed.delete(lease.playbackId);
-          if (!completed.has(lease.playbackId)) {
+          if (positionSec !== undefined && !completed.has(lease.playbackId)) {
             opts.onViewerProgress?.(lease.movieId, lease.playbackId, positionSec, durationSec || undefined, status, body.stop);
             if (status === "ended") completed.add(lease.playbackId);
           }
+          return json({ ok: true });
+        } finally {
+          if (body.stop) admission.release(sid, body.token);
         }
-        if (body.stop) admission.release(sid, body.token);
-        return json({ ok: true });
       }
     }
 
@@ -216,14 +263,12 @@ export async function listenViewer(opts: Options) {
     const lease = admission.renew(session, token, id);
     if (!lease.ok) return deny();
     const direct = r.kind === "media" || r.kind === "file";
-    if (direct) {
-      admission.recordDelivery(token, { delivery: "direct", quality: "original" });
-    } else if (r.kind === "hls") {
+    if (r.kind === "hls") {
       const quality = r.query.get("quality");
       const video = r.query.get("video");
       const audio = r.query.get("audio");
       const transcode = video === "h264" || quality === "720p" || quality === "1080p";
-      // The master playlist states the chosen quality, so only it may give the transcode slot back.
+      // Among HLS requests only the master playlist may give the transcode slot back.
       // Variant and segment requests only upgrade, so adaptive switching cannot thrash the slot.
       if (transcode || r.hlsPath === "master.m3u8") {
         const change = admission.setTranscode(session, token, transcode);
@@ -279,6 +324,13 @@ export async function listenViewer(opts: Options) {
           meterSource = true;
         }
         if (!openRange()) return;
+        // A direct quality switch reuses the lease without requesting another HLS master.
+        // Only a valid media GET commits the switch, never a HEAD or rejected range.
+        if (lease.transcode) {
+          opts.cancelClient(token);
+          admission.setTranscode(session, token, false);
+        }
+        admission.recordDelivery(token, { delivery: "direct", quality: "original" });
         open = async (signal) => {
           const stream = await source.createStream(start, end, signal);
           if (!res.destroyed) {

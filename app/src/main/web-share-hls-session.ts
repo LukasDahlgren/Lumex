@@ -36,6 +36,8 @@ const SESSION_AHEAD_SECS = READ_AHEAD.readaheadSecs;
 const SESSION_MAX_BUFFER_BYTES = SESSION_AHEAD_BUFFER_BYTES + 96 * 1024 * 1024;
 /** Close an idle continuous session after this long with no active consumer or waiter. */
 const SESSION_IDLE_TIMEOUT_MS = 40_000;
+/** A second rendition can survive brief ABR oscillation without occupying a worker for a long pause. */
+const PARKED_IDLE_TIMEOUT_MS = 8000;
 
 interface SegmentConsumer {
   stream: PassThrough;
@@ -155,6 +157,7 @@ export class ContinuousHlsSession {
   private prebufferSegments: number;
   private readonly windowScale: number;
   private prewarm: boolean;
+  private parked = false;
   private reportedSegments = 0;
   /** Profiling only (`--profile-web-share`): 0 when disabled. */
   readonly profileId: number;
@@ -245,6 +248,15 @@ export class ContinuousHlsSession {
     return this.activeStreams.size === 0 && this.waiters.size === 0;
   }
 
+  get isParked(): boolean { return this.parked; }
+
+  park(): void {
+    if (this.parked) return;
+    this.parked = true;
+    this.clearIdleTimer();
+    this.scheduleIdleIfUnused();
+  }
+
   matches(client: string, movieId: string, entryKey: string, variant: string, capKey: string): boolean {
     return !this.closed && !this.failed
       && this.client === client
@@ -278,6 +290,7 @@ export class ContinuousHlsSession {
     if (this.closed) return Promise.reject(abortError());
     if (this.failed) return Promise.reject(this.error ?? new Error("Segment failed"));
 
+    this.parked = false;
     this.clearIdleTimer();
     if (index > this.highestRequested) this.highestRequested = index;
     this.evictIfNeeded();
@@ -364,7 +377,7 @@ export class ContinuousHlsSession {
     const startSeg = this.deps.layout.segments[this.startIndex];
     const lastSeg = this.deps.layout.segments[this.deps.layout.segments.length - 1];
     const streamEnd = Math.max(startSeg.byteStart, Math.min(this.deps.layout.size, lastSeg.byteEnd) - 1);
-    const body = await this.deps.source.createStream(startSeg.byteStart, streamEnd);
+    const body = await this.deps.source.createStream(startSeg.byteStart, streamEnd, this.abort.signal);
     if (this.closed || this.abort.signal.aborted) {
       body.destroy();
       return;
@@ -628,7 +641,7 @@ export class ContinuousHlsSession {
 
   private evictIfNeeded(): void {
     // 1. Always drop completed segments older than the retained behind window.
-    const minRetain = this.highestRequested - SESSION_RETAIN_BEHIND;
+    const minRetain = this.highestRequested - SESSION_RETAIN_BEHIND * this.windowScale;
     for (const [idx, seg] of this.segments) {
       if (idx < minRetain && seg.complete && !this.hasWaiterFor(idx)) {
         this.totalBufferedBytes -= seg.bufferedBytes;
@@ -665,6 +678,7 @@ export class ContinuousHlsSession {
 
   private shouldPause(): boolean {
     if (this.closed || this.failed) return false;
+    if (this.parked && this.isIdle()) return true;
     const current = this.segments.get(this.producingIndex);
     if (current) {
       for (const c of current.consumers) {
@@ -773,7 +787,7 @@ export class ContinuousHlsSession {
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null;
       if (!this.closed && this.isIdle()) this.deps.onDispose(this);
-    }, SESSION_IDLE_TIMEOUT_MS);
+    }, this.parked ? PARKED_IDLE_TIMEOUT_MS : SESSION_IDLE_TIMEOUT_MS);
     this.idleTimer.unref?.();
   }
 }

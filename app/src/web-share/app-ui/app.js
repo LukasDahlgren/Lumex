@@ -23,6 +23,7 @@ import {
   getScreens,
   getSession,
   getSessionCapabilities,
+  getStreamToken,
   isBrowserSession,
   logoutSession,
   onUnpaired,
@@ -37,7 +38,11 @@ import {
 import { readSubtitleAppearance, renderSubtitleAppearance, saveSubtitleAppearance } from "/assets/subtitle-appearance.js";
 import { createWebBridge } from "./bridge.js";
 import { createPrefetcher } from "./prefetch.js";
-import { hlsPrewarmParams, loadQuality, mediaEnv } from "/assets/hls-choice.js";
+import { effectiveHlsQuality, hlsPrewarmParams, loadQuality, mediaEnv, pickDefaultAudio } from "/assets/hls-choice.js";
+import { canCopyDolby, canPlayOriginalFile, chooseAudioFormat } from "/assets/audio-format.js";
+import { chooseVideoFormat } from "/assets/video-format.js";
+import { detectBufferProfile } from "/assets/playback-buffer.js";
+import { createDetailPreloader } from "/assets/detail-preload.js";
 import * as view from "./view.js";
 
 const $ = (id) => document.getElementById(id);
@@ -89,6 +94,78 @@ const prefetcher = createPrefetcher({
   hlsParams: hlsParamsFor,
 });
 
+/** Exact HLS master URL plan matching player.js, or ineligible for direct/original/native HLS. */
+async function detailPreloadPlanFor(item) {
+  const info = await movieInfo(item.id);
+  const delivery = (info && info.delivery) || item.delivery || "original";
+  if (delivery !== "hls") return { eligible: false };
+  probeVideo ||= document.createElement("video");
+  const env = mediaEnv(probeVideo, window);
+  if (env.nativeHls || !env.MediaSource) return { eligible: false };
+
+  const isBrowser = Boolean(state.capabilities.isBrowser);
+  const quality = isBrowser ? "auto" : loadQuality();
+  const audioTrackId = pickDefaultAudio(info);
+  const audioTrack = ((info && info.audioTracks) || []).find((t) => t.id === audioTrackId);
+
+  let videoFormat = "auto";
+  try {
+    videoFormat = (await chooseVideoFormat(info && info.sourceVideo, quality, env)).format;
+  } catch {
+    videoFormat = "auto";
+  }
+
+  const directFile = isBrowser && canPlayOriginalFile(info, quality, videoFormat, audioTrackId, env);
+  if (directFile) return { eligible: false };
+
+  const copyDolby = isBrowser && !directFile && canCopyDolby(audioTrack, env);
+  let audioFormat = "auto";
+  try {
+    const capped = Boolean(info && info.playback && info.playback.mode === "transcoded");
+    audioFormat = await chooseAudioFormat(audioTrack, quality, { capped }, env);
+  } catch {
+    audioFormat = "auto";
+  }
+
+  const startSec = state.capabilities.allowHistory ? Math.floor(view.resumePosition(item.progress)) : 0;
+  const effectiveQuality = effectiveHlsQuality(quality, info, videoFormat, false);
+
+  return {
+    eligible: true,
+    startSec,
+    masterUrlForToken(token) {
+      const base = `/s/${encodeURIComponent(token)}/hls/${encodeURIComponent(item.id)}/master.m3u8`;
+      const params = [`start=${Number.isFinite(startSec) ? Math.min(86400, Math.max(0, startSec)).toFixed(3) : "0"}`];
+      if (isBrowser) {
+        if (!copyDolby) params.push("aacOnly=1");
+      } else {
+        params.push("aacOnly=1");
+      }
+      if (audioTrackId) params.push(`audio=${encodeURIComponent(audioTrackId)}`);
+      if (effectiveQuality && effectiveQuality !== "auto") params.push(`quality=${encodeURIComponent(effectiveQuality)}`);
+      if (videoFormat === "h264") params.push("video=h264");
+      if (audioFormat === "flac") params.push("sound=flac");
+      return `${base}?${params.join("&")}`;
+    },
+  };
+}
+
+// Movie detail page -> Play bounded JS RAM preload (80 MiB desktop / 32 MiB mobile at resume).
+const detailPreloader = createDetailPreloader({
+  getBufferProfile: () => detectBufferProfile(),
+  capabilities: () => state.capabilities,
+  hidden: () => document.visibilityState === "hidden",
+  resolvePlan: detailPreloadPlanFor,
+  acquireToken: (movieId) => getStreamToken(movieId),
+  releaseToken: (token) => apiFetch("/api/playback", {
+    method: "POST",
+    body: { token, stop: true },
+    keepalive: true,
+    skipUnpairedRedirect: true,
+  }),
+  onAuthLost: (err) => handleAuthLost(err),
+});
+
 const state = {
   session: null,
   capabilities: getSessionCapabilities(null),
@@ -136,6 +213,7 @@ function clearExpiryTimer() {
 }
 
 function clearSessionUi() {
+  detailPreloader.clear("session-cleared");
   closeEmbeddedPlayer();
   $("standbyPlayerFrame")?.remove();
   closeDetail(false);
@@ -936,6 +1014,7 @@ function openDetail(item, { push = true } = {}) {
   window.scrollTo(0, 0);
   loadMovieInfo(item);
   prefetcher.detailOpened(item, () => state.detailId === item.id && !$("playerFrame"));
+  detailPreloader.detailOpened(item, () => state.detailId === item.id && !$("playerFrame"));
   if (push) history.pushState({ movieId: item.id }, "");
   $("moviePageTitle")?.focus({ preventScroll: true });
 }
@@ -947,6 +1026,7 @@ function closeDetail(restoreFocus = true) {
   clearTimeout(state.backdropTimer);
   state.backdropTimer = 0;
   prefetcher.detailClosed();
+  detailPreloader.detailClosed();
   $("moviePage").hidden = true;
   $("moviePageContent").replaceChildren();
   document.body.classList.remove("detail-open");
@@ -1034,7 +1114,11 @@ function openEmbeddedPlayer(item, startSec) {
     delivery: item.delivery,
     badges: [...item.badges],
   };
-  if (startStandbyPlayer(movie, startSec)) return;
+  const preload = detailPreloader.claimForPlay(movie.id, startSec);
+  if (startStandbyPlayer(movie, startSec)) {
+    preload?.releaseOrClear?.();
+    return;
+  }
   closeEmbeddedPlayer();
   const target = new URL("/player", window.location.origin);
   target.searchParams.set("movieId", movie.id);
@@ -1051,6 +1135,7 @@ function openEmbeddedPlayer(item, startSec) {
   frame.allow = "autoplay; fullscreen";
   frame.allowFullscreen = true;
   frame.lumexInitialMovie = movie;
+  if (preload) frame.lumexPreload = preload;
   if (state.subtitleAppearance) frame.lumexSubtitleAppearance = { ...state.subtitleAppearance };
   frame.src = target.pathname + target.search;
   // If the frame did not end up on the player (blocked, or redirected to login/pairing), handle it cleanly.
@@ -1134,6 +1219,8 @@ function closeEmbeddedPlayer() {
   setPlayerFramePseudoFullscreen(false);
   const frame = $("playerFrame");
   if (!frame) return false;
+  frame.lumexPreload?.releaseOrClear?.();
+  frame.lumexPreload = null;
   const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
   if (fsEl === frame) {
     try {
@@ -1185,9 +1272,11 @@ async function play(item, fromStart) {
     return;
   }
   if (!state.capabilities.allowRemoteControls) {
+    detailPreloader.clear("unplayable");
     showToast("Playback is not available for this session.", "error");
     return;
   }
+  detailPreloader.clear("remote-play");
 
   const screen = currentScreen();
   if (!screen) {
@@ -1496,6 +1585,18 @@ function bindEvents() {
       if (item) prefetcher.detailOpened(item, () => state.detailId === item.id && !$("playerFrame"));
     }
   });
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") {
+      detailPreloader.paused();
+      return;
+    }
+    if (!state.session) return;
+    const item = state.detailId && byId().get(state.detailId);
+    if (item && !$("playerFrame")) {
+      detailPreloader.detailOpened(item, () => state.detailId === item.id && !$("playerFrame"));
+    }
+  });
+  window.addEventListener("pagehide", () => detailPreloader.clear("pagehide"));
 }
 
 async function loadLibrary() {

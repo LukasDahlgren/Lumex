@@ -381,6 +381,17 @@ export class Fmp4FragmentParser extends Writable {
     this.boxChunks = [];
     this.capture = false;
     if (type !== "moov" && type !== "moof" && type !== "mdat") return;
+    if (type === "mdat") {
+      // Media data is forwarded as the chunks it arrived in: joining it copied every output byte.
+      if (this.pendingMoof) {
+        const m = this.pendingMoof;
+        this.pendingMoof = undefined;
+        let bytes = m.buf.length;
+        for (const c of chunks) bytes += c.length;
+        this.opts.onFragment({ buffers: [m.buf, ...chunks], bytes, ...m.info });
+      }
+      return;
+    }
     const buf = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
     if (type === "moov") {
       this.videoMeta = parseMoovVideoMeta(buf);
@@ -393,17 +404,6 @@ export class Fmp4FragmentParser extends Writable {
         this.opts.onFragment({ buffers: [prev.buf], bytes: prev.buf.length, ...prev.info });
       }
       this.pendingMoof = { buf, info: parseMoofVideoInfo(buf, this.videoMeta) };
-      return;
-    }
-    // type === "mdat"
-    if (this.pendingMoof) {
-      const m = this.pendingMoof;
-      this.pendingMoof = undefined;
-      this.opts.onFragment({
-        buffers: [m.buf, buf],
-        bytes: m.buf.length + buf.length,
-        ...m.info,
-      });
     }
   }
 }

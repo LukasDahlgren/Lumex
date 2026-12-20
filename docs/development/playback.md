@@ -27,6 +27,24 @@ From `app/`, run `npm run dev -- --profile-windows` on Windows and follow the sa
 
 ## Web Share streaming profile
 
+Browser playback uses the authenticated HTTPS gateway even on the host PC. MP4/M4V already use byte ranges. For uncapped, single-audio SDR MKV/WebM, the player can also request the original file when the browser confirms container and codec support. A decode failure retries through HLS. Check the browser network log for a token-scoped `/file/` or `/media/` request with HTTP 206. Avoid sharing the token in diagnostics.
+
+The host sends up to 256 KiB per delivery chunk, with smaller reservations at low bandwidth limits. HLS workers share up to 16 MiB of recent Drive input in memory. A seek or track change may still start a new FFmpeg worker. A cache hit saves the overlapping Drive read.
+
+Deploy the gateway alongside the host to enable download priority. An older gateway still accepts lease renewals and progress after the browser retries with the earlier request format. Each buffering viewer holds background downloads independently. Holds expire after 30 seconds without a fresh report. Only a playing report marks the movie played for prefetch.
+
+After 350 ms on a movie page, eligible browser viewers can preload the HLS initialization data and whole segments near the resume point. The page uses up to 80 MiB on desktop or 32 MiB on mobile and stops before starting a segment that would overflow the remaining budget. It temporarily holds a playback slot during preload and for up to 8 seconds afterward (capped at 15 seconds total) so Play can hand off directly to the warm host HLS session without restarting FFmpeg. Closing the sheet, hiding the tab, errors, or timeout release the slot immediately while keeping downloaded segments in page RAM while the sheet stays open. The home page leaves Favorites and Continue Watching preloading to the host. Native HLS, direct files, Save-Data and constrained devices skip detail preloading.
+
+In the browser stream log, check `detailInitHits` and `detailHits` for initialization data and media segments reused on Play. `detailJoined` counts requests that joined an unfinished detail download. These fields appear when the player receives a preload.
+
+Startup waits for a decoded frame and three seconds of media at the requested position, or the remaining duration for a short clip. After eight seconds the player attempts playback even if the browser declined to preload. The bitrate-based memory targets apply to hls.js. Safari manages its native HLS buffer.
+
+For browser hls.js playback, the player can fetch upcoming segments into RAM before the browser accepts them into its media buffer. The extra payload budget is 256 MiB on desktop and 64 MiB on mobile. Constrained devices and Save-Data connections skip speculative requests. These budgets exclude decoded frames, network buffers and JavaScript overhead. At 80 Mbps a 25 MB segment covers about 2.5 seconds. Only complete segments in the active rendition count toward protection against a network interruption.
+
+In **Copy stream log**, `buf` measures playable seconds in the media element. Check `pfMib` and `pfSegs` for additional data waiting in RAM. Rising `pfHits` means hls.js consumed completed segments from RAM. `pfCoal` counts requests that joined an ongoing download, `pfMiss` counts ordinary request misses and `pfErr` counts prefetch errors. Cache hits report the original download duration to preserve bandwidth estimates.
+
+A nearby seek keeps useful segments from the same rendition when the destination is inside the media buffer, the RAM queue or the current download. To check reuse, skip forward five seconds within the media buffer, then five more into the RAM queue. Look for an increase in `pfHits` without a second host request for the same segment. A seek outside those ranges clears the queue, as does a rendition change.
+
 Start Lumex with `--profile-web-share` (or `LUMEX_PROFILE_WEB_SHARE=1`). For an installed build, run `Lumex.exe --profile-web-share`. Lumex then writes `diagnostics/web-share-profile.log` in JSON Lines. It holds no titles, paths, movie IDs or tokens. Sessions are numbered (`sid`).
 
 - `seg-produced`: FFmpeg finished a segment. `speedX` is segment duration divided by production time, not counting time held by backpressure (`pausedMs`). Below 1 means the source (Drive), or the encoder, cannot keep up with playback.

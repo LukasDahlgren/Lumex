@@ -14,8 +14,10 @@
 // Trust: only the warm-up writes the persistent cache, and it encodes and scales frames Lumex
 // generates itself, in the same sandbox. Media workers write only their own copy, which is deleted
 // on exit, so a hostile file can never change what later workers load. The cache is keyed by the
-// FFmpeg binary; a driver update costs one slow start per worker until the next daily warm-up.
+// FFmpeg binary's content hash; a driver update costs one slow start per worker until the next
+// daily warm-up.
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -46,13 +48,31 @@ function persistentDir(): string {
   return path.join(getDataDir(), "gpu-cache", CACHE_DIR_NAME);
 }
 
-function binKey(bin: string): string {
-  try {
-    const stat = fs.statSync(bin);
-    return `${path.basename(bin)}|${stat.size}|${Math.round(stat.mtimeMs)}`;
-  } catch {
-    return "";
+const binKeys = new Map<string, Promise<string>>();
+const knownKeys = new Map<string, string>();
+
+/**
+ * Content hash of the FFmpeg binary, so an app update that ships the same FFmpeg keeps the cache.
+ * Hashed once per path, off the main thread's synchronous path.
+ */
+function hashBin(bin: string): Promise<string> {
+  let job = binKeys.get(bin);
+  if (!job) {
+    job = (async () => {
+      const hash = createHash("sha256");
+      for await (const chunk of fs.createReadStream(bin)) hash.update(chunk as Buffer);
+      return `sha256:${hash.digest("hex")}`;
+    })().catch(() => "").then((key) => { knownKeys.set(bin, key); return key; });
+    binKeys.set(bin, job);
   }
+  return job;
+}
+
+/** The binary's key if already hashed; otherwise starts hashing and returns "" (cache not usable yet). */
+function binKey(bin: string): string {
+  const key = knownKeys.get(bin);
+  if (key === undefined) void hashBin(bin);
+  return key ?? "";
 }
 
 function dirBytes(dir: string): number {
@@ -78,7 +98,7 @@ export function cudaJitCacheReady(bin: string): boolean {
   if (process.platform !== "win32") return false;
   if (readyBins.has(bin)) return true;
   const marker = readMarker();
-  if (!marker || marker.key !== binKey(bin)) return false;
+  if (!marker || !marker.key || marker.key !== binKey(bin)) return false;
   readyBins.add(bin);
   return true;
 }
@@ -183,7 +203,7 @@ async function buildCache(bin: string): Promise<boolean> {
   const scale = await runWorker("--nvdec", bin, ["-nostdin", "-v", "error",
     "-hwaccel", "cuda", "-hwaccel_output_format", "cuda", "-f", "matroska", "-i", "pipe:0",
     "-vf", `scale_cuda=256:144:format=p010le:interp_algo=lanczos`,
-    "-c:v", "hevc_nvenc", "-preset", "p1", "-f", "null", "-"], encode.stdout, built);
+    "-frames:v", String(WARM_FRAMES), "-c:v", "hevc_nvenc", "-preset", "p1", "-f", "null", "-"], encode.stdout, built);
   try {
     if (scale.code !== 0) {
       diagnosticLog("app", `[CUDA cache] warm-up scale failed (code ${scale.code}): ${scale.stderr.slice(0, 300)}`);
@@ -199,7 +219,7 @@ async function buildCache(bin: string): Promise<boolean> {
     fs.rmSync(staging, { recursive: true, force: true });
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     fs.cpSync(built, staging, { recursive: true });
-    fs.writeFileSync(path.join(staging, MARKER), JSON.stringify({ key: binKey(bin), builtAt: Date.now() }));
+    fs.writeFileSync(path.join(staging, MARKER), JSON.stringify({ key: await hashBin(bin), builtAt: Date.now() }));
     fs.rmSync(dest, { recursive: true, force: true });
     fs.renameSync(staging, dest);
     readyBins.add(bin);
@@ -215,12 +235,13 @@ async function buildCache(bin: string): Promise<boolean> {
  * Build or refresh the cache in the background (Windows NVENC hosts with scale_cuda only).
  * Resolves true when a usable cache exists afterwards.
  */
-export function warmCudaJitCache(bin: string): Promise<boolean> {
-  if (process.platform !== "win32") return Promise.resolve(false);
+export async function warmCudaJitCache(bin: string): Promise<boolean> {
+  if (process.platform !== "win32") return false;
+  const key = await hashBin(bin);
   const marker = readMarker();
-  if (marker && marker.key === binKey(bin) && Date.now() - marker.builtAt < MAX_AGE_MS) {
+  if (key && marker && marker.key === key && Date.now() - marker.builtAt < MAX_AGE_MS) {
     readyBins.add(bin);
-    return Promise.resolve(true);
+    return true;
   }
   warming ??= buildCache(bin).catch((err) => {
     diagnosticLog("app", `[CUDA cache] warm-up error: ${(err as Error).message}`);

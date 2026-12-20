@@ -70,3 +70,43 @@ export async function chooseAudioFormat(track, quality, host, env) {
   if (quality !== "original" && !(quality === "auto" && !(host && host.capped))) return "auto";
   return (await canDecodeFlac(track.channels, env)) ? "flac" : "auto";
 }
+
+// The host can copy Dolby or supply AAC. Probe the actual playback path.
+export function dolbyCodec(track) {
+  return /^E-AC-3( Atmos)?$/.test(track?.codec) ? "ec-3"
+    : /^AC-3( Atmos)?$/.test(track?.codec) ? "ac-3" : null;
+}
+
+export function canCopyDolby(track, env) {
+  const codec = dolbyCodec(track);
+  if (!codec || track.delivered !== "copy") return false;
+  const type = `audio/mp4; codecs="${codec}"`;
+  try {
+    return env.nativeHls ? env.canPlayType(type) === "probably"
+      : env.MediaSource.isTypeSupported(type) === true;
+  } catch {
+    return false;
+  }
+}
+
+// Only try a file when the browser affirms the entire combination. Native
+// track ordering is not portable, so multiple audio tracks stay on HLS.
+export function canPlayOriginalFile(info, quality, videoFormat, audioId, env) {
+  const p = info?.playback;
+  const v = info?.sourceVideo;
+  if (info?.delivery !== "hls" || p?.mode !== "compatible" || p.capped ||
+      !["auto", "original"].includes(quality) || videoFormat !== "auto" ||
+      !v || v.is10Bit || (v.range && v.range !== "SDR") || (p.hdr && p.hdr !== "SDR") ||
+      info.audioTracks?.length !== 1) return false;
+  const track = info.audioTracks[0];
+  if (!track.id || track.id !== audioId) return false;
+  const mime = p.container === "MKV" ? "video/x-matroska" : p.container === "WebM" ? "video/webm" : null;
+  const video = new Map([["h264", "avc1.640028"], ["av1", "av01.0.08M.08"], ["vp9", "vp9"]]).get(v.codec);
+  const audio = new Map([["AAC", "mp4a.40.2"], ["Opus", "opus"], ["FLAC", "flac"]]).get(track.codec) || dolbyCodec(track);
+  if (!mime || !video || !audio || (p.container === "WebM" && (v.codec === "h264" || audio !== "opus"))) return false;
+  try {
+    return env.canPlayType(`${mime}; codecs="${video}, ${audio}"`) === "probably";
+  } catch {
+    return false;
+  }
+}

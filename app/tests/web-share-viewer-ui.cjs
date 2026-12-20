@@ -1204,7 +1204,7 @@ test("app.js preserves transfer UI for a simulated future admin session", async 
 
 // ---------- 5. End-to-end mocked runtime tests for player.js ----------
 
-async function runPlayerScenario(runId, { search = "?movieId=m1", fetchHandler, hostFrame = null }) {
+async function runPlayerScenario(runId, { search = "?movieId=m1", fetchHandler, hostFrame = null, canPlayType, userAgent = "Mozilla/5.0" }) {
   const { doc, byId } = createFakeDocument({
     roleMismatchView: { tag: "main", hidden: true },
     playerStage: { tag: "main", hidden: true },
@@ -1265,6 +1265,7 @@ async function runPlayerScenario(runId, { search = "?movieId=m1", fetchHandler, 
     seekRange: { tag: "input", value: "0" },
     durationLabel: "span",
   });
+  if (canPlayType) byId.get("videoEl").canPlayType = canPlayType;
   byId.get("errorTitle").textContent = "Playback error";
 
   const mockFetch = makeMockFetch(fetchHandler);
@@ -1327,7 +1328,7 @@ async function runPlayerScenario(runId, { search = "?movieId=m1", fetchHandler, 
     addEventListener() {}
     close() {}
   };
-  Object.defineProperty(globalThis, "navigator", { value: { userAgent: "Mozilla/5.0" }, configurable: true });
+  Object.defineProperty(globalThis, "navigator", { value: { userAgent }, configurable: true });
 
   await loadWebShare("assets/player.js", `?run=${runId}`);
   await flushMicrotasks();
@@ -1715,5 +1716,79 @@ test("player.js fetches paged WebVTT subtitles, renders active cues, and loads n
     assert.equal(subText.hidden, true, "clears overlay when Off selected");
   } finally {
     env.cleanup();
+  }
+});
+
+test("viewer retries direct bytes through native HLS then AAC, preserving position and admission", async () => {
+  const h = await runPlayerScenario("viewer-file-retry", {
+    userAgent: "Safari",
+    canPlayType: () => "probably",
+    hostFrame: { lumexInitialMovie: { id: "m1", title: "Movie", delivery: "hls" } },
+    fetchHandler(url) {
+      if (url === "/api/session") return makeJsonResponse(200, VIEWER_SESSION);
+      if (url === "/api/stream/m1") return makeJsonResponse(200, { token: "same" });
+      if (url === "/api/movie/m1") return makeJsonResponse(200, {
+        movieId: "m1", delivery: "hls", sourceVideo: { codec: "h264" },
+        audioTracks: [{ id: "a0", label: "English", codec: "E-AC-3", delivered: "copy" }],
+        subtitleTracks: [], playback: { mode: "compatible", container: "MKV", videoCodec: "H.264" },
+      });
+      return makeJsonResponse(404, {});
+    },
+  });
+  try {
+    const video = h.byId.get("videoEl");
+    assert.equal(video.src, "/s/same/file/m1");
+    assert.equal(h.byId.get("qualityWrap").hidden, false);
+    video.dispatchEvent({ type: "loadedmetadata" });
+    video.currentTime = 42;
+    for (const aac of [false, true]) {
+      video.error = { code: 3 };
+      video.dispatchEvent({ type: "error" });
+      await flushMicrotasks();
+      const url = new URL(video.src, "https://lumex.example");
+      assert.equal(url.pathname, "/s/same/hls/m1/master.m3u8");
+      assert.equal(url.searchParams.get("start"), "42.000");
+      assert.equal(url.searchParams.get("audio"), "a0");
+      assert.equal(url.searchParams.has("aacOnly"), aac);
+    }
+    assert.equal(h.mockFetch.calls.filter(c => c.url === "/api/stream/m1").length, 1);
+  } finally { h.cleanup(); }
+});
+
+test("player.js releases handed-off detail preload store and stream token when movie info fails", async () => {
+  const clearedReasons = [];
+  let consumed = false;
+  const preload = {
+    movieId: "m1",
+    startSec: 0,
+    streamToken: "tok_handed_early",
+    store: {
+      hasData: true,
+      coversTime: () => true,
+      clear: (reason) => { clearedReasons.push(reason); },
+    },
+    markConsumed: () => { consumed = true; },
+    releaseOrClear: () => {},
+  };
+  const h = await runPlayerScenario("viewer-preload-fail-cleanup", {
+    hostFrame: {
+      lumexInitialMovie: { id: "m1", title: "Movie", delivery: "hls" },
+      lumexPreload: preload,
+    },
+    fetchHandler(url, opts) {
+      if (url === "/api/session") return makeJsonResponse(200, VIEWER_SESSION);
+      if (url === "/api/movie/m1") return makeJsonResponse(404, { ok: false, error: "not_found" });
+      if (url === "/api/playback" && opts && opts.method === "POST") return makeJsonResponse(200, { ok: true });
+      return makeJsonResponse(404, {});
+    },
+  });
+  try {
+    assert.equal(consumed, true);
+    assert.deepEqual(clearedReasons, ["error"]);
+    const stops = h.mockFetch.calls.filter((c) => c.url === "/api/playback");
+    assert.equal(stops.length, 1);
+    assert.deepEqual(JSON.parse(stops[0].init.body), { token: "tok_handed_early", stop: true });
+  } finally {
+    h.cleanup();
   }
 });

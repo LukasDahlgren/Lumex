@@ -1151,29 +1151,32 @@ test("openHlsSource uses readOnlyCache without prefetch allowance for bounded re
   assert.equal(openCalls[0].options?.readOnlyCache, true);
 
   // Bounded createStream(start, end) with end < size - 1 uses readOnlyCache: true and does NOT call allowPlaybackPrefetch.
-  const boundedStream = await src.createStream(4096, 4096 + 4095);
+  const { signal } = new AbortController();
+  const boundedStream = await src.createStream(4096, 4096 + 4095, signal);
   for await (const _chunk of boundedStream) {}
   assert.equal(prefetchMock.mock.callCount(), 0);
   assert.equal(openCalls.length, 2);
+  assert.equal(openCalls[1].options.signal, signal);
   assert.deepEqual(openCalls[1], {
     relPath,
     start: 4096,
     end: 4096 + 4095,
-    options: { size: fileSize, readOnlyCache: true },
+    options: { size: fileSize, signal, readOnlyCache: true },
   });
 
   // Full-remainder createStream(offset, size - 1) (as used by spawnLiveStream and ContinuousHlsSession)
   // is treated as open-ended: passes end = undefined, enables prefetch, and omits readOnlyCache.
-  const fullRemainderStream = await src.createStream(4096, fileSize - 1);
+  const fullRemainderStream = await src.createStream(4096, fileSize - 1, signal);
   for await (const _chunk of fullRemainderStream) {}
   assert.equal(prefetchMock.mock.callCount(), 1);
   assert.deepEqual(prefetchMock.mock.calls[0].arguments, [relPath]);
   assert.equal(openCalls.length, 3);
+  assert.equal(openCalls[2].options.signal, signal);
   assert.deepEqual(openCalls[2], {
     relPath,
     start: 4096,
     end: undefined,
-    options: { size: fileSize },
+    options: { size: fileSize, signal },
   });
 
   // Open-ended createStream(start, undefined) enables prefetch and omits readOnlyCache.

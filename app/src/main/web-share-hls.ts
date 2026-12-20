@@ -102,6 +102,7 @@ import {
   variantName,
 } from "./web-share-hls-playlist";
 import { ContinuousHlsSession, SEGMENT_FIRST_BYTE_TIMEOUT_MS } from "./web-share-hls-session";
+import { HlsSourceCache } from "./web-share-hls-source-cache";
 import { isWebShareProfiling, profileEvent, registerProfileSessions } from "./web-share-profile";
 import {
   Semaphore,
@@ -177,7 +178,7 @@ export interface WebShareSource {
   local: boolean;
   /** Changes when the file changes (e.g. `${size}|${modTime}`); invalidates cached probes and indexes. */
   version?: string;
-  createStream(start: number, end: number): Readable | Promise<Readable>;
+  createStream(start: number, end: number, signal?: AbortSignal): Readable | Promise<Readable>;
 }
 
 export interface WebShareQualityCap {
@@ -281,6 +282,7 @@ const LAYOUT_REASONS = /^(Unknown duration|No seek index \(Cues\)|Seek index has
 
 interface MovieEntry {
   key: string;
+  sourcePlayhead?: number;
   /** The probe, shared by every request for this movie version. */
   plan: SharedWork<MoviePlan>;
   profile: Map<number, string>;
@@ -446,6 +448,7 @@ export class WebShareHls implements WebShareStreaming {
   private readonly prewarmedHls = new Map<string, PrewarmedHls>();
   private readonly webTimings = new Map<string, WebTiming>();
   private readonly sessions = new Set<ContinuousHlsSession>();
+  private readonly sourceCache = new HlsSourceCache();
   private readonly subs = new SubtitleCache();
   private readonly subJobs = new Map<string, SubtitleJob>();
   private readonly subReads = new PrioritySemaphore(SUBTITLE_READ_CONCURRENCY);
@@ -470,6 +473,7 @@ export class WebShareHls implements WebShareStreaming {
     for (const s of [...this.sessions]) this.dropSession(s);
     for (const entry of this.movies.values()) {
       entry.closed = true;
+      this.sourceCache.forget(entry);
       entry.subBlockCache.clear();
     }
     this.movies.clear();
@@ -807,7 +811,7 @@ export class WebShareHls implements WebShareStreaming {
     totalSegments: number;
   } | null {
     if (!client) return null;
-    for (const session of this.sessions) {
+    for (const session of [...this.sessions].reverse()) {
       if (session.client !== client || session.isPrewarm) continue;
       const t = session.getTelemetry();
       return {
@@ -961,7 +965,10 @@ export class WebShareHls implements WebShareStreaming {
       variant: variantName(variant),
       capKey: tc?.capKey ?? "copy",
       startIndex: o.startIndex,
-      source: o.source,
+      source: {
+        ...o.source,
+        createStream: (start, end, signal) => this.sourceCache.open(o.entry, o.source, start, end, signal),
+      },
       layout: o.layout,
       args: this.segmentArgs(plan, variant, tc?.options),
       nvdec: usesNvdec(tc?.options),
@@ -1594,6 +1601,7 @@ export class WebShareHls implements WebShareStreaming {
 
   private evictMovieEntry(entry: MovieEntry): void {
     entry.closed = true;
+    this.sourceCache.forget(entry);
     entry.subBlockCache.clear();
     const prefix = `${entry.key}\u0000`;
     this.subs.deletePrefix(prefix);
@@ -1977,7 +1985,7 @@ export class WebShareHls implements WebShareStreaming {
     if (running) return running.join(signal);
     const done = entry.inits.get(cacheKey);
     if (done) return waitWithSignal(done, signal);
-    const work = new SharedWork((workSignal) => this.makeInit(source, plan, layout, variant, tc?.options, workSignal).catch((err) => {
+    const work = new SharedWork((workSignal) => this.makeInit(entry, source, plan, layout, variant, tc?.options, workSignal).catch((err) => {
         // Cancelled because every requester left: not a decode failure.
         if (workSignal.aborted) throw err;
         if (tc?.options.hardwareDecode) {
@@ -2028,14 +2036,20 @@ export class WebShareHls implements WebShareStreaming {
         return true;
       }
     }
+    // A viewer between requests should keep their current worker ahead of a spare rendition.
+    let victim: ContinuousHlsSession | undefined;
     for (const session of this.sessions) {
       if (movieId !== undefined && session.movieId !== movieId) continue;
-      if (session.holdingSlots && session.isIdle()) {
-        this.dropSession(session);
-        return true;
+      if (!session.holdingSlots || !session.isIdle()) continue;
+      victim ??= session;
+      if (session.isParked) {
+        victim = session;
+        break;
       }
     }
-    return false;
+    if (!victim) return false;
+    this.dropSession(victim);
+    return true;
   }
 
   private acquireGlobal(signal?: AbortSignal): Promise<() => void> {
@@ -2068,7 +2082,7 @@ export class WebShareHls implements WebShareStreaming {
     }
   }
 
-  private async makeInit(source: WebShareSource, plan: MoviePlan, layout: MatroskaLayout, variant: VariantKey, transcode?: SegmentTranscodeOptions, signal?: AbortSignal): Promise<Buffer> {
+  private async makeInit(entry: MovieEntry, source: WebShareSource, plan: MoviePlan, layout: MatroskaLayout, variant: VariantKey, transcode?: SegmentTranscodeOptions, signal?: AbortSignal): Promise<Buffer> {
     const seg = layout.segments[0];
     const end = Math.min(seg.byteEnd, seg.byteStart + INIT_INPUT_BYTES) - 1;
     const release = await this.acquireShort(signal);
@@ -2077,7 +2091,7 @@ export class WebShareHls implements WebShareStreaming {
     signal?.addEventListener("abort", cancel, { once: true });
     try {
       signal?.throwIfAborted();
-      const body = await source.createStream(seg.byteStart, end);
+      const body = await this.sourceCache.open(entry, source, seg.byteStart, end, abort.signal);
       if (abort.signal.aborted) {
         body.destroy();
         throw abortError();
@@ -2153,21 +2167,29 @@ export class WebShareHls implements WebShareStreaming {
       await waitWithSignal(pending.ready, call.signal);
     }
 
-    let session: ContinuousHlsSession | undefined;
-    for (const existing of [...this.sessions]) {
-      if (existing.matches(client, movieId, entryKey, vName, capKey) && existing.canServe(seg.index)) {
-        // Prefer the prewarmed pipeline when both it and an earlier one could serve this segment.
-        if (!session || existing.isPrewarm) session = existing;
-        // Refresh LRU order.
-        this.sessions.delete(existing);
-        this.sessions.add(existing);
-        continue;
-      }
+    const recent = [...this.sessions].reverse();
+    const matches = (existing: ContinuousHlsSession) =>
+      existing.matches(client, movieId, entryKey, vName, capKey) && existing.canServe(seg.index);
+    // Prefer a matching prewarm, then the most recently used compatible pipeline.
+    let session = recent.find((s) => s.isPrewarm && matches(s)) ?? recent.find(matches);
+    const roomForSwitch = session || (this.global.hasAvailable() && this.semaphoreFor(movieId).hasAvailable());
+    let keptAlternate = false;
+    for (const existing of recent) {
+      if (existing === session) continue;
       if (client !== "" && existing.client === client) {
         if (existing.isPrewarm && existing.matches(client, movieId, entryKey, vName, capKey) && seg.index < existing.startIndex) {
           // Safari can read an early segment before it seeks to the resume point: keep the prewarm for that seek.
           this.notePrewarmEarlyRequest(existing, seg.index);
           served.keptPrewarm = true;
+          continue;
+        }
+        if (roomForSwitch && !keptAlternate && !existing.isPrewarm && existing.entryKey === entryKey
+          && (capKey !== "copy" || existing.capKey === "copy")
+          && (existing.variant !== vName || existing.capKey !== capKey) && existing.canServe(seg.index)) {
+          // A player can alternate between nearby rendition requests during ABR. Keep one
+          // previous worker when slots permit, and let its outstanding responses drain.
+          existing.park();
+          keptAlternate = true;
           continue;
         }
         // Seek, movie change, variant change, or quality-cap change for this client.
@@ -2195,9 +2217,13 @@ export class WebShareHls implements WebShareStreaming {
 
     if (!session) {
       session = this.createSession({ client, movieId, entry, source, plan, layout, variant, tc, startIndex: seg.index });
+    } else {
+      this.sessions.delete(session);
+      this.sessions.add(session);
     }
 
     try {
+      entry.sourcePlayhead = seg.byteStart;
       return await session.readSegment(seg.index, call.signal);
     } catch (err) {
       const stderr = (err as { startupStderr?: string } | null)?.startupStderr;

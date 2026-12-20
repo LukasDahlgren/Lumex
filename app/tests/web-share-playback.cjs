@@ -351,6 +351,18 @@ describe("aggregate bandwidth", () => {
     assert.ok(Math.abs(finished[0] - finished[1]) < 250, `streams interleave fairly: ${finished.map((n) => n.toFixed(0))}`);
   });
 
+  test("default delivery uses 256 KiB pieces while retaining small reservations on slow links", async () => {
+    for (const [rate, size] of [[40 * 1024 * 1024, 256 * 1024], [256 * 1024, 64 * 1024]]) {
+      const egress = new AggregateRateLimiter({ bytesPerSecond: rate, sleep: async () => {} });
+      const pieces = [];
+      const out = new Writable({ write(c, _e, cb) { pieces.push(c.length); cb(); } });
+      const src = Readable.from([Buffer.alloc(2 * size + 7)]);
+      await require("node:stream/promises").pipeline(throttlePlayback(src, { limiters: { egress } }), out);
+      assert.deepEqual(pieces, [size, size, 7]);
+      assert.equal(egress.reservedBytes, 2 * size + 7);
+    }
+  });
+
   test("oversized source chunks are split and do not hang", async () => {
     const limiters = { egress: new AggregateRateLimiter({ bytesPerSecond: 64 * 1024 * 1024, burstBytes: 1024 }) };
     const big = crypto.randomBytes(3 * 1024 * 1024 + 7);

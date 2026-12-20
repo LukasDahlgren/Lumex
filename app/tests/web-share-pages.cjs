@@ -449,3 +449,26 @@ it("starts from the matching frame movie and looks up other movies on demand", a
     assert.deepEqual(calls, [...(matching ? [["library"]] : []), ["play", remote, 0]]);
   }
 });
+
+it("browser file and Dolby probes require explicit support and preserve HLS constraints", async () => {
+  const { canPlayOriginalFile, canCopyDolby } = await import(require("node:url").pathToFileURL(path.join(assetsDir, "audio-format.js")).href);
+  const audio = { id: "a0", codec: "AC-3", delivered: "copy" };
+  const info = { delivery: "hls", playback: { mode: "compatible", container: "MKV" },
+    sourceVideo: { codec: "h264" }, audioTracks: [audio] };
+  const env = { canPlayType: () => "probably", MediaSource: { isTypeSupported: t => t.includes('"ac-3"') } };
+  const direct = (changes = {}, quality = "auto", video = "auto", probe = env) =>
+    canPlayOriginalFile({ ...info, ...changes }, quality, video, "a0", probe);
+  assert.equal(direct(), true);
+  assert.equal(direct({}, "original"), true);
+  assert.equal(direct({}, "720p"), false);
+  assert.equal(direct({}, "auto", "h264"), false);
+  assert.equal(direct({}, "auto", "auto", { canPlayType: () => "maybe" }), false);
+  assert.equal(direct({ playback: { ...info.playback, capped: { maxBitrateMbps: 5 } } }), false);
+  assert.equal(direct({ audioTracks: [audio, { ...audio, id: "a1" }] }), false);
+  assert.equal(direct({ audioTracks: [{ ...audio, codec: "TrueHD" }] }), false);
+  assert.equal(direct({ sourceVideo: { codec: "hevc", range: "PQ" } }), false);
+  assert.equal(canCopyDolby(audio, env), true);
+  assert.equal(canCopyDolby({ ...audio, codec: "E-AC-3 Atmos" }, env), false);
+  assert.equal(canCopyDolby({ ...audio, delivered: "aac" }, env), false);
+  assert.equal(canCopyDolby(audio, {}), false);
+});

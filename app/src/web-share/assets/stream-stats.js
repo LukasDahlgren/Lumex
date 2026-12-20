@@ -46,6 +46,8 @@ export function createStreamStats(video) {
   let timer = null;
   let hlsRef = null;
   let detachHls = null;
+  let prefetchRef = null;
+  let detailRef = null;
   let playedOnce = false;
   let seeking = false;
   let meta = {};
@@ -69,6 +71,8 @@ export function createStreamStats(video) {
     const prev = lastQuality;
     lastQuality = q;
     const estimate = hlsRef && hlsRef.bandwidthEstimate;
+    const pf = prefetchRef && typeof prefetchRef.getDiagnostics === "function" ? prefetchRef.getDiagnostics() : null;
+    const detail = detailRef?.getDiagnostics();
     const rec = push({
       ev: "sample",
       pos: r1(video.currentTime),
@@ -79,6 +83,15 @@ export function createStreamStats(video) {
       frames: q && prev ? Math.max(0, q.total - prev.total) : undefined,
       estMbps: Number.isFinite(estimate) && estimate > 0 ? r1(estimate / 1e6) : undefined,
       level: hlsRef ? hlsRef.currentLevel : undefined,
+      pfMib: pf && pf.enabled ? r1(pf.cachedBytes / 1048576) : undefined,
+      pfSegs: pf && pf.enabled ? pf.cachedSegments : undefined,
+      pfHits: pf && pf.enabled ? pf.hits : undefined,
+      detailHits: detail ? detail.mediaHits : undefined,
+      detailInitHits: detail ? detail.initHits : undefined,
+      detailJoined: detail ? detail.coalesced : undefined,
+      pfCoal: pf && pf.enabled ? pf.coalesced : undefined,
+      pfMiss: pf && pf.enabled ? pf.misses : undefined,
+      pfErr: pf && pf.enabled && pf.errors > 0 ? pf.errors : undefined,
     });
     samples.push(rec);
     const cutoff = rec.at - GRAPH_WINDOW_SEC * 1000;
@@ -145,12 +158,17 @@ export function createStreamStats(video) {
     timer = null;
     if (meta.active) {
       endStall("stop");
+      if (prefetchRef && typeof prefetchRef.getDiagnostics === "function") {
+        push({ ev: "prefetch", ...prefetchRef.getDiagnostics() });
+      }
       push({ ev: "stop" });
     }
     meta = {};
     if (detachHls) detachHls();
     detachHls = null;
     hlsRef = null;
+    prefetchRef = null;
+    detailRef = null;
   }
 
   function attachHls(hls, Hls) {
@@ -164,8 +182,9 @@ export function createStreamStats(video) {
       if (!loading || !(loading.end > 0)) return;
       const bytes = stats.loaded || stats.total || 0;
       const loadMs = loading.end - loading.start;
-      const ttfbMs = loading.first > 0 ? loading.first - loading.start : undefined;
-      const xferMs = loading.first > 0 ? loading.end - loading.first : undefined;
+      const hasFirst = Number.isFinite(loading.first) && loading.first >= loading.start && (loading.first !== 0 || loading.start < 0);
+      const ttfbMs = hasFirst ? loading.first - loading.start : undefined;
+      const xferMs = hasFirst ? loading.end - loading.first : undefined;
       const buffering = stats.buffering;
       const rec = push({
         ev: "frag",
@@ -303,10 +322,16 @@ export function createStreamStats(video) {
     ctx.textAlign = "left";
   }
 
+  function attachPrefetch(controller, handoff = null) {
+    prefetchRef = controller || null;
+    detailRef = handoff;
+  }
+
   return {
     start,
     stop,
     attachHls,
+    attachPrefetch,
     summary,
     jsonl,
     drawGraph,

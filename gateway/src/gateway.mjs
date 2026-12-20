@@ -605,10 +605,19 @@ export function createGateway({ config, now = () => Date.now(), logger = () => {
       const lease = c.path === "/api/playback";
       const raw = await readBody(req, L.maxApiBodyBytes);
       const parsed = lease
-        ? parseExactJson(raw, ["token", "stop"]) ?? parseExactJson(raw, ["token", "stop", "positionSec", "durationSec", "status"])
+        ? parseExactJson(raw, ["token", "stop"]) ?? parseExactJson(raw, ["token", "stop", "status"]) ??
+          parseExactJson(raw, ["token", "stop", "status", "reportSeq"]) ??
+          parseExactJson(raw, ["token", "stop", "positionSec", "durationSec", "status"]) ??
+          parseExactJson(raw, ["token", "stop", "positionSec", "durationSec", "status", "reportSeq"])
         : parseExactJson(raw, ["movieId", "on"]);
       if (lease) {
         if (!parsed || typeof parsed.token !== "string" || !/^[\w-]{32}$/.test(parsed.token) || typeof parsed.stop !== "boolean") {
+          return sendJson(res, 400, { ok: false, error: "bad_request" });
+        }
+        if ("status" in parsed && !["buffering", "playing", "paused", "ended"].includes(parsed.status)) {
+          return sendJson(res, 400, { ok: false, error: "bad_request" });
+        }
+        if ("reportSeq" in parsed && (!Number.isSafeInteger(parsed.reportSeq) || parsed.reportSeq <= 0)) {
           return sendJson(res, 400, { ok: false, error: "bad_request" });
         }
         if ("positionSec" in parsed && (!Number.isFinite(parsed.positionSec) || parsed.positionSec <= 0 ||

@@ -50,6 +50,7 @@ test("viewer route allowlist admits only the browser player's routes, with the r
     ["GET", "/player", "page", null],
     ["GET", `/player?movieId=${ID}&startSec=120&standby=1`, "page", null],
     ["GET", "/assets/player.js", "asset", null],
+    ["GET", "/assets/segment-prefetch.js", "asset", null],
     ["GET", "/assets/app-ui/app.js", "asset", null],
     ["GET", "/assets/vendor/hls.min.js", "asset", null],
     ["GET", "/assets/fonts/Inter.ttf", "asset", null],
@@ -395,7 +396,10 @@ test("catalog projection keeps only browser fields and takes list flags from the
 test("movie info projection drops remembered tracks and unknown fields, keeps validated source video", () => {
   const info = {
     movieId: "ignored", delivery: "hls",
-    audioTracks: [{ id: "a1", label: "English", codec: "aac", delivered: "aac", channels: 2, path: "/x" }],
+    audioTracks: [
+      { id: "a0", label: "English · 7.1 · DTS-HD MA", codec: "DTS-HD MA", delivered: "aac", channels: 8, lossless: true, path: "/x" },
+      { id: "a1", label: "English", codec: "aac", delivered: "aac", channels: 2, lossless: "yes", path: "/y" },
+    ],
     subtitleTracks: [{ id: "s1", label: "English", available: true }],
     playback: { mode: "original", container: "MKV", videoCodec: "HEVC", localPath: "/Users/x" },
     sourceVideo: { codec: "hevc", width: 3840, height: 2160, range: "PQ", is10Bit: true, frameRate: 23.976, url: "https://x" },
@@ -405,6 +409,8 @@ test("movie info projection drops remembered tracks and unknown fields, keeps va
   const out = projectBrowserMovieInfo(info, "m1");
   assert.deepEqual(Object.keys(out).sort(), ["audioTracks", "delivery", "movieId", "playback", "sourceVideo", "subtitleTracks"]);
   assert.equal(out.movieId, "m1");
+  assert.equal(out.audioTracks[0].lossless, true);
+  assert.equal("lossless" in out.audioTracks[1], false);
   assert.deepEqual(out.sourceVideo, { codec: "hevc", width: 3840, height: 2160, frameRate: 23.976, is10Bit: true, range: "PQ" });
   assert.ok(!JSON.stringify(out).includes("/Users/x") && !JSON.stringify(out).includes("Movies/x"));
   assert.equal(projectBrowserMovieInfo({ ...info, sourceVideo: { codec: "h264; rm -rf" } }, "m1").sourceVideo, undefined);

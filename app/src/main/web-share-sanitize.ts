@@ -277,6 +277,7 @@ export function sanitizeMovieInfo(info: WebShareMovieInfo, movieId: string): Web
       if (!codec || !deliveredAs) return null;
       const extra: Record<string, unknown> = { codec, delivered: deliveredAs };
       if (typeof t.channels === "number" && Number.isInteger(t.channels) && t.channels > 0 && t.channels <= 32) extra.channels = t.channels;
+      if (t.lossless === true) extra.lossless = true;
       return extra;
     }),
     subtitleTracks: sanitizeTracks(info.subtitleTracks, (t) => ({

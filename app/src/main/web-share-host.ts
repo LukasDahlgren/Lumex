@@ -4,7 +4,7 @@
  */
 import crypto from "node:crypto";
 import { listenViewer } from "./web-share-viewer-server";
-import { createPlaybackLimiters, throttlePlayback } from "./web-share-playback-bandwidth";
+import { createPlaybackLimiters, PLAYBACK_CHUNK_BYTES, throttlePlayback } from "./web-share-playback-bandwidth";
 import fs from "node:fs";
 import path from "node:path";
 import type { BrowserViewerActivity, BrowserViewerStream, DlnaSettings, LibraryFacets, MediaMeta, MovieProgress, TransferJob } from "../shared/types";
@@ -39,6 +39,7 @@ import {
 import {
   cancelSpeculativeMoviePrefetch,
   cancelTvEpisodePrefetch,
+  noteMoviePlayed,
   requestMoviePrefetch,
   scheduleContinueWatchingPrefetch,
 } from "./playback-prefetch";
@@ -818,7 +819,8 @@ async function openSharedFile(
       verifyLocalVideoHeader(localPath, path.basename(localPath)),
     ).catch(() => false);
     if (!safe) return null;
-    return { size: stat.size, contentType, local: true, createStream: (start, end) => fs.createReadStream(localPath, { start, end }) };
+    return { size: stat.size, contentType, local: true, createStream: (start, end) =>
+      fs.createReadStream(localPath, { start, end, highWaterMark: PLAYBACK_CHUNK_BYTES }) };
   }
 
   if (!(entry.size > 0)) return null;
@@ -860,7 +862,8 @@ export async function openHlsSource(movieId: string): Promise<WebShareSource | n
       name,
       local: true,
       version: `${stat.size}|${stat.mtimeMs}`,
-      createStream: (start, end) => fs.createReadStream(localPath, { start, end }),
+      // 1 MiB reads: fewer, larger chunks through the slicer and into FFmpeg's stdin.
+      createStream: (start, end) => fs.createReadStream(localPath, { start, end, highWaterMark: 1024 * 1024 }),
     };
   }
 
@@ -879,13 +882,14 @@ export async function openHlsSource(movieId: string): Promise<WebShareSource | n
     name,
     local: false,
     version: `${size}|${entry.modTime ?? ""}`,
-    createStream: (start, end) => {
+    createStream: (start, end, signal) => {
       const bounded = end !== undefined && end < size - 1;
+      const options = signal ? { size, signal } : { size };
       if (bounded) {
-        return openPlaybackRangeStream(relPath, start, end, { size, readOnlyCache: true });
+        return openPlaybackRangeStream(relPath, start, end, { ...options, readOnlyCache: true });
       }
       allowPlaybackPrefetch(relPath);
-      return openPlaybackRangeStream(relPath, start, undefined, { size });
+      return openPlaybackRangeStream(relPath, start, undefined, options);
     },
   };
 }
@@ -1056,9 +1060,10 @@ export function setWebShareViewerEnabled(enabled: boolean): Promise<void> {
         // Read-ahead bytes bypass the source limiter and meters, which count only this stream.
         const source = await openHlsSource(id);
         if (!source || source.local) return source;
-        return { ...source, async createStream(start, end) {
-          return throttlePlayback(await source.createStream(start, end), {
+        return { ...source, async createStream(start, end, signal) {
+          return throttlePlayback(await source.createStream(start, end, signal), {
             limiters: { source: limiters.source },
+            signal,
             onSourceBytes: (n) => { recordSourceBytes(n); profileSourceBytes(n); },
           });
         } };
@@ -1067,6 +1072,10 @@ export function setWebShareViewerEnabled(enabled: boolean): Promise<void> {
     try {
       const listener = await listenViewer({
         key, limiters, pagesDir: path.join(__dirname, "..", "web-share"),
+        onViewerPlayed(id) {
+          const entry = sharedEntry(id);
+          if (entry) noteMoviePlayed(entry.relPath);
+        },
         onViewerProgress(id, token, position, duration, status, stop) {
           const screenId = "browser-" + token;
           onProgress(id, position, duration, { screenId, sessionSeq: 0, status, final: stop || status !== "playing" });

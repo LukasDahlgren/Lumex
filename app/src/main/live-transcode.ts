@@ -370,6 +370,7 @@ export async function detectLiveVideoEncoder(ffmpegBin: string): Promise<LiveVid
           if (/^\s*\S+\s+scale_cuda\s/m.test(filters)) {
             cudaScaleBins.add(ffmpegBin);
             if (process.platform === "win32") {
+              cudaJitCacheReady(ffmpegBin); // starts hashing the binary for the cache key
               setTimeout(() => { void warmCudaJitCache(ffmpegBin); }, 10_000).unref();
             }
           }

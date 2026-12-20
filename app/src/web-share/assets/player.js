@@ -38,8 +38,17 @@ import {
   setMediaPosition,
 } from "/assets/keep-awake.js";
 import { chooseVideoFormat, h264DeliveryLabel, h264ReasonText } from "/assets/video-format.js";
-import { chooseAudioFormat } from "/assets/audio-format.js";
+import { chooseAudioFormat, canCopyDolby, canPlayOriginalFile, dolbyCodec } from "/assets/audio-format.js";
 import { QUALITY_KEY, effectiveHlsQuality, loadQuality, mediaEnv, pickDefaultAudio } from "/assets/hls-choice.js";
+import {
+  STARTUP_HOLD_TIMEOUT_MS,
+  computeHlsBufferConfig,
+  detectBufferProfile,
+  evaluateStartupReadiness,
+  shrinkBudgetOnQuotaError,
+} from "/assets/playback-buffer.js";
+import { createSegmentPrefetchController } from "/assets/segment-prefetch.js";
+import { createPreloadHandoff } from "/assets/detail-preload.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -111,9 +120,15 @@ const state = {
   // Pass 2
   streamToken: null, // per-stream token for /s/:token/... URLs (current movie only)
   hls: null, // active hls.js instance (null for native HLS / original)
+  hlsPrefetch: null, // active JS RAM segment prefetch controller (hls.js only)
+  hlsPreload: null, // handed-off detail-page RAM preload store (consumed once on Play)
   hlsCodecs: "", // CODECS attribute from the master playlist, for readable errors
   hlsStartSec: 0,
   hlsRecoveries: { network: 0, media: 0 },
+  hlsBufferProfile: detectBufferProfile(),
+  hlsBudgetBytes: null,
+  hlsLastQuotaBackoffAt: 0,
+  startupHold: null, // { seq, expectedStartSec, timer } while holding play() for first frame + 3 s buffered
   segmentRates: [], // [{ start, end, kbps }] per loaded main fragment, for the live bitrate row
   infoTimer: null,
   info: null, // WebShareMovieInfo for the current movie (null if unavailable)
@@ -244,6 +259,7 @@ function handleSessionExpired() {
   closeMenus();
   setInfoPanelOpen(false);
   renderCue(null);
+  clearHlsPreload("expired");
   stopMediaElement();
   stage.hidden = true;
   $("hudMovieTitle").textContent = "";
@@ -271,6 +287,7 @@ function redirectToPairing(err) {
     return;
   }
   clearExpiryTimer();
+  clearHlsPreload("expired");
   stopMediaElement();
   if (state.events) {
     state.events.close();
@@ -368,8 +385,9 @@ function syncHeartbeat() {
 }
 
 function setStatus(nextStatus, errorMsg = null, errorTitle = "Playback error") {
+  const changed = state.status !== nextStatus;
   state.status = nextStatus;
-  if (nextStatus === "paused" || nextStatus === "ended") saveViewerPosition();
+  if (changed) reportViewerState(nextStatus === "paused" || nextStatus === "ended");
   state.error = errorMsg;
   state.errorTitle = errorTitle || "Playback error";
   syncHeartbeat();
@@ -420,7 +438,7 @@ function bindMediaSession() {
     void attemptPlay();
   });
   setMediaAction("pause", () => {
-    if (state.movieId) video.pause();
+    if (state.movieId) pausePlayback();
   });
   setMediaAction("stop", () => {
     if (state.movieId) void stopPlayback();
@@ -814,7 +832,48 @@ async function ensureMovieKnown(movieId) {
   }
 }
 
-function teardownHls() {
+function clearHlsPreload(reason = "clear") {
+  const preload = state.hlsPreload;
+  state.hlsPreload = null;
+  if (!preload) return;
+  try {
+    preload.store?.clear?.(reason);
+  } catch {
+    // Ignore store clear errors
+  }
+  if (preload.streamToken && state.capabilities?.isBrowser) {
+    const token = preload.streamToken;
+    preload.streamToken = null;
+    void apiFetch("/api/playback", { method: "POST", body: { token, stop: true }, keepalive: true }).catch(() => {});
+  }
+}
+
+function takeHostPreload(movieId, startSec) {
+  const preload = hostFrame && hostFrame.lumexPreload ? hostFrame.lumexPreload : null;
+  if (!preload) return null;
+  hostFrame.lumexPreload = null;
+  const targetStart = Number.isFinite(startSec) && startSec > 0 ? Math.floor(startSec) : 0;
+  const startMatches = Math.abs(targetStart - (preload.startSec || 0)) <= 15 ||
+    Boolean(preload.store && preload.store.coversTime && preload.store.coversTime(targetStart));
+  if (preload.movieId !== movieId || !startMatches || !preload.store || !preload.store.hasData) {
+    preload.releaseOrClear?.();
+    return null;
+  }
+  preload.markConsumed?.();
+  return preload;
+}
+
+function teardownHls(keepPreload = false) {
+  if (!keepPreload) clearHlsPreload("teardown");
+  if (state.hlsPrefetch) {
+    const prefetch = state.hlsPrefetch;
+    state.hlsPrefetch = null;
+    try {
+      prefetch.destroy();
+    } catch {
+      // Ignore prefetch destroy errors
+    }
+  }
   if (state.hls) {
     const instance = state.hls;
     state.ignoreErrorsUntil = performance.now() + 1000;
@@ -828,6 +887,7 @@ function teardownHls() {
 }
 
 function stopMediaElement() {
+  cancelStartupHold();
   try {
     video.pause();
   } catch {
@@ -840,22 +900,34 @@ function stopMediaElement() {
   video.load();
 }
 
+function retryCompatibleStream() {
+  if (!state.movieId || (!state.directFile && !state.copyDolby)) return false;
+  void reloadHls(() => {
+    if (state.directFile) state.fileFailed = true;
+    else state.dolbyFailed = true;
+    state.directFile = state.copyDolby = false;
+  }, true);
+  return true;
+}
+
 async function attemptPlay() {
+  const seq = state.sessionSeq;
   if (!state.movieId) return;
+  cancelStartupHold();
   try {
     await video.play();
+    if (seq !== state.sessionSeq) return;
     state.needsGesture = false;
     state.error = null;
     updatePlaybackUi();
     bumpHud();
   } catch (err) {
+    if (seq !== state.sessionSeq) return;
     if (err && err.name === "NotAllowedError") {
       state.needsGesture = true;
-      state.status = "paused";
-      syncHeartbeat();
-      updatePlaybackUi();
-      flushStateReport();
+      setStatus("paused");
     } else if (err && err.name !== "AbortError") {
+      if (retryCompatibleStream()) return;
       failPlayback("Browser could not start video playback.");
     }
   }
@@ -876,7 +948,9 @@ function hlsUrl(movieId, audioTrackId, quality, videoFormat, audioFormat, startS
   const base = streamUrl("hls", movieId, "/master.m3u8");
   const params = [];
   params.push(`start=${Number.isFinite(startSec) ? Math.min(86400, Math.max(0, startSec)).toFixed(3) : "0"}`);
-  if (!isNativeHlsPreferred(video)) params.push("aacOnly=1");
+  if (state.capabilities.isBrowser) {
+    if (!state.copyDolby) params.push("aacOnly=1");
+  } else if (!isNativeHlsPreferred(video)) params.push("aacOnly=1");
   if (audioTrackId) params.push(`audio=${encodeURIComponent(audioTrackId)}`);
   const effectiveQuality = effectiveHlsQuality(quality, state.info, videoFormat, isNativeHlsPreferred(video));
   if (effectiveQuality && effectiveQuality !== "auto") params.push(`quality=${encodeURIComponent(effectiveQuality)}`);
@@ -978,23 +1052,44 @@ function parseHlsHttpError(data) {
 }
 
 let leaseTimer = null;
+let viewerReportSeq = 0;
+let legacyViewerGateway = false;
 
-function viewerLease(token, stop) {
+function viewerLease(token, stop, heartbeat = false) {
   const positionSec = video.currentTime;
-  const status = state.status;
+  const status = state.status === "loading" ? (state.resumePlaying ? "buffering" : "paused") : state.status;
+  if (status === "buffering") return stop ? { token, stop } : { token, stop, status, reportSeq: ++viewerReportSeq };
+  if (!["playing", "paused", "ended"].includes(status)) return { token, stop };
+  const report = { token, stop, status, reportSeq: ++viewerReportSeq };
   if (state.reloading || video.seeking || !Number.isFinite(positionSec) || positionSec <= 0 ||
-      !["playing", "paused", "ended"].includes(status)) return { token, stop };
-  return { token, stop, positionSec, durationSec: getFiniteDuration() ?? 0, status };
+      (heartbeat && status !== "playing")) return report;
+  return { ...report, positionSec, durationSec: getFiniteDuration() ?? 0 };
 }
 
-function saveViewerPosition() {
+async function postViewerLease(body, keepalive = false) {
+  const post = (payload) => apiFetch("/api/playback", { method: "POST", body: payload, keepalive });
+  const { token, stop, positionSec, durationSec, status } = body;
+  const legacy = () => post(positionSec === undefined ? { token, stop } : { token, stop, positionSec, durationSec, status });
+  if (legacyViewerGateway) return legacy();
+  try {
+    return await post(body);
+  } catch (err) {
+    if (err?.status !== 400 || body.reportSeq === undefined) throw err;
+    // Older gateways accept only bare leases and full progress reports.
+    const result = await legacy();
+    legacyViewerGateway = true;
+    return result;
+  }
+}
+
+function reportViewerState(keepalive = false) {
   if (!state.capabilities.isBrowser || !state.streamToken) return;
   const body = viewerLease(state.streamToken, false);
-  if (body.positionSec) void apiFetch("/api/playback", { method: "POST", body, keepalive: true }).catch(() => {});
+  if (body.status) void postViewerLease(body, keepalive).catch(() => {});
 }
 
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) saveViewerPosition();
+  if (document.hidden) reportViewerState(true);
 });
 
 function releaseViewerPlayback() {
@@ -1003,33 +1098,118 @@ function releaseViewerPlayback() {
   if (!state.capabilities.isBrowser || !state.streamToken) return;
   const token = state.streamToken;
   state.streamToken = null;
-  return apiFetch("/api/playback", { method: "POST", body: viewerLease(token, true), keepalive: true }).catch(() => {});
+  return postViewerLease(viewerLease(token, true), true).catch(() => {});
 }
 
-window.addEventListener("pagehide", releaseViewerPlayback);
+window.addEventListener("pagehide", () => {
+  clearHlsPreload("pagehide");
+  releaseViewerPlayback();
+});
 
 function failPlayback(message, title = "Playback error") {
+  cancelStartupHold();
+  clearHlsPreload("error");
+  if (state.hlsPrefetch) state.hlsPrefetch.onStop("error");
   releaseViewerPlayback();
   state.reloading = false;
   state.needsGesture = false;
   setStatus("error", message, title);
 }
 
-// Chrome caps a video SourceBuffer at about 150 MB. A 75 Mbps remux with hls.js defaults (30 s ahead,
-// unlimited back buffer) overruns it: hls.js gets QuotaExceeded, drops the fragment and downloads it
-// again, often several times. Size the buffer from the stream's bitrate instead.
-const MSE_BUFFER_BUDGET_BYTES = 120 * 1000 * 1000;
-const HLS_BACK_BUFFER_SEC = 6;
-const HLS_MIN_AHEAD_SEC = 8;
-const HLS_MAX_AHEAD_SEC = 30;
+const HLS_QUOTA_BACKOFF_COOLDOWN_MS = 2000;
+
+function fallbackBitrateBps() {
+  const kbps = state.info && state.info.playback && Number(state.info.playback.bitrateKbps);
+  return Number.isFinite(kbps) && kbps > 0 ? kbps * 1000 : 0;
+}
 
 function fitHlsBuffer(hls, level) {
-  const bps = level && (level.averageBitrate || level.bitrate);
-  if (!(bps > 0)) return;
-  const totalSec = (MSE_BUFFER_BUDGET_BYTES * 8) / bps;
-  const ahead = Math.max(HLS_MIN_AHEAD_SEC, Math.min(HLS_MAX_AHEAD_SEC, Math.floor(totalSec - HLS_BACK_BUFFER_SEC)));
-  hls.config.maxBufferLength = ahead;
-  hls.config.maxMaxBufferLength = ahead;
+  const profile = state.hlsBufferProfile || detectBufferProfile();
+  const levelBps = level && (level.averageBitrate || level.bitrate);
+  const bitrateBps = levelBps > 0 ? levelBps : fallbackBitrateBps();
+  const cfg = computeHlsBufferConfig(profile, {
+    bitrateBps,
+    budgetBytes: state.hlsBudgetBytes ?? profile.budgetBytes,
+  });
+  hls.config.maxBufferLength = cfg.maxBufferLength;
+  hls.config.maxMaxBufferLength = cfg.maxMaxBufferLength;
+  hls.config.maxBufferSize = cfg.maxBufferSize;
+  hls.config.backBufferLength = cfg.backBufferLength;
+}
+
+function handleHlsBufferFull(hls) {
+  const now = performance.now();
+  if (now - state.hlsLastQuotaBackoffAt < HLS_QUOTA_BACKOFF_COOLDOWN_MS) return;
+  state.hlsLastQuotaBackoffAt = now;
+  const profile = state.hlsBufferProfile || detectBufferProfile();
+  const current = state.hlsBudgetBytes ?? profile.budgetBytes;
+  const next = shrinkBudgetOnQuotaError(current, profile);
+  if (next >= current) return;
+  state.hlsBudgetBytes = next;
+  const levels = hls && hls.levels;
+  const idx = hls && Number.isInteger(hls.currentLevel) && hls.currentLevel >= 0 ? hls.currentLevel : (levels ? levels.length - 1 : -1);
+  fitHlsBuffer(hls, levels && idx >= 0 ? levels[idx] : null);
+}
+
+function cancelStartupHold() {
+  if (!state.startupHold) return;
+  if (state.startupHold.timer !== null) {
+    window.clearTimeout(state.startupHold.timer);
+  }
+  state.startupHold = null;
+}
+
+function checkStartupHold() {
+  const hold = state.startupHold;
+  if (!hold) return;
+  if (hold.seq !== state.sessionSeq || !state.movieId || state.error || !state.resumePlaying) {
+    cancelStartupHold();
+    return;
+  }
+  const readiness = evaluateStartupReadiness({
+    readyState: video.readyState,
+    seeking: Boolean(video.seeking),
+    currentTime: Number.isFinite(video.currentTime) ? video.currentTime : 0,
+    duration: getFiniteDuration(),
+    bufferedAhead: bufferAheadSec(),
+    pendingStartSec: state.pendingStartSec,
+    expectedStartSec: hold.expectedStartSec,
+  });
+  if (readiness.ready) {
+    cancelStartupHold();
+    void attemptPlay();
+  }
+}
+
+function beginStartupHold(seq, expectedStartSec = 0) {
+  cancelStartupHold();
+  if (seq !== state.sessionSeq || !state.movieId || state.error || !state.resumePlaying) return;
+  if (!state.hls) video.preload = "auto";
+  const timer = window.setTimeout(() => {
+    if (!state.startupHold || state.startupHold.seq !== seq) return;
+    cancelStartupHold();
+    if (seq === state.sessionSeq && state.movieId && !state.error && state.resumePlaying) {
+      void attemptPlay();
+    }
+  }, STARTUP_HOLD_TIMEOUT_MS);
+  state.startupHold = {
+    seq,
+    expectedStartSec: Number.isFinite(expectedStartSec) && expectedStartSec > 0 ? expectedStartSec : 0,
+    timer,
+  };
+  checkStartupHold();
+}
+
+function pausePlayback() {
+  if (!state.movieId) return;
+  const wasWaitingToStart = Boolean(state.startupHold) || (state.status === "loading" && state.resumePlaying);
+  cancelStartupHold();
+  state.resumePlaying = false;
+  if (state.hlsPrefetch) state.hlsPrefetch.onPause();
+  video.pause();
+  if (wasWaitingToStart && !video.ended) {
+    setStatus("paused");
+  }
 }
 
 async function attachHlsJs(movieId, url, startSec, seq) {
@@ -1054,19 +1234,45 @@ async function attachHlsJs(movieId, url, startSec, seq) {
   state.hlsCodecs = "";
   state.hlsStartSec = startSec;
   state.hlsRecoveries = { network: 0, media: 0 };
+  state.hlsBufferProfile = detectBufferProfile();
+  state.hlsBudgetBytes = state.hlsBufferProfile.budgetBytes;
+  state.hlsLastQuotaBackoffAt = 0;
   state.segmentRates = [];
+  const initialBuffer = computeHlsBufferConfig(state.hlsBufferProfile, {
+    bitrateBps: fallbackBitrateBps(),
+    budgetBytes: state.hlsBudgetBytes,
+  });
+  const preloadStore = state.hlsPreload && state.hlsPreload.movieId === movieId && state.hlsPreload.store && state.hlsPreload.store.hasData
+    ? state.hlsPreload.store
+    : null;
+  const handoff = preloadStore
+    ? createPreloadHandoff(preloadStore, { baseOrigin: window.location.origin })
+    : null;
+  if (state.hlsPreload) state.hlsPreload.handoff = handoff;
+  const prefetch = createSegmentPrefetchController({
+    video,
+    bufferProfile: state.hlsBufferProfile,
+    fallbackBitrateBps,
+    ...(handoff ? { fetchFn: handoff.wrapFetch((...args) => fetch(...args)) } : {}),
+  });
+  state.hlsPrefetch = prefetch;
+  const defaultBaseLoader = Hls.DefaultConfig && Hls.DefaultConfig.loader;
+  const baseLoader = handoff ? handoff.createBaseLoaderClass(defaultBaseLoader) : defaultBaseLoader;
+  const fLoader = prefetch.policy.enabled
+    ? prefetch.createFragmentLoaderClass(baseLoader)
+    : (handoff ? baseLoader : undefined);
   // enableWorker:false keeps the strict CSP free of worker-src blob:. media-src blob: is still required for MSE.
   const hls = new Hls({
     enableWorker: false,
     startPosition: startSec > 0 ? startSec : -1,
     lowLatencyMode: false,
-    maxBufferLength: HLS_MAX_AHEAD_SEC,
-    maxMaxBufferLength: HLS_MAX_AHEAD_SEC,
-    maxBufferSize: MSE_BUFFER_BUDGET_BYTES,
-    backBufferLength: HLS_BACK_BUFFER_SEC,
+    ...initialBuffer,
+    ...(fLoader ? { fLoader } : {}),
   });
   state.hls = hls;
+  prefetch.attach(hls, Hls);
   streamStats.attachHls(hls, Hls);
+  streamStats.attachPrefetch(prefetch, handoff);
 
   hls.on(Hls.Events.MANIFEST_LOADED, (_event, data) => {
     const level = data && data.levels && data.levels[0];
@@ -1085,7 +1291,10 @@ async function attachHlsJs(movieId, url, startSec, seq) {
     // A transcode costs host GPU and CPU, and stalls were mostly host restarts, now fixed. 1080p and
     // 720p stay available in the quality menu.
     // A non-fatal error (for example a busy adaptive rung) leaves hls.js on its current level.
-    if (!data.fatal) return;
+    if (!data.fatal) {
+      if (data.details === "bufferFullError") handleHlsBufferFull(hls);
+      return;
+    }
     if (httpErr && (httpErr.status === 429 || httpErr.status === 503 || httpErr.status === 404)) {
       const classified = classifyPlaybackError(httpErr);
       if (classified.kind === "busy" || classified.kind === "rate_limited" || classified.kind === "unavailable" || classified.kind === "not_found") {
@@ -1118,7 +1327,7 @@ async function attachHlsJs(movieId, url, startSec, seq) {
       hls.recoverMediaError();
       return;
     }
-    if ((codecError || data.type === Hls.ErrorTypes.MEDIA_ERROR) && (fallBackFromFlac() || fallBackToH264())) return;
+    if ((codecError || data.type === Hls.ErrorTypes.MEDIA_ERROR) && (retryCompatibleStream() || fallBackFromFlac() || fallBackToH264())) return;
     failPlayback(describeHlsError(data));
   });
   // Real bytes/second of each segment, so the info panel can show the bitrate at the playhead.
@@ -1143,7 +1352,12 @@ async function attachHlsJs(movieId, url, startSec, seq) {
       hls.startLevel = levels.length - 1;
       hls.loadLevel = levels.length - 1;
     }
-    if (state.hls === hls && seq === state.sessionSeq && state.resumePlaying) attemptPlay();
+    if (state.hls === hls && seq === state.sessionSeq && state.resumePlaying) {
+      beginStartupHold(seq, state.pendingStartSec ?? state.hlsStartSec);
+    }
+  });
+  hls.on(Hls.Events.FRAG_BUFFERED, () => {
+    if (state.hls === hls) checkStartupHold();
   });
   hls.on(Hls.Events.LEVEL_SWITCHED, (_event, data) => {
     if (state.hls === hls && data && hls.levels) fitHlsBuffer(hls, hls.levels[data.level]);
@@ -1182,10 +1396,16 @@ async function attachSource(startSec, seq) {
   let token = null;
   let tokenErr = null;
   const reused = state.capabilities.isBrowser && state.streamToken;
+  const handedToken = !reused && state.hlsPreload && state.hlsPreload.movieId === movieId && state.hlsPreload.streamToken
+    ? state.hlsPreload.streamToken
+    : null;
+  if (handedToken) state.hlsPreload.streamToken = null;
   try {
     const answer = reused
       ? { token: state.streamToken }
-      : await (takePrimedToken(movieId) || getStreamToken(movieId));
+      : handedToken
+        ? { token: handedToken }
+        : await (takePrimedToken(movieId) || getStreamToken(movieId));
     token = answer && typeof answer.token === "string" ? answer.token : null;
   } catch (err) {
     if (err && err.status === 401) {
@@ -1202,6 +1422,7 @@ async function attachSource(startSec, seq) {
     return;
   }
   if (!token) {
+    clearHlsPreload("token-error");
     const classified = classifyPlaybackError(
       tokenErr,
       "Playback error",
@@ -1216,32 +1437,42 @@ async function attachSource(startSec, seq) {
   }
   state.streamToken = token;
   if (state.capabilities.isBrowser) {
+    if (!reused) reportViewerState();
     window.clearInterval(leaseTimer);
     leaseTimer = window.setInterval(() => {
-      void apiFetch("/api/playback", { method: "POST", body: state.status === "playing" ? viewerLease(token, false) : { token, stop: false } }).catch((err) => {
+      void postViewerLease(viewerLease(token, false, true)).catch((err) => {
         if (state.streamToken !== token || err.status !== 403) return;
-        stopMediaElement();
+        clearHlsPreload("expired");
+  stopMediaElement();
         failPlayback("Start playback again to renew this stream.");
       });
     }, 12000);
   }
-  teardownHls();
+  teardownHls(true);
   video.removeAttribute("src");
+  const env = videoFormatEnv();
+  state.directFile = state.capabilities.isBrowser && !state.fileFailed &&
+    canPlayOriginalFile(state.info, state.quality, state.videoFormat, state.audioTrackId, env);
+  state.copyDolby = state.capabilities.isBrowser && !state.directFile && !state.dolbyFailed &&
+    state.delivery === "hls" && canCopyDolby(audioTrackById(state.audioTrackId), env);
+  renderInfoPanel();
   streamStats.start({
-    delivery: state.delivery,
+    delivery: state.directFile ? "original" : state.delivery,
     quality: state.quality,
     video: state.videoFormat || undefined,
     audio: state.audioFormat || undefined,
     startSec: Math.round(startSec || 0),
-    player: state.delivery !== "hls" ? "direct" : isNativeHlsPreferred(video) ? "native-hls" : "hls.js",
+    player: state.directFile || state.delivery !== "hls" ? "direct" : isNativeHlsPreferred(video) ? "native-hls" : "hls.js",
   });
-  if (state.delivery !== "hls") {
-    video.src = streamUrl("media", movieId);
+  if (state.directFile || state.delivery !== "hls") {
+    clearHlsPreload("direct");
+    video.src = state.directFile ? streamUrl("file", movieId) : streamUrl("media", movieId);
     video.load();
     return;
   }
   const url = hlsUrl(movieId, state.audioTrackId, state.quality, state.videoFormat, state.audioFormat, startSec);
   if (isNativeHlsPreferred(video)) {
+    clearHlsPreload("native-hls");
     video.src = url;
     video.load();
     return;
@@ -1252,11 +1483,14 @@ async function attachSource(startSec, seq) {
 async function startMovie(movieId, startSec = 0) {
   if (!movieId) return;
   if (state.movieId !== movieId) releaseViewerPlayback();
+  clearHlsPreload("new-movie");
+  const initialPreload = takeHostPreload(movieId, startSec);
   await ensureMovieKnown(movieId);
 
   state.sessionSeq += 1;
   const seq = state.sessionSeq;
   state.movieId = movieId;
+  state.hlsPreload = initialPreload;
   // iPhone: fill the screen and lock the page so the picture can't be dragged or bounced.
   if (nativeFullscreenOnly) setPseudoFullscreen(true);
   state.needsGesture = false;
@@ -1269,9 +1503,14 @@ async function startMovie(movieId, startSec = 0) {
   state.videoFormat = "auto";
   state.videoFormatReason = null;
   state.audioFormat = "auto";
+  state.directFile = false;
+  state.fileFailed = false;
+  state.copyDolby = false;
+  state.dolbyFailed = false;
   state.flacFailed = false;
   state.lastPositionSec = Number.isFinite(startSec) && startSec > 0 ? startSec : 0;
   state.pendingStartSec = Number.isFinite(startSec) && startSec > 0 ? startSec : null;
+  cancelStartupHold();
   cancelNudge();
   endSeekLoad();
   closeMenus();
@@ -1279,6 +1518,7 @@ async function startMovie(movieId, startSec = 0) {
   renderCue(null);
   loadSubtitleStyle(movieId);
 
+  video.preload = "auto";
   renderMovieHeader(movieId);
   setStatus("loading");
 
@@ -1313,7 +1553,7 @@ async function startMovie(movieId, startSec = 0) {
 
   await attachSource(state.pendingStartSec || 0, seq);
   if (seq !== state.sessionSeq) return;
-  if (!state.hls && !state.error) await attemptPlay();
+  if (!state.hls && !state.error && state.resumePlaying) beginStartupHold(seq, state.pendingStartSec || 0);
 }
 
 /** Audio switch: reload the HLS master with ?audio=<id>, restore position and play state. */
@@ -1358,14 +1598,19 @@ async function switchQuality(quality) {
 }
 
 /** Swap the HLS source in place: same position, same play/pause state. */
-async function reloadHls(apply) {
-  const position = reportedPosition();
-  state.resumePlaying = !video.paused && !video.ended && state.status !== "paused";
+async function reloadHls(apply, recovering = false) {
+  const position = reportedPosition() || (recovering ? state.lastPositionSec : 0);
+  const holdingToPlay = Boolean(state.startupHold) && state.resumePlaying && state.status !== "paused";
+  state.resumePlaying = recovering ? state.resumePlaying && state.status !== "paused"
+    : (holdingToPlay || !video.paused) && !video.ended && state.status !== "paused";
   apply();
+  clearHlsPreload("reload");
+  cancelStartupHold();
   state.pendingStartSec = position;
   state.reloading = true;
   state.sessionSeq += 1;
   const seq = state.sessionSeq;
+  if (state.resumePlaying) video.preload = "auto";
   setStatus("loading");
   renderTrackMenus();
   renderInfoPanel();
@@ -1374,7 +1619,7 @@ async function reloadHls(apply) {
   if (seq !== state.sessionSeq) return;
   applySubtitleTrack();
   if (state.resumePlaying && !state.hls && !state.error) {
-    await attemptPlay();
+    beginStartupHold(seq, state.pendingStartSec || 0);
   }
 }
 
@@ -1397,6 +1642,7 @@ async function stopPlayback() {
   setInfoPanelOpen(false);
   renderCue(null);
 
+  clearHlsPreload("expired");
   stopMediaElement();
   await exitFullscreen();
   // Let the parent reload the library after the host has stored the final resume point.
@@ -1472,6 +1718,12 @@ function seekTo(positionSec, { fast = false } = {}) {
   let target = Number.isFinite(positionSec) ? Math.max(0, positionSec) : 0;
   if (duration !== null) {
     target = Math.min(duration, target);
+  }
+  if (state.startupHold) {
+    state.startupHold.expectedStartSec = target;
+  }
+  if (state.hlsPreload && state.hlsPreload.store && !state.hlsPreload.store.coversTime(target)) {
+    clearHlsPreload("seek");
   }
   if (video.readyState < 1) {
     state.pendingStartSec = target;
@@ -1569,6 +1821,10 @@ function toggleMute() {
 
 async function togglePlayPause() {
   if (!state.movieId) return;
+  if (state.startupHold || (state.status === "loading" && state.resumePlaying)) {
+    pausePlayback();
+    return;
+  }
   if (video.ended) {
     seekTo(0);
     await attemptPlay();
@@ -1577,7 +1833,7 @@ async function togglePlayPause() {
   if (video.paused) {
     await attemptPlay();
   } else {
-    video.pause();
+    pausePlayback();
   }
 }
 
@@ -1593,7 +1849,7 @@ async function handleCommand(cmd) {
       break;
     case "pause":
       if (state.movieId) {
-        video.pause();
+        pausePlayback();
       }
       break;
     case "resume":
@@ -1656,11 +1912,11 @@ function bindVideoEvents() {
         ? Math.min(duration, Math.max(0, state.pendingStartSec))
         : Math.max(0, state.pendingStartSec);
       state.pendingStartSec = null;
+      if (state.startupHold) state.startupHold.expectedStartSec = target;
       video.currentTime = target;
     }
     state.reloading = false;
     if (!state.resumePlaying && video.paused) {
-      state.resumePlaying = true;
       setStatus("paused");
     }
     renderMovieHeader(state.movieId);
@@ -1669,14 +1925,19 @@ function bindVideoEvents() {
     applySubtitleTrack();
     syncSubtitlesForTime(reportedPosition());
     flushStateReport();
+    checkStartupHold();
   });
 
   for (const name of ["progress", "seeking", "emptied"]) {
     video.addEventListener(name, updateBufferedUi);
   }
+  for (const name of ["loadeddata", "canplay", "canplaythrough", "progress"]) {
+    video.addEventListener(name, checkStartupHold);
+  }
 
   video.addEventListener("playing", () => {
     if (!state.movieId) return;
+    cancelStartupHold();
     state.needsGesture = false;
     setStatus("playing");
     bumpHud();
@@ -1706,6 +1967,7 @@ function bindVideoEvents() {
     updateTimelineUi();
     syncSubtitlesForTime(reportedPosition());
     flushStateReport();
+    checkStartupHold();
   });
 
   video.addEventListener("timeupdate", () => {
@@ -1740,7 +2002,8 @@ function bindVideoEvents() {
   video.addEventListener("error", endSeekLoad);
   video.addEventListener("error", () => {
     // hls.js reports its own fatal errors; element errors during a source swap are noise.
-    if (!state.movieId || state.hls || performance.now() < state.ignoreErrorsUntil) return;
+    if (!state.movieId || state.hls || !video.error) return;
+    if (retryCompatibleStream() || performance.now() < state.ignoreErrorsUntil) return;
     // Native HLS (Safari) reports decode failures here; try the H.264 stream before giving up.
     const code = video.error && video.error.code;
     if ((code === 3 || code === 4) && (fallBackFromFlac() || fallBackToH264())) return;
@@ -2775,6 +3038,10 @@ function liveInfoRows() {
 
 /** The selected track as the info panel should describe it: "→ FLAC" while lossless is in use. */
 function deliveredAudioTrack(track) {
+  if (state.directFile && track) return { ...track, delivered: "copy" };
+  if (state.capabilities.isBrowser && state.delivery === "hls" && dolbyCodec(track) && !state.copyDolby) {
+    return { ...track, delivered: "aac" };
+  }
   if (!track || state.delivery !== "hls" || state.audioFormat !== "flac") return track;
   return { ...track, delivered: "flac" };
 }
@@ -2784,6 +3051,7 @@ function renderInfoPanel() {
   if (panel.hidden || !state.movieId) return;
   const info = state.info;
   let playback = info && info.playback;
+  if (state.directFile && playback) playback = { ...playback, mode: "original", reason: undefined };
   if (playback && state.delivery === "hls" && state.videoFormat === "h264") {
     const source = info.sourceVideo;
     playback = {
@@ -2795,7 +3063,7 @@ function renderInfoPanel() {
   }
   const rows = buildPlaybackInfoRows({
     playback,
-    delivery: state.delivery,
+    delivery: state.directFile ? "original" : state.delivery,
     audioTrack: deliveredAudioTrack(info && (info.audioTracks || []).find((t) => t.id === state.audioTrackId)),
     subtitleTrack: subtitleTracks().find((t) => t.id === state.subtitleTrackId),
     movie: state.moviesById.get(state.movieId),

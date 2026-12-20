@@ -21,6 +21,7 @@ const main = name => require(path.join(dist, "main/web-share-" + name + ".js"));
 const { listenViewer } = main("viewer-server");
 const { WebShareViewerLists } = main("viewer-lists");
 const { createPlaybackLimiters } = main("playback-bandwidth");
+const { prioritizePlayback } = require(path.join(dist, "main", "playback-bandwidth.js"));
 const { createWebShareManagementClient } = main("management");
 const pagesDir = path.join(dist, "web-share");
 const movie = { id: "fixture", title: "Test", playable: true, delivery: "original", watched: true, resumeSec: 42 };
@@ -32,10 +33,12 @@ async function stack(t) {
   const stateDir = tempDir();
   const cancelled = [];
   const progress = [];
+  const played = [];
   const host = await listenViewer({
     key: SERVICE_KEY, port: 0, pagesDir, lists: new WebShareViewerLists(), limiters: createPlaybackLimiters(),
     cancelClient: id => cancelled.push(id),
     onViewerProgress: (...args) => progress.push(args),
+    onViewerPlayed: id => played.push(id),
     catalog: {
       library: async () => ({ movies: [movie], continueWatching: [movie.id] }),
       isShared: id => id === movie.id, isMoviePlayable: () => true,
@@ -57,7 +60,7 @@ async function stack(t) {
   const management = createWebShareManagementClient({ port: gw.managementServer.address().port,
     env: { LUMEX_GATEWAY_MANAGEMENT_KEY_FILE: key } });
   assert.equal((await management.setPassword(PASSWORD)).ok, true);
-  return { stateDir, host, management, port: gw.publicServer.address().port, cancelled, progress };
+  return { stateDir, host, management, port: gw.publicServer.address().port, cancelled, progress, played };
 }
 
 async function login(send) {
@@ -103,6 +106,13 @@ test("gateway, management and host enforce viewer ownership and revoke active pl
   assert.equal((await playlist(b)).status, 200);
   assert.equal((await playlist(a)).status, 429);
   assert.equal((await send({ path: "/s/" + b + "/hls/fixture/master.m3u8?quality=auto" })).status, 200);
+  assert.equal((await playlist(b)).status, 200);
+  const file = "/s/" + b + "/file/fixture";
+  assert.equal((await send({ path: file, method: "HEAD" })).status, 200);
+  assert.equal((await playlist(a)).status, 429);
+  assert.equal((await send({ path: file, headers: { range: "bytes=0-2" } })).status, 206);
+  assert.ok(cancelled.includes(b));
+  assert.equal((await playlist(a)).status, 200);
   const report = { token: a, stop: false, positionSec: 92, durationSec: 600, status: "paused" };
   const save = json => send({ path: "/api/playback", method: "POST", headers, json });
   assert.equal((await save({ ...report, movieId: "other" })).status, 400);
@@ -132,6 +142,76 @@ test("gateway, management and host enforce viewer ownership and revoke active pl
   assert.equal((await direct(body.replace("true","false"), proof)).status, 403);
   assert.equal((await direct(body, proof)).status, 200);
   assert.equal((await direct(body, proof)).status, 403);
+});
+
+test("viewer buffering gates downloads per token and only playing marks a movie played", async t => {
+  const { host, port, management, cancelled, played } = await stack(t);
+  const jar = new Map();
+  const send = options => request(port, { jar, ...options });
+  const headers = await login(send);
+  const acquire = async () => {
+    const result = await send({ path: "/api/stream/fixture" });
+    assert.equal(result.status, 200);
+    return result.json;
+  };
+  const report = async (token, fields) => {
+    const response = await send({ path: "/api/playback", method: "POST", headers, json: { token, stop: false, ...fields } });
+    assert.equal(response.status, 200);
+  };
+  const isDownloadHeld = async () => {
+    let pulled = false;
+    const body = new ReadableStream({ pull(controller) {
+      pulled = true;
+      controller.close();
+    } }, { highWaterMark: 0 });
+    const reader = prioritizePlayback(body, new AbortController().signal).getReader();
+    const read = reader.read();
+    await new Promise(resolve => setImmediate(resolve));
+    await reader.cancel();
+    await read;
+    return !pulled;
+  };
+
+  const { token: a } = await acquire();
+  const { token: b } = await acquire();
+  assert.equal(await isDownloadHeld(), false);
+  assert.deepEqual(played, []);
+  await report(a, { status: "buffering" });
+  await report(b, { status: "buffering", reportSeq: 1 });
+  assert.equal(await isDownloadHeld(), true);
+  assert.deepEqual(played, []);
+  await report(a, { status: "playing" });
+  await report(a, { status: "playing", positionSec: 1, durationSec: 10 });
+  assert.deepEqual(played, ["fixture"]);
+  assert.equal(await isDownloadHeld(), true);
+  await report(b, { status: "paused", reportSeq: 3 });
+  await report(b, { status: "buffering", reportSeq: 2 });
+  assert.equal(await isDownloadHeld(), false);
+  await report(a, { status: "buffering" });
+  await report(a, { stop: true });
+  assert.equal(await isDownloadHeld(), false);
+  await report(b, { status: "buffering", reportSeq: 4 });
+  assert.equal(host.stopPlayback(b), true);
+  assert.equal(await isDownloadHeld(), false);
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  const { token: c, idleTimeoutSec } = await acquire();
+  const staleMs = idleTimeoutSec * 1000;
+  await report(c, { status: "buffering" });
+  t.mock.timers.tick(staleMs / 2);
+  await report(c, { status: "buffering" });
+  t.mock.timers.tick(staleMs / 2);
+  assert.equal(await isDownloadHeld(), true);
+  await report(c, {}); // Renew admission without refreshing the separate buffering timeout.
+  t.mock.timers.tick(staleMs / 2);
+  assert.equal(host.snapshot().playbacks.length, 1);
+  assert.equal(await isDownloadHeld(), false);
+  await report(c, { status: "buffering" });
+  assert.equal(await isDownloadHeld(), true);
+  t.mock.timers.reset();
+  assert.ok((await management.revokeAll()).ok);
+  for (let n = 0; n < 50 && !cancelled.includes(c); n++) await delay(10);
+  assert.ok(cancelled.includes(c));
+  assert.equal(await isDownloadHeld(), false);
 });
 
 const tlsAvailable = ["caddy", "openssl"].every(bin => spawnSync(bin, ["version"]).status === 0);
@@ -184,6 +264,15 @@ test("real Caddy TLS through the gateway to the browser listener", { skip: !tlsA
     const headers = await login(send);
     assert.equal((await send({path: "/"})).status, 200);
     assert.equal((await send({path: "/assets/app-ui/app.js"})).status, 200);
+    // A module copied into the build but missing from the viewer allowlist breaks the entire player.
+    const player = await send({ path: "/assets/player.js" });
+    assert.equal(player.status, 200);
+    const imports = [...player.body.matchAll(/\bfrom\s+["']((?:\.\/|\/assets\/)[^"']+\.js)["']/g)];
+    assert.ok(imports.length > 0);
+    for (const [, specifier] of imports) {
+      const asset = new URL(specifier, ORIGIN + "/assets/player.js").pathname;
+      assert.equal((await send({ path: asset })).status, 200, asset);
+    }
     assert.equal((await send({path: "/player?movieId=fixture"})).headers["x-frame-options"], "SAMEORIGIN");
     assert.equal((await send({path: "/api/transfers"})).status, 404);
     assert.equal((await send({path: "/api/watchlist", method: "POST", headers, json: { movieId: "fixture", on: true } })).status, 200);
