@@ -209,6 +209,39 @@ export function gpuWorker(transcode: LiveGpuTranscode): Worker {
   };
 }
 
+/**
+ * Work several requests share (a probe, an init segment, a subtitle extraction). Each caller joins
+ * with its own signal. Once every caller that joined with a signal has gone, and none joined
+ * without one, the work's own signal aborts so its worker and source reads stop.
+ */
+export class SharedWork<T> {
+  readonly promise: Promise<T>;
+  private readonly controller = new AbortController();
+  private holders = 0;
+  private pinned = false;
+  private settled = false;
+
+  constructor(run: (signal: AbortSignal) => Promise<T>) {
+    this.promise = run(this.controller.signal);
+    this.promise.then(() => { this.settled = true; }, () => { this.settled = true; });
+  }
+
+  join(signal?: AbortSignal): Promise<T> {
+    if (!signal) {
+      this.pinned = true;
+      return this.promise;
+    }
+    this.holders += 1;
+    const waited = waitWithSignal(this.promise, signal);
+    const leave = () => {
+      this.holders -= 1;
+      if (this.holders === 0 && !this.pinned && !this.settled) this.controller.abort(abortError());
+    };
+    waited.then(leave, leave);
+    return waited;
+  }
+}
+
 export function waitWithSignal<T>(p: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return p;
   if (signal.aborted) return Promise.reject(abortError());

@@ -196,6 +196,7 @@ export async function listenViewer(opts: Options) {
     try {
       let open: (signal: AbortSignal) => Readable | Promise<Readable>;
       let limiters: PlaybackLimiters = { egress: opts.limiters.egress };
+      let meterSource = false;
       if (direct) {
         const source = await (r.kind === "file" ? catalog.openOriginal(id) : catalog.openMedia(id));
         if (!source || !catalog.isShared(id)) return missing();
@@ -216,7 +217,10 @@ export async function listenViewer(opts: Options) {
           return;
         }
         // Local files do not draw on the Drive source budget; only egress applies.
-        if (!source.local) limiters = opts.limiters;
+        if (!source.local) {
+          limiters = opts.limiters;
+          meterSource = true;
+        }
         if (!openRange()) return;
         open = async (signal) => {
           const stream = await source.createStream(start, end, signal);
@@ -242,7 +246,7 @@ export async function listenViewer(opts: Options) {
         open = () => Buffer.isBuffer(result.body) ? Readable.from([result.body]) : result.body;
       }
       if (!range) return missing();
-      const outcome = await deliverPlaybackRange({ range, destination: res, open, limiters });
+      const outcome = await deliverPlaybackRange({ range, destination: res, open, limiters, meterSource });
       if (outcome === "failed" && !res.destroyed) fail(503, "unavailable");
     } finally { (range as PlaybackRange | null)?.close(); }
   }
@@ -262,6 +266,9 @@ export async function listenViewer(opts: Options) {
   }).catch(err => { clearInterval(sweep); throw err; });
   return {
     port: (server.address() as import("node:net").AddressInfo).port,
+    /** Drive bytes read by HLS inputs, which are not tied to one response. */
+    recordSourceBytes: (n: number) => admission.addSourceBytes(n),
+    stats: () => admission.stats(),
     close() {
       closed = true;
       clearInterval(sweep);

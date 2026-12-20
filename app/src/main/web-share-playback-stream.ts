@@ -17,6 +17,11 @@ export interface DeliverPlaybackOptions {
   destination: Writable;
   limiters: PlaybackLimiters;
   chunkBytes?: number;
+  /**
+   * Count the bytes read as Drive source bytes (default true). Off for local files and for HLS,
+   * whose output is not its source: the HLS input meters itself.
+   */
+  meterSource?: boolean;
 }
 
 /**
@@ -57,7 +62,7 @@ export async function deliverPlaybackRange(opts: DeliverPlaybackOptions): Promis
       limiters: opts.limiters,
       signal: range.signal,
       chunkBytes: opts.chunkBytes,
-      onSourceBytes: (n) => range.addSourceBytes(n),
+      onSourceBytes: opts.meterSource === false ? undefined : (n) => range.addSourceBytes(n),
       onDeliveredBytes: (n) => range.addDeliveredBytes(n),
     });
     await pipeline(throttled, destination);

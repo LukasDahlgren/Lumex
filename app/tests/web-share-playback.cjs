@@ -647,3 +647,27 @@ describe("HLS cleanup hook", () => {
     hls.close();
   });
 });
+
+test("Drive metering: HLS output is not counted as source bytes; HLS inputs add to the totals", async () => {
+  const clock = fakeClock();
+  const a = admission(clock);
+  const s = session("meter", clock);
+  const playbackId = a.tryAcquire(s, "movie-a", true).playbackId;
+  const sink = () => new Writable({ write(_c, _e, cb) { cb(); } });
+
+  const hls = a.openRange(s, playbackId, "movie-a");
+  assert.equal(await deliverPlaybackRange({ range: hls.range, destination: sink(), limiters: {}, meterSource: false,
+    open: () => Readable.from([Buffer.alloc(1000)]) }), "complete");
+  hls.range.close();
+  let { totals } = a.stats();
+  assert.deepEqual([totals.sourceBytes, totals.deliveredBytes], [0, 1000], "transcoded output is not Drive input");
+
+  a.addSourceBytes(6000); // what FFmpeg actually read from Drive
+  const direct = a.openRange(s, playbackId, "movie-a");
+  await deliverPlaybackRange({ range: direct.range, destination: sink(), limiters: {},
+    open: () => Readable.from([Buffer.alloc(500)]) });
+  direct.range.close();
+  ({ totals } = a.stats());
+  assert.deepEqual([totals.sourceBytes, totals.deliveredBytes], [6500, 1500]);
+  a.release("meter", playbackId);
+});

@@ -104,6 +104,7 @@ import {
 import { ContinuousHlsSession, SEGMENT_FIRST_BYTE_TIMEOUT_MS } from "./web-share-hls-session";
 import {
   Semaphore,
+  SharedWork,
   type Worker,
   type WorkerLaunch,
   abortError,
@@ -279,10 +280,13 @@ const LAYOUT_REASONS = /^(Unknown duration|No seek index \(Cues\)|Seek index has
 
 interface MovieEntry {
   key: string;
-  plan: Promise<MoviePlan>;
+  /** The probe, shared by every request for this movie version. */
+  plan: SharedWork<MoviePlan>;
   profile: Map<number, string>;
   layout?: Promise<MatroskaLayout>;
   inits: Map<string, Promise<Buffer>>;
+  /** Init segments still being made, so a request that leaves can cancel one nobody else needs. */
+  initJobs: Map<string, SharedWork<Buffer>>;
   pendingInits: Map<string, Promise<void>>;
   videoCodecStrings: Map<string, Promise<string | undefined>>;
   /** Hardware decode (VideoToolbox or NVDEC) rejected this movie once; transcode with software decoding from now on. */
@@ -302,6 +306,8 @@ interface SubtitlePriority {
 interface SubtitleJob {
   promise: Promise<string>;
   priority: SubtitlePriority;
+  /** Embedded extraction that stops once every requester has left. Sidecar reads have none. */
+  work?: SharedWork<string>;
 }
 
 interface SubtitleLookaheadState {
@@ -488,7 +494,7 @@ export class WebShareHls implements WebShareStreaming {
   async overQualityCap(movieId: string): Promise<boolean> {
     const source = await this.opts.openSource(movieId);
     if (!source) return false;
-    const plan = await this.entry(movieId, source).plan;
+    const plan = await this.entry(movieId, source).plan.join();
     const delivery = plan.classification.delivery ?? (plan.container === "MP4" || plan.container === "M4V" ? "original" : "hls");
     return plan.classification.playable && delivery === "hls" && this.activeCapDecision(plan, "auto") !== null;
   }
@@ -522,7 +528,7 @@ export class WebShareHls implements WebShareStreaming {
 
   private async inspectMovie(movieId: string, source: WebShareSource, call: HlsCallOptions, read?: InspectionRead): Promise<WebShareMovieInfo> {
     const entry = this.entry(movieId, source, read);
-    const plan = await entry.plan;
+    const plan = await entry.plan.join(call.signal);
     const sidecars = await this.sidecars(movieId);
     const { text: readable, pgs: readablePgs } = await this.readableSubtitleOrdinals(entry, source, plan, call.signal, read);
     call.signal?.throwIfAborted();
@@ -811,7 +817,7 @@ export class WebShareHls implements WebShareStreaming {
     signal.throwIfAborted();
     if (!source) return this.discardHlsPrewarm(pw, "not-shared");
     const entry = this.entry(movieId, source);
-    const plan = await waitWithSignal(entry.plan, signal);
+    const plan = await entry.plan.join(signal);
     if (!plan.classification.playable || plan.classification.delivery !== "hls") {
       return this.discardHlsPrewarm(pw, "not-hls", undefined, true);
     }
@@ -1001,7 +1007,7 @@ export class WebShareHls implements WebShareStreaming {
       const source = await this.opts.openSource(movieId);
       if (!source) return null;
       const entry = this.entry(movieId, source);
-      const plan = await entry.plan;
+      const plan = await entry.plan.join(call.signal);
       const v = plan.video;
       if (!v || !plan.classification.playable || plan.classification.delivery !== "hls" ||
           (plan.durationSec && start >= plan.durationSec)) return null;
@@ -1116,7 +1122,7 @@ export class WebShareHls implements WebShareStreaming {
     const source = await this.opts.openSource(movieId);
     if (!source) return null;
     const entry = this.entry(movieId, source);
-    const plan = await entry.plan;
+    const plan = await entry.plan.join(call.signal);
     const v = plan.video;
     if (!v || !plan.classification.playable || plan.classification.delivery !== "hls" ||
         (plan.durationSec && start >= plan.durationSec)) return null;
@@ -1287,7 +1293,7 @@ export class WebShareHls implements WebShareStreaming {
     const source = await this.opts.openSource(movieId);
     if (!source) return null;
     const entry = this.entry(movieId, source);
-    const plan = await entry.plan;
+    const plan = await entry.plan.join(call.signal);
     if (!plan.classification.playable || plan.classification.delivery !== "hls") return null;
     const quality = parseQuality(query.get("quality"));
     const video = parseVideoFormat(query.get("video"));
@@ -1355,7 +1361,7 @@ export class WebShareHls implements WebShareStreaming {
     if (!source) return null;
     if (m[1] === "sc") return this.sidecarSubtitle(movieId, source, trackId, call);
     const entry = this.entry(movieId, source);
-    const plan = await entry.plan;
+    const plan = await entry.plan.join(call.signal);
     const track = plan.subtitles.find((s) => s.id === trackId);
     if (!track) return null;
     const index = await this.subtitleIndex(entry, source, call.signal);
@@ -1409,7 +1415,8 @@ export class WebShareHls implements WebShareStreaming {
     const page = indexed && !source.local ? call.subtitlePage : undefined;
     const trackKey = `${entry.key}\u0000${track.ordinal}`;
     const pageKey = (p: number | undefined) => `${trackKey}\u0000${p ?? "full"}`;
-    const pageJob = (p: number | undefined, initialPriority: 0 | 1): Promise<string> => {
+    // The requester joins with its signal; lookahead joins without one and keeps the job running.
+    const pageJob = (p: number | undefined, initialPriority: 0 | 1, signal?: AbortSignal): Promise<string> => {
       const window = p === undefined ? undefined : { start: p * SUBTITLE_PAGE_SEC, end: (p + 1) * SUBTITLE_PAGE_SEC };
       const key = pageKey(p);
       const cached = this.subs.get(key);
@@ -1417,25 +1424,26 @@ export class WebShareHls implements WebShareStreaming {
       let job = this.subJobs.get(key);
       if (job) {
         if (initialPriority === 0) job.priority.priority = 0;
-        return job.promise;
+        return job.work ? job.work.join(signal) : waitWithSignal(job.promise, signal);
       }
       const priority: SubtitlePriority = { priority: initialPriority };
       const read = this.subtitleRangeReader(source, priority);
       // Indexed Matroska blocks are a few small reads; otherwise FFmpeg reads the whole (local) file.
-      const promise = (indexed && index
+      const work = new SharedWork((workSignal) => (indexed && index
         ? extractMatroskaSubtitle(read, index, track.ordinal, undefined, window, entry.subBlockCache)
           .then((srt) => srtToVtt(srt))
           .catch((err) => {
-            if (!track.available) throw err;
+            if (!track.available || workSignal.aborted) throw err;
             diagnosticLog("app", `[WebShare] Indexed subtitle read failed (${(err as Error).message}); extracting with FFmpeg`);
-            return this.extractSubtitle(source, track.ordinal);
+            return this.extractSubtitle(source, track.ordinal, workSignal);
           })
-        : this.extractSubtitle(source, track.ordinal))
+        : this.extractSubtitle(source, track.ordinal, workSignal))
         .then((vtt) => { this.subs.set(key, vtt); return vtt; })
-        .finally(() => this.subJobs.delete(key));
-      job = { promise, priority };
+        .finally(() => { if (this.subJobs.get(key)?.work === work) this.subJobs.delete(key); }));
+      work.promise.catch(() => {});
+      job = { promise: work.promise, priority, work };
       this.subJobs.set(key, job);
-      return promise;
+      return work.join(signal);
     };
     const triggerLookahead = () => {
       if (page === undefined || entry.closed) return;
@@ -1449,9 +1457,9 @@ export class WebShareHls implements WebShareStreaming {
       triggerLookahead();
       return { contentType: "text/vtt; charset=utf-8", body: Buffer.from(cached, "utf8") };
     }
-    const job = pageJob(page, 0);
+    const job = pageJob(page, 0, call.signal);
     if (page !== undefined) job.then(triggerLookahead, () => {});
-    const vtt = await waitWithSignal(job, call.signal);
+    const vtt = await job;
     return { contentType: "text/vtt; charset=utf-8", body: Buffer.from(vtt, "utf8") };
   }
 
@@ -1577,21 +1585,22 @@ export class WebShareHls implements WebShareStreaming {
     }
     if (existing) this.evictMovieEntry(existing);
     const profile = new Map<number, string>();
-    const plan = this.probe(source, profile, read).then((p) => {
+    const plan = new SharedWork((signal) => this.probe(source, profile, read, signal).then((p) => {
       this.remember(movieId, p.classification);
       return p;
-    });
+    }));
     const entry: MovieEntry = {
       key,
       plan,
       profile,
       inits: new Map(),
+      initJobs: new Map(),
       pendingInits: new Map(),
       videoCodecStrings: new Map(),
       subBlockCache: new MatroskaSubtitleBlockCache(),
     };
-    // A failed probe should not stick forever.
-    plan.catch(() => {
+    // A failed or abandoned probe should not stick forever.
+    plan.promise.catch(() => {
       if (this.movies.get(movieId) === entry) {
         this.movies.delete(movieId);
         this.evictMovieEntry(entry);
@@ -1653,10 +1662,12 @@ export class WebShareHls implements WebShareStreaming {
     return (this.opts.launch ?? defaultLaunch)(bin, args, kind, nvdec);
   }
 
-  private async probe(source: WebShareSource, profiles: Map<number, string>, read?: InspectionRead): Promise<MoviePlan> {
+  private async probe(source: WebShareSource, profiles: Map<number, string>, read?: InspectionRead, signal?: AbortSignal): Promise<MoviePlan> {
     try {
-      return await this.runProbe(source, profiles, read);
+      return await this.runProbe(source, profiles, read, signal);
     } catch (err) {
+      // An abandoned probe is not a result: never cache a fallback plan for it.
+      if (signal?.aborted) throw err;
       // MP4 with its index (moov) at the end cannot be probed from a prefix; it still plays as Original.
       if (/\.(mp4|m4v)$/i.test(source.name) && !/blocked/i.test((err as Error).message)) {
         const plan = buildMoviePlan({ streams: [] }, { name: source.name, size: source.size, local: source.local });
@@ -1666,16 +1677,21 @@ export class WebShareHls implements WebShareStreaming {
     }
   }
 
-  private async runProbe(source: WebShareSource, profiles: Map<number, string>, read?: InspectionRead): Promise<MoviePlan> {
+  private async runProbe(source: WebShareSource, profiles: Map<number, string>, read?: InspectionRead, signal?: AbortSignal): Promise<MoviePlan> {
     const bin = this.opts.ffprobePath ?? findFfprobe();
     if (!bin) throw new Error("FFprobe is not available");
     const prefixEnd = Math.min(source.size, PROBE_PREFIX_BYTES) - 1;
-    const prefix = await (read ? read(0, prefixEnd) : readRange(source, 0, prefixEnd));
+    const prefix = await (read ? read(0, prefixEnd) : readRange(source, 0, prefixEnd, signal));
+    signal?.throwIfAborted();
     // The same passive header gate as playback, before any parser sees the bytes.
     assertVideoHeader(prefix.subarray(0, HEADER_BYTES), source.name);
-    const release = await this.acquireShort();
+    const release = await this.acquireShort(signal);
+    let stop = () => {};
     try {
+      signal?.throwIfAborted();
       const worker = startWorker(this.launch(bin, buildProbeArgs(), "probe"), "probe");
+      stop = () => worker.kill();
+      signal?.addEventListener("abort", stop, { once: true });
       const chunks: Buffer[] = [];
       let length = 0;
       worker.proc.stdout!.on("data", (c: Buffer) => {
@@ -1687,6 +1703,7 @@ export class WebShareHls implements WebShareStreaming {
       feedWorker(worker, prefix, null);
       const code = await worker.exited;
       clearTimeout(timer);
+      signal?.throwIfAborted();
       if (code !== 0 || length > MAX_PROBE_OUTPUT) throw new Error("Could not inspect the movie's streams");
       const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as ProbeOutput;
       let ordinal = 0;
@@ -1698,6 +1715,7 @@ export class WebShareHls implements WebShareStreaming {
       }
       return buildMoviePlan(parsed, { name: source.name, size: source.size, local: source.local });
     } finally {
+      signal?.removeEventListener("abort", stop);
       release();
     }
   }
@@ -1928,28 +1946,36 @@ export class WebShareHls implements WebShareStreaming {
     const cacheKey = `${variantName(variant)}|${tc?.capKey ?? "copy"}`;
     const pending = entry.pendingInits.get(cacheKey);
     if (pending) await waitWithSignal(pending, signal);
-    let job = entry.inits.get(cacheKey);
-    if (!job) {
-      job = this.makeInit(source, plan, layout, variant, tc?.options).catch((err) => {
+    const running = entry.initJobs.get(cacheKey);
+    if (running) return running.join(signal);
+    const done = entry.inits.get(cacheKey);
+    if (done) return waitWithSignal(done, signal);
+    const work = new SharedWork((workSignal) => this.makeInit(source, plan, layout, variant, tc?.options, workSignal).catch((err) => {
+        // Cancelled because every requester left: not a decode failure.
+        if (workSignal.aborted) throw err;
         if (tc?.options.hardwareDecode) {
           // The init doubles as the VideoToolbox trial: the vld path has no software fallback,
           // so a rejected stream (unsupported profile, older Mac) switches this movie to software decode.
           diagnosticLog("app", `[WebShare] VideoToolbox decode failed; using software decode: ${err instanceof Error ? err.message.slice(0, 300) : String(err)}`);
           entry.softwareDecode = true;
-          return this.init(entry, source, plan, layout, variant, choice);
+          return this.init(entry, source, plan, layout, variant, choice, workSignal);
         }
         const stderr = (err as { stderr?: string } | null)?.stderr ?? (err instanceof Error ? err.message : String(err));
         if (tc?.options.hwDecode === "nvdec" && tc.nvdecSource && isNvdecStartupError(stderr)) {
           reportNvdecStartupFailure(this.ffmpeg(), tc.nvdecSource);
           entry.softwareDecode = true;
-          return this.init(entry, source, plan, layout, variant, choice);
+          return this.init(entry, source, plan, layout, variant, choice, workSignal);
         }
         throw err;
-      });
-      entry.inits.set(cacheKey, job);
-      job.catch(() => entry.inits.delete(cacheKey));
-    }
-    return waitWithSignal(job, signal);
+      }));
+    entry.initJobs.set(cacheKey, work);
+    entry.inits.set(cacheKey, work.promise);
+    work.promise.catch(() => {
+      if (entry.inits.get(cacheKey) === work.promise) entry.inits.delete(cacheKey);
+    }).finally(() => {
+      if (entry.initJobs.get(cacheKey) === work) entry.initJobs.delete(cacheKey);
+    });
+    return work.join(signal);
   }
 
   private dropSession(session: ContinuousHlsSession, reason = "dropped"): void {
@@ -1992,8 +2018,8 @@ export class WebShareHls implements WebShareStreaming {
   }
 
   /** Probe, init and subtitle work: its own pool when configured, else the shared playback pool. */
-  private acquireShort(): Promise<() => void> {
-    return this.short ? this.short.acquire() : this.acquireGlobal();
+  private acquireShort(signal?: AbortSignal): Promise<() => void> {
+    return this.short ? this.short.acquire(signal) : this.acquireGlobal(signal);
   }
 
   private async acquireSessionSlots(movieId: string, signal: AbortSignal): Promise<() => void> {
@@ -2014,13 +2040,20 @@ export class WebShareHls implements WebShareStreaming {
     }
   }
 
-  private async makeInit(source: WebShareSource, plan: MoviePlan, layout: MatroskaLayout, variant: VariantKey, transcode?: SegmentTranscodeOptions): Promise<Buffer> {
+  private async makeInit(source: WebShareSource, plan: MoviePlan, layout: MatroskaLayout, variant: VariantKey, transcode?: SegmentTranscodeOptions, signal?: AbortSignal): Promise<Buffer> {
     const seg = layout.segments[0];
     const end = Math.min(seg.byteEnd, seg.byteStart + INIT_INPUT_BYTES) - 1;
-    const release = await this.acquireShort();
+    const release = await this.acquireShort(signal);
     const abort = new AbortController();
+    const cancel = () => abort.abort();
+    signal?.addEventListener("abort", cancel, { once: true });
     try {
+      signal?.throwIfAborted();
       const body = await source.createStream(seg.byteStart, end);
+      if (abort.signal.aborted) {
+        body.destroy();
+        throw abortError();
+      }
       const worker = transcode?.gpu
         ? this.startGpuWorker(plan, layout, variant, transcode, seg)
         : startWorker(this.launch(this.ffmpeg(), this.segmentArgs(plan, variant, transcode), "segment",
@@ -2038,6 +2071,7 @@ export class WebShareHls implements WebShareStreaming {
       feedWorker(worker, layout.headerFeed, body, new BlockSlicer({ videoTracks: layout.videoTracks, endTicks: layout.segments[1]?.startTicks, onEnd: () => body.destroy() }));
       await worker.exited;
       clearTimeout(timer);
+      signal?.throwIfAborted();
       if (!init) {
         const stderr = worker.stderr();
         const err = new Error(`Could not prepare the stream${stderr ? `: ${stderr.slice(0, 200)}` : ""}`) as Error & { stderr?: string };
@@ -2046,6 +2080,7 @@ export class WebShareHls implements WebShareStreaming {
       }
       return init;
     } finally {
+      signal?.removeEventListener("abort", cancel);
       abort.abort();
       release();
     }
@@ -2144,11 +2179,18 @@ export class WebShareHls implements WebShareStreaming {
     }
   }
 
-  private async extractSubtitle(source: WebShareSource, ordinal: number): Promise<string> {
-    const release = await this.acquireShort();
+  private async extractSubtitle(source: WebShareSource, ordinal: number, signal?: AbortSignal): Promise<string> {
+    const release = await this.acquireShort(signal);
     const abort = new AbortController();
+    const cancel = () => abort.abort();
+    signal?.addEventListener("abort", cancel, { once: true });
     try {
+      signal?.throwIfAborted();
       const body = await source.createStream(0, source.size - 1);
+      if (abort.signal.aborted) {
+        body.destroy();
+        throw abortError();
+      }
       const worker = startWorker(this.launch(this.ffmpeg(), buildSubtitleArgs(ordinal, "matroska,webm,mov"), "subtitle"), "subtitle");
       abort.signal.addEventListener("abort", () => { worker.kill(); body.destroy(); }, { once: true });
       const timer = setTimeout(() => abort.abort(), SUBTITLE_TIMEOUT_MS);
@@ -2162,9 +2204,11 @@ export class WebShareHls implements WebShareStreaming {
       feedWorker(worker, Buffer.alloc(0), body);
       const code = await worker.exited;
       clearTimeout(timer);
+      signal?.throwIfAborted();
       if (code !== 0 || abort.signal.aborted) throw new Error("Could not extract subtitles");
       return srtToVtt(Buffer.concat(chunks).toString("utf8"));
     } finally {
+      signal?.removeEventListener("abort", cancel);
       abort.abort();
       release();
     }

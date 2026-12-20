@@ -782,19 +782,30 @@ function openMedia(movieId: string): Promise<WebShareMediaSource | null> {
   return openSharedFile(movieId, playableType);
 }
 
+function openViewerMedia(movieId: string): Promise<WebShareMediaSource | null> {
+  return openSharedFile(movieId, playableType, { metered: true });
+}
+
 async function openOriginal(movieId: string): Promise<WebShareMediaSource | null> {
   // Over the TV Sharing cap, the TV must take the capped HLS stream; a 404 makes its player fall back to it.
   if (activeHls && await activeHls.overQualityCap(movieId).catch(() => false)) return null;
-  return openViewerOriginal(movieId);
+  return openSharedFile(movieId, originalType);
 }
+
+const originalType = (entry: SharedEntry) => ORIGINAL_TYPES[path.extname(entry.localPath || entry.relPath).toLowerCase()] ?? null;
 
 function openViewerOriginal(movieId: string): Promise<WebShareMediaSource | null> {
-  return openSharedFile(movieId, (entry) => ORIGINAL_TYPES[path.extname(entry.localPath || entry.relPath).toLowerCase()] ?? null);
+  return openSharedFile(movieId, originalType, { metered: true });
 }
 
+/**
+ * `metered`: browser viewer reads. Drive bytes come only from the returned stream, never from
+ * range-cache fills or prefetch, so the source limiter and meters see every byte.
+ */
 async function openSharedFile(
   movieId: string,
   typeFor: (entry: SharedEntry) => string | null,
+  { metered = false }: { metered?: boolean } = {},
 ): Promise<WebShareMediaSource | null> {
   const entry = sharedEntry(movieId);
   const contentType = entry && typeFor(entry);
@@ -826,13 +837,15 @@ async function openSharedFile(
     size,
     contentType,
     createStream: (start, end, signal) => {
+      if (metered) return openPlaybackRangeStream(relPath, start, end, { size, signal, readOnlyCache: true });
       allowPlaybackPrefetch(relPath);
       return openPlaybackRangeStream(relPath, start, end, { size, signal });
     },
   };
 }
 
-export async function openHlsSource(movieId: string): Promise<WebShareSource | null> {
+/** `metered`: browser viewer reads, which bypass range-cache fills and prefetch (see openSharedFile). */
+export async function openHlsSource(movieId: string, { metered = false }: { metered?: boolean } = {}): Promise<WebShareSource | null> {
   const entry = sharedEntry(movieId);
   if (!entry) return null;
 
@@ -872,7 +885,7 @@ export async function openHlsSource(movieId: string): Promise<WebShareSource | n
     version: `${size}|${entry.modTime ?? ""}`,
     createStream: (start, end) => {
       const bounded = end !== undefined && end < size - 1;
-      if (bounded) {
+      if (bounded || metered) {
         return openPlaybackRangeStream(relPath, start, end, { size, readOnlyCache: true });
       }
       allowPlaybackPrefetch(relPath);
@@ -916,7 +929,7 @@ export function createWebShareViewerCatalog(streaming: WebShareViewerStreaming =
     library: () => buildViewerCatalog(streaming instanceof WebShareHls ? streaming : null),
     isShared: (movieId: string) => typeof movieId === "string" && sharedEntry(movieId) !== undefined,
     isMoviePlayable: (id: string) => isSharedMoviePlayable(id, streaming instanceof WebShareHls ? streaming : null),
-    openMedia,
+    openMedia: openViewerMedia,
     openOriginal: openViewerOriginal,
     openPoster,
     openArt,
@@ -988,14 +1001,19 @@ export function setWebShareViewerEnabled(enabled: boolean): Promise<void> {
     if (!keyFile) throw new Error("Configure the local Web Share gateway service key first.");
     const key = (await fs.promises.readFile(keyFile, "utf8")).replace(/^\uFEFF/, "").trim();
     const limiters = createPlaybackLimiters({ sourceMbps: 300 });
+    // Set once the listener exists: HLS input bytes count toward its Drive totals.
+    let recordSourceBytes = (_n: number) => {};
     const hls = new WebShareHls({
       // Probes and init segments get their own pool so a third viewer browsing never evicts a stream.
       maxConcurrentWorkers: 2, maxWorkersPerMovie: 2, maxShortWorkers: 2, listSidecarSubtitles,
       async openSource(id) {
-        const source = await openHlsSource(id);
+        const source = await openHlsSource(id, { metered: true });
         if (!source || source.local) return source;
         return { ...source, async createStream(start, end) {
-          return throttlePlayback(await source.createStream(start, end), { limiters: { source: limiters.source } });
+          return throttlePlayback(await source.createStream(start, end), {
+            limiters: { source: limiters.source },
+            onSourceBytes: (n) => recordSourceBytes(n),
+          });
         } };
       },
     });
@@ -1005,6 +1023,7 @@ export function setWebShareViewerEnabled(enabled: boolean): Promise<void> {
         catalog: createWebShareViewerCatalog(hls), lists: createWebShareViewerLists(),
         cancelClient: id => hls.cancelClient(id),
       });
+      recordSourceBytes = listener.recordSourceBytes;
       const instance = { close() { listener.close(); hls.close(); } };
       if (epoch !== viewerEpoch) {
         instance.close();
@@ -1461,7 +1480,7 @@ export async function startWebShareHost(
   };
 
   const hls = new WebShareHls({
-    openSource: openHlsSource,
+    openSource: (id) => openHlsSource(id),
     listSidecarSubtitles,
     getQualityCap: () => {
       const dlna = getDlnaSettings();

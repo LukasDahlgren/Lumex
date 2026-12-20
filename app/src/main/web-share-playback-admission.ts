@@ -25,6 +25,7 @@ export interface PlaybackEndEvent {
 
 export interface PlaybackMeters {
   requests: number;
+  /** Bytes read from Drive. Local files are not counted: they draw on no budget. */
   sourceBytes: number;
   deliveredBytes: number;
 }
@@ -89,7 +90,7 @@ export interface PlaybackRange {
   readonly playbackId: string;
   /** Aborted when this range is superseded or its playback ends (release, revoke, expiry, lease). */
   readonly signal: AbortSignal;
-  /** Bytes read from the source (Drive or disk) for this range. */
+  /** Bytes read from Drive for this range. */
   addSourceBytes(n: number): void;
   /** Bytes handed to the client (meters and lease). */
   addDeliveredBytes(n: number): void;
@@ -344,6 +345,14 @@ export class WebSharePlaybackAdmission implements BrowserPlaybackAdmission {
   meters(sessionId: string, playbackId: string): PlaybackMeters | null {
     const playback = this.playbacks.get(playbackId);
     return playback && playback.sessionId === sessionId ? { ...playback.meters } : null;
+  }
+
+  /**
+   * Drive bytes read by shared HLS inputs. FFmpeg's input is not tied to one response, so these
+   * count toward the totals only.
+   */
+  addSourceBytes(n: number): void {
+    if (Number.isFinite(n) && n > 0) this.totals.sourceBytes += n;
   }
 
   stats(): PlaybackAdmissionStats {

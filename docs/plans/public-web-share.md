@@ -110,13 +110,13 @@ Fixed in this round, each with a regression test:
 - A password reset during an in-flight login refuses the old password. A rotated-out remember secret never creates a session. Disabling Browser access while the gateway is offline queues a revoke-all for the next reachable poll and before re-enabling.
 - Browsing from a third browser no longer evicts a playing HLS worker. Probe, init and subtitle work have their own pool in the viewer. Returning to the original quality frees the single transcode slot. A busy adaptive rung no longer ends playback. Player errors and stale token requests release their slot.
 - Local direct files skip the Drive source budget. Direct reads receive the abort signal. Buffered playlists and subtitles send Content-Length. The range slot opens after range validation. Malformed JSON returns 400. The POST replay set prunes before refusing.
+- Shared probe, init and subtitle work stops once every requesting client has left, including after a gateway timeout. An abandoned probe is never cached as a fallback plan. Viewer Drive reads bypass range-cache fills and prefetch. Drive meters count HLS input instead of output and exclude local files.
 - Caddy strips the real gateway context and management headers and no longer logs credential, management, proof or Referer headers. The offline validation now checks the real names. The gateway accepts an explicit `:443`. Windows scripts accept any valid management key. BOM-prefixed key files load. Browser access closes synchronously on quit and warms artwork without Start Sharing.
 
 Open items to finish before the controlled trial:
 
 - Windows evidence for every private release check, including cold Drive and HDR `?video=h264` starts within the 15-second header deadline.
-- Probe, init and subtitle workers still run to completion after a client disconnects or the gateway times out.
-- HLS meters output bytes as source bytes. Drive range-cache prefetch bypasses the source limiter.
+- Viewer Drive reads skip range-cache prefetch, so every Drive byte passes the 300 Mbps source limiter. On Windows, check that high-bitrate Drive titles and seeks stay smooth without read-ahead. The bounded backend agent allows six sockets.
 - Each viewer HLS session can buffer 160 MiB. Measure two high-bitrate sessions on Windows before lowering the cap per viewer.
 - On gateway shutdown the host stops work at lease expiry, within 30 seconds. The gateway does not wait for its revoke notice. IPv6 throttle grouping is approximate. A CLI password reset reaches a running gateway within 5 seconds.
 

@@ -2078,7 +2078,7 @@ describe("FFmpeg integration", { skip: canIntegrate ? false : "ffmpeg/ffprobe or
       const resumed = await host.hls("pw", "master.m3u8", new URLSearchParams("start=12.25"));
       assert.match(resumed.body.toString(), /#EXT-X-START:TIME-OFFSET=12.250,PRECISE=YES/);
       const entry = host.entry("pw", trackedSource);
-      const plan = await entry.plan;
+      const plan = await entry.plan.promise;
       const bitrate = plan.bitrateKbps;
       plan.bitrateKbps = 75000;
       const beforeAuto = launches;
@@ -2576,4 +2576,66 @@ test("short HLS sessions expand seek tolerance and renew GPU IDR coverage before
   assert.equal(session.canServe(2400), false);
   const resumed = new ContinuousHlsSession({startIndex: 2400, layout, startGpu() {}});
   assert.equal(resumed.canServe(2400), true);
+});
+
+describe("shared probe, init and subtitle work stops when every requester leaves", () => {
+  const { SharedWork } = require(path.join(distMain, "web-share-hls-workers.js"));
+
+  test("SharedWork aborts only after the last signalled caller leaves, never when pinned", async () => {
+    const started = [];
+    const make = () => new SharedWork((signal) => {
+      const box = { signal };
+      started.push(box);
+      return new Promise((resolve, reject) => signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true }));
+    });
+    const work = make();
+    work.promise.catch(() => {});
+    const a = new AbortController();
+    const b = new AbortController();
+    const ja = work.join(a.signal);
+    const jb = work.join(b.signal);
+    a.abort();
+    await assert.rejects(ja, { name: "AbortError" });
+    assert.equal(started[0].signal.aborted, false, "one caller still waits");
+    b.abort();
+    await assert.rejects(jb, { name: "AbortError" });
+    assert.equal(started[0].signal.aborted, true, "the last caller left");
+
+    const pinned = make();
+    pinned.promise.catch(() => {});
+    pinned.join();
+    const c = new AbortController();
+    const jc = pinned.join(c.signal);
+    c.abort();
+    await assert.rejects(jc, { name: "AbortError" });
+    assert.equal(started[1].signal.aborted, false, "a caller without a signal keeps it running");
+  });
+
+  test("an abandoned probe stops its source read and is not cached", async () => {
+    const streams = [];
+    const host = new hls.WebShareHls({
+      ffprobePath: "/nonexistent/ffprobe",
+      openSource: async (id) => id !== "slow" ? null : {
+        size: 4096, name: "slow.mkv", local: true,
+        createStream: () => {
+          const stream = new Readable({ read() {} }); // never answers
+          streams.push(stream);
+          return stream;
+        },
+      },
+    });
+    try {
+      const abort = new AbortController();
+      const pending = host.movieInfo("slow", { signal: abort.signal });
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(streams.length, 1, "the probe is reading the prefix");
+      abort.abort();
+      await assert.rejects(pending, { name: "AbortError" });
+      await new Promise((r) => setImmediate(r));
+      assert.equal(streams[0].destroyed, true, "the prefix read stopped");
+      assert.equal(host["movies"].has("slow"), false, "an abandoned probe is not cached");
+    } finally {
+      host.close();
+    }
+  });
 });
