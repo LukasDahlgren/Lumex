@@ -193,6 +193,10 @@ test("example env templates and WinSW descriptor contain placeholders only (no r
   assert.match(gwEnv, /LUMEX_GATEWAY_PORT=47101/);
   assert.match(gwEnv, /LUMEX_GATEWAY_BACKEND_PORT=47102/);
   assert.match(gwEnv, /LUMEX_GATEWAY_MANAGEMENT_PORT=47103/);
+
+  const winswXml = fs.readFileSync(path.join(CONFIG_DIR, "winsw-gateway.xml.template"), "utf8");
+  assert.match(winswXml, /<log\s+mode="roll-by-size">/);
+  assert.doesNotMatch(winswXml, /<log\s+mode="roll-by-size-time">|<autoRollAtTime>/);
 });
 
 test("PowerShell scripts enforce strict mode, ShouldProcess/WhatIf, restricted SIDs, and safety guardrails", () => {

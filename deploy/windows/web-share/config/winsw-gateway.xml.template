@@ -16,10 +16,9 @@
   <serviceaccount>
     <username>NT SERVICE\LumexWebShareGateway</username>
   </serviceaccount>
-  <log mode="roll-by-size-time">
+  <!-- Use roll-by-size (not roll-by-size-time): WinSW 2.12 throws ObjectDisposedException on 00:00 rollover. -->
+  <log mode="roll-by-size">
     <sizeThreshold>10240</sizeThreshold>
-    <pattern>yyyyMMdd</pattern>
-    <autoRollAtTime>00:00:00</autoRollAtTime>
     <keepFiles>7</keepFiles>
   </log>
   <logpath>__GATEWAY_LOG_DIR__</logpath>

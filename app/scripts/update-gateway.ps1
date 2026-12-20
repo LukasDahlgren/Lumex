@@ -70,6 +70,23 @@ if (-not $RestartOnly) {
     }
     Write-Host "[update:gateway] Synced login bundle -> $loginTarget"
 
+    # 2b. Migrate WinSW log rotation off roll-by-size-time (WinSW 2.12 crashes with ObjectDisposedException at 00:00)
+    $gwXmlPath = Join-Path $gatewayConfigDir 'LumexWebShareGateway.xml'
+    if (Test-Path -LiteralPath $gwXmlPath) {
+        $gwXml = Get-Content -LiteralPath $gwXmlPath -Raw -Encoding UTF8
+        $fixedLogBlock = "<log mode=`"roll-by-size`">`r`n    <sizeThreshold>10240</sizeThreshold>`r`n    <keepFiles>7</keepFiles>`r`n  </log>"
+        $updatedXml = [regex]::Replace(
+            $gwXml,
+            '<log\s+mode="roll-by-size-time">[\s\S]*?</log>',
+            $fixedLogBlock
+        )
+        if ($updatedXml -ne $gwXml) {
+            $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+            [System.IO.File]::WriteAllText($gwXmlPath, $updatedXml, $utf8NoBom)
+            Write-Host "[update:gateway] Migrated WinSW log mode to roll-by-size -> $gwXmlPath"
+        }
+    }
+
     # 3. Sync Caddy boundary snippet if Caddy is installed
     $boundarySrc = Join-Path $repoRoot 'deploy\windows\web-share\caddy\lumex-boundary.caddy'
     $boundaryDst = Join-Path $caddyConfigDir 'lumex-boundary.caddy'
