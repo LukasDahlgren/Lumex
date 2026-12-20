@@ -130,6 +130,8 @@ function initSharingPage(host) {
   let dlnaState = null;
   let webRunning = false;
   let lastActivity = null;
+  let mgmtState = null;
+  let passwordFormOpen = false;
 
   const movieFor = (relPath) => (relPath ? (getAllMovies() || []).find((m) => m.path === relPath) : null);
   const titleFor = (relPath, movie = movieFor(relPath)) => {
@@ -264,7 +266,7 @@ function initSharingPage(host) {
     const streaming = c.activeStreams > 0 || ["playing", "buffering", "loading"].includes(c.player?.status);
     row.classList.toggle("is-streaming", streaming);
     const name = c.source === "web" ? c.name || "Unnamed device" : dlnaLabel(c);
-    const via = c.source === "dlna" ? "TV" : c.role === "remote" ? "Web · Remote" : "Web";
+    const via = c.source === "dlna" ? "DLNA" : c.role === "remote" ? "Remote" : "TV app";
     const movie = movieFor(c.relPath);
     const title = titleFor(c.relPath, movie);
     const poster = title && typeof posterUrl === "function" ? posterUrl(movie) : "";
@@ -320,18 +322,23 @@ function initSharingPage(host) {
   const renderSummary = (activity) => {
     const summary = $("sharingSummary");
     if (!summary) return;
-    const web = Boolean(activity?.webRunning);
-    const tv = Boolean(activity?.dlnaRunning);
-    if (!web && !tv) {
-      summary.textContent = "Start Sharing pairs TV apps and phone remotes. Manage browser access separately below.";
+    const viewer = Boolean(mgmtState?.viewerEnabled);
+    const web = Boolean(activity?.webRunning ?? webRunning);
+    const tv = Boolean(activity?.dlnaRunning ?? (dlnaState?.status === "running"));
+    const active = [];
+    if (viewer) active.push("Browser access");
+    if (web) active.push("TV app & remotes");
+    if (tv) active.push("DLNA");
+    if (active.length === 0) {
+      summary.textContent = "All sharing is off. Enable browser access below to watch from any browser.";
       return;
     }
-    const t = activity.totals || {};
-    summary.textContent = [
-      web && tv ? "Web and TV (DLNA)" : web ? "Web Sharing" : "TV (DLNA)",
-      `${formatRate(t.bitsPerSecond)} out`,
-      `${formatBytes(t.bytesSent)} sent this session`,
-    ].join(" · ");
+    const parts = [active.join(" · ")];
+    if (web || tv) {
+      const t = activity?.totals || {};
+      parts.push(`${formatRate(t.bitsPerSecond)} out`, `${formatBytes(t.bytesSent)} sent this session`);
+    }
+    summary.textContent = parts.join(" · ");
   };
 
   // Paired Web Sharing devices that are not online right now (online ones are in the list above).
@@ -355,7 +362,7 @@ function initSharingPage(host) {
       if (dev.guest) head.append(el("span", "web-share-role-pill", "Guest"));
       const seenAt = Date.parse(dev.lastSeenAt || dev.pairedAt || "");
       const seen = Number.isFinite(seenAt) ? `seen ${formatAgo(Date.now() - seenAt)}` : "never seen";
-      main.append(head, el("div", "sharing-client-status", `Web · ${dev.role === "player" ? "Screen" : "Remote"} · ${seen}`));
+      main.append(head, el("div", "sharing-client-status", `${dev.role === "player" ? "TV app" : "Remote"} · ${seen}`));
       const actions = el("div", "sharing-head-actions");
       const btn = el("button", "btn btn-danger-ghost sharing-client-action", "Revoke");
       btn.type = "button";
@@ -410,13 +417,13 @@ function initSharingPage(host) {
     if (clients.length) {
       empty?.remove();
     } else if (!activity.dlnaRunning && !activity.webRunning) {
-      renderEmpty("Start Sharing to connect a TV app or phone remote.");
+      renderEmpty("Start TV app to connect a Samsung TV or phone remote.");
     } else if (activity.webRunning && activity.dlnaRunning) {
-      renderEmpty("No devices online. Pair a device with the code, or pick Lumex in your TV's media app.");
+      renderEmpty("No local devices online. Pair a TV app or remote, or pick Lumex in your TV's DLNA player.");
     } else if (activity.webRunning) {
-      renderEmpty("No devices online. Pair a device with the code to start watching.");
+      renderEmpty("No local devices online. Pair your TV app or phone remote with the code.");
     } else {
-      renderEmpty("No devices online. Pick Lumex in your TV's media app.");
+      renderEmpty("No local devices online. Pick Lumex in your TV's DLNA player.");
     }
     renderPaired();
   };
@@ -448,7 +455,6 @@ function initSharingPage(host) {
   // ----- Browser access management (gateway loopback management channel) -----
   const mgmtCard = $("webShareMgmtCard");
   const hasMgmtApi = Boolean(mgmtCard && typeof lumex.getWebShareManagementState === "function");
-  let mgmtState = null;
   let mgmtBusy = false;
   /** Last failed Browser access toggle; kept until the next action or refresh. */
   let mgmtActionError = "";
@@ -461,6 +467,7 @@ function initSharingPage(host) {
     const pw = $("webSharePasswordInput");
     const confirm = $("webSharePasswordConfirmInput");
     const toggle = $("webSharePasswordToggleBtn");
+    const pwError = $("webSharePasswordError");
     if (pw) {
       pw.value = "";
       pw.type = "password";
@@ -473,6 +480,7 @@ function initSharingPage(host) {
       toggle.textContent = "Show";
       toggle.setAttribute("aria-pressed", "false");
     }
+    if (pwError) pwError.textContent = "";
   };
 
   const renderMgmtState = (state) => {
@@ -514,6 +522,17 @@ function initSharingPage(host) {
     const errEl = $("webShareMgmtError");
     if (errEl) {
       errEl.textContent = gw.error && gw.message ? gw.message : mgmtActionError;
+    }
+
+    const pwExpand = $("webSharePasswordExpandBtn");
+    const pwWrap = $("webSharePasswordFormWrap");
+    if (pwExpand) {
+      pwExpand.hidden = !gw.passwordConfigured;
+      pwExpand.disabled = mgmtBusy || !gw.reachable;
+      pwExpand.textContent = passwordFormOpen ? "Cancel" : "Change password";
+    }
+    if (pwWrap) {
+      pwWrap.hidden = Boolean(gw.passwordConfigured) && !passwordFormOpen;
     }
 
     const pwSubmit = $("webSharePasswordSubmitBtn");
@@ -643,6 +662,8 @@ function initSharingPage(host) {
         }
       }
     }
+    renderSummary(lastActivity);
+    syncNavIndicator();
   };
 
   const refreshMgmt = async () => {
@@ -700,6 +721,12 @@ function initSharingPage(host) {
       }
     });
 
+    $("webSharePasswordExpandBtn")?.addEventListener("click", () => {
+      passwordFormOpen = !passwordFormOpen;
+      if (!passwordFormOpen) clearPasswordFields();
+      renderMgmtState(mgmtState);
+    });
+
     $("webSharePasswordToggleBtn")?.addEventListener("click", () => {
       const pw = $("webSharePasswordInput");
       const confirm = $("webSharePasswordConfirmInput");
@@ -741,6 +768,7 @@ function initSharingPage(host) {
           showToast(res?.message || "Could not update viewer password", "err");
         } else {
           clearPasswordFields();
+          passwordFormOpen = false;
           if (res.state) mgmtState = res.state;
           showToast(wasConfigured ? "Password reset. All browsers signed out." : "Viewer password saved", "ok");
         }
@@ -774,15 +802,19 @@ function initSharingPage(host) {
     });
   }
 
-  // ----- Addresses card: TV (DLNA) rows -----
+  // ----- DLNA card -----
   const renderDlnaCard = () => {
     const state = dlnaState || { status: "stopped" };
     const running = state.status === "running";
-    $("sharingDlnaStatus").textContent = state.status === "starting"
-      ? "Starting…"
-      : state.status === "stopping"
-        ? "Stopping…"
-        : running ? state.name || "Lumex" : "Off";
+    const statusEl = $("sharingDlnaStatus");
+    if (statusEl) {
+      statusEl.textContent = state.status === "starting"
+        ? "Starting…"
+        : state.status === "stopping"
+          ? "Stopping…"
+          : running ? state.name || "Lumex" : "Off";
+      statusEl.dataset.state = running ? "on" : (state.status === "starting" || state.status === "stopping") ? "warn" : "off";
+    }
     const lan = running && state.lanIp && state.port ? `${state.lanIp}:${state.port}` : "";
     $("sharingDlnaStatusSub").textContent = lan;
     $("sharingDlnaLanRow").hidden = !lan;
@@ -801,10 +833,12 @@ function initSharingPage(host) {
 
   // ----- Sidebar live indicator -----
   const syncNavIndicator = () => {
+    const viewerOn = Boolean(mgmtState?.viewerEnabled);
     const dlnaOn = dlnaState?.status === "running";
+    const anyOn = viewerOn || dlnaOn || webRunning;
     const pending = dlnaOn && Array.isArray(dlnaState?.pendingDevices) ? dlnaState.pendingDevices.length : 0;
     const live = $("sharingNavLive");
-    if (live) live.hidden = !(dlnaOn || webRunning) || pending > 0;
+    if (live) live.hidden = !anyOn || pending > 0;
     const count = $("sharingNavPending");
     if (count) {
       count.hidden = pending === 0;
@@ -812,11 +846,13 @@ function initSharingPage(host) {
     }
     const nav = $("sharingNavBtn");
     if (nav) {
-      const parts = [dlnaOn || webRunning ? "Sharing is on" : "Sharing is off"];
+      const parts = [anyOn ? "Sharing is on" : "Sharing is off"];
       if (pending) parts.push(`${pending} TV${pending === 1 ? "" : "s"} waiting for approval`);
       nav.title = parts.join(" · ");
     }
   };
+
+  if (hasMgmtApi) void refreshMgmt();
 
   lumex.onDlnaState?.((state) => {
     dlnaState = state;
@@ -857,6 +893,7 @@ function initSharingPage(host) {
     },
     hide() {
       shown = false;
+      passwordFormOpen = false;
       clearPasswordFields();
       syncTimer();
     },

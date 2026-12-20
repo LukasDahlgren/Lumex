@@ -488,10 +488,12 @@ test("renderer sharing-page management controls handle toggle, password, revocat
     "sharingDlnaLanRow", "sharingDlnaNote", "sharingDlnaError",
     "webShareMgmtCard", "webShareViewerStatusPill", "webShareGatewayStatusPill",
     "webShareMgmtSummary", "webShareMgmtRefreshBtn", "webShareViewerToggleBtn",
-    "webShareMgmtError", "webSharePasswordForm", "webSharePasswordInput",
+    "webShareMgmtError", "webSharePasswordExpandBtn", "webSharePasswordFormWrap",
+    "webSharePasswordForm", "webSharePasswordInput",
     "webSharePasswordConfirmInput", "webSharePasswordToggleBtn", "webSharePasswordSubmitBtn",
     "webSharePasswordError", "webShareSessionsHeading", "webShareRevokeAllBtn",
     "webShareSessionsList", "webShareRememberedHeading", "webShareRememberedDevicesList",
+    "sharingNavLive", "sharingNavBtn",
   ];
   const nodes = new Map(ids.map((id) => [id, makeNode("div", id)]));
   nodes.get("webSharePasswordInput").type = "password";
@@ -598,14 +600,18 @@ test("renderer sharing-page management controls handle toggle, password, revocat
 
   assert.equal(nodes.get("webShareViewerStatusPill").textContent, "Disabled");
   assert.equal(nodes.get("webShareGatewayStatusPill").textContent, "Password not set");
+  assert.equal(nodes.get("webSharePasswordFormWrap").hidden, false);
+  assert.equal(nodes.get("webSharePasswordExpandBtn").hidden, true);
+  assert.equal(nodes.get("sharingNavLive").hidden, true);
   assert.equal(nodes.get("webShareSessionsList").children.length, 1);
   assert.equal(nodes.get("webShareRememberedDevicesList").children.length, 1);
   assert.equal(nodes.get("webShareRevokeAllBtn").disabled, false);
 
-  // Enable browser access
+  // Enable browser access -> sidebar live dot lights up
   await nodes.get("webShareViewerToggleBtn").trigger("click");
   assert.equal(nodes.get("webShareViewerStatusPill").textContent, "Enabled");
   assert.equal(nodes.get("webShareViewerToggleBtn").textContent, "Disable browser access");
+  assert.equal(nodes.get("sharingNavLive").hidden, false);
 
   // Revoke session from row button
   const sessionRevokeBtn = nodes.get("webShareSessionsList").children[0].children[1];
@@ -618,7 +624,7 @@ test("renderer sharing-page management controls handle toggle, password, revocat
   await nodes.get("webSharePasswordForm").trigger("submit");
   assert.match(nodes.get("webSharePasswordError").textContent, /do not match/i);
 
-  // Show/hide toggle & valid submit clears inputs and resets type to password
+  // Show/hide toggle & valid submit clears inputs, resets type, and collapses password form
   await nodes.get("webSharePasswordToggleBtn").trigger("click");
   assert.equal(nodes.get("webSharePasswordInput").type, "text");
   nodes.get("webSharePasswordConfirmInput").value = "correct-horse-battery-staple";
@@ -628,9 +634,18 @@ test("renderer sharing-page management controls handle toggle, password, revocat
   assert.equal(nodes.get("webSharePasswordInput").type, "password");
   assert.equal(nodes.get("webShareGatewayStatusPill").textContent, "Gateway ready");
   assert.equal(nodes.get("webSharePasswordSubmitBtn").textContent, "Reset password");
+  assert.equal(nodes.get("webSharePasswordFormWrap").hidden, true);
+  assert.equal(nodes.get("webSharePasswordExpandBtn").hidden, false);
+  assert.equal(nodes.get("webSharePasswordExpandBtn").textContent, "Change password");
 
-  // Hiding clears any typed secret
+  // Expanding password form shows it; hiding the page collapses it and clears typed secret
+  await nodes.get("webSharePasswordExpandBtn").trigger("click");
+  assert.equal(nodes.get("webSharePasswordFormWrap").hidden, false);
+  assert.equal(nodes.get("webSharePasswordExpandBtn").textContent, "Cancel");
   nodes.get("webSharePasswordInput").value = "unsaved-secret-value";
   ctl.hide();
   assert.equal(nodes.get("webSharePasswordInput").value, "");
+  ctl.show();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(nodes.get("webSharePasswordFormWrap").hidden, true);
 });

@@ -431,43 +431,30 @@ function renderDlnaState(state = dlnaState) {
   const rawDlnaStatus = state.status || "stopped";
   const effectiveDlnaStatus = dlnaTransition || rawDlnaStatus;
   const dlnaRunning = rawDlnaStatus === "running";
-  const sharingStopping = showingSharingStop || webShareTransition === "stopping";
-  const sharingStarting = !sharingStopping && webShareTransition === "starting";
-  const anyRunning = !sharingStopping && (dlnaRunning || webShareRunning);
+  const localStopping = showingSharingStop || webShareTransition === "stopping";
+  const localStarting = !localStopping && webShareTransition === "starting";
+  const localOn = !localStopping && webShareRunning;
   const pendingCount = Array.isArray(state.pendingDevices) ? state.pendingDevices.length : 0;
-  sharingToggleBtn.classList.toggle("is-running", anyRunning);
-  sharingToggleBtn.classList.toggle("is-stopping", sharingStopping);
-  sharingToggleBtn.disabled = sharingStarting || sharingStopping;
-  sharingToggleBtn.classList.toggle("btn-primary", !anyRunning && !sharingStopping);
-  const baseLabel = sharingStopping
-    ? "Stopping Sharing…"
-    : sharingStarting
-      ? "Starting Sharing…"
-      : anyRunning
-        ? "Stop Sharing"
-        : "Start Sharing";
-  (sharingToggleLabel || sharingToggleBtn).textContent = anyRunning && pendingCount > 0
-    ? `${baseLabel} (${pendingCount})`
-    : baseLabel;
 
-  if (anyRunning) {
-    const parts = [];
-    if (webShareRunning) parts.push(webShareUrl || "Web active");
-    if (dlnaRunning) {
-      parts.push(state.name || dlnaName);
-      if (state.lanIp && state.port) parts.push(`${state.lanIp}:${state.port}`);
-      if (state.mode === "single-movie") {
-        parts.push(`Single movie: ${state.singleMovieTitle || state.singleMoviePath || ""}`);
-      } else if (["cleaned-only", "deep-cleaned-only"].includes(state.mode)) {
-        parts.push(state.mode === "deep-cleaned-only" ? "Deep Cleaned only" : "Cleaned only");
-      }
-    }
-    if (pendingCount > 0) {
-      parts.push(`${pendingCount} pending ${pendingCount === 1 ? "device" : "devices"}`);
-    }
-    sharingToggleBtn.title = parts.join(" · ");
-  } else {
-    sharingToggleBtn.title = "Start Web Sharing";
+  sharingToggleBtn.classList.toggle("is-running", localOn);
+  sharingToggleBtn.classList.toggle("is-stopping", localStopping);
+  sharingToggleBtn.disabled = localStarting || localStopping;
+  const localLabel = localStopping
+    ? "Stopping…"
+    : localStarting
+      ? "Starting…"
+      : localOn
+        ? "Stop TV app"
+        : "Start TV app";
+  (sharingToggleLabel || sharingToggleBtn).textContent = localLabel;
+  sharingToggleBtn.title = localOn
+    ? (webShareUrl || "Stop TV app & remotes (LAN)")
+    : "Start TV app & remotes (LAN)";
+
+  const localPill = $("sharingLocalStatusPill");
+  if (localPill) {
+    localPill.textContent = localStarting ? "Starting…" : localStopping ? "Stopping…" : localOn ? "On" : "Off";
+    localPill.dataset.state = localOn ? "on" : (localStarting || localStopping) ? "warn" : "off";
   }
 
   if (sharingDlnaToggleBtn) {
@@ -475,17 +462,32 @@ function renderDlnaState(state = dlnaState) {
     const dlnaStopping = effectiveDlnaStatus === "stopping";
     const dlnaOn = dlnaRunning && !dlnaStopping;
     sharingDlnaToggleBtn.classList.toggle("is-running", dlnaOn);
-    sharingDlnaToggleBtn.disabled = dlnaStarting || dlnaStopping || sharingStopping;
-    sharingDlnaToggleBtn.textContent = dlnaStarting
+    sharingDlnaToggleBtn.disabled = dlnaStarting || dlnaStopping;
+    const baseDlnaLabel = dlnaStarting
       ? "Starting…"
       : dlnaStopping
         ? "Stopping…"
         : dlnaOn
           ? "Stop DLNA"
           : "Start DLNA";
-    sharingDlnaToggleBtn.title = dlnaOn
-      ? "Stop TV (DLNA) sharing"
-      : "Turn on TV (DLNA) sharing";
+    sharingDlnaToggleBtn.textContent = dlnaOn && pendingCount > 0
+      ? `${baseDlnaLabel} (${pendingCount})`
+      : baseDlnaLabel;
+    if (dlnaOn) {
+      const parts = [state.name || dlnaName];
+      if (state.lanIp && state.port) parts.push(`${state.lanIp}:${state.port}`);
+      if (state.mode === "single-movie") {
+        parts.push(`Single movie: ${state.singleMovieTitle || state.singleMoviePath || ""}`);
+      } else if (["cleaned-only", "deep-cleaned-only"].includes(state.mode)) {
+        parts.push(state.mode === "deep-cleaned-only" ? "Deep Cleaned only" : "Cleaned only");
+      }
+      if (pendingCount > 0) {
+        parts.push(`${pendingCount} pending ${pendingCount === 1 ? "device" : "devices"}`);
+      }
+      sharingDlnaToggleBtn.title = parts.join(" · ");
+    } else {
+      sharingDlnaToggleBtn.title = "Turn on TV (DLNA) sharing";
+    }
   }
 
   renderDlnaPendingBanner(state);
@@ -1213,7 +1215,7 @@ if (sharingToggleBtn && lumex.getDlnaState) {
     renderDlnaState(state);
   }).catch(() => {});
   sharingToggleBtn.addEventListener("click", async () => {
-    const stopping = dlnaState.status === "running" || dlnaState.status === "starting" || webShareRunning;
+    const stopping = webShareRunning;
     const stopAnimation = stopping ? new Promise((resolve) => setTimeout(resolve, 500)) : null;
     if (stopping) {
       showingSharingStop = true;
@@ -1223,39 +1225,16 @@ if (sharingToggleBtn && lumex.getDlnaState) {
     }
     renderDlnaState();
     try {
-      if (stopping) {
-        const jobs = [];
-        if (dlnaState.status === "running" || dlnaState.status === "starting") {
-          jobs.push(lumex.setDlnaRunning(false));
-        }
-        let webJobIndex = -1;
-        if (typeof lumex.setWebShareRunning === "function") {
-          webJobIndex = jobs.length;
-          jobs.push(lumex.setWebShareRunning(false));
-        }
-        const results = await Promise.allSettled(jobs);
-        if (webJobIndex >= 0 && results[webJobIndex].status === "fulfilled") {
-          const nextWeb = results[webJobIndex].value;
-          if (nextWeb && typeof nextWeb.running === "boolean") {
-            webShareRunning = nextWeb.running;
-            webShareUrl = nextWeb.running && Array.isArray(nextWeb.urls) && nextWeb.urls[0] ? nextWeb.urls[0] : "";
-          }
-        }
-        const rejected = results.find((r) => r.status === "rejected");
-        if (rejected && results.every((r) => r.status === "rejected")) throw rejected.reason;
-      } else {
-        if (typeof lumex.setWebShareRunning !== "function") {
-          throw new Error("Web Sharing is unavailable");
-        }
-        const nextWeb = await lumex.setWebShareRunning(true);
-        if (nextWeb && typeof nextWeb.running === "boolean") {
-          webShareRunning = nextWeb.running;
-          webShareUrl = nextWeb.running && Array.isArray(nextWeb.urls) && nextWeb.urls[0] ? nextWeb.urls[0] : "";
-        }
+      if (typeof lumex.setWebShareRunning !== "function") {
+        throw new Error("TV app & remote sharing is unavailable");
       }
-      renderDlnaState(await lumex.getDlnaState());
+      const nextWeb = await lumex.setWebShareRunning(!stopping);
+      if (nextWeb && typeof nextWeb.running === "boolean") {
+        webShareRunning = nextWeb.running;
+        webShareUrl = nextWeb.running && Array.isArray(nextWeb.urls) && nextWeb.urls[0] ? nextWeb.urls[0] : "";
+      }
     } catch (err) {
-      showToast(err?.message || "Could not change Sharing state", "err");
+      showToast(err?.message || "Could not change TV app sharing state", "err");
     } finally {
       if (stopAnimation) await stopAnimation;
       showingSharingStop = false;

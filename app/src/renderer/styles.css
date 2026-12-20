@@ -7302,10 +7302,62 @@ body.keyboard-nav .setup-choice:focus-visible { background: var(--surface-hover)
   .setup-spinner { animation: none; }
 }
 
-/* Sharing page: device list (online, then paired) beside a rail with pairing and addresses */
+/* Sharing page: Browser access first, then TV app & remotes (LAN), then compact DLNA strip */
 .sharing-page { min-width: 0; }
-.sharing-inner { max-width: 960px; gap: 18px; }
+.sharing-inner { max-width: 960px; gap: 20px; }
 .sharing-summary { font-variant-numeric: tabular-nums; }
+
+.sharing-group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.sharing-group-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 2px 2px 0;
+}
+.sharing-group-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+  letter-spacing: -0.01em;
+}
+.sharing-local-addrs {
+  border-top: 1px solid var(--divider);
+  padding-top: 8px;
+  margin-top: 2px;
+}
+.sharing-dlna-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 14px;
+}
+.sharing-dlna-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 320px;
+}
+.sharing-dlna-lan {
+  color: var(--text-2);
+  user-select: text;
+}
+.sharing-dlna-lan[hidden] { display: none; }
+.web-share-password-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.web-share-password-wrap[hidden] { display: none; }
 
 .sharing-layout {
   display: grid;
@@ -7615,10 +7667,8 @@ body.keyboard-nav .web-share-password-input:focus-visible,
 
 @media (max-width: 860px) {
   .sharing-layout { grid-template-columns: minmax(0, 1fr); }
-  .sharing-rail { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 620px) {
-  .sharing-rail { grid-template-columns: minmax(0, 1fr); }
   .sharing-client { grid-template-columns: auto minmax(0, 1fr) auto; }
   .sharing-client-metrics { display: none; }
 }

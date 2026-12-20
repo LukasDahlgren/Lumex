@@ -1003,10 +1003,10 @@ app.whenReady().then(async () => {
     assert.equal(await run("document.getElementById('dlnaDeepCleanedOnlyCheck').checked"), true);
     await click("#settingsCancelBtn");
     win.webContents.send("test:dlna-state", { status: "running", name: "Fixture TV", mode: "deep-cleaned-only" });
-    await until("document.getElementById('sharingToggleBtn').classList.contains('is-running')");
-    assert.match(await run("document.getElementById('sharingToggleBtn').title"), /Deep Cleaned only/);
+    await until("document.getElementById('sharingDlnaToggleBtn').classList.contains('is-running')");
+    assert.match(await run("document.getElementById('sharingDlnaToggleBtn').title"), /Deep Cleaned only/);
     win.webContents.send("test:dlna-state", { status: "stopped" });
-    await until("!document.getElementById('sharingToggleBtn').classList.contains('is-running')");
+    await until("!document.getElementById('sharingDlnaToggleBtn').classList.contains('is-running')");
 
     // Deleting a folder asks for confirmation; once confirmed, the toast also offers Undo.
     const deletedFolder = structuredClone(folders[id]);

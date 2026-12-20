@@ -695,7 +695,7 @@ test("TV Sharing settings keep both restrictions and single-movie actions defer 
   assert.equal(Object.hasOwn(starts[0][1], "cleanedOnly"), false);
 });
 
-test("Start Sharing enables Web Sharing only, Stop Sharing stops both, and DLNA button toggles independently", async () => {
+test("Start TV app and Start DLNA toggle independently", async () => {
   const dlnaCalls = [];
   const webCalls = [];
   let dlnaState = { status: "stopped", name: "Lumex" };
@@ -750,17 +750,17 @@ test("Start Sharing enables Web Sharing only, Stop Sharing stops both, and DLNA 
   const toggleLabel = nodes.get("sharingToggleLabel");
   const dlnaBtn = nodes.get("sharingDlnaToggleBtn");
 
-  assert.equal(toggleLabel.textContent, "Start Sharing");
-  assert.equal(toggleBtn.title, "Start Web Sharing");
+  assert.equal(toggleLabel.textContent, "Start TV app");
+  assert.equal(toggleBtn.title, "Start TV app & remotes (LAN)");
   assert.equal(dlnaBtn.textContent, "Start DLNA");
   assert.equal(dlnaBtn.disabled, false);
 
-  // 1. Start Sharing -> Web Sharing only; DLNA stays off.
+  // 1. Start TV app -> LAN TV app & remotes only; DLNA stays off.
   await toggleBtn.dispatch("click");
   assert.deepEqual(webCalls, [true]);
   assert.deepEqual(dlnaCalls, []);
   assert.equal(toggleBtn.classList.contains("is-running"), true);
-  assert.equal(toggleLabel.textContent, "Stop Sharing");
+  assert.equal(toggleLabel.textContent, "Stop TV app");
   assert.equal(dlnaBtn.textContent, "Start DLNA");
   assert.equal(dlnaBtn.classList.contains("is-running"), false);
   assert.equal(dlnaBtn.disabled, false);
@@ -784,7 +784,7 @@ test("Start Sharing enables Web Sharing only, Stop Sharing stops both, and DLNA 
   assert.equal(dlnaBtn.textContent, "Stop DLNA");
   assert.equal(dlnaBtn.classList.contains("is-running"), true);
 
-  // 3. Stop DLNA independently -> Web Sharing stays on.
+  // 3. Stop DLNA independently -> TV app stays on.
   await dlnaBtn.dispatch("click");
   assert.equal(dlnaCalls.length, 2);
   assert.equal(dlnaCalls[1][0], false);
@@ -792,30 +792,26 @@ test("Start Sharing enables Web Sharing only, Stop Sharing stops both, and DLNA 
   assert.equal(dlnaBtn.textContent, "Start DLNA");
   assert.equal(dlnaBtn.classList.contains("is-running"), false);
   assert.equal(toggleBtn.classList.contains("is-running"), true);
-  assert.equal(toggleLabel.textContent, "Stop Sharing");
+  assert.equal(toggleLabel.textContent, "Stop TV app");
 
-  // 4. Turn DLNA back on, then Stop Sharing -> stops BOTH Web Sharing and DLNA.
+  // 4. Turn DLNA back on, then Stop TV app -> DLNA stays running (decoupled).
   await dlnaBtn.dispatch("click");
   assert.equal(dlnaState.status, "running");
   assert.equal(webState.running, true);
   await toggleBtn.dispatch("click");
   assert.deepEqual(webCalls, [true, false]);
-  assert.equal(dlnaCalls.at(-1)[0], false);
-  assert.equal(dlnaState.status, "stopped");
-  assert.equal(webState.running, false);
-  assert.equal(toggleBtn.classList.contains("is-running"), false);
-  assert.equal(toggleLabel.textContent, "Start Sharing");
-  assert.equal(dlnaBtn.textContent, "Start DLNA");
-  assert.equal(dlnaBtn.disabled, false);
-
-  // 5. Turn DLNA on while Web Sharing is off -> Stop Sharing stops DLNA.
-  await dlnaBtn.dispatch("click");
   assert.equal(dlnaState.status, "running");
   assert.equal(webState.running, false);
-  assert.equal(toggleBtn.classList.contains("is-running"), true);
-  assert.equal(toggleLabel.textContent, "Stop Sharing");
-  await toggleBtn.dispatch("click");
+  assert.equal(toggleBtn.classList.contains("is-running"), false);
+  assert.equal(toggleLabel.textContent, "Start TV app");
+  assert.equal(dlnaBtn.textContent, "Stop DLNA");
+  assert.equal(dlnaBtn.disabled, false);
+
+  // 5. Stop DLNA independently when TV app is already off.
+  await dlnaBtn.dispatch("click");
   assert.equal(dlnaState.status, "stopped");
+  assert.equal(dlnaBtn.classList.contains("is-running"), false);
+  assert.equal(dlnaBtn.textContent, "Start DLNA");
   assert.equal(toggleBtn.classList.contains("is-running"), false);
 });
 
