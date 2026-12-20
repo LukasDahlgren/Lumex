@@ -92,7 +92,7 @@ Use trusted, administrator-controlled installations of Node.js 24.7+ with Argon2
 
 ## Controlled External Trial & Rollback (Owner-Approved Only)
 
-1. Switch `C:\ProgramData\Lumex\web-share\caddy\config\Caddyfile` to `Caddyfile.production.template` with `LUMEX_ACME_EMAIL` populated and `LUMEX_ENABLE_HSTS=false`.
+1. Switch `C:\ProgramData\Lumex\web-share\caddy\config\Caddyfile` to `Caddyfile.production.template` with `LUMEX_ENABLE_HSTS=false`.
 2. Verify WAN IPv4 (no CGNAT) and preview DNS update:
    ```powershell
    .\deploy\windows\web-share\scripts\Update-CloudflareDns.ps1 -Action Update -CreateIfMissing -DryRun

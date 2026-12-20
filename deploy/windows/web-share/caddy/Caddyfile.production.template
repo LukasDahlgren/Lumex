@@ -3,11 +3,11 @@
 # TLS-ALPN-01 on TCP 443 ONLY: HTTP port 80 is never opened or redirected.
 # Admin API is disabled (`admin off`). Unknown hosts/SNI fail closed (`strict_sni_host on`).
 # Load secrets exclusively via `--envfile` protected by Windows NTFS ACLs.
+# No ACME email: Let's Encrypt no longer sends expiry notices, and Caddy renews on its own.
 #
 # Required environment variables (in caddy.env):
 #   LUMEX_WEB_SHARE_HOST   - Dedicated HTTPS hostname (e.g. lumex.lukasdahlgren.com)
 #   LUMEX_EDGE_KEY         - High-entropy shared secret between Caddy and local gateway
-#   LUMEX_ACME_EMAIL       - Email for ACME certificate expiry notifications
 #   LUMEX_LOG_DIR          - ACL-protected directory for redacted JSON access logs
 # Optional environment variables:
 #   LUMEX_GATEWAY_UPSTREAM - Loopback gateway address (default: 127.0.0.1:47101)
@@ -15,7 +15,6 @@
 {
 	admin off
 	auto_https disable_redirects
-	email {$LUMEX_ACME_EMAIL}
 	# Force TLS-ALPN-01 on TCP 443 so port 80 stays closed on Windows and the router.
 	cert_issuer acme {
 		disable_http_challenge

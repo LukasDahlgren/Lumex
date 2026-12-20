@@ -260,7 +260,6 @@ test("production and staging Caddyfile templates adapt cleanly and enforce TLS-A
     ...process.env,
     LUMEX_WEB_SHARE_HOST: "lumex.example.test",
     LUMEX_EDGE_KEY: "a".repeat(64),
-    LUMEX_ACME_EMAIL: "ops@example.test",
     LUMEX_LOG_DIR: path.join(os.tmpdir(), "lumex-adapt-logs"),
     LUMEX_TLS_CERT_FILE: path.join(os.tmpdir(), "cert.pem"),
     LUMEX_TLS_KEY_FILE: path.join(os.tmpdir(), "key.pem"),
