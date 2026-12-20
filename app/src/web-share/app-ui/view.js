@@ -448,3 +448,119 @@ export function buildScreenChoice(doc, screen, selected) {
   label.append(input, text, el(doc, "span", screen.online ? "status-dot is-online" : "status-dot"));
   return label;
 }
+
+const BYTE_UNITS = ["B", "KB", "MB", "GB", "TB"];
+const TRANSFER_STATUS_LABELS = Object.freeze({
+  queued: "Queued",
+  running: "Uploading",
+  paused: "Paused",
+  done: "Done",
+  error: "Failed",
+  cancelled: "Stopped",
+});
+
+export function formatBytes(bytes) {
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n < 0) return "";
+  let value = n;
+  let unit = 0;
+  while (value >= 1024 && unit < BYTE_UNITS.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${value >= 100 || unit === 0 ? Math.round(value) : value.toFixed(1)} ${BYTE_UNITS[unit]}`;
+}
+
+export function formatSpeed(bytesPerSec) {
+  const formatted = formatBytes(bytesPerSec);
+  return formatted ? `${formatted}/s` : "";
+}
+
+export function formatEta(seconds) {
+  const n = Number(seconds);
+  if (!Number.isFinite(n) || n < 0) return "";
+  const total = Math.round(n);
+  if (total < 60) return `${total}s left`;
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) return `${h}h ${m}m left`;
+  return s > 0 ? `${m}m ${String(s).padStart(2, "0")}s left` : `${m}m left`;
+}
+
+export function transferMetaText(transfer) {
+  const parts = [];
+  const active = transfer.status === "queued" || transfer.status === "running" || transfer.status === "paused";
+  if (typeof transfer.pct === "number" && Number.isFinite(transfer.pct) && active) {
+    parts.push(`${Math.round(transfer.pct)}%`);
+  }
+  if (typeof transfer.bytes === "number" && transfer.bytes > 0) {
+    const done = formatBytes(transfer.bytes);
+    const total = typeof transfer.totalBytes === "number" && transfer.totalBytes > 0 ? formatBytes(transfer.totalBytes) : "";
+    parts.push(total ? `${done} / ${total}` : done);
+  }
+  if (active && typeof transfer.speed === "number" && transfer.speed > 0) {
+    parts.push(formatSpeed(transfer.speed));
+  }
+  if (active && typeof transfer.eta === "number" && transfer.eta >= 0) {
+    const eta = formatEta(transfer.eta);
+    if (eta) parts.push(transfer.exact === false ? `~${eta}` : eta);
+  }
+  if (parts.length) return parts.join(" · ");
+  if (transfer.log) return transfer.log;
+  if (transfer.stage) return transfer.stage;
+  return TRANSFER_STATUS_LABELS[transfer.status] || transfer.status;
+}
+
+/** One row inside the Web Share Transfers popover. */
+export function buildTransferRow(doc, transfer) {
+  const row = el(doc, "div", "transfer-row");
+  row.dataset.status = transfer.status;
+
+  const head = el(doc, "div", "transfer-row-head");
+  const titleWrap = el(doc, "div", "transfer-row-title-wrap");
+  const title = el(doc, "strong", "transfer-row-title", transfer.title || transfer.filename || "Transfer");
+  title.title = transfer.filename || transfer.title || "";
+  titleWrap.append(title);
+  if (transfer.remote) {
+    titleWrap.append(el(doc, "span", "transfer-device-pill", transfer.deviceName || "Other desktop"));
+  }
+  head.append(titleWrap);
+
+  const statusText = TRANSFER_STATUS_LABELS[transfer.status] || transfer.status;
+  const statusEl = el(doc, "span", "transfer-row-status", statusText);
+  statusEl.dataset.status = transfer.status;
+  head.append(statusEl);
+
+  if (transfer.canCancel) {
+    const stop = button(doc, "btn btn-ghost transfer-stop-btn", `Stop ${transfer.title || "transfer"}`);
+    stop.dataset.cancelJob = transfer.id;
+    stop.textContent = "Stop";
+    head.append(stop);
+  }
+
+  row.append(head);
+
+  const active = transfer.status === "queued" || transfer.status === "running" || transfer.status === "paused";
+  const hasPct = typeof transfer.pct === "number" && Number.isFinite(transfer.pct);
+  if (active || transfer.status === "done") {
+    const bar = el(doc, "div", "transfer-bar");
+    bar.setAttribute("role", "progressbar");
+    bar.setAttribute("aria-label", transfer.title || "Transfer progress");
+    bar.setAttribute("aria-valuemin", "0");
+    bar.setAttribute("aria-valuemax", "100");
+    const pct = transfer.status === "done" ? 100 : hasPct ? Math.max(0, Math.min(100, transfer.pct)) : 0;
+    bar.setAttribute("aria-valuenow", String(Math.round(pct)));
+    const fill = el(doc, "span", active && !hasPct ? "transfer-bar-fill is-indeterminate" : "transfer-bar-fill");
+    if (transfer.status === "done" || hasPct) fill.style.width = `${pct.toFixed(1)}%`;
+    bar.append(fill);
+    row.append(bar);
+  }
+
+  row.append(el(doc, "div", "transfer-row-meta", transferMetaText(transfer)));
+  return row;
+}
+
+export function buildTransfersEmpty(doc) {
+  return el(doc, "p", "transfers-empty", "No active or recent transfers.");
+}

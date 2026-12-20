@@ -380,6 +380,20 @@ export function connectEvents(handlers = {}) {
       }
     });
 
+    es.addEventListener("transfers", (event) => {
+      const data = safeParse(event);
+      if (Array.isArray(data) && handlers.onTransfers) {
+        handlers.onTransfers(data);
+      }
+    });
+
+    es.addEventListener("library", (event) => {
+      const data = safeParse(event);
+      if (handlers.onLibrary) {
+        handlers.onLibrary(data || {});
+      }
+    });
+
     es.addEventListener("revoked", () => {
       closed = true;
       clearTimer();

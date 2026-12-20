@@ -458,6 +458,14 @@ export interface TransferJob {
   localPath?: string;
   /** Set on jobs started by the background Deep Clean queue. They render in that queue, not in Transfers. */
   queueId?: string;
+  /** True for a transfer running on another synced Lumex desktop. */
+  remote?: boolean;
+  /** Stable identifier of the desktop running a remote transfer. */
+  deviceId?: string;
+  /** Display name of the desktop running a remote transfer. */
+  deviceName?: string;
+  /** Epoch ms of the last heartbeat received for a remote transfer. */
+  updatedAt?: number;
 }
 
 export interface DeepCleanQueueItem {
@@ -911,6 +919,7 @@ export interface LumexBridge {
   setWebShareRunning: (running: boolean) => Promise<WebShareState>;
   newWebSharePairingCode: () => Promise<WebShareState>;
   revokeWebShareDevice: (deviceId: string) => Promise<WebShareState>;
+  setWebShareDeviceUpload: (deviceId: string, canUpload: boolean) => Promise<WebShareState>;
   onWebShareState: (cb: (state: WebShareState) => void) => () => void;
   getSharingActivity: () => Promise<SharingActivity>;
   getDlnaSettings: () => Promise<DlnaSettings>;

@@ -38,6 +38,26 @@
         </button>
       </div>
 
+      <button class="screen-chip add-movie-chip" id="addMovieBtn" type="button" aria-haspopup="dialog" title="Add a movie from a direct URL" hidden>
+        <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        <span class="screen-chip-name">Add movie</span>
+      </button>
+
+      <div class="transfers-wrap" id="transfersWrap" hidden>
+        <button class="screen-chip transfers-chip" id="transfersBtn" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="transfersPopover" title="Live transfers">
+          <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 8 5-5 5 5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+          <span class="screen-chip-name">Transfers</span>
+          <span class="transfers-badge" id="transfersBadge" hidden>0</span>
+        </button>
+        <div class="transfers-popover" id="transfersPopover" role="region" aria-label="Transfers" hidden>
+          <div class="transfers-pop-head">
+            <strong>Transfers</strong>
+            <span class="transfers-pop-summary" id="transfersSummary"></span>
+          </div>
+          <div class="transfers-list" id="transfersList"></div>
+        </div>
+      </div>
+
       <button class="screen-chip" id="connectPhoneBtn" type="button" aria-haspopup="dialog" title="Show a QR code that turns a phone into a remote for this screen" hidden>
         <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="2" width="10" height="20" rx="2.5"/><path d="M11 18h2"/></svg>
         <span class="screen-chip-name">Connect phone</span>
@@ -112,6 +132,37 @@
     </label>
     <p id="subtitleSettingsError" role="alert" hidden></p>
     <button class="btn btn-primary" type="submit">Save</button>
+  </form>
+</dialog>
+
+<dialog class="screen-dialog upload-dialog" id="uploadDialog" aria-labelledby="uploadDialogHeading">
+  <div class="screen-dialog-head">
+    <h3 id="uploadDialogHeading">Add movie</h3>
+    <button class="btn btn-round" id="uploadDialogClose" type="button" aria-label="Close">
+      <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    </button>
+  </div>
+  <form class="upload-form" id="uploadForm" novalidate>
+    <div class="field">
+      <label class="field-label" for="uploadUrlInput">Direct video URL</label>
+      <input id="uploadUrlInput" class="field-input" type="url" maxlength="4096" autocomplete="off" spellcheck="false" placeholder="https://example.com/movie.mkv" required />
+    </div>
+    <div class="field">
+      <label class="field-label" for="uploadFilenameInput">Filename (optional)</label>
+      <input id="uploadFilenameInput" class="field-input" type="text" maxlength="255" autocomplete="off" spellcheck="false" placeholder="Movie Title (2024).mkv" />
+    </div>
+    <label class="upload-check">
+      <input id="uploadDeepClean" type="checkbox" />
+      <span class="upload-check-copy">
+        <strong>Deep Clean after upload</strong>
+        <small>Queues background HEVC/AAC re-encoding for TV compatibility.</small>
+      </span>
+    </label>
+    <p class="upload-error" id="uploadError" role="alert" hidden></p>
+    <div class="upload-actions">
+      <button class="btn btn-quiet" id="uploadCancelBtn" type="button">Cancel</button>
+      <button class="btn btn-primary" id="uploadSubmitBtn" type="submit">Start upload</button>
+    </div>
   </form>
 </dialog>
 

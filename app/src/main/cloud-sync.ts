@@ -14,6 +14,12 @@ import {
   hasLocalWatchlistSyncData,
 } from "./watchlist-store";
 import { startDriveActivitySync, stopDriveActivitySync, syncDriveActivityNow } from "./drive-activity";
+import {
+  refreshTransferSyncOnFocus,
+  startTransferSync,
+  stopTransferSync,
+  syncTransferStateNow,
+} from "./transfer-sync";
 import { startPlaybackDiagnosticUpload } from "./playback-diagnostics";
 import { configureSharedCache } from "./shared-cache";
 import { isPlaybackFinished } from "./resume-position";
@@ -55,10 +61,17 @@ export function getSyncStatus(): SyncStatus {
   return engine?.getStatus() || { enabled: false, connected: false, pending: 0, lastSyncAt: null, error: disabledError };
 }
 export function syncNow(): Promise<void> {
-  return Promise.all([engine?.flush() || Promise.resolve(), syncDriveActivityNow()]).then(() => undefined);
+  return Promise.all([
+    engine?.flush() || Promise.resolve(),
+    syncDriveActivityNow(),
+    syncTransferStateNow(),
+  ]).then(() => undefined);
 }
 
-export function refreshCloudOnFocus(): void { engine?.refreshOnFocus(); }
+export function refreshCloudOnFocus(): void {
+  engine?.refreshOnFocus();
+  refreshTransferSyncOnFocus();
+}
 
 export type CloudMetaLookup =
   | { status: "found"; meta: MediaMeta }
@@ -320,6 +333,7 @@ export function startCloudSync(changed: (change?: CloudChange) => void): void {
     configureSharedCache(cloudConnection);
     startPlaybackDiagnosticUpload({ url, token, filename: dataFile(`playback-outbox-${scope}.json`) });
     startDriveActivitySync({ url, token, filename: dataFile(`drive-activity-outbox-${scope}.json`) });
+    startTransferSync({ url, token });
     setSyncSink((endpoint, payload, immediate) => engine!.enqueue(endpoint, payload, immediate));
     engine.start();
   } catch (err) {
@@ -332,5 +346,6 @@ export function startCloudSync(changed: (change?: CloudChange) => void): void {
 export function stopCloudSync(): void {
   configureSharedCache();
   stopDriveActivitySync();
+  stopTransferSync();
   engine?.stop();
 }

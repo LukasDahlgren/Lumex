@@ -727,6 +727,21 @@ button.sidebar-job-open:focus-visible {
   flex-shrink: 0;
 }
 
+.sidebar-job-device {
+  max-width: 110px;
+  overflow: hidden;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .sidebar-job-name {
   overflow: hidden;
   color: var(--text);

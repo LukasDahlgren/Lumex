@@ -64,6 +64,16 @@ CREATE TABLE IF NOT EXISTS drive_activity_receipts (
     received_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS drive_activity_receipts_received_idx ON drive_activity_receipts (received_at);
+CREATE TABLE IF NOT EXISTS active_transfers (
+    device_id TEXT NOT NULL,
+    job_id TEXT NOT NULL,
+    device_name TEXT NOT NULL DEFAULT '',
+    payload JSONB NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    expires_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (device_id, job_id)
+);
+CREATE INDEX IF NOT EXISTS active_transfers_expires_idx ON active_transfers (expires_at);
 CREATE TABLE IF NOT EXISTS sync_receipts (
     mutation_id UUID PRIMARY KEY,
     applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -418,6 +428,129 @@ def get_drive_activity():
         "buckets": buckets,
         "read24h": sum(b["read"] for b in buckets),
         "upload24h": sum(b["upload"] for b in buckets),
+    }
+
+
+ACTIVE_TRANSFER_TTL_SEC = 30
+TERMINAL_TRANSFER_TTL_SEC = 90
+TRANSFER_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+ACTIVE_TRANSFER_STATUSES = frozenset({"queued", "running", "paused"})
+
+
+class SyncedTransferStats(BaseModel):
+    bytes: int = Field(default=0, ge=0, le=10**15)
+    totalBytes: int | None = Field(default=None, ge=0, le=10**15)
+    percentage: float | None = Field(default=None, ge=0, le=100)
+    speed: float = Field(default=0, ge=0, le=10**13)
+    eta: float | None = Field(default=None, ge=0, le=10**9)
+    etaEstimated: bool | None = None
+    elapsed: float | None = Field(default=None, ge=0, le=10**9)
+    exact: bool | None = None
+    name: str | None = Field(default=None, max_length=300)
+
+
+class SyncedTransferConversion(BaseModel):
+    fraction: float = Field(ge=0, le=1)
+    eta: float | None = Field(default=None, ge=0, le=10**9)
+    updatedAt: float = Field(ge=0)
+
+
+class SyncedTransferJob(BaseModel):
+    id: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    kind: Literal["copyurl", "copy", "move", "import-cloud", "download", "clean"] = "copyurl"
+    filename: str = Field(default="", max_length=300)
+    dest: str | None = Field(default=None, max_length=300)
+    status: Literal["queued", "running", "paused", "done", "error", "cancelled"]
+    log: str = Field(default="", max_length=400)
+    startedAt: float | None = Field(default=None, ge=0)
+    sourceBytes: int | None = Field(default=None, ge=0, le=10**15)
+    savedBytes: int | None = Field(default=None, ge=0, le=10**15)
+    queueId: str | None = Field(default=None, max_length=64)
+    stats: SyncedTransferStats | None = None
+    conversion: SyncedTransferConversion | None = None
+
+
+class TransferHeartbeatRequest(BaseModel):
+    deviceId: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    deviceName: str = Field(default="", max_length=80)
+    jobs: list[SyncedTransferJob] = Field(default_factory=list, max_length=50)
+
+
+def _read_active_transfers(conn, exclude_device: str | None = None) -> list[dict[str, Any]]:
+    if exclude_device:
+        rows = conn.execute(
+            """SELECT device_id, job_id, device_name, payload, updated_at
+               FROM active_transfers
+               WHERE expires_at > NOW() AND device_id <> %s
+               ORDER BY updated_at DESC, job_id ASC""",
+            (exclude_device,),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            """SELECT device_id, job_id, device_name, payload, updated_at
+               FROM active_transfers
+               WHERE expires_at > NOW()
+               ORDER BY updated_at DESC, job_id ASC""",
+        ).fetchall()
+    result: list[dict[str, Any]] = []
+    for row in rows:
+        updated_at = row["updated_at"]
+        updated_ms = int(updated_at.timestamp() * 1000) if isinstance(updated_at, datetime) else int(datetime.now(timezone.utc).timestamp() * 1000)
+        result.append({
+            "deviceId": row["device_id"],
+            "deviceName": row["device_name"] or "",
+            "updatedAt": updated_ms,
+            "job": row["payload"],
+        })
+    return result
+
+
+@app.post("/api/transfers/heartbeat", dependencies=[Depends(require_auth)])
+def heartbeat_transfers(payload: TransferHeartbeatRequest):
+    device_name = payload.deviceName.strip()[:80]
+    seen_ids: list[str] = []
+    with db_connection() as conn:
+        conn.execute("DELETE FROM active_transfers WHERE expires_at <= NOW()")
+        for job in payload.jobs:
+            seen_ids.append(job.id)
+            ttl_sec = ACTIVE_TRANSFER_TTL_SEC if job.status in ACTIVE_TRANSFER_STATUSES else TERMINAL_TRANSFER_TTL_SEC
+            serialized = job.model_dump(exclude_none=True)
+            conn.execute(
+                """INSERT INTO active_transfers (device_id, job_id, device_name, payload, updated_at, expires_at)
+                   VALUES (%s, %s, %s, %s, NOW(), NOW() + (%s * INTERVAL '1 second'))
+                   ON CONFLICT (device_id, job_id) DO UPDATE
+                   SET device_name = EXCLUDED.device_name,
+                       payload = EXCLUDED.payload,
+                       updated_at = NOW(),
+                       expires_at = EXCLUDED.expires_at""",
+                (payload.deviceId, job.id, device_name, Jsonb(serialized), ttl_sec),
+            )
+        if seen_ids:
+            conn.execute(
+                "DELETE FROM active_transfers WHERE device_id = %s AND NOT (job_id = ANY(%s))",
+                (payload.deviceId, seen_ids),
+            )
+        else:
+            conn.execute("DELETE FROM active_transfers WHERE device_id = %s", (payload.deviceId,))
+        transfers = _read_active_transfers(conn, exclude_device=payload.deviceId)
+    return {
+        "ok": True,
+        "serverTimeMs": int(datetime.now(timezone.utc).timestamp() * 1000),
+        "transfers": transfers,
+    }
+
+
+@app.get("/api/transfers", dependencies=[Depends(require_auth)])
+def list_active_transfers(excludeDevice: str | None = Query(default=None, max_length=64)):
+    exclude = excludeDevice.strip() if isinstance(excludeDevice, str) and excludeDevice.strip() else None
+    if exclude and not TRANSFER_ID_RE.fullmatch(exclude):
+        raise HTTPException(status_code=400, detail="Invalid deviceId")
+    with db_connection() as conn:
+        conn.execute("DELETE FROM active_transfers WHERE expires_at <= NOW()")
+        transfers = _read_active_transfers(conn, exclude_device=exclude)
+    return {
+        "serverTimeMs": int(datetime.now(timezone.utc).timestamp() * 1000),
+        "transfers": transfers,
     }
 
 

@@ -305,6 +305,38 @@ class ConditionalReadTests(unittest.TestCase):
         self.assertIn("library_files.mod_time IS DISTINCT FROM EXCLUDED.mod_time", query)
         self.assertEqual(params[:4], ("Movie.mkv", "Movie.mkv", 123, "date"))
 
+    def test_transfers_require_auth_and_validate_payload(self):
+        self.assertEqual(self.client.get("/api/transfers").status_code, 401)
+        self.assertEqual(self.client.post("/api/transfers/heartbeat", json={}).status_code, 401)
+        bad_device = self.client.get("/api/transfers?excludeDevice=bad/id", headers=self.headers)
+        self.assertEqual(bad_device.status_code, 400)
+        bad_payload = self.client.post("/api/transfers/heartbeat", headers=self.headers,
+                                       json={"deviceId": "dev-1", "jobs": [{"id": "j1", "status": "bogus"}]})
+        self.assertEqual(bad_payload.status_code, 422)
+        ok = self.client.post("/api/transfers/heartbeat", headers=self.headers, json={
+            "deviceId": "dev-1",
+            "deviceName": "Mac Studio",
+            "jobs": [{
+                "id": "job1",
+                "kind": "copyurl",
+                "filename": "Dune.mkv",
+                "status": "running",
+                "url": "https://secret.example/token=abc",
+                "cookie": "secret=1",
+                "localPath": "/Users/secret/file.mkv",
+                "stats": {"bytes": 500, "totalBytes": 1000, "percentage": 50.0, "speed": 100.0},
+            }],
+        })
+        self.assertEqual(ok.status_code, 200, ok.text)
+        upsert = next((params for query, params in self.db.queries if "INSERT INTO active_transfers" in query), None)
+        self.assertIsNotNone(upsert)
+        serialized = upsert[3].obj
+        self.assertNotIn("url", serialized)
+        self.assertNotIn("cookie", serialized)
+        self.assertNotIn("localPath", serialized)
+        self.assertEqual(serialized["filename"], "Dune.mkv")
+        self.assertEqual(upsert[4], backend.ACTIVE_TRANSFER_TTL_SEC)
+
 
 @unittest.skipUnless(os.environ.get("LUMEX_TEST_DATABASE_URL"), "LUMEX_TEST_DATABASE_URL is required")
 class SyncTests(unittest.TestCase):
@@ -802,6 +834,38 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(summary.status_code, 200, summary.text)
         self.assertEqual(summary.json()["read24h"], 750)
         self.assertEqual(summary.json()["upload24h"], 1500)
+
+    def test_active_transfers_heartbeat_listing_and_expiry(self):
+        hb1 = self.client.post("/api/transfers/heartbeat", headers=self.headers, json={
+            "deviceId": "mac-studio",
+            "deviceName": "Mac Studio",
+            "jobs": [{
+                "id": "a1",
+                "kind": "copyurl",
+                "filename": "Arrival.mkv",
+                "status": "running",
+                "stats": {"bytes": 250, "totalBytes": 1000, "percentage": 25, "speed": 50},
+            }],
+        })
+        self.assertEqual(hb1.status_code, 200, hb1.text)
+        self.assertEqual(hb1.json()["transfers"], [])
+
+        listed = self.client.get("/api/transfers?excludeDevice=windows-pc", headers=self.headers)
+        self.assertEqual(listed.status_code, 200, listed.text)
+        items = listed.json()["transfers"]
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["deviceId"], "mac-studio")
+        self.assertEqual(items[0]["deviceName"], "Mac Studio")
+        self.assertEqual(items[0]["job"]["filename"], "Arrival.mkv")
+
+        # Empty heartbeat removes the device's previous active jobs immediately.
+        cleared = self.client.post("/api/transfers/heartbeat", headers=self.headers, json={
+            "deviceId": "mac-studio",
+            "deviceName": "Mac Studio",
+            "jobs": [],
+        })
+        self.assertEqual(cleared.status_code, 200, cleared.text)
+        self.assertEqual(self.client.get("/api/transfers", headers=self.headers).json()["transfers"], [])
 
 
 if __name__ == "__main__":

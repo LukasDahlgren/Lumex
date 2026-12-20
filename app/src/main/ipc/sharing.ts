@@ -9,7 +9,13 @@ import {
   stopDlnaServer,
   updateDlnaSettings,
 } from "../dlna";
-import { newWebSharePairingCode, revokeWebShareDevice, setWebShareStateListener, stopWebShare } from "../web-share";
+import {
+  newWebSharePairingCode,
+  revokeWebShareDevice,
+  setWebShareDeviceUpload,
+  setWebShareStateListener,
+  stopWebShare,
+} from "../web-share";
 import { getWebShareHostState, initWebShareTrust, startWebShareHost, withActiveMdnsUrl } from "../web-share-host";
 import { getSharingActivity } from "../sharing-dashboard";
 import type { IpcContext } from "./shared";
@@ -62,6 +68,11 @@ export function registerSharingIpcHandlers(ctx: IpcContext): void {
   handleTrusted(WEB_SHARE_IPC.newPairingCode, () => withActiveMdnsUrl(newWebSharePairingCode()));
   handleTrusted(WEB_SHARE_IPC.revokeDevice, (_event, deviceId: unknown) =>
     typeof deviceId === "string" ? withActiveMdnsUrl(revokeWebShareDevice(deviceId)) : getWebShareHostState(),
+  );
+  handleTrusted(WEB_SHARE_IPC.setDeviceUpload, (_event, deviceId: unknown, canUpload: unknown) =>
+    typeof deviceId === "string" && typeof canUpload === "boolean"
+      ? withActiveMdnsUrl(setWebShareDeviceUpload(deviceId, canUpload))
+      : getWebShareHostState(),
   );
 
   handleTrusted("lumex:getSharingActivity", () => getSharingActivity());

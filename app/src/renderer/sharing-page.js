@@ -183,12 +183,53 @@ function initSharingPage(host) {
     const sent = el("span", "sharing-metric");
     metrics.append(rate, sent);
 
+    const actions = el("div", "sharing-head-actions");
+    const uploadBtn = el("button", "btn sharing-client-action");
+    uploadBtn.type = "button";
+    uploadBtn.hidden = true;
+    uploadBtn.addEventListener("click", () => {
+      const c = row._client;
+      if (!c || c.source !== "web") return;
+      const dev = webDevices.find((d) => d.deviceId === c.key);
+      if (dev) void toggleDeviceUpload(dev, uploadBtn);
+    });
     const action = el("button", "btn btn-danger-ghost sharing-client-action");
     action.type = "button";
     action.addEventListener("click", () => runRowAction(row, action));
-    row.append(art, main, metrics, action);
-    row._parts = { art, primary, mode, secondary, progress, progressFill, rate, sent, action };
+    actions.append(uploadBtn, action);
+    row.append(art, main, metrics, actions);
+    row._parts = { art, primary, mode, secondary, progress, progressFill, rate, sent, uploadBtn, action };
     return row;
+  };
+
+  const applyUploadBtnState = (btn, dev) => {
+    const allowed = dev.canUpload === true;
+    const label = dev.name || "device";
+    btn.textContent = allowed ? "Uploads on" : "Allow uploads";
+    btn.className = allowed ? "btn btn-primary sharing-client-action" : "btn sharing-client-action";
+    btn.setAttribute("aria-pressed", String(allowed));
+    btn.title = allowed
+      ? "Revoke URL upload permission and live transfer access for this device"
+      : "Allow this device to upload movies by URL and view live transfers";
+    btn.setAttribute("aria-label", `${allowed ? "Revoke uploads for" : "Allow uploads for"} ${label}`);
+  };
+
+  const toggleDeviceUpload = async (dev, btn) => {
+    if (!dev || dev.guest || typeof lumex.setWebShareDeviceUpload !== "function") return;
+    const next = dev.canUpload !== true;
+    btn.disabled = true;
+    try {
+      const nextState = await lumex.setWebShareDeviceUpload(dev.deviceId, next);
+      if (nextState) applyWebState(nextState);
+      showToast(
+        next ? `Uploads enabled for ${dev.name || "device"}` : `Uploads disabled for ${dev.name || "device"}`,
+        "ok",
+      );
+    } catch (err) {
+      showToast(err?.message || "Could not update upload permission", "err");
+    } finally {
+      btn.disabled = false;
+    }
   };
 
   /** Poster when the device is on a movie with artwork, otherwise a device icon. Only touches the DOM on change. */
@@ -283,6 +324,11 @@ function initSharingPage(host) {
       ? "Unpair this device and stop its streams"
       : "Block this TV from Lumex TV sharing";
     p.action.setAttribute("aria-label", `${p.action.textContent} ${name}`);
+
+    const dev = c.source === "web" ? webDevices.find((d) => d.deviceId === c.key) : null;
+    const showUpload = Boolean(dev && !dev.guest && typeof lumex.setWebShareDeviceUpload === "function");
+    p.uploadBtn.hidden = !showUpload;
+    if (showUpload && !p.uploadBtn.disabled) applyUploadBtnState(p.uploadBtn, dev);
   };
 
   const sortClients = (clients) => clients.slice().sort((a, b) => {
@@ -324,7 +370,7 @@ function initSharingPage(host) {
     pairedGroup.hidden = away.length === 0;
     // Rebuild only when the list changes so polls keep hover and focus on the Revoke buttons.
     const minute = Math.floor(Date.now() / 60000);
-    const sig = JSON.stringify([minute, away.map((d) => [d.deviceId, d.name, d.role, d.guest, d.lastSeenAt, d.pairedAt])]);
+    const sig = JSON.stringify([minute, away.map((d) => [d.deviceId, d.name, d.role, d.guest, Boolean(d.canUpload), d.lastSeenAt, d.pairedAt])]);
     if (sig === pairedSig) return;
     pairedSig = sig;
     pairedEl.replaceChildren(...away.map((dev) => {
@@ -339,6 +385,14 @@ function initSharingPage(host) {
       const seenAt = Date.parse(dev.lastSeenAt || dev.pairedAt || "");
       const seen = Number.isFinite(seenAt) ? `seen ${formatAgo(Date.now() - seenAt)}` : "never seen";
       main.append(head, el("div", "sharing-client-status", `Web · ${dev.role === "player" ? "Screen" : "Remote"} · ${seen}`));
+      const actions = el("div", "sharing-head-actions");
+      if (!dev.guest && typeof lumex.setWebShareDeviceUpload === "function") {
+        const uploadBtn = el("button", "btn sharing-client-action");
+        uploadBtn.type = "button";
+        applyUploadBtnState(uploadBtn, dev);
+        uploadBtn.addEventListener("click", () => { void toggleDeviceUpload(dev, uploadBtn); });
+        actions.append(uploadBtn);
+      }
       const btn = el("button", "btn btn-danger-ghost sharing-client-action", "Revoke");
       btn.type = "button";
       btn.title = "Unpair this device";
@@ -353,7 +407,8 @@ function initSharingPage(host) {
           showToast(err?.message || "Could not revoke device", "err");
         }
       });
-      row.append(art, main, btn);
+      actions.append(btn);
+      row.append(art, main, actions);
       return row;
     }));
   };
@@ -484,6 +539,7 @@ function initSharingPage(host) {
     webRunning = Boolean(state?.running);
     webDevices = Array.isArray(state?.devices) ? state.devices : [];
     renderPaired();
+    if (lastActivity) renderActivity(lastActivity);
   };
   lumex.onWebShareState?.((state) => {
     applyWebState(state);

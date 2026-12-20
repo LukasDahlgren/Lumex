@@ -16,7 +16,15 @@ const load = (rel) => import(pathToFileURL(path.join(root, rel)).href);
 const APP_HTML = read("web-share/app.html");
 const APP_UI_FILES = fs.readdirSync(path.join(root, "web-share/app-ui")).filter((f) => f.endsWith(".js")).map((f) => `web-share/app-ui/${f}`);
 const STYLES = read("web-share/assets/tokens.css") + read("web-share/app-ui/app.css") + read("web-share/assets/subtitle-appearance.css");
-const EXPECTED_METHODS = ["getLibrary", "getMovieInfo", "setFavorite", "setWatchlist"];
+const EXPECTED_METHODS = [
+  "getLibrary",
+  "getMovieInfo",
+  "setFavorite",
+  "setWatchlist",
+  "getTransfers",
+  "uploadUrl",
+  "cancelTransfer",
+];
 
 /** Published path (under /assets/) -> source file, as the copy step must lay them out. */
 const SERVED = {

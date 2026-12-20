@@ -86,6 +86,7 @@ const state = {
   continueIds: [],
   watchlistIds: [],
   screens: [],
+  transfers: [],
   selectedScreenId: readStoredScreen(),
   query: "",
   rendered: [],
@@ -335,6 +336,157 @@ function bindConnectDialog() {
 }
 
 const canEdit = () => Boolean(state.session?.paired) && state.session?.guest !== true;
+const canUpload = () => canEdit() && state.session?.canUpload === true;
+
+// ---------- URL Uploads & Live Transfers ----------
+
+function syncUploadUi() {
+  const allowed = canUpload();
+  $("addMovieBtn").hidden = !allowed;
+  $("transfersWrap").hidden = !allowed;
+  if (!allowed) {
+    state.transfers = [];
+    setTransfersOpen(false);
+    if ($("uploadDialog").open) $("uploadDialog").close();
+  }
+}
+
+function setTransfersOpen(open) {
+  const show = Boolean(open) && canUpload();
+  $("transfersPopover").hidden = !show;
+  $("transfersBtn").setAttribute("aria-expanded", String(show));
+}
+
+function renderTransfers() {
+  if (!canUpload()) return;
+  const list = Array.isArray(state.transfers) ? state.transfers : [];
+  const activeCount = list.filter((t) => t.status === "queued" || t.status === "running" || t.status === "paused").length;
+  const badge = $("transfersBadge");
+  badge.hidden = activeCount === 0;
+  badge.textContent = String(activeCount);
+
+  const summary = $("transfersSummary");
+  if (activeCount > 0) summary.textContent = `${activeCount} active`;
+  else if (list.length > 0) summary.textContent = `${list.length} recent`;
+  else summary.textContent = "";
+
+  const container = $("transfersList");
+  if (!list.length) {
+    container.replaceChildren(view.buildTransfersEmpty(document));
+    return;
+  }
+  container.replaceChildren(...list.map((transfer) => view.buildTransferRow(document, transfer)));
+}
+
+async function loadTransfers() {
+  if (!canUpload()) return;
+  try {
+    state.transfers = await lumex.getTransfers();
+    renderTransfers();
+  } catch (err) {
+    if (err?.status === 401) return goPair();
+    if (err?.status === 403 && state.session) {
+      state.session.canUpload = false;
+      syncUploadUi();
+    }
+  }
+}
+
+function describeUploadError(code) {
+  switch (code) {
+    case "invalid_url":
+      return "Enter a valid http:// or https:// direct video URL.";
+    case "invalid_filename":
+      return "Use a valid video filename without path separators (for example Movie.mkv or Movie.mp4).";
+    case "forbidden":
+      return "This device does not have upload permission. Enable uploads on the Lumex host.";
+    default:
+      return "Could not start the upload. Check the URL and try again.";
+  }
+}
+
+function showUploadError(message, focusId) {
+  $("uploadError").textContent = message;
+  $("uploadError").hidden = false;
+  if (focusId) $(focusId).focus();
+}
+
+function openUploadDialog() {
+  if (!canUpload()) return;
+  setMenuOpen(false);
+  setTransfersOpen(false);
+  $("uploadForm").reset();
+  $("uploadError").hidden = true;
+  if (!$("uploadDialog").open) $("uploadDialog").showModal();
+  $("uploadUrlInput").focus();
+}
+
+async function submitUpload(e) {
+  e.preventDefault();
+  if (!canUpload()) return;
+  $("uploadError").hidden = true;
+  const url = $("uploadUrlInput").value.trim();
+  const filename = $("uploadFilenameInput").value.trim();
+  const deepClean = $("uploadDeepClean").checked;
+  if (!url) return showUploadError("Enter a direct video URL.", "uploadUrlInput");
+
+  const submit = $("uploadSubmitBtn");
+  submit.disabled = true;
+  submit.textContent = "Starting…";
+  try {
+    await lumex.uploadUrl({
+      url,
+      ...(filename ? { filename } : {}),
+      ...(deepClean ? { deepClean: true } : {}),
+    });
+    $("uploadDialog").close();
+    showToast("Upload started", "ok");
+    setTransfersOpen(true);
+    void loadTransfers();
+  } catch (err) {
+    if (err?.status === 401) return goPair();
+    if (err?.status === 403 && state.session) {
+      state.session.canUpload = false;
+      syncUploadUi();
+      showToast(describeUploadError("forbidden"), "error");
+      return;
+    }
+    showUploadError(describeUploadError(err?.code), err?.code === "invalid_filename" ? "uploadFilenameInput" : "uploadUrlInput");
+  } finally {
+    submit.disabled = false;
+    submit.textContent = "Start upload";
+  }
+}
+
+function bindUploadUi() {
+  $("addMovieBtn").addEventListener("click", openUploadDialog);
+  $("uploadDialogClose").addEventListener("click", () => $("uploadDialog").close());
+  $("uploadCancelBtn").addEventListener("click", () => $("uploadDialog").close());
+  $("uploadForm").addEventListener("submit", submitUpload);
+  $("transfersBtn").addEventListener("click", (e) => {
+    e.stopPropagation();
+    const next = $("transfersPopover").hidden;
+    setMenuOpen(false);
+    setTransfersOpen(next);
+    if (next) void loadTransfers();
+  });
+  $("transfersList").addEventListener("click", async (e) => {
+    const btn = e.target.closest("button[data-cancel-job]");
+    if (!btn || btn.disabled) return;
+    const jobId = btn.dataset.cancelJob;
+    if (!jobId) return;
+    btn.disabled = true;
+    try {
+      await lumex.cancelTransfer(jobId);
+      showToast("Transfer stopped", "info");
+      void loadTransfers();
+    } catch (err) {
+      if (err?.status === 401) return goPair();
+      btn.disabled = false;
+      showToast(err?.code === "forbidden" ? "Only transfers on this host can be stopped." : "Could not stop transfer.", "error");
+    }
+  });
+}
 
 // ---------- Toast ----------
 
@@ -890,14 +1042,23 @@ function bindEvents() {
 
   $("menuBtn").addEventListener("click", (e) => {
     e.stopPropagation();
+    setTransfersOpen(false);
     setMenuOpen($("menu").hidden);
   });
   document.addEventListener("click", (e) => {
     if (!$("menu").hidden && !e.target.closest(".menu-wrap")) setMenuOpen(false);
+    if (!$("transfersPopover").hidden && !e.target.closest(".transfers-wrap")) setTransfersOpen(false);
   });
 
   document.addEventListener("keydown", (e) => {
-    if ($("settingsDialog").open || $("screenDialog").open || $("pairDialog").open || $("connectDialog").open || $("playerFrame")) return;
+    if (
+      $("settingsDialog").open ||
+      $("screenDialog").open ||
+      $("pairDialog").open ||
+      $("connectDialog").open ||
+      $("uploadDialog").open ||
+      $("playerFrame")
+    ) return;
     const inInput = /^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName || "");
     if (e.key === "/" && !inInput) {
       e.preventDefault();
@@ -905,6 +1066,7 @@ function bindEvents() {
       $("searchInput").select();
     } else if (e.key === "Escape") {
       if (!$("menu").hidden) setMenuOpen(false);
+      else if (!$("transfersPopover").hidden) setTransfersOpen(false);
       else if (state.detailId) navigateBack();
       else if (inInput) {
         setQuery("");
@@ -966,6 +1128,7 @@ function bindEvents() {
     if (document.visibilityState === "hidden") return prefetcher.paused();
     if (!state.session) return;
     loadLibrary();
+    if (canUpload()) void loadTransfers();
     const item = state.detailId && byId().get(state.detailId);
     if (item) prefetcher.detailOpened(item, () => state.detailId === item.id && !$("playerFrame"));
   });
@@ -989,6 +1152,7 @@ async function init() {
   bindEvents();
   bindPairDialog();
   bindConnectDialog();
+  bindUploadUi();
   // Strip any QR secret from the address bar before anything can record it.
   const link = takeLinkSecret();
   let session;
@@ -1013,9 +1177,11 @@ async function enterHome(session) {
   $("menuDeviceName").textContent = session.deviceName || "This device";
   $("menuHostName").textContent = `${session.guest ? "Guest · " : ""}Streaming from ${session.hostName || "Lumex"}`;
   $("avatarInitial").textContent = (session.deviceName || "L").trim().charAt(0).toUpperCase() || "L";
+  syncUploadUi();
 
   const screens = session.role === "remote" ? getScreens().catch(() => []) : Promise.resolve([]);
   await loadLibrary();
+  if (canUpload()) void loadTransfers();
   const list = await screens;
   state.screens = Array.isArray(list) ? list : [];
   renderScreenChip();
@@ -1030,6 +1196,14 @@ function startEvents(session) {
     onScreens: (next) => {
       state.screens = next;
       renderScreenChip();
+    },
+    onTransfers: (next) => {
+      if (!canUpload()) return;
+      state.transfers = Array.isArray(next) ? next : [];
+      renderTransfers();
+    },
+    onLibrary: () => {
+      void loadLibrary();
     },
     onRevoked: goPair,
     onPhoneConnected: ({ name } = {}) => {

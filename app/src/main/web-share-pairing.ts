@@ -46,6 +46,8 @@ export interface WebShareTrustRecord {
   lastSeenAt?: string;
   /** LAN address the device last connected from; used to spot a browser pairing again. */
   lastIp?: string;
+  /** Explicitly granted by the host owner to allow URL uploads and live transfer status. */
+  canUpload?: boolean;
 }
 
 export interface WebShareTrustData {
@@ -87,6 +89,7 @@ export interface AuthenticatedDevice {
   name: string;
   role: WebShareRole;
   guest: boolean;
+  canUpload: boolean;
 }
 
 export type PairAttemptResult =
@@ -109,6 +112,7 @@ interface DeviceEntry {
   name: string;
   role: WebShareRole;
   guest: boolean;
+  canUpload: boolean;
   tokenHash: string;
   pairedAt: number;
   lastSeenAt?: number;
@@ -252,6 +256,7 @@ export class WebSharePairing {
           name,
           role: rec.role,
           guest: false,
+          canUpload: rec.canUpload === true,
           tokenHash: rec.tokenHash,
           pairedAt: parseIso(rec.pairedAt) ?? this.now(),
           lastSeenAt: lastSeen,
@@ -392,6 +397,7 @@ export class WebSharePairing {
       name,
       role,
       guest,
+      canUpload: false,
       tokenHash: hashDeviceSecret(this.hostId, deviceId, secret),
       pairedAt: this.now(),
       lastSeenAt: this.now(),
@@ -403,7 +409,7 @@ export class WebSharePairing {
     this.notifyRevoked(replaced.map((e) => e.deviceId));
     this.changed();
     return {
-      device: { deviceId, name, role, guest },
+      device: { deviceId, name, role, guest, canUpload: false },
       credential: `${CREDENTIAL_PREFIX}.${deviceId}.${secret}`,
     };
   }
@@ -575,7 +581,13 @@ export class WebSharePairing {
       entry.lastPersistedSeenAt = now;
       this.persist();
     }
-    return { deviceId: entry.deviceId, name: entry.name, role: entry.role, guest: entry.guest };
+    return {
+      deviceId: entry.deviceId,
+      name: entry.name,
+      role: entry.role,
+      guest: entry.guest,
+      canUpload: entry.canUpload === true && !entry.guest,
+    };
   }
 
   /**
@@ -602,7 +614,21 @@ export class WebSharePairing {
 
   getDevice(deviceId: string): AuthenticatedDevice | null {
     const e = this.devices.get(deviceId);
-    return e ? { deviceId: e.deviceId, name: e.name, role: e.role, guest: e.guest } : null;
+    return e
+      ? { deviceId: e.deviceId, name: e.name, role: e.role, guest: e.guest, canUpload: e.canUpload === true && !e.guest }
+      : null;
+  }
+
+  /** Toggle upload permission for a trusted device. Guests can never upload. */
+  setDeviceCanUpload(deviceId: string, canUpload: boolean): boolean {
+    const entry = this.devices.get(deviceId);
+    if (!entry || entry.guest) return false;
+    const next = canUpload === true;
+    if (entry.canUpload === next) return true;
+    entry.canUpload = next;
+    this.persist();
+    this.changed();
+    return true;
   }
 
   listDevices(): WebShareTrustedDevice[] {
@@ -613,6 +639,7 @@ export class WebSharePairing {
         name: e.name,
         role: e.role,
         guest: e.guest,
+        canUpload: e.canUpload === true && !e.guest,
         pairedAt: new Date(e.pairedAt).toISOString(),
         ...(e.lastSeenAt !== undefined ? { lastSeenAt: new Date(e.lastSeenAt).toISOString() } : {}),
       }));
@@ -633,6 +660,7 @@ export class WebSharePairing {
           pairedAt: new Date(e.pairedAt).toISOString(),
           ...(e.lastSeenAt !== undefined ? { lastSeenAt: new Date(e.lastSeenAt).toISOString() } : {}),
           ...(e.lastIp ? { lastIp: e.lastIp } : {}),
+          ...(e.canUpload === true ? { canUpload: true } : {}),
         })),
     };
   }

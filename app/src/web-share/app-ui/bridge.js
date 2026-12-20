@@ -12,11 +12,23 @@
  */
 
 /** The only methods the bridge implements. Keep in sync with tests/web-share-app-ui.cjs. */
-export const BRIDGE_METHODS = Object.freeze(["getLibrary", "getMovieInfo", "setFavorite", "setWatchlist"]);
+export const BRIDGE_METHODS = Object.freeze([
+  "getLibrary",
+  "getMovieInfo",
+  "setFavorite",
+  "setWatchlist",
+  "getTransfers",
+  "uploadUrl",
+  "cancelTransfer",
+]);
 const CSRF_HEADER = "x-lumex-csrf";
 
 const MOVIE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const JOB_ID_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
 const POSTER_URL_RE = /^\/api\/poster\/[A-Za-z0-9_-]{1,128}$/;
+const TRANSFER_STATUSES = new Set(["queued", "running", "paused", "done", "error", "cancelled"]);
+const MAX_UPLOAD_URL_LENGTH = 4096;
+const MAX_UPLOAD_FILENAME_LENGTH = 255;
 const ART_KINDS = Object.freeze({ backdropUrl: "backdrop", cardBackdropUrl: "card-backdrop", logoUrl: "logo" });
 
 export class BridgeError extends Error {
@@ -121,6 +133,39 @@ export function toLibraryItem(movie) {
   };
 }
 
+export function toTransferItem(transfer) {
+  if (!transfer || typeof transfer !== "object" || Array.isArray(transfer)) return null;
+  if (typeof transfer.id !== "string" || !JOB_ID_RE.test(transfer.id)) return null;
+  if (typeof transfer.status !== "string" || !TRANSFER_STATUSES.has(transfer.status)) return null;
+  const filename = shortString(transfer.filename, MAX_UPLOAD_FILENAME_LENGTH).trim() || "Transfer";
+  const title = shortString(transfer.title, 300).trim() || filename;
+  const kind = shortString(transfer.kind, 32).trim() || "copyurl";
+  const remote = transfer.remote === true;
+  const out = {
+    id: transfer.id,
+    title,
+    filename,
+    kind,
+    status: transfer.status,
+    canCancel: transfer.canCancel === true && !remote,
+  };
+  if (finiteNonNeg(transfer.pct)) out.pct = Math.min(100, transfer.pct);
+  if (finiteNonNeg(transfer.bytes)) out.bytes = Math.floor(transfer.bytes);
+  if (finiteNonNeg(transfer.totalBytes) && transfer.totalBytes > 0) out.totalBytes = Math.floor(transfer.totalBytes);
+  if (finiteNonNeg(transfer.speed)) out.speed = transfer.speed;
+  if (transfer.eta === null) out.eta = null;
+  else if (finiteNonNeg(transfer.eta)) out.eta = transfer.eta;
+  if (typeof transfer.exact === "boolean") out.exact = transfer.exact;
+  const stage = shortString(transfer.stage, 120).trim();
+  if (stage) out.stage = stage;
+  const log = shortString(transfer.log, 160).trim();
+  if (log) out.log = log;
+  if (remote) out.remote = true;
+  const deviceName = shortString(transfer.deviceName, 80).trim();
+  if (deviceName) out.deviceName = deviceName;
+  return out;
+}
+
 /** Builds the bridge. `fetch` must be same-origin; the page's CSP (connect-src 'self') enforces it too. */
 export function createWebBridge({ fetch: fetchImpl, csrfToken = () => "" } = {}) {
   if (typeof fetchImpl !== "function") throw new TypeError("createWebBridge needs fetch");
@@ -142,12 +187,12 @@ export function createWebBridge({ fetch: fetchImpl, csrfToken = () => "" } = {})
       try { code = (await response.json())?.error || code; } catch { /* keep the status code */ }
       throw new BridgeError(code, response.status);
     }
-    return true;
+    try { return await response.json(); } catch { return { ok: true }; }
   }
 
   function toggle(path, movieId, on) {
     if (typeof movieId !== "string" || !MOVIE_ID_RE.test(movieId)) return Promise.reject(new BridgeError("bad_movie_id"));
-    return postJson(path, { movieId, on: on === true });
+    return postJson(path, { movieId, on: on === true }).then(() => true);
   }
 
   async function getJson(path) {
@@ -196,6 +241,64 @@ export function createWebBridge({ fetch: fetchImpl, csrfToken = () => "" } = {})
     /** Adds or removes a Watchlist entry on the host (synced to Railway like the desktop's Watchlist). */
     setWatchlist(movieId, on) {
       return toggle("/api/watchlist", movieId, on);
+    },
+
+    /** Active & recent sanitized transfers from the host (requires canUpload on the device). */
+    async getTransfers() {
+      const data = await getJson("/api/transfers");
+      const list = Array.isArray(data?.transfers) ? data.transfers : [];
+      const out = [];
+      const seen = new Set();
+      for (const raw of list) {
+        const item = toTransferItem(raw);
+        if (item && !seen.has(item.id)) {
+          seen.add(item.id);
+          out.push(item);
+        }
+      }
+      return out;
+    },
+
+    /** Starts a direct-URL movie upload on the host (requires canUpload + CSRF). */
+    async uploadUrl(req) {
+      if (!req || typeof req !== "object" || Array.isArray(req)) throw new BridgeError("bad_request");
+      if (typeof req.url !== "string" || /[\u0000-\u001f\u007f]/.test(req.url)) throw new BridgeError("invalid_url");
+      const url = req.url.trim();
+      if (!url || url.length > MAX_UPLOAD_URL_LENGTH || !/^https?:\/\//i.test(url)) throw new BridgeError("invalid_url");
+      let parsed;
+      try { parsed = new URL(url); } catch { throw new BridgeError("invalid_url"); }
+      if ((parsed.protocol !== "https:" && parsed.protocol !== "http:") || !parsed.hostname) throw new BridgeError("invalid_url");
+
+      const payload = { url };
+      if (req.filename !== undefined) {
+        if (typeof req.filename !== "string" || /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(req.filename)) {
+          throw new BridgeError("invalid_filename");
+        }
+        const filename = req.filename.trim();
+        if (filename) {
+          if (
+            filename.length > MAX_UPLOAD_FILENAME_LENGTH ||
+            filename.includes("/") ||
+            filename.includes("\\") ||
+            filename.includes("..") ||
+            filename.includes(":") ||
+            filename.startsWith(".")
+          ) {
+            throw new BridgeError("invalid_filename");
+          }
+          payload.filename = filename;
+        }
+      }
+      if (req.deepClean === true) payload.deepClean = true;
+      const res = await postJson("/api/transfers/url", payload);
+      return { ok: true, jobId: typeof res?.jobId === "string" ? res.jobId : "" };
+    },
+
+    /** Cancels a host-owned active transfer (remote jobs are rejected by the host). */
+    async cancelTransfer(jobId) {
+      if (typeof jobId !== "string" || !JOB_ID_RE.test(jobId.trim())) throw new BridgeError("bad_job_id");
+      const res = await postJson("/api/transfers/cancel", { jobId: jobId.trim() });
+      return { ok: res?.ok !== false };
     },
   };
 

@@ -14,9 +14,14 @@ const {
   showToast, loadLibrary, openMoviePage, playMovie, refreshCloudState, renderMoviePage,
 } = host;
 
-let lastDoneJobs = 0;
+const seenDoneJobIds = new Set();
 let lastExtPids = new Set();
 let pendingStopJob = null;
+
+function remoteDeviceLabel(job) {
+  if (!job?.remote) return "";
+  return String(job.deviceName || "").trim() || "Another device";
+}
 
 function getJobPct(st) {
   if (!st) return null;
@@ -119,13 +124,14 @@ function moviePageTransferActions(entry) {
   const button = (action, label, icon, variant = "", extra = "") =>
     `<button class="btn ${variant}" type="button" data-sj-action="${action}" data-sj-key="${escapeHtml(entry.key)}" ${extra}>${icon}<span>${escapeHtml(label)}</span></button>`;
   if (state === "running" || state === "paused") {
+    if (job.remote) return "";
     const paused = state === "paused";
     return [
       job.canPause ? button("pause", paused ? "Resume" : "Pause", paused ? SIDEBAR_JOB_ICONS.resume : SIDEBAR_JOB_ICONS.pause, "", pendingTransferPause.has(job.id) ? "disabled" : "") : "",
       button("stop", "Stop", SIDEBAR_JOB_ICONS.stop),
     ].join("");
   }
-  if (state === "queued") return button("stop", "Remove from queue", SIDEBAR_JOB_ICONS.remove);
+  if (state === "queued") return job.remote ? "" : button("stop", "Remove from queue", SIDEBAR_JOB_ICONS.remove);
   if (state === "failed" || state === "stopped") return button("remove", "Dismiss", SIDEBAR_JOB_ICONS.remove);
   return "";
 }
@@ -138,8 +144,10 @@ function patchMoviePageTransfer() {
   const parts = renderSidebarJobCard(entry);
   const label = entry.type.label;
   const verb = entry.state !== "running" ? label : { Upload: "Uploading", Download: "Downloading" }[label] || "Transferring";
+  const device = remoteDeviceLabel(entry.job);
+  const deviceBadge = device ? `<span class="sidebar-job-device">${escapeHtml(device)}</span>` : "";
   patchHtml(section.querySelector(".movie-page-transfer-head"),
-    `<span class="movie-page-transfer-type">${entry.type.icon}${escapeHtml(verb)}</span>${parts.size ? `<span class="movie-page-transfer-size">${escapeHtml(parts.size)}</span>` : ""}`);
+    `<span class="movie-page-transfer-type">${entry.type.icon}${escapeHtml(verb)}${deviceBadge}</span>${parts.size ? `<span class="movie-page-transfer-size">${escapeHtml(parts.size)}</span>` : ""}`);
   patchProgress(section.querySelector(".movie-page-transfer-progress"), parts.progress);
   patchHtml(section.querySelector(".movie-page-transfer-rest"), parts.rest);
   patchHtml(section.querySelector(".movie-page-transfer-actions"), moviePageTransferActions(entry));
@@ -265,10 +273,20 @@ async function pollJobs() {
   try {
     const jobs = (await lumex.getJobs()) || {};
     const allEntries = Object.values(jobs).reverse();
-    // Background Deep Clean runs come from the Deep Clean queue, not the transfer list.
-    const entries = allEntries.filter((j) => !j.queueId);
+    // Local background Deep Clean runs come from the Deep Clean queue; remote ones render here.
+    const entries = allEntries.filter((j) => !j.queueId || j.remote);
     const activeCount = allEntries.filter(isPendingTransfer).length;
-    const doneCount = allEntries.filter((j) => j.status === "done").length;
+    const currentDoneIds = new Set(allEntries.filter((j) => j.status === "done").map((j) => j.id));
+    let newlyDone = false;
+    for (const id of currentDoneIds) {
+      if (!seenDoneJobIds.has(id)) {
+        seenDoneJobIds.add(id);
+        newlyDone = true;
+      }
+    }
+    for (const id of seenDoneJobIds) {
+      if (!currentDoneIds.has(id)) seenDoneJobIds.delete(id);
+    }
     await refreshDeepCleanQueue();
 
     const currentExtPids = new Set(entries.filter((j) => j.external).map((j) => j.pid));
@@ -285,14 +303,13 @@ async function pollJobs() {
     renderSidebarJobs(buildSidebarJobs(entries, deepCleanItems));
     if (host.moviePage?.jobKey) renderMoviePage();
 
-    if (doneCount > lastDoneJobs) {
-      // Finished transfers may have joined an app folder; refresh folders with the library.
+    if (newlyDone) {
+      // Finished transfers (local or remote) may have added a movie or joined an app folder.
       await loadLibrary(false);
       if (lumex.getCloudState) await refreshCloudState();
     } else if (extFinished) {
       showToast("CLI transfer finished — click Sync to update library", "info");
     }
-    lastDoneJobs = doneCount;
 
     const delay = activeCount > 0 || deepCleanItems.some((item) => item.state === "running") ? 2500 : 6000;
     if (!host.isQuitting && document.visibilityState !== "hidden") {
@@ -323,8 +340,9 @@ let sidebarJobsSummary = "";
 
 function sidebarJobType(job) {
   if (job.external) return { label: "CLI transfer", icon: SIDEBAR_JOB_ICONS.cli };
+  if (job.kind === "clean" && job.queueId) return { label: "Deep Clean", icon: SIDEBAR_JOB_ICONS.clean };
   if (job.kind === "clean") return { label: "Clean", icon: SIDEBAR_JOB_ICONS.clean };
-  if (job.kind === "upload" || job.localPath) return { label: "Upload", icon: SIDEBAR_JOB_ICONS.upload };
+  if (job.kind === "upload" || job.kind === "copy" || job.kind === "move" || job.localPath) return { label: "Upload", icon: SIDEBAR_JOB_ICONS.upload };
   if (job.kind === "download") return { label: "Download", icon: SIDEBAR_JOB_ICONS.download };
   if (job.kind === "copyurl") return { label: "Import", icon: SIDEBAR_JOB_ICONS.download };
   return { label: "Transfer", icon: SIDEBAR_JOB_ICONS.download };
@@ -511,12 +529,14 @@ function sidebarJobActions(entry) {
     return buttons.join("");
   }
   if (state === "running" || state === "paused") {
+    if (job.remote) return "";
     if (job.canPause) {
       const paused = state === "paused";
       buttons.push(sidebarJobButton("pause", entry, paused ? SIDEBAR_JOB_ICONS.resume : SIDEBAR_JOB_ICONS.pause, paused ? "Resume" : "Pause", pendingTransferPause.has(job.id) ? "disabled" : ""));
     }
     buttons.push(sidebarJobButton("stop", entry, SIDEBAR_JOB_ICONS.stop, "Stop transfer"));
   } else if (state === "queued") {
+    if (job.remote) return "";
     buttons.push(sidebarJobButton("stop", entry, SIDEBAR_JOB_ICONS.remove, "Remove from queue"));
   } else {
     if (state === "done" && job.kind !== "download" && transferMovie(job)) buttons.push(sidebarJobButton("play", entry, SIDEBAR_JOB_ICONS.play, "Play"));
@@ -528,6 +548,7 @@ function sidebarJobActions(entry) {
 function renderSidebarJobCard(entry) {
   const d = sidebarJobDetails(entry);
   const thumbJob = entry.source === "dc" ? { filename: entry.fileName } : entry.job;
+  const device = entry.source === "job" ? remoteDeviceLabel(entry.job) : "";
   const pathTitle = entry.source === "dc" ? entry.item.path : (entry.job.filename || entry.job.localPath || entry.job.url || "");
   // The poster and title open the movie page; the action buttons stay separate controls.
   const openable = canOpenSidebarJob(entry);
@@ -535,9 +556,10 @@ function renderSidebarJobCard(entry) {
   const openAttrs = openable
     ? ` type="button" data-sj-open="${escapeHtml(entry.key)}" aria-label="${escapeHtml(`Open ${entry.title}`)}" title="${escapeHtml(pathTitle)}"`
     : "";
+  const deviceBadge = device ? `<span class="sidebar-job-device" title="${escapeHtml(`Running on ${device}`)}">${escapeHtml(device)}</span>` : "";
   const head = `<${openTag} class="sidebar-job-open"${openAttrs}>${renderTransferThumbnail(thumbJob)}
     <span class="sidebar-job-info">
-      <span class="sidebar-job-type">${entry.type.icon}${escapeHtml(entry.type.label)}</span>
+      <span class="sidebar-job-type">${entry.type.icon}<span>${escapeHtml(entry.type.label)}</span>${deviceBadge}</span>
       <span class="sidebar-job-name sidebar-job-marquee"${openable ? "" : ` title="${escapeHtml(pathTitle)}"`}><span class="sidebar-job-marquee-text">${escapeHtml(entry.title)}</span></span>
       <span class="sidebar-job-size sidebar-job-marquee"${d.size ? "" : " hidden"}><span class="sidebar-job-marquee-text" data-sj-size>${escapeHtml(d.size)}</span></span>
     </span></${openTag}>
@@ -566,10 +588,15 @@ function renderSidebarJobRow(entry) {
     stopped: "Stopped",
     done: "Done",
   }[entry.state];
-  return `<button class="sidebar-job-row" type="button" data-sj-select="${escapeHtml(entry.key)}" aria-label="${escapeHtml(`Show ${entry.title}, ${entry.type.label}, ${status}`)}">
+  const device = entry.source === "job" ? remoteDeviceLabel(entry.job) : "";
+  const metaLabel = device ? `${device} · ${status}` : `${entry.type.label} · ${status}`;
+  const aria = device
+    ? `Show ${entry.title}, ${entry.type.label} on ${device}, ${status}`
+    : `Show ${entry.title}, ${entry.type.label}, ${status}`;
+  return `<button class="sidebar-job-row" type="button" data-sj-select="${escapeHtml(entry.key)}" aria-label="${escapeHtml(aria)}">
     <span class="sidebar-job-dot is-${entry.state}" aria-hidden="true"></span>
     <span class="sidebar-job-row-title">${escapeHtml(entry.title)}</span>
-    <span class="sidebar-job-row-status${entry.state === "failed" ? " is-error" : ""}">${escapeHtml(entry.type.label)} · ${escapeHtml(status)}</span>
+    <span class="sidebar-job-row-status${entry.state === "failed" ? " is-error" : ""}">${escapeHtml(metaLabel)}</span>
   </button>`;
 }
 

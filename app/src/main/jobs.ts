@@ -47,6 +47,7 @@ import { diagnosticLog } from "./diagnostic-log";
 import { setFolderMembership } from "./folders";
 import { setTransferProcessPaused } from "./transfer-process";
 import { recordDriveCounter } from "./drive-activity";
+import { dismissRemoteSyncedJob, getRemoteSyncedJobs, notifyLocalTransfersChanged, registerTransferSyncSource } from "./transfer-sync";
 import { createEphemeralRcAuth } from "./rclone/rc-stats";
 import { type CleanSwap } from "./clean-swap";
 import {
@@ -143,12 +144,21 @@ const pausedSources = new Map<string, { wait: Promise<void>; resume: () => void 
 const jobQueue: QueueItem[] = [];
 let activeWorkers = 0;
 let jobsChangeListener: ((activeCount: number) => void) | null = null;
+const jobsSubscribers = new Set<() => void>();
 
 export function setJobsChangeListener(listener: ((activeCount: number) => void) | null): void {
   jobsChangeListener = listener;
   if (listener) {
     listener(getActiveJobCount());
   }
+}
+
+/** Subscribe to transfer status transitions (enqueued, started, paused, completed, cancelled, dismissed). */
+export function onJobsChanged(listener: () => void): () => void {
+  jobsSubscribers.add(listener);
+  return () => {
+    jobsSubscribers.delete(listener);
+  };
 }
 
 export function getActiveJobCount(): number {
@@ -189,6 +199,21 @@ export function hasActiveJobs(): boolean {
   return false;
 }
 
+function notifyJobsSubscribers(): void {
+  for (const subscriber of jobsSubscribers) {
+    try {
+      subscriber();
+    } catch {
+      // Ignore subscriber errors
+    }
+  }
+}
+
+/** Called when remote synced transfers change; wakes UI/Web Share listeners without altering local active counts. */
+export function notifyRemoteTransfersChanged(): void {
+  notifyJobsSubscribers();
+}
+
 function notifyJobsChanged(): void {
   if (jobsChangeListener) {
     try {
@@ -197,6 +222,8 @@ function notifyJobsChanged(): void {
       // Ignore listener errors
     }
   }
+  notifyJobsSubscribers();
+  notifyLocalTransfersChanged();
 }
 
 // --- Background Deep Clean queue -------------------------------------------------
@@ -1247,6 +1274,9 @@ export async function setJobPaused(
   jobId: string,
   paused: boolean,
 ): Promise<{ ok: boolean; error?: string }> {
+  if (String(jobId || "").trim().startsWith("remote:")) {
+    return { ok: false, error: "Transfers running on another device cannot be controlled here." };
+  }
   const job = jobs.get(jobId);
   const proc = jobProcs.get(jobId);
   const rcAddr = jobRcAddrs.get(jobId);
@@ -1290,6 +1320,10 @@ export async function cancelJob(
     return { ok: false, error: "Missing jobId" };
   }
 
+  if (cleanId.startsWith("remote:")) {
+    return { ok: false, error: "Transfers running on another device cannot be controlled here." };
+  }
+
   if (cleanId.startsWith("ext-") && /^\d+$/.test(cleanId.slice(4))) {
     return stopExternalTransfer(Number(cleanId.slice(4)));
   }
@@ -1327,9 +1361,14 @@ export async function cancelJob(
 
 export function dismissJob(jobId: string): { ok: boolean; error?: string } {
   const cleanId = String(jobId || "").trim();
+  if (cleanId.startsWith("remote:")) {
+    dismissRemoteSyncedJob(cleanId);
+    return { ok: true };
+  }
   const job = jobs.get(cleanId);
   if (job && job.status !== "running" && job.status !== "queued" && job.status !== "paused") {
     jobs.delete(cleanId);
+    notifyJobsChanged();
   }
   return { ok: true };
 }
@@ -1432,10 +1471,24 @@ async function getLocalJobs(): Promise<Record<string, TransferJob>> {
   return local;
 }
 
+export function getLocalJobsSnapshot(): Promise<Record<string, TransferJob>> {
+  return getLocalJobs();
+}
+
+registerTransferSyncSource({
+  getLocalJobs: getLocalJobsSnapshot,
+  onRemoteChanged: notifyRemoteTransfersChanged,
+});
+
 export async function getMergedJobs(): Promise<Record<string, TransferJob>> {
   const [extJobs, merged] = await Promise.all([scanExternalTransfers(false), getLocalJobs()]);
   for (const [jid, extJob] of Object.entries(extJobs)) {
     merged[jid] = extJob;
+  }
+  for (const [jid, remoteJob] of Object.entries(getRemoteSyncedJobs())) {
+    if (!(jid in merged)) {
+      merged[jid] = remoteJob;
+    }
   }
   return merged;
 }
