@@ -39,11 +39,13 @@ import {
   isStreamServerRunning,
 } from "../rclone";
 import {
+  cancelRemoteMoviePrefetch,
   createRemotePlayerStreams,
   fetchRemoteMovieInfo,
   getCachedRemoteMovie,
   getRemoteLibraryFiles,
   parseRemoteMovieId,
+  prefetchRemoteMovie,
 } from "../remote-host";
 import { getResumePoint, getResumeStart } from "../resume-position";
 import { findSidecarSubtitles } from "../sidecar-subtitles";
@@ -118,7 +120,9 @@ async function playMovieCore(
       if (!cached) {
         return { ok: false, error: "Movie is no longer available on the remote host.", path: cleanPath };
       }
-      const info = await fetchRemoteMovieInfo?.(remoteMovieId).catch(() => null);
+      // Start /api/movie/:id in the background (deduplicated if page prefetch already started it)
+      // so resume prompts, HDR prep, and /api/stream/:id don't serialize behind host inspection.
+      const infoPromise = fetchRemoteMovieInfo?.(remoteMovieId).catch(() => null) ?? Promise.resolve(null);
       const title = cached.title;
       const year = cached.year !== undefined ? String(cached.year) : "";
       const remoteProgress: MovieProgress | null = (cached.resumeSec && cached.resumeSec > 0) || cached.watched
@@ -133,9 +137,9 @@ async function playMovieCore(
       if (start === null) return { ok: false, cancelled: true };
       timing("resume choice (including any prompt)");
 
-      const hdrFromInfo = info?.playback?.hdr ?? cached.badges?.find((b) => /^(Dolby Vision|HDR10\+|HDR10|HLG)$/i.test(b)) ?? null;
-      const remoteMeta: MediaMeta | null = hdrFromInfo ? { hdr: hdrFromInfo } : null;
-      const probeName = `${title}${year ? ` (${year})` : ""}.${(info?.playback?.container || "mkv").toLowerCase()}`;
+      const hdrFromBadges = cached.badges?.find((b) => /^(Dolby Vision|HDR10\+|HDR10|HLG)$/i.test(b)) ?? null;
+      const remoteMeta: MediaMeta | null = hdrFromBadges ? { hdr: hdrFromBadges } : null;
+      const probeName = `${title}${year ? ` (${year})` : ""}.mkv`;
       if (!skipPrompts) {
         const ready = await prepareHdrPlayback(probeName, remoteMeta, getMainWindow(), "hdr-capable");
         timing("HDR preparation (including any user prompt)");
@@ -144,8 +148,10 @@ async function playMovieCore(
 
       cancelAllSpeculativePrefetches?.(true);
       notifyOpening?.(cleanPath);
-      const audioLanguage = await getPlaybackAudioLanguage(cleanPath, title, year, undefined);
-      const remoteStreamsRes = await createRemotePlayerStreams(remoteMovieId, info);
+      const [audioLanguage, remoteStreamsRes] = await Promise.all([
+        getPlaybackAudioLanguage(cleanPath, title, year, undefined),
+        createRemotePlayerStreams(remoteMovieId, infoPromise),
+      ]);
       if (!remoteStreamsRes.ok) {
         return { ok: false, error: remoteStreamsRes.error || "Could not open stream on remote host." };
       }
@@ -409,9 +415,25 @@ export function registerPlaybackIpcHandlers(ctx: IpcContext): void {
   handleTrusted("lumex:prefetchMovie", async (_event, relPath: string, reason?: "page" | "hover"): Promise<void> => {
     const cleanPath = sanitizeRelPath(relPath);
     if (!cleanPath || getLocalLibraryEntry(cleanPath)) return;
+    const priority = reason === "page" ? "page" : "hover";
+    const remoteMovieId = parseRemoteMovieId?.(cleanPath);
+    if (remoteMovieId) {
+      void prefetchRemoteMovie?.(remoteMovieId, priority);
+      const win = getMainWindow();
+      const cached = getCachedRemoteMovie?.(remoteMovieId);
+      if (win && !win.isDestroyed() && cached) {
+        const hasHdr = Boolean(cached.badges?.some((b) => /^(Dolby Vision|HDR10\+|HDR10|HLG)$/i.test(b)));
+        if (hasHdr) {
+          prewarmWindowsHdr?.(win.getNativeWindowHandle());
+          prewarmMacHdr?.(win);
+        } else {
+          prewarmWindowsHdr?.(win.getNativeWindowHandle());
+        }
+      }
+      return;
+    }
     const item = getLibrarySnapshot().files.find((entry) => entry.Path === cleanPath);
     if (!item) return;
-    const priority = reason === "page" ? "page" : "hover";
     requestMoviePrefetch?.(cleanPath, priority);
     const win = getMainWindow();
     if (win && !win.isDestroyed()) {
@@ -428,10 +450,16 @@ export function registerPlaybackIpcHandlers(ctx: IpcContext): void {
   handleTrusted("lumex:cancelMoviePrefetch", async (_event, relPath?: string): Promise<void> => {
     if (relPath === undefined || relPath === null) {
       cancelSpeculativeMoviePrefetch?.();
+      void cancelRemoteMoviePrefetch?.();
       return;
     }
     const cleanPath = sanitizeRelPath(relPath);
     if (!cleanPath) return;
+    const remoteMovieId = parseRemoteMovieId?.(cleanPath);
+    if (remoteMovieId) {
+      void cancelRemoteMoviePrefetch?.(remoteMovieId);
+      return;
+    }
     cancelSpeculativeMoviePrefetch?.(cleanPath);
   });
 

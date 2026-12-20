@@ -82,7 +82,7 @@ function httpGet(url, headers = {}) {
 }
 
 /** In-process mock implementing the exact Lumex HTTPS Web Share Gateway contract. */
-async function startMockGateway({ password = "super-secret-password-123" } = {}) {
+async function startMockGateway({ password = "super-secret-password-123", mediaBuffer = null } = {}) {
   const preloginToken = "prelogin-cookie-value-123456";
   const preloginCsrf = "prelogin-csrf-token-abcdef123456";
   let currentSession = "sess-initial-1234567890abcdef";
@@ -91,7 +91,7 @@ async function startMockGateway({ password = "super-secret-password-123" } = {})
   let rememberGeneration = 1;
   let sessionExpiredOnce = false;
 
-  const sampleMedia = Buffer.concat([
+  const sampleMedia = mediaBuffer || Buffer.concat([
     Buffer.from([0x1a, 0x45, 0xdf, 0xa3]), // EBML/MKV magic bytes
     Buffer.alloc(1020, 0x42),
   ]);
@@ -138,6 +138,8 @@ async function startMockGateway({ password = "super-secret-password-123" } = {})
   const events = {
     playbackPosts: [],
     favoritePosts: [],
+    prefetchPosts: [],
+    movieInfoRequests: 0,
     logoutCount: 0,
     posterRequests: 0,
     fileRanges: [],
@@ -257,6 +259,7 @@ async function startMockGateway({ password = "super-secret-password-123" } = {})
 
     if (method === "GET" && urlPath.startsWith("/api/movie/")) {
       const id = urlPath.slice("/api/movie/".length);
+      events.movieInfoRequests += 1;
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({
         movieId: id,
@@ -295,6 +298,14 @@ async function startMockGateway({ password = "super-secret-password-123" } = {})
     if (method === "POST" && urlPath === "/api/playback") {
       const body = JSON.parse((await readBody(req)).toString("utf8"));
       events.playbackPosts.push(body);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+
+    if (method === "POST" && urlPath === "/api/prefetch") {
+      const body = JSON.parse((await readBody(req)).toString("utf8"));
+      events.prefetchPosts.push(body);
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ ok: true }));
       return;
@@ -561,6 +572,88 @@ test("RemoteHostManager end-to-end: login, Drive+local movies, loopback streamin
     } finally {
       manager2.close();
     }
+  } finally {
+    manager.close();
+    await gw.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("RemoteHostManager prefetchMovie deduplicates movieInfo and head/tail lease cache serves startup reads from RAM", async () => {
+  // 2.2 MiB synthetic MKV so head (1 MiB), middle continuation, and tail (512 KiB) are all distinct.
+  const totalBytes = 2_200_000;
+  const mediaBuffer = Buffer.alloc(totalBytes);
+  mediaBuffer[0] = 0x1a;
+  mediaBuffer[1] = 0x45;
+  mediaBuffer[2] = 0xdf;
+  mediaBuffer[3] = 0xa3;
+  for (let i = 4; i < totalBytes; i += 4096) {
+    mediaBuffer.writeUInt32BE(i, i);
+  }
+  mediaBuffer.write("CUES-AT-EOF", totalBytes - 16, "utf8");
+
+  const gw = await startMockGateway({ mediaBuffer });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-remote-host-cache-"));
+  const secrets = createMemorySecretStore();
+  const manager = new RemoteHostManager({
+    dataDir: () => dir,
+    secretStore: secrets,
+    allowInsecureForTests: true,
+    heartbeatMs: 5000,
+  });
+
+  try {
+    const conn = await manager.connect(gw.origin, "super-secret-password-123");
+    assert.equal(conn.ok, true);
+
+    // 1. Page prefetch warms /api/prefetch + deduplicated /api/movie/:id
+    await manager.prefetchMovie("driveMovie1", "page");
+    const [info1, info2] = await Promise.all([
+      manager.fetchMovieInfo("driveMovie1"),
+      manager.fetchMovieInfo("driveMovie1"),
+    ]);
+    assert.ok(info1 && info2 && info1.movieId === "driveMovie1");
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(gw.events.movieInfoRequests, 1, "Concurrent fetchMovieInfo after page prefetch must deduplicate to 1 upstream call");
+    assert.ok(gw.events.prefetchPosts.some((p) => p.movieId === "driveMovie1" && p.reason === "page"));
+
+    // 2. Cancel prefetch forwards to host
+    await manager.cancelPrefetch("driveMovie1");
+    await new Promise((r) => setTimeout(r, 25));
+    assert.ok(gw.events.prefetchPosts.some((p) => p.cancel === true && p.movieId === "driveMovie1"));
+
+    // 3. Lease creation warms 1 MiB head + 512 KiB tail in parallel; startup reads hit RAM
+    const streamRes = await manager.createPlayerStreams("driveMovie1", manager.fetchMovieInfo("driveMovie1"));
+    assert.equal(streamRes.ok, true);
+    const { url, release } = streamRes.streams;
+
+    // assertMediaSource-style 4 KiB header sniff
+    const headerRes = await httpGet(url, { Range: "bytes=0-4095" });
+    assert.equal(headerRes.status, 206);
+    assert.equal(headerRes.headers["content-range"], `bytes 0-4095/${totalBytes}`);
+    assert.deepEqual(headerRes.body, mediaBuffer.subarray(0, 4096));
+
+    // mpv EOF Cues read (should hit 512 KiB tail cache)
+    const cuesStart = totalBytes - 16384;
+    const cuesRes = await httpGet(url, { Range: `bytes=${cuesStart}-${totalBytes - 1}` });
+    assert.equal(cuesRes.status, 206);
+    assert.equal(cuesRes.headers["content-range"], `bytes ${cuesStart}-${totalBytes - 1}/${totalBytes}`);
+    assert.deepEqual(cuesRes.body, mediaBuffer.subarray(cuesStart));
+
+    // mpv open-ended playback from byte 0 (serves 1 MiB from head cache + seamless upstream continuation)
+    const fullRes = await httpGet(url, { Range: "bytes=0-" });
+    assert.equal(fullRes.status, 206);
+    assert.equal(fullRes.headers["content-range"], `bytes 0-${totalBytes - 1}/${totalBytes}`);
+    assert.equal(fullRes.body.length, totalBytes);
+    assert.equal(Buffer.compare(fullRes.body, mediaBuffer), 0, "Head cache + continuation must match original bytes exactly");
+
+    // Upstream should have seen only: head warmup (0-1048575), tail warmup, and continuation (1048576-EOF)
+    assert.equal(gw.events.fileRanges.length, 3, `Expected 3 upstream ranges, got: ${JSON.stringify(gw.events.fileRanges)}`);
+    assert.equal(gw.events.fileRanges[0].range, "bytes=0-1048575");
+    assert.ok(gw.events.fileRanges.some((r) => r.range === `bytes=${totalBytes - 524288}-${totalBytes - 1}`));
+    assert.ok(gw.events.fileRanges.some((r) => r.range === `bytes=1048576-${totalBytes - 1}`));
+
+    release();
   } finally {
     manager.close();
     await gw.close();

@@ -41,11 +41,15 @@ const REMOTE_PATH_PREFIX = "remote/";
 const MOVIE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const ART_KIND_RE = /^(?:backdrop(?:-[1-4])?|card-backdrop|logo)$/;
 const RANGE_RE = /^bytes=(?:\d{1,15}-\d{0,15}|-\d{1,15})$/;
+const BYTE_RANGE_PARSE_RE = /^bytes=(\d{1,15})-(\d{0,15})$/;
+const CONTENT_RANGE_PARSE_RE = /^bytes\s+(\d+)-(\d+)\/(\d+)$/i;
 const LEASE_HEARTBEAT_MS = 15_000;
 const PROGRESS_MIN_INTERVAL_MS = 5_000;
 const REQUEST_TIMEOUT_MS = 20_000;
 const STREAM_HEADER_TIMEOUT_MS = 25_000;
 const HLS_HEADER_TIMEOUT_MS = 60_000;
+const LEASE_HEAD_CACHE_BYTES = 1024 * 1024; // 1 MiB in-memory head buffer per active lease
+const LEASE_TAIL_CACHE_BYTES = 512 * 1024;  // 512 KiB in-memory tail buffer for MKV Cues / MP4 moov
 const CUSTOM_BITRATE_RE = /^([1-9]\d{0,2})mbps$/;
 const HLS_SUBPATH_RE = /^hls\/([A-Za-z0-9._/-]+)$/;
 const MAX_JSON_BYTES = 8 * 1024 * 1024;
@@ -113,6 +117,22 @@ interface LoopbackStreamEntry {
   responses: Set<http.ServerResponse>;
 }
 
+interface LeaseMediaMeta {
+  totalSize: number;
+  contentType: string;
+  etag?: string;
+  lastModified?: string;
+}
+
+interface LeaseHeadBuffer {
+  chunks: Buffer[];
+  receivedBytes: number;
+  done: boolean;
+  failed: boolean;
+  data: Buffer | null;
+  waiters: Array<{ needBytes: number; resolve: () => void }>;
+}
+
 interface ActivePlaybackLease {
   movieId: string;
   remoteToken: string;
@@ -126,6 +146,12 @@ interface ActivePlaybackLease {
   sentEnded: boolean;
   renewingToken: Promise<string | null> | null;
   subtitleCache: Map<string, { contentType: string; body: Buffer }>;
+  mediaMeta: LeaseMediaMeta | null;
+  headBuffer: LeaseHeadBuffer | null;
+  headWarmPromise: Promise<void> | null;
+  tailCache: { start: number; data: Buffer } | null;
+  tailWarmPromise: Promise<void> | null;
+  warmRequests: Set<http.ClientRequest>;
 }
 
 interface ArtCacheEntry {
@@ -386,6 +412,28 @@ function isAllowedLoopbackHost(hostHeader: string | undefined, port: number): bo
   return normalized === `127.0.0.1:${port}` || normalized === `localhost:${port}`;
 }
 
+function parseByteRange(rangeHeader: string): { start: number; end: number | null } | null {
+  const m = BYTE_RANGE_PARSE_RE.exec(rangeHeader);
+  if (!m) return null;
+  const start = Number(m[1]);
+  const end = m[2] ? Number(m[2]) : null;
+  if (!Number.isSafeInteger(start) || start < 0) return null;
+  if (end !== null && (!Number.isSafeInteger(end) || end < start)) return null;
+  return { start, end };
+}
+
+function parseContentRange(header: string | undefined): { start: number; end: number; total: number } | null {
+  if (!header) return null;
+  const m = CONTENT_RANGE_PARSE_RE.exec(header.trim());
+  if (!m) return null;
+  const start = Number(m[1]);
+  const end = Number(m[2]);
+  const total = Number(m[3]);
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || !Number.isSafeInteger(total)) return null;
+  if (start < 0 || end < start || total <= end) return null;
+  return { start, end, total };
+}
+
 export class RemoteHostManager {
   private readonly getDir: () => string;
   private readonly secrets: RemoteHostSecretStore;
@@ -410,6 +458,7 @@ export class RemoteHostManager {
   private library: BrowserLibrary | null = null;
   private moviesById = new Map<string, BrowserMovie>();
   private movieInfoCache = new Map<string, BrowserMovieInfo>();
+  private movieInfoInFlight = new Map<string, Promise<BrowserMovieInfo | null>>();
 
   private sessionRestoreInFlight: Promise<boolean> | null = null;
   private libraryFetchInFlight: Promise<BrowserLibrary | null> | null = null;
@@ -913,6 +962,7 @@ export class RemoteHostManager {
     this.releaseAllLeases();
     this.clearArtCache();
     this.movieInfoCache.clear();
+    this.movieInfoInFlight.clear();
     this.library = null;
     this.moviesById.clear();
 
@@ -1032,10 +1082,37 @@ export class RemoteHostManager {
   async fetchMovieInfo(movieId: string): Promise<BrowserMovieInfo | null> {
     const cached = this.movieInfoCache.get(movieId);
     if (cached) return cached;
-    const res = await this.apiGetJson<BrowserMovieInfo>(`/api/movie/${movieId}`);
-    if (!res.ok) return null;
-    this.movieInfoCache.set(movieId, res.data);
-    return res.data;
+    const pending = this.movieInfoInFlight.get(movieId);
+    if (pending) return pending;
+    const run = (async (): Promise<BrowserMovieInfo | null> => {
+      const res = await this.apiGetJson<BrowserMovieInfo>(`/api/movie/${movieId}`);
+      if (!res.ok) return null;
+      this.movieInfoCache.set(movieId, res.data);
+      return res.data;
+    })();
+    this.movieInfoInFlight.set(movieId, run);
+    try {
+      return await run;
+    } finally {
+      if (this.movieInfoInFlight.get(movieId) === run) this.movieInfoInFlight.delete(movieId);
+    }
+  }
+
+  /** Ask the host to warm the movie source in RAM and (on page open) pre-fetch /api/movie/:id. */
+  async prefetchMovie(movieId: string, reason: "page" | "hover" = "page"): Promise<void> {
+    if (!this.enabled || !this.origin || !this.moviesById.has(movieId)) return;
+    void this.apiPostJson("/api/prefetch", { movieId, reason }).catch(() => undefined);
+    if (reason === "page") {
+      void this.fetchMovieInfo(movieId).catch(() => null);
+    }
+  }
+
+  /** Cancel speculative host-side prefetching for a remote movie (or all movies). */
+  async cancelPrefetch(movieId?: string): Promise<void> {
+    if (!this.enabled || !this.origin) return;
+    const payload: Record<string, unknown> = { cancel: true };
+    if (movieId && MOVIE_ID_RE.test(movieId)) payload.movieId = movieId;
+    void this.apiPostJson("/api/prefetch", payload).catch(() => undefined);
   }
 
   async setFavorite(movieId: string, on: boolean): Promise<{ ok: boolean; favorite?: boolean; error?: string }> {
@@ -1264,7 +1341,7 @@ export class RemoteHostManager {
   /** Acquire a stream lease on the host and expose loopback URLs for mpv + sidecar subtitles. */
   async createPlayerStreams(
     movieId: string,
-    info?: BrowserMovieInfo | null,
+    infoOrPromise?: BrowserMovieInfo | Promise<BrowserMovieInfo | null> | null,
   ): Promise<{ ok: true; streams: RemotePlayerStreams } | { ok: false; error: string }> {
     const movie = this.moviesById.get(movieId);
     if (!movie) return { ok: false, error: "Movie is no longer on the remote host." };
@@ -1272,7 +1349,11 @@ export class RemoteHostManager {
     const port = this.getStreamPort();
     if (!port) return { ok: false, error: "Could not start the local playback proxy." };
 
-    const tokenRes = await this.apiGetJson<{ token?: string; idleTimeoutSec?: number }>(`/api/stream/${movieId}`);
+    // Mint the stream token in parallel with any still-in-flight /api/movie/:id inspection.
+    const [tokenRes, info] = await Promise.all([
+      this.apiGetJson<{ token?: string; idleTimeoutSec?: number }>(`/api/stream/${movieId}`),
+      Promise.resolve(infoOrPromise ?? null).catch(() => null),
+    ]);
     if (!tokenRes.ok || !tokenRes.data?.token) {
       return {
         ok: false,
@@ -1299,8 +1380,15 @@ export class RemoteHostManager {
       sentEnded: false,
       renewingToken: null,
       subtitleCache: new Map(),
+      mediaMeta: null,
+      headBuffer: null,
+      headWarmPromise: null,
+      tailCache: null,
+      tailWarmPromise: null,
+      warmRequests: new Set(),
     };
     this.activeLeases.add(lease);
+    this.startLeaseWarmup(lease);
 
     const ext = extensionForContainer(info?.playback.container);
     const filename = safeDownloadFilename(movie.title, movie.year, ext);
@@ -1434,6 +1522,23 @@ export class RemoteHostManager {
     }
     lease.tokens.clear();
     lease.subtitleCache.clear();
+    for (const warmReq of lease.warmRequests) {
+      if (!warmReq.destroyed) warmReq.destroy();
+    }
+    lease.warmRequests.clear();
+    if (lease.headBuffer) {
+      lease.headBuffer.failed = true;
+      lease.headBuffer.done = true;
+      lease.headBuffer.chunks = [];
+      lease.headBuffer.data = null;
+      const waiters = lease.headBuffer.waiters.splice(0);
+      for (const w of waiters) w.resolve();
+      lease.headBuffer = null;
+    }
+    lease.headWarmPromise = null;
+    lease.tailCache = null;
+    lease.tailWarmPromise = null;
+    lease.mediaMeta = null;
 
     if (this.origin && lease.remoteToken) {
       const payload: Record<string, unknown> = { token: lease.remoteToken, stop: true };
@@ -1672,6 +1777,471 @@ export class RemoteHostManager {
     res.end(headOnly ? undefined : up.body);
   }
 
+  private startLeaseWarmup(lease: ActivePlaybackLease): void {
+    if (lease.released || !this.origin || lease.headWarmPromise) return;
+    const head: LeaseHeadBuffer = {
+      chunks: [],
+      receivedBytes: 0,
+      done: false,
+      failed: false,
+      data: null,
+      waiters: [],
+    };
+    lease.headBuffer = head;
+
+    const wakeWaiters = (all: boolean) => {
+      if (!head.waiters.length) return;
+      const keep: typeof head.waiters = [];
+      for (const w of head.waiters) {
+        if (all || head.done || head.receivedBytes >= w.needBytes) w.resolve();
+        else keep.push(w);
+      }
+      head.waiters = keep;
+    };
+
+    const failHead = () => {
+      head.failed = true;
+      head.done = true;
+      head.chunks = [];
+      wakeWaiters(true);
+    };
+
+    const fetchHead = (allowRetry: boolean): Promise<void> => new Promise((resolve) => {
+      if (lease.released || !this.origin) {
+        failHead();
+        resolve();
+        return;
+      }
+      const upPath = `/s/${lease.remoteToken}/file/${lease.movieId}`;
+      const parsed = new URL(upPath, this.origin);
+      const isHttps = parsed.protocol === "https:";
+      const mod = isHttps ? https : http;
+      const upReq = mod.request(
+        {
+          protocol: parsed.protocol,
+          hostname: parsed.hostname,
+          port: parsed.port || (isHttps ? 443 : 80),
+          method: "GET",
+          path: parsed.pathname,
+          agent: isHttps ? this.httpsAgent : this.httpAgent,
+          headers: {
+            Cookie: this.cookieHeader(),
+            "Accept-Encoding": "identity",
+            Range: `bytes=0-${LEASE_HEAD_CACHE_BYTES - 1}`,
+          },
+          timeout: STREAM_HEADER_TIMEOUT_MS,
+        },
+        (upRes) => {
+          upReq.setTimeout(0);
+          upRes.socket?.setTimeout(0);
+          this.absorbCookies(upRes.headers);
+
+          const status = upRes.statusCode || 502;
+          if ((status === 401 || status === 403) && allowRetry && !lease.released) {
+            upRes.resume();
+            void (async () => {
+              if (status === 401) await this.ensureSession();
+              const renewed = await this.renewRemoteStreamToken(lease);
+              if (renewed) await fetchHead(false);
+              else failHead();
+              resolve();
+            })();
+            return;
+          }
+
+          if (lease.released || (status !== 206 && status !== 200)) {
+            upRes.destroy();
+            failHead();
+            resolve();
+            return;
+          }
+
+          let totalSize = 0;
+          if (status === 206) {
+            const cr = parseContentRange(typeof upRes.headers["content-range"] === "string" ? upRes.headers["content-range"] : undefined);
+            if (!cr || cr.start !== 0) {
+              upRes.destroy();
+              failHead();
+              resolve();
+              return;
+            }
+            totalSize = cr.total;
+          } else {
+            const cl = Number(upRes.headers["content-length"]);
+            if (!Number.isSafeInteger(cl) || cl <= 0) {
+              upRes.destroy();
+              failHead();
+              resolve();
+              return;
+            }
+            totalSize = cl;
+          }
+
+          lease.mediaMeta = {
+            totalSize,
+            contentType: String(upRes.headers["content-type"] || "application/octet-stream"),
+            ...(typeof upRes.headers.etag === "string" ? { etag: upRes.headers.etag } : {}),
+            ...(typeof upRes.headers["last-modified"] === "string" ? { lastModified: upRes.headers["last-modified"] } : {}),
+          };
+
+          // Kick off tail warmup in parallel so MKV Cues / MP4 moov at EOF are ready in RAM too.
+          if (totalSize > LEASE_HEAD_CACHE_BYTES && !lease.tailWarmPromise) {
+            this.startTailWarmup(lease, totalSize);
+          }
+
+          upRes.on("data", (chunk: Buffer) => {
+            if (lease.released) {
+              upRes.destroy();
+              return;
+            }
+            const remaining = LEASE_HEAD_CACHE_BYTES - head.receivedBytes;
+            if (remaining <= 0) {
+              upRes.destroy();
+              return;
+            }
+            const slice = chunk.length > remaining ? chunk.subarray(0, remaining) : chunk;
+            head.chunks.push(slice);
+            head.receivedBytes += slice.length;
+            wakeWaiters(false);
+            if (head.receivedBytes >= LEASE_HEAD_CACHE_BYTES && status === 200) {
+              // Server ignored Range and sent 200 OK; stop once we have our bounded head window.
+              head.data = Buffer.concat(head.chunks);
+              head.chunks = [];
+              head.done = true;
+              wakeWaiters(true);
+              upRes.destroy();
+            }
+          });
+          upRes.on("end", () => {
+            if (!head.done) {
+              head.data = Buffer.concat(head.chunks);
+              head.chunks = [];
+              head.done = true;
+              wakeWaiters(true);
+            }
+            resolve();
+          });
+          upRes.on("close", () => {
+            if (!head.done) {
+              if (head.receivedBytes > 0 && !lease.released && head.receivedBytes >= Math.min(totalSize, LEASE_HEAD_CACHE_BYTES)) {
+                head.data = Buffer.concat(head.chunks);
+                head.chunks = [];
+                head.done = true;
+                wakeWaiters(true);
+              } else {
+                failHead();
+              }
+            }
+            resolve();
+          });
+          upRes.on("error", () => {
+            if (!head.done) failHead();
+            resolve();
+          });
+        },
+      );
+
+      lease.warmRequests.add(upReq);
+      upReq.once("close", () => lease.warmRequests.delete(upReq));
+      upReq.on("timeout", () => upReq.destroy(new Error("Remote host head warmup timed out")));
+      upReq.on("error", () => {
+        if (!head.done) failHead();
+        resolve();
+      });
+      upReq.end();
+    });
+
+    lease.headWarmPromise = fetchHead(true);
+  }
+
+  private startTailWarmup(lease: ActivePlaybackLease, totalSize: number): void {
+    if (lease.released || !this.origin || totalSize <= LEASE_HEAD_CACHE_BYTES) return;
+    const tailStart = Math.max(0, totalSize - LEASE_TAIL_CACHE_BYTES);
+    const tailEnd = totalSize - 1;
+
+    const fetchTail = (allowRetry: boolean): Promise<void> => new Promise((resolve) => {
+      if (lease.released || !this.origin) {
+        resolve();
+        return;
+      }
+      const upPath = `/s/${lease.remoteToken}/file/${lease.movieId}`;
+      const parsed = new URL(upPath, this.origin);
+      const isHttps = parsed.protocol === "https:";
+      const mod = isHttps ? https : http;
+      const upReq = mod.request(
+        {
+          protocol: parsed.protocol,
+          hostname: parsed.hostname,
+          port: parsed.port || (isHttps ? 443 : 80),
+          method: "GET",
+          path: parsed.pathname,
+          agent: isHttps ? this.httpsAgent : this.httpAgent,
+          headers: {
+            Cookie: this.cookieHeader(),
+            "Accept-Encoding": "identity",
+            Range: `bytes=${tailStart}-${tailEnd}`,
+          },
+          timeout: STREAM_HEADER_TIMEOUT_MS,
+        },
+        (upRes) => {
+          upReq.setTimeout(0);
+          upRes.socket?.setTimeout(0);
+          this.absorbCookies(upRes.headers);
+
+          const status = upRes.statusCode || 502;
+          if ((status === 401 || status === 403) && allowRetry && !lease.released) {
+            upRes.resume();
+            void (async () => {
+              if (status === 401) await this.ensureSession();
+              const renewed = await this.renewRemoteStreamToken(lease);
+              if (renewed) await fetchTail(false);
+              resolve();
+            })();
+            return;
+          }
+
+          if (lease.released || status !== 206) {
+            upRes.destroy();
+            resolve();
+            return;
+          }
+          const cr = parseContentRange(typeof upRes.headers["content-range"] === "string" ? upRes.headers["content-range"] : undefined);
+          if (!cr || cr.start !== tailStart || cr.end !== tailEnd || cr.total !== totalSize) {
+            upRes.destroy();
+            resolve();
+            return;
+          }
+
+          const chunks: Buffer[] = [];
+          let received = 0;
+          const expected = tailEnd - tailStart + 1;
+          upRes.on("data", (chunk: Buffer) => {
+            if (lease.released) {
+              upRes.destroy();
+              return;
+            }
+            received += chunk.length;
+            if (received > expected + 64 * 1024) {
+              upRes.destroy();
+              return;
+            }
+            chunks.push(chunk);
+          });
+          upRes.on("end", () => {
+            if (!lease.released && received === expected) {
+              lease.tailCache = { start: tailStart, data: Buffer.concat(chunks) };
+            }
+            resolve();
+          });
+          upRes.on("error", () => resolve());
+          upRes.on("close", () => resolve());
+        },
+      );
+
+      lease.warmRequests.add(upReq);
+      upReq.once("close", () => lease.warmRequests.delete(upReq));
+      upReq.on("timeout", () => upReq.destroy(new Error("Remote host tail warmup timed out")));
+      upReq.on("error", () => resolve());
+      upReq.end();
+    });
+
+    lease.tailWarmPromise = fetchTail(true);
+  }
+
+  private waitForHeadBytes(head: LeaseHeadBuffer, needBytes: number): Promise<void> {
+    if (head.done || head.receivedBytes >= needBytes) return Promise.resolve();
+    return new Promise((resolve) => {
+      head.waiters.push({ needBytes, resolve });
+    });
+  }
+
+  private pipeUpstreamContinuation(
+    entry: LoopbackStreamEntry,
+    startByte: number,
+    endByte: number,
+    res: http.ServerResponse,
+  ): Promise<void> {
+    const openCont = (allowRetry: boolean): Promise<void> => new Promise((resolve) => {
+      if (res.destroyed || entry.session.released || !this.origin) {
+        if (!res.destroyed) res.destroy();
+        resolve();
+        return;
+      }
+      const upPath = `/s/${entry.session.remoteToken}/file/${entry.movieId}`;
+      const parsed = new URL(upPath, this.origin);
+      const isHttps = parsed.protocol === "https:";
+      const mod = isHttps ? https : http;
+      const upReq = mod.request(
+        {
+          protocol: parsed.protocol,
+          hostname: parsed.hostname,
+          port: parsed.port || (isHttps ? 443 : 80),
+          method: "GET",
+          path: parsed.pathname,
+          agent: isHttps ? this.httpsAgent : this.httpAgent,
+          headers: {
+            Cookie: this.cookieHeader(),
+            "Accept-Encoding": "identity",
+            Range: `bytes=${startByte}-${endByte}`,
+          },
+          timeout: STREAM_HEADER_TIMEOUT_MS,
+        },
+        (upRes) => {
+          upReq.setTimeout(0);
+          upRes.socket?.setTimeout(0);
+          this.absorbCookies(upRes.headers);
+
+          const status = upRes.statusCode || 502;
+          if ((status === 401 || status === 403) && allowRetry && !res.destroyed && !entry.session.released) {
+            upRes.resume();
+            void (async () => {
+              if (status === 401) await this.ensureSession();
+              const renewed = await this.renewRemoteStreamToken(entry.session);
+              if (renewed) {
+                await openCont(false);
+              } else if (!res.destroyed) {
+                res.destroy();
+              }
+              resolve();
+            })();
+            return;
+          }
+
+          if (res.destroyed || entry.session.released || status !== 206) {
+            upRes.destroy();
+            if (!res.destroyed) res.destroy();
+            resolve();
+            return;
+          }
+
+          const abortUpstream = () => {
+            if (!upRes.destroyed) upRes.destroy();
+            if (!upReq.destroyed) upReq.destroy();
+          };
+          res.once("close", abortUpstream);
+          upRes.on("error", () => {
+            if (!res.destroyed) res.destroy();
+            resolve();
+          });
+          res.once("finish", () => resolve());
+          res.once("close", () => resolve());
+          upRes.pipe(res);
+        },
+      );
+
+      const abortBeforeHeaders = () => {
+        if (!upReq.destroyed) upReq.destroy();
+        resolve();
+      };
+      res.once("close", abortBeforeHeaders);
+      upReq.once("response", () => res.removeListener("close", abortBeforeHeaders));
+      upReq.on("timeout", () => upReq.destroy(new Error("Remote host media read timed out")));
+      upReq.on("error", () => {
+        if (!res.destroyed) res.destroy();
+        resolve();
+      });
+      upReq.end();
+    });
+
+    return openCont(true);
+  }
+
+  private async tryServeFromLeaseCache(
+    entry: LoopbackStreamEntry,
+    method: "GET" | "HEAD",
+    rangeHeader: string,
+    ifRangeHeader: string,
+    res: http.ServerResponse,
+  ): Promise<boolean> {
+    if (method !== "GET") return false;
+    const lease = entry.session;
+    const head = lease.headBuffer;
+    const parsedRange = rangeHeader ? parseByteRange(rangeHeader) : { start: 0, end: null };
+    if (!parsedRange) return false;
+
+    const ifRangeOk = (meta: LeaseMediaMeta): boolean => {
+      if (!ifRangeHeader) return true;
+      return ifRangeHeader === meta.etag || ifRangeHeader === meta.lastModified;
+    };
+
+    const buildHeaders = (meta: LeaseMediaMeta, start: number, end: number, isPartial: boolean): http.OutgoingHttpHeaders => {
+      const headers: http.OutgoingHttpHeaders = {
+        "content-type": meta.contentType,
+        "content-length": end - start + 1,
+        "accept-ranges": "bytes",
+      };
+      if (isPartial) headers["content-range"] = `bytes ${start}-${end}/${meta.totalSize}`;
+      if (meta.etag) headers.etag = meta.etag;
+      if (meta.lastModified) headers["last-modified"] = meta.lastModified;
+      return headers;
+    };
+
+    // 1. Head cache hit (assertMediaSource bytes=0-4095, mpv container header, or initial bytes=0- stream)
+    if (head && !head.failed && parsedRange.start < LEASE_HEAD_CACHE_BYTES) {
+      if (parsedRange.start === 0 && parsedRange.end !== null && parsedRange.end < LEASE_HEAD_CACHE_BYTES) {
+        // Bounded small prefix request: resolve as soon as enough bytes have arrived (no waiting for full 1 MiB).
+        await this.waitForHeadBytes(head, parsedRange.end + 1);
+        const meta = lease.mediaMeta;
+        if (!head.failed && meta && ifRangeOk(meta) && head.receivedBytes > 0 && !res.destroyed && !lease.released) {
+          const buf = head.data ?? Buffer.concat(head.chunks);
+          const reqEnd = Math.min(parsedRange.end, meta.totalSize - 1);
+          if (buf.length > reqEnd) {
+            const slice = buf.subarray(0, reqEnd + 1);
+            res.writeHead(206, buildHeaders(meta, 0, reqEnd, true));
+            res.end(slice);
+            return true;
+          }
+        }
+      } else if (lease.headWarmPromise) {
+        // Wait for the bounded 1 MiB head warmup to finish so we can serve from RAM (+ seamless continuation if needed).
+        await lease.headWarmPromise;
+        const meta = lease.mediaMeta;
+        if (!head.failed && head.data && meta && ifRangeOk(meta) && !res.destroyed && !lease.released) {
+          const total = meta.totalSize;
+          if (parsedRange.start >= total) return false;
+          const reqEnd = parsedRange.end !== null ? Math.min(parsedRange.end, total - 1) : total - 1;
+          const isPartial = Boolean(rangeHeader);
+          if (parsedRange.start < head.data.length) {
+            const cachedEnd = Math.min(reqEnd, head.data.length - 1);
+            const slice = head.data.subarray(parsedRange.start, cachedEnd + 1);
+            res.writeHead(isPartial ? 206 : 200, buildHeaders(meta, parsedRange.start, reqEnd, isPartial));
+            if (cachedEnd >= reqEnd) {
+              res.end(slice);
+              return true;
+            }
+            res.write(slice);
+            await this.pipeUpstreamContinuation(entry, cachedEnd + 1, reqEnd, res);
+            return true;
+          }
+        }
+      }
+    }
+
+    // 2. Tail cache hit (MKV Cues / MP4 moov seek near EOF)
+    if (lease.tailWarmPromise && lease.mediaMeta) {
+      const total = lease.mediaMeta.totalSize;
+      const tailFloor = Math.max(0, total - LEASE_TAIL_CACHE_BYTES);
+      if (parsedRange.start >= tailFloor && parsedRange.start < total) {
+        await lease.tailWarmPromise;
+        const meta = lease.mediaMeta;
+        const tail = lease.tailCache;
+        if (tail && meta && ifRangeOk(meta) && parsedRange.start >= tail.start && !res.destroyed && !lease.released) {
+          const reqEnd = parsedRange.end !== null ? Math.min(parsedRange.end, meta.totalSize - 1) : meta.totalSize - 1;
+          const offset = parsedRange.start - tail.start;
+          const endOffset = reqEnd - tail.start + 1;
+          if (offset >= 0 && endOffset <= tail.data.length && reqEnd >= parsedRange.start) {
+            const slice = tail.data.subarray(offset, endOffset);
+            res.writeHead(206, buildHeaders(meta, parsedRange.start, reqEnd, true));
+            res.end(slice);
+            return true;
+          }
+        }
+      }
+    }
+
+    return false;
+  }
+
   private async proxyMediaRange(entry: LoopbackStreamEntry, req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     entry.responses.add(res);
     res.once("close", () => entry.responses.delete(res));
@@ -1680,6 +2250,10 @@ export class RemoteHostManager {
     const rawRange = typeof req.headers.range === "string" ? req.headers.range.trim() : "";
     const rangeHeader = rawRange && RANGE_RE.test(rawRange) ? rawRange : "";
     const ifRangeHeader = typeof req.headers["if-range"] === "string" ? req.headers["if-range"].trim() : "";
+
+    if (await this.tryServeFromLeaseCache(entry, method, rangeHeader, ifRangeHeader, res)) {
+      return;
+    }
 
     const openUpstream = (allowRetry: boolean): Promise<void> => new Promise((resolve) => {
       if (res.destroyed || entry.session.released || !this.origin) {
@@ -1919,6 +2493,10 @@ export const getCachedRemoteMovie = (movieId: string): BrowserMovie | null =>
   defaultManager.getCachedMovie(movieId);
 export const fetchRemoteMovieInfo = (movieId: string): Promise<BrowserMovieInfo | null> =>
   defaultManager.fetchMovieInfo(movieId);
+export const prefetchRemoteMovie = (movieId: string, reason: "page" | "hover" = "page"): Promise<void> =>
+  defaultManager.prefetchMovie(movieId, reason);
+export const cancelRemoteMoviePrefetch = (movieId?: string): Promise<void> =>
+  defaultManager.cancelPrefetch(movieId);
 export const setRemoteMovieFavorite = (moviePath: string, favorite: boolean): Promise<{ ok: boolean; favorite?: boolean; error?: string }> => {
   const id = parseRemoteMovieId(moviePath);
   if (!id) return Promise.resolve({ ok: false, error: "Invalid remote movie path" });
@@ -1930,9 +2508,9 @@ export const getRemoteShowDescription = (show: string): MovieDescription | null 
   defaultManager.getShowDescription(show);
 export const createRemotePlayerStreams = (
   movieId: string,
-  info?: BrowserMovieInfo | null,
+  infoOrPromise?: BrowserMovieInfo | Promise<BrowserMovieInfo | null> | null,
 ): Promise<{ ok: true; streams: RemotePlayerStreams } | { ok: false; error: string }> =>
-  defaultManager.createPlayerStreams(movieId, info);
+  defaultManager.createPlayerStreams(movieId, infoOrPromise);
 export const getRemoteStreamPort = (): number => defaultManager.getStreamPort();
 export const isPermittedRemoteStreamUrl = (url: string, kind: "movie" | "subtitle"): boolean =>
   defaultManager.isPermittedStreamUrl(url, kind);
