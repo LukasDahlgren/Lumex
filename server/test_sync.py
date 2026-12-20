@@ -107,9 +107,9 @@ class ConditionalReadTests(unittest.TestCase):
         self.client = AsgiClient()
         self.headers = {"Authorization": "Bearer test-token"}
 
-    def request(self, revisions, operations=None):
+    def request(self, revisions, operations=None, **extra):
         return self.client.post("/api/sync/exchange", headers=self.headers,
-                                json={"operations": operations or [], "revisions": revisions})
+                                json={"operations": operations or [], "revisions": revisions, **extra})
 
     def test_playback_diagnostics_require_auth_and_validate_events(self):
         endpoint = "/api/diagnostics/playback"
@@ -216,10 +216,63 @@ class ConditionalReadTests(unittest.TestCase):
             self.assertNotIn("FROM " + table, queries)
 
     def test_initial_exchange_returns_all_domains(self):
-        body = self.request({}).json()
+        legacy = self.request({}).json()
+        self.assertTrue(legacy["partial"])
+        self.assertEqual(set(legacy["state"]), set(backend.BASE_SYNC_DOMAINS))
+        self.assertEqual(set(legacy["revisions"]), set(backend.BASE_SYNC_DOMAINS))
+
+        body = self.request({}, includePlaybackSettings=True).json()
         self.assertTrue(body["partial"])
         self.assertEqual(set(body["state"]), set(backend.SYNC_DOMAINS))
         self.assertEqual(body["revisions"], self.db.revisions)
+        self.assertIn("playback-settings", body["features"])
+
+    def test_playback_settings_sync_validation_and_migration(self):
+        self.assertEqual(backend._clean_track_choice({"off": True, "id": 9}), {"off": True})
+        self.assertEqual(
+            backend._clean_track_choice({"id": 2, "lang": "eng", "codec": "eac3", "ordinal": 1, "extra": "drop"}),
+            {"id": 2, "lang": "eng", "codec": "eac3", "ordinal": 1},
+        )
+        self.assertIsNone(backend._clean_track_choice({"lang": "eng"}))
+        self.assertIsNone(backend._clean_track_choice({"id": True}))
+        self.assertEqual(
+            backend._clean_subtitle_appearance({"scale": 1.25, "yellow": True, "background": False}),
+            {"scale": 1.25, "yellow": True, "background": False},
+        )
+        for bad in ({"scale": 0.2, "yellow": False, "background": False}, {"scale": 1, "yellow": "yes", "background": False}):
+            self.assertIsNone(backend._clean_subtitle_appearance(bad))
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        good_ops = [
+            {"id": str(uuid.uuid4()), "endpoint": "/api/playback-settings/tracks",
+             "payload": {"path": "Movie.mkv", "audio": {"id": 2, "lang": "jpn", "codec": "aac", "ordinal": 0}, "updatedAt": now_iso}},
+            {"id": str(uuid.uuid4()), "endpoint": "/api/playback-settings/subtitle-appearance",
+             "payload": {"scale": 1.5, "yellow": True, "background": True}},
+            {"id": str(uuid.uuid4()), "endpoint": "/api/playback-settings/migrate",
+             "payload": {
+                 "tracks": {
+                     "@local/Local.mkv": {"audio": {"id": 1, "lang": "eng"}},
+                     "Shared.mkv": {"subtitle": {"off": True}},
+                 },
+                 "subtitleAppearance": {"scale": 1.0, "yellow": False, "background": False},
+             }},
+        ]
+        response = self.request(self.db.revisions.copy(), good_ops, includePlaybackSettings=True)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["acknowledged"], [op["id"] for op in good_ops])
+        pb_inserts = [params for query, params in self.db.queries if "INSERT INTO movie_playback_settings" in query]
+        self.assertEqual([p[0] for p in pb_inserts], ["Movie.mkv", "Shared.mkv"])
+
+        # Reject @local/ path, missing audio/subtitle, or invalid subtitle appearance
+        for bad_op in (
+            {"id": str(uuid.uuid4()), "endpoint": "/api/playback-settings/tracks",
+             "payload": {"path": "@local/Local.mkv", "audio": {"id": 1}, "updatedAt": now_iso}},
+            {"id": str(uuid.uuid4()), "endpoint": "/api/playback-settings/tracks",
+             "payload": {"path": "Movie.mkv", "updatedAt": now_iso}},
+            {"id": str(uuid.uuid4()), "endpoint": "/api/playback-settings/subtitle-appearance",
+             "payload": {"scale": 5.0, "yellow": False, "background": False}},
+        ):
+            self.assertEqual(self.request(self.db.revisions.copy(), [bad_op], includePlaybackSettings=True).status_code, 400)
 
     def test_exchange_requires_revisions(self):
         response = self.client.post("/api/sync/exchange", headers=self.headers, json={"operations": []})

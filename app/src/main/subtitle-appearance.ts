@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { getDataDir } from "./config";
+import { queueSync } from "./sync-events";
 
 export interface SubtitleAppearance {
   scale: number;
@@ -51,8 +52,29 @@ export function readSubtitleAppearance(): SubtitleAppearance | undefined {
   }
 }
 
-export function saveSubtitleAppearance(value: SubtitleAppearance): void {
+export function saveSubtitleAppearance(value: SubtitleAppearance, options: { sync?: boolean } = {}): void {
+  const clean = parseSubtitleAppearance(value);
+  if (!clean) return;
+  const previous = readSubtitleAppearance();
+  const changed = JSON.stringify(previous) !== JSON.stringify(clean);
   const file = settingsPath();
-  fs.writeFileSync(file + ".tmp", JSON.stringify(value));
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file + ".tmp", JSON.stringify(clean));
   fs.renameSync(file + ".tmp", file);
+  if (options.sync !== false && changed) {
+    queueSync("/api/playback-settings/subtitle-appearance", { ...clean });
+  }
+}
+
+export function applySyncedSubtitleAppearance(raw: unknown): boolean {
+  const clean = parseSubtitleAppearance(raw);
+  if (!clean) return false;
+  const previous = readSubtitleAppearance();
+  if (JSON.stringify(previous) === JSON.stringify(clean)) return false;
+  try {
+    saveSubtitleAppearance(clean, { sync: false });
+    return true;
+  } catch {
+    return false;
+  }
 }

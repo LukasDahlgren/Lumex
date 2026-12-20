@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { getDataDir } from "./config";
+import { isSharedPath, queueSync } from "./sync-events";
 import type { OverlayTrack } from "../shared/types";
 import { SUBTITLE_POSITION_MAX, SUBTITLE_POSITION_MIN } from "./subtitle-position";
 import { validPicture, type PictureSettings } from "./video-picture";
@@ -149,11 +150,20 @@ export function resolveTrackChoice(tracks: readonly KnownTrack[], type: OverlayT
   return String(candidates[0].id);
 }
 
+function settingsFilePath(): string {
+  return path.join(getDataDir(), "movie-playback-settings.json");
+}
 function readAll(): Record<string, MoviePlaybackSettings> {
   try {
-    const raw = JSON.parse(fs.readFileSync(path.join(getDataDir(), "movie-playback-settings.json"), "utf8"));
+    const raw = JSON.parse(fs.readFileSync(settingsFilePath(), "utf8"));
     return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
   } catch { return {}; }
+}
+function writeAll(all: Record<string, MoviePlaybackSettings>): void {
+  const file = settingsFilePath();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file + ".tmp", JSON.stringify(all));
+  fs.renameSync(file + ".tmp", file);
 }
 export function readMoviePlaybackSettings(movie: string): MoviePlaybackSettings {
   const all = readAll();
@@ -169,8 +179,76 @@ export function saveMoviePlaybackSettings(movie: string, patch: MoviePlaybackSet
   if (JSON.stringify(previous) === JSON.stringify(next)) return;
   Object.defineProperty(all, movie, { value: next, enumerable: true, configurable: true, writable: true });
   try {
-    const file = path.join(getDataDir(), "movie-playback-settings.json");
-    fs.writeFileSync(file + ".tmp", JSON.stringify(all));
-    fs.renameSync(file + ".tmp", file);
+    writeAll(all);
   } catch { /* Persistence must not interrupt playback. */ }
+  const audioChanged = Boolean(clean.audio) && JSON.stringify(previous.audio) !== JSON.stringify(next.audio);
+  const subtitleChanged = Boolean(clean.subtitle) && JSON.stringify(previous.subtitle) !== JSON.stringify(next.subtitle);
+  if (audioChanged || subtitleChanged) {
+    queueSync("/api/playback-settings/tracks", {
+      path: movie,
+      ...(audioChanged && next.audio ? { audio: next.audio } : {}),
+      ...(subtitleChanged && next.subtitle ? { subtitle: next.subtitle } : {}),
+      updatedAt: new Date().toISOString(),
+    });
+  }
+}
+
+export function getPlaybackTracksSyncBootstrap(): Record<string, { audio?: TrackChoice; subtitle?: TrackChoice }> {
+  const all = readAll();
+  const out: Record<string, { audio?: TrackChoice; subtitle?: TrackChoice }> = {};
+  for (const [movie, raw] of Object.entries(all)) {
+    if (!isSharedPath(movie)) continue;
+    const clean = validMovieSettings(raw);
+    if (!clean.audio && !clean.subtitle) continue;
+    out[movie] = {
+      ...(clean.audio ? { audio: clean.audio } : {}),
+      ...(clean.subtitle ? { subtitle: clean.subtitle } : {}),
+    };
+  }
+  return out;
+}
+
+/** Merge synced audio/subtitle track choices without touching local display settings or @local/ movies. */
+export function applySyncedPlaybackTracks(raw: unknown): boolean {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+  const all = readAll();
+  let changed = false;
+  for (const [movie, entry] of Object.entries(raw as Record<string, unknown>)) {
+    if (!isSharedPath(movie) || !entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const obj = entry as Record<string, unknown>;
+    const audio = validTrackChoice(obj.audio);
+    const subtitle = validTrackChoice(obj.subtitle);
+    if (!audio && !subtitle) continue;
+    const previous = validMovieSettings(Object.hasOwn(all, movie) ? all[movie] : undefined);
+    const next: MoviePlaybackSettings = {
+      ...previous,
+      ...(audio ? { audio } : {}),
+      ...(subtitle ? { subtitle } : {}),
+    };
+    if (JSON.stringify(previous) === JSON.stringify(next)) continue;
+    Object.defineProperty(all, movie, { value: next, enumerable: true, configurable: true, writable: true });
+    changed = true;
+  }
+  if (changed) {
+    try { writeAll(all); } catch { /* Persistence must not interrupt sync. */ }
+  }
+  return changed;
+}
+
+export function renameMoviePlaybackSettings(oldPath: string, newPath: string): void {
+  if (!oldPath || !newPath || oldPath === newPath) return;
+  const all = readAll();
+  if (!Object.hasOwn(all, oldPath)) return;
+  const entry = all[oldPath];
+  delete all[oldPath];
+  Object.defineProperty(all, newPath, { value: entry, enumerable: true, configurable: true, writable: true });
+  try { writeAll(all); } catch { /* Ignore local cache cleanup failures. */ }
+}
+
+export function deleteMoviePlaybackSettings(relPath: string): void {
+  if (!relPath) return;
+  const all = readAll();
+  if (!Object.hasOwn(all, relPath)) return;
+  delete all[relPath];
+  try { writeAll(all); } catch { /* Ignore local cache cleanup failures. */ }
 }

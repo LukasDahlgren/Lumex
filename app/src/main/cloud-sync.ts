@@ -23,6 +23,13 @@ import {
 import { startPlaybackDiagnosticUpload } from "./playback-diagnostics";
 import { configureSharedCache } from "./shared-cache";
 import { isPlaybackFinished } from "./resume-position";
+import {
+  applySyncedPlaybackTracks,
+  deleteMoviePlaybackSettings,
+  getPlaybackTracksSyncBootstrap,
+  renameMoviePlaybackSettings,
+} from "./movie-playback-settings";
+import { applySyncedSubtitleAppearance, readSubtitleAppearance } from "./subtitle-appearance";
 import type { HomeShelfPreferences, MediaMeta, MovieProgress, Preferences, WatchHistoryItem } from "../shared/types";
 
 let engine: SyncEngine | null = null;
@@ -238,9 +245,25 @@ export function renamePlayback(oldPath: string, newPath: string): void {
   if (active) { latestSessions.set(newPath, active); latestSessions.delete(oldPath); }
   if (progress[oldPath]) { progress[newPath] = progress[oldPath]; delete progress[oldPath]; }
   history.forEach((item) => { if (item.path === oldPath) item.path = newPath; });
+  renameMoviePlaybackSettings(oldPath, newPath);
   saveHistory();
 }
-export function deletePlayback(relPath: string): void { latestSessions.delete(relPath); delete progress[relPath]; saveHistory(); }
+export function deletePlayback(relPath: string): void {
+  latestSessions.delete(relPath);
+  delete progress[relPath];
+  deleteMoviePlaybackSettings(relPath);
+  saveHistory();
+}
+
+function getPlaybackSettingsSyncBootstrap(): Record<string, unknown> | null {
+  const tracks = getPlaybackTracksSyncBootstrap();
+  const subtitleAppearance = readSubtitleAppearance();
+  if (!Object.keys(tracks).length && !subtitleAppearance) return null;
+  return {
+    tracks,
+    ...(subtitleAppearance ? { subtitleAppearance } : {}),
+  };
+}
 
 export function startCloudSync(changed: (change?: CloudChange) => void): void {
   notify = changed;
@@ -297,14 +320,19 @@ export function startCloudSync(changed: (change?: CloudChange) => void): void {
     const scope = createHash("sha256").update(`${url}|${REMOTE}`).digest("hex").slice(0, 16);
     engine = new SyncEngine({
       filename: dataFile(`sync-outbox-${scope}.json`), url, token, changed: engineChanged,
-      bootstrap: () => ({
-        ...getSharedState(),
-        ...getWatchlistSyncBootstrap(),
-        preferences,
-        progress: Object.fromEntries(Object.entries(progress).filter(([key]) => isSharedPath(key))),
-        history: history.filter((item) => isSharedPath(item.path)),
-      }),
+      bootstrap: () => {
+        const playbackSettings = getPlaybackSettingsSyncBootstrap();
+        return {
+          ...getSharedState(),
+          ...getWatchlistSyncBootstrap(),
+          ...(playbackSettings ? { playbackSettings } : {}),
+          preferences,
+          progress: Object.fromEntries(Object.entries(progress).filter(([key]) => isSharedPath(key))),
+          history: history.filter((item) => isSharedPath(item.path)),
+        };
+      },
       watchlistBootstrap: () => (hasLocalWatchlistSyncData() ? getWatchlistSyncBootstrap() : null),
+      playbackSettingsBootstrap: getPlaybackSettingsSyncBootstrap,
       apply: (state, features) => {
         const oldPreferences = JSON.stringify(preferences);
         const oldProgress = progress;
@@ -313,6 +341,11 @@ export function startCloudSync(changed: (change?: CloudChange) => void): void {
         if (state.folders) applyFolders(state.folders);
         if (state.watchlist && applySyncedWatchlist(state.watchlist)) watchlistChanged = true;
         if (state.discover && applySyncedDiscoverFeedback(state.discover)) watchlistChanged = true;
+        if (state.playbackSettings && typeof state.playbackSettings === "object" && !Array.isArray(state.playbackSettings)) {
+          const pb = state.playbackSettings as Record<string, unknown>;
+          applySyncedPlaybackTracks(pb.tracks);
+          applySyncedSubtitleAppearance(pb.subtitleAppearance);
+        }
         if (state.preferences) preferences = state.preferences as Preferences;
         if (state.progress) progress = { ...Object.fromEntries(Object.entries(progress).filter(([key]) => !isSharedPath(key))), ...state.progress as Record<string, MovieProgress> };
         if (state.history) history = [...history.filter((item) => !isSharedPath(item.path)), ...state.history as WatchHistoryItem[]]

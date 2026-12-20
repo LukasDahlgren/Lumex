@@ -11,7 +11,7 @@ export interface SyncOperation {
 }
 
 const LEGACY_SYNC_DOMAINS = ["library", "overrides", "meta", "posters", "preferences", "progress", "history"] as const;
-const SYNC_DOMAINS = [...LEGACY_SYNC_DOMAINS, "folders", "watchlist", "discover"] as const;
+const SYNC_DOMAINS = [...LEGACY_SYNC_DOMAINS, "folders", "watchlist", "discover", "playbackSettings"] as const;
 const FULL_SYNC_INTERVAL = 15_000;
 const PROGRESS_POLL_INTERVAL = 2_000;
 type SyncDomain = typeof SYNC_DOMAINS[number];
@@ -22,6 +22,9 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const isWatchlistSyncEndpoint = (endpoint: string): boolean =>
   endpoint.startsWith("/api/watchlist/") || endpoint.startsWith("/api/discover/");
 
+const isPlaybackSettingsSyncEndpoint = (endpoint: string): boolean =>
+  endpoint.startsWith("/api/playback-settings/");
+
 function validState(state: unknown, required: readonly string[]): state is Record<string, unknown> {
   if (!isRecord(state) || required.some((key) => !(key in state))) return false;
   return Object.entries(state).every(([key, value]) => {
@@ -30,6 +33,7 @@ function validState(state: unknown, required: readonly string[]): state is Recor
     if (key === "library") return isRecord(value) && Array.isArray(value.files);
     if (key === "watchlist") return isRecord(value) && Array.isArray(value.items);
     if (key === "discover") return isRecord(value) && isRecord(value.dismissed) && isRecord(value.seen);
+    if (key === "playbackSettings") return isRecord(value) && isRecord(value.tracks);
     return isRecord(value);
   });
 }
@@ -38,6 +42,7 @@ function validState(state: unknown, required: readonly string[]): state is Recor
 export interface SyncFeatures {
   overrideMedia?: boolean;
   overrideMarkers?: boolean;
+  playbackSettings?: boolean;
 }
 
 function parseFeatures(raw: unknown): SyncFeatures {
@@ -45,6 +50,7 @@ function parseFeatures(raw: unknown): SyncFeatures {
   const features: SyncFeatures = {};
   if (names.includes("override-media")) features.overrideMedia = true;
   if (names.includes("override-markers")) features.overrideMarkers = true;
+  if (names.includes("playback-settings")) features.playbackSettings = true;
   return features;
 }
 
@@ -65,6 +71,8 @@ export class SyncEngine {
   private migrated: boolean;
   private watchlistMigrated: boolean;
   private watchlistSupported: boolean | null = null;
+  private playbackSettingsMigrated: boolean;
+  private playbackSettingsSupported: boolean | null = null;
   private flight: Promise<void> | null = null;
   private progressFlight = false;
   private progressPolling = false;
@@ -87,6 +95,7 @@ export class SyncEngine {
     token: string;
     bootstrap: () => Record<string, unknown>;
     watchlistBootstrap?: () => Record<string, unknown> | null;
+    playbackSettingsBootstrap?: () => Record<string, unknown> | null;
     apply: (state: Record<string, unknown>, features: SyncFeatures) => void;
     changed?: () => void;
     request?: typeof fetch;
@@ -101,16 +110,28 @@ export class SyncEngine {
     this.pending = saved.pending;
     this.migrated = Boolean(saved.migrated);
     this.watchlistMigrated = Boolean(saved.watchlistMigrated);
+    this.playbackSettingsMigrated = Boolean(saved.playbackSettingsMigrated);
     this.status = { enabled: true, connected: false, pending: this.pending.length, lastSyncAt: null, error: null };
     if (!this.migrated && !this.pending.some((op) => op.endpoint === "/api/sync/migrate")) {
       this.enqueue("/api/sync/migrate", options.bootstrap());
-    } else if (this.migrated && !this.watchlistMigrated && options.watchlistBootstrap
-      && !this.pending.some((op) => op.endpoint === "/api/watchlist/migrate")) {
-      const seed = options.watchlistBootstrap();
-      if (seed) {
-        this.enqueue("/api/watchlist/migrate", seed);
-      } else {
-        this.watchlistMigrated = true;
+    } else {
+      if (this.migrated && !this.watchlistMigrated && options.watchlistBootstrap
+        && !this.pending.some((op) => op.endpoint === "/api/watchlist/migrate")) {
+        const seed = options.watchlistBootstrap();
+        if (seed) {
+          this.enqueue("/api/watchlist/migrate", seed);
+        } else {
+          this.watchlistMigrated = true;
+        }
+      }
+      if (this.migrated && !this.playbackSettingsMigrated && options.playbackSettingsBootstrap
+        && !this.pending.some((op) => op.endpoint === "/api/playback-settings/migrate")) {
+        const seed = options.playbackSettingsBootstrap();
+        if (seed) {
+          this.enqueue("/api/playback-settings/migrate", seed);
+        } else {
+          this.playbackSettingsMigrated = true;
+        }
       }
     }
   }
@@ -118,10 +139,13 @@ export class SyncEngine {
   getStatus(): SyncStatus { return { ...this.status, pending: this.pending.length }; }
 
   private sendablePending(): SyncOperation[] {
-    // Wait until a server confirms watchlist/discover support before sending those ops,
+    // Wait until a server confirms newer domain support before sending those ops,
     // so older servers keep syncing library/progress/folders without failing the batch.
-    if (this.watchlistSupported === true) return this.pending;
-    return this.pending.filter((op) => !isWatchlistSyncEndpoint(op.endpoint));
+    return this.pending.filter((op) => {
+      if (isWatchlistSyncEndpoint(op.endpoint) && this.watchlistSupported !== true) return false;
+      if (isPlaybackSettingsSyncEndpoint(op.endpoint) && this.playbackSettingsSupported !== true) return false;
+      return true;
+    });
   }
 
   private persist(): void {
@@ -129,6 +153,7 @@ export class SyncEngine {
       version: 1,
       migrated: this.migrated,
       watchlistMigrated: this.watchlistMigrated,
+      playbackSettingsMigrated: this.playbackSettingsMigrated,
       pending: this.pending,
     });
   }
@@ -210,7 +235,7 @@ export class SyncEngine {
         headers: { Authorization: `Bearer ${this.options.token}`, "Content-Type": "application/json" },
         body: JSON.stringify(progressOnly
           ? { operations: batch, revisions, progressOnly: true }
-          : { operations: batch, revisions, includeFolders: true, includeWatchlist: true }),
+          : { operations: batch, revisions, includeFolders: true, includeWatchlist: true, includePlaybackSettings: true }),
         signal: AbortSignal.timeout(15_000),
       });
       if (!response.ok) throw new Error(`Cloud sync returned HTTP ${response.status}${response.status === 400 && batch.some((op) => op.endpoint.startsWith("/api/folders/")) ? "; Railway may need the folder update" : ""}`);
@@ -229,6 +254,7 @@ export class SyncEngine {
       const hasFolders = hasDomain("folders");
       const hasWatchlist = hasDomain("watchlist");
       const hasDiscover = hasDomain("discover");
+      const hasPlaybackSettings = hasDomain("playbackSettings");
       const domains: SyncDomain[] = progressOnly
         ? ["progress"]
         : [
@@ -236,6 +262,7 @@ export class SyncEngine {
             ...(hasFolders ? (["folders"] as const) : []),
             ...(hasWatchlist ? (["watchlist"] as const) : []),
             ...(hasDiscover ? (["discover"] as const) : []),
+            ...(hasPlaybackSettings ? (["playbackSettings"] as const) : []),
           ];
       const validRevisions = isRecord(result.revisions) && domains.every((domain) =>
         typeof result.revisions![domain] === "string" && /^\d+$/.test(result.revisions![domain]!));
@@ -249,24 +276,30 @@ export class SyncEngine {
       }
       if (!progressOnly) {
         this.watchlistSupported = hasWatchlist && hasDiscover;
+        this.playbackSettingsSupported = hasPlaybackSettings;
       }
       // New edits can be appended while the request is in flight. Leave their optimistic state
       // untouched until the next exchange has acknowledged them too.
       const old = this.pending;
       const migrated = this.migrated;
       const watchlistMigrated = this.watchlistMigrated;
+      const playbackSettingsMigrated = this.playbackSettingsMigrated;
       const sentIds = new Set(batch.map((sent) => sent.id));
       this.pending = this.pending.filter((op) => !sentIds.has(op.id));
       this.migrated = true;
       if (this.watchlistSupported && (!this.pending.some((op) => op.endpoint === "/api/watchlist/migrate"))) {
         this.watchlistMigrated = true;
       }
+      if (this.playbackSettingsSupported && (!this.pending.some((op) => op.endpoint === "/api/playback-settings/migrate"))) {
+        this.playbackSettingsMigrated = true;
+      }
       try {
-        if (batch.length || !migrated || watchlistMigrated !== this.watchlistMigrated) this.persist();
+        if (batch.length || !migrated || watchlistMigrated !== this.watchlistMigrated || playbackSettingsMigrated !== this.playbackSettingsMigrated) this.persist();
       } catch (err) {
         this.pending = old;
         this.migrated = migrated;
         this.watchlistMigrated = watchlistMigrated;
+        this.playbackSettingsMigrated = playbackSettingsMigrated;
         throw err;
       }
       // Only changed domains reach the store: a playback update must not replace

@@ -29,8 +29,9 @@ SYNC_TOKEN = os.environ.get("LUMEX_SYNC_TOKEN", "").strip()
 
 pool: ConnectionPool | None = None
 transaction_connection = ContextVar("sync_transaction", default=None)
-SYNC_DOMAINS = ("library", "overrides", "meta", "posters", "preferences", "progress", "history",
-                "folders", "watchlist", "discover")
+BASE_SYNC_DOMAINS = ("library", "overrides", "meta", "posters", "preferences", "progress", "history",
+                     "folders", "watchlist", "discover")
+SYNC_DOMAINS = (*BASE_SYNC_DOMAINS, "playbackSettings")
 
 
 @contextmanager
@@ -193,6 +194,14 @@ ALTER TABLE movie_progress ADD COLUMN IF NOT EXISTS event_at TIMESTAMPTZ NOT NUL
 ALTER TABLE watch_history ADD COLUMN IF NOT EXISTS session_id TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_watch_history_session ON watch_history(session_id) WHERE session_id IS NOT NULL;
 
+CREATE TABLE IF NOT EXISTS movie_playback_settings (
+    path TEXT PRIMARY KEY,
+    audio JSONB,
+    subtitle JSONB,
+    event_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 CREATE TABLE IF NOT EXISTS kv_state (
     key TEXT PRIMARY KEY,
     value JSONB NOT NULL,
@@ -218,6 +227,9 @@ BEGIN
     IF changed_key LIKE 'preference:%' THEN
         INSERT INTO sync_revisions (domain, revision) VALUES ('preferences', 1)
         ON CONFLICT (domain) DO UPDATE SET revision = sync_revisions.revision + 1;
+    ELSIF changed_key LIKE 'playbackSettings:%' THEN
+        INSERT INTO sync_revisions (domain, revision) VALUES ('playbackSettings', 1)
+        ON CONFLICT (domain) DO UPDATE SET revision = sync_revisions.revision + 1;
     ELSIF changed_key IN ('remote', 'syncedAt', 'seededFromMeta', 'space') THEN
         INSERT INTO sync_revisions (domain, revision) VALUES ('library', 1)
         ON CONFLICT (domain) DO UPDATE SET revision = sync_revisions.revision + 1;
@@ -230,7 +242,8 @@ $$ LANGUAGE plpgsql;
 REVISION_TABLES = {"library_files": "library", "overrides": "overrides", "media_meta": "meta",
                    "posters": "posters", "movie_progress": "progress", "watch_history": "history",
                    "movie_folders": "folders", "movie_folder_members": "folders",
-                   "watchlist_items": "watchlist", "discover_feedback": "discover"}
+                   "watchlist_items": "watchlist", "discover_feedback": "discover",
+                   "movie_playback_settings": "playbackSettings"}
 
 
 def _init_db():
@@ -250,7 +263,7 @@ def _init_db():
             cur.execute("DROP TRIGGER IF EXISTS lumex_revision ON kv_state")
             cur.execute("CREATE TRIGGER lumex_revision AFTER INSERT OR UPDATE OR DELETE ON kv_state "
                         "FOR EACH ROW EXECUTE FUNCTION lumex_bump_kv_revision()")
-            for domain in ("library", "preferences"):
+            for domain in ("library", "preferences", "playbackSettings"):
                 cur.execute(f"DROP TRIGGER IF EXISTS lumex_revision_truncate_{domain} ON kv_state")
                 cur.execute(f"CREATE TRIGGER lumex_revision_truncate_{domain} AFTER TRUNCATE ON kv_state "
                             f"FOR EACH STATEMENT EXECUTE FUNCTION lumex_bump_revision('{domain}')")
@@ -612,7 +625,55 @@ def _clean_media(raw: Any) -> dict | None:
 
 MARKER_KEYS = ("introStart", "introEnd", "creditsStart")
 # Capabilities let newer clients tell this server from an older one (see SyncEngine.parseFeatures).
-SYNC_FEATURES = ["override-media", "override-markers"]
+SYNC_FEATURES = ["override-media", "override-markers", "playback-settings"]
+
+
+def _clean_track_text(raw: Any, max_len: int) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    trimmed = raw.strip()
+    return trimmed[:max_len] if trimmed else None
+
+
+def _clean_track_choice(raw: Any) -> dict | None:
+    """Remembered audio/subtitle track choice matching movie-playback-settings.ts."""
+    if not isinstance(raw, dict):
+        return None
+    if raw.get("off") is True:
+        return {"off": True}
+    out: dict[str, Any] = {}
+    raw_id = raw.get("id")
+    if type(raw_id) is int and 0 <= raw_id <= 999_999:
+        out["id"] = raw_id
+    for key, max_len in (("version", 512), ("lang", 32), ("title", 160), ("codec", 48), ("channels", 32), ("external", 255)):
+        val = _clean_track_text(raw.get(key), max_len)
+        if val is not None:
+            out[key] = val
+    if isinstance(raw.get("forced"), bool):
+        out["forced"] = raw["forced"]
+    raw_ord = raw.get("ordinal")
+    if type(raw_ord) is int and 0 <= raw_ord < 128:
+        out["ordinal"] = raw_ord
+    if "id" not in out and "external" not in out:
+        return None
+    return out
+
+
+def _clean_subtitle_appearance(raw: Any) -> dict | None:
+    """Global subtitle appearance matching subtitle-appearance.ts."""
+    if not isinstance(raw, dict):
+        return None
+    scale = raw.get("scale")
+    yellow = raw.get("yellow")
+    background = raw.get("background")
+    if isinstance(scale, bool) or not isinstance(scale, (int, float)):
+        return None
+    scale_f = float(scale)
+    if scale_f != scale_f or scale_f < 0.5 or scale_f > 2.0:
+        return None
+    if not isinstance(yellow, bool) or not isinstance(background, bool):
+        return None
+    return {"scale": round(scale_f, 4), "yellow": yellow, "background": background}
 
 
 def _clean_markers(raw: Any) -> dict | None:
@@ -678,12 +739,31 @@ def _read_state(domains: set[str], history_limit: int = 200) -> dict:
         return state
     with db_connection() as conn:
         with conn.cursor() as cur:
-            if domains & {"library", "preferences"}:
+            if domains & {"library", "preferences", "playbackSettings"}:
                 cur.execute("SELECT key, value FROM kv_state")
                 kv = {r["key"]: r["value"] for r in cur.fetchall()}
                 if "preferences" in domains:
                     state["preferences"] = {key.removeprefix("preference:"): value for key, value in kv.items()
                                             if key.startswith("preference:")}
+
+            if "playbackSettings" in domains:
+                cur.execute("SELECT path, audio, subtitle FROM movie_playback_settings")
+                tracks: dict[str, dict[str, Any]] = {}
+                for r in cur.fetchall():
+                    entry: dict[str, Any] = {}
+                    audio = _clean_track_choice(r.get("audio"))
+                    subtitle = _clean_track_choice(r.get("subtitle"))
+                    if audio is not None:
+                        entry["audio"] = audio
+                    if subtitle is not None:
+                        entry["subtitle"] = subtitle
+                    if entry:
+                        tracks[r["path"]] = entry
+                sub_appearance = _clean_subtitle_appearance(kv.get("playbackSettings:subtitleAppearance"))
+                pb_state: dict[str, Any] = {"tracks": tracks}
+                if sub_appearance is not None:
+                    pb_state["subtitleAppearance"] = sub_appearance
+                state["playbackSettings"] = pb_state
 
             if "library" in domains:
                 cur.execute("SELECT path, name, size, mod_time, mime_type, provider_id FROM library_files ORDER BY LOWER(path)")
@@ -1197,6 +1277,23 @@ def rename_movie(payload: dict[str, Any]):
                     )
 
                 cur.execute("UPDATE watch_history SET path = %s WHERE path = %s", (new_path, old_path))
+                cur.execute("SELECT audio, subtitle, event_at FROM movie_playback_settings WHERE path = %s", (old_path,))
+                old_pb = cur.fetchone()
+                if old_pb:
+                    cur.execute("DELETE FROM movie_playback_settings WHERE path = %s", (old_path,))
+                    cur.execute(
+                        """
+                        INSERT INTO movie_playback_settings (path, audio, subtitle, event_at, updated_at)
+                        VALUES (%s, %s, %s, %s, NOW())
+                        ON CONFLICT (path) DO UPDATE SET
+                            audio = EXCLUDED.audio,
+                            subtitle = EXCLUDED.subtitle,
+                            event_at = EXCLUDED.event_at,
+                            updated_at = NOW()
+                        """,
+                        (new_path, Jsonb(old_pb["audio"]) if old_pb.get("audio") is not None else None,
+                         Jsonb(old_pb["subtitle"]) if old_pb.get("subtitle") is not None else None, old_pb["event_at"]),
+                    )
                 cur.execute("""INSERT INTO movie_folder_members (folder_id, path)
                                SELECT folder_id, %s FROM movie_folder_members WHERE path = %s
                                ON CONFLICT DO NOTHING""", (new_path, old_path))
@@ -1214,6 +1311,7 @@ def delete_movie(payload: dict[str, Any]):
             cur.execute("DELETE FROM overrides WHERE path = %s", (rel,))
             cur.execute("DELETE FROM media_meta WHERE path = %s", (rel,))
             cur.execute("DELETE FROM movie_progress WHERE path = %s", (rel,))
+            cur.execute("DELETE FROM movie_playback_settings WHERE path = %s", (rel,))
             cur.execute("DELETE FROM movie_folder_members WHERE path = %s", (rel,))
     return {"ok": True, "path": rel}
 
@@ -1452,6 +1550,8 @@ def _migrate_desktop(payload):
             )
         if payload.get("watchlist") or payload.get("discover"):
             _migrate_watchlist(payload)
+        if payload.get("playbackSettings"):
+            _migrate_playback_settings(payload["playbackSettings"])
         conn.execute("INSERT INTO kv_state (key, value) VALUES ('desktopMigrationV1', 'true'::jsonb)")
 
 
@@ -1773,6 +1873,91 @@ def _migrate_watchlist(payload: dict[str, Any]):
         conn.execute("INSERT INTO kv_state (key, value) VALUES ('watchlistMigrationV1', 'true'::jsonb) ON CONFLICT DO NOTHING")
 
 
+def _sync_playback_tracks(payload: dict[str, Any]):
+    rel = _clean_path(payload.get("path"))
+    event = _event_time(payload.get("updatedAt"))
+    has_audio = "audio" in payload
+    has_subtitle = "subtitle" in payload
+    if not has_audio and not has_subtitle:
+        raise HTTPException(400, "Playback track update requires audio or subtitle")
+    audio = _clean_track_choice(payload.get("audio")) if has_audio else None
+    subtitle = _clean_track_choice(payload.get("subtitle")) if has_subtitle else None
+    if (has_audio and audio is None) or (has_subtitle and subtitle is None):
+        raise HTTPException(400, "Invalid playback track choice")
+    with db_connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO movie_playback_settings (path, audio, subtitle, event_at, updated_at)
+            VALUES (%s, %s, %s, %s, NOW())
+            ON CONFLICT (path) DO UPDATE SET
+                audio = COALESCE(EXCLUDED.audio, movie_playback_settings.audio),
+                subtitle = COALESCE(EXCLUDED.subtitle, movie_playback_settings.subtitle),
+                event_at = GREATEST(movie_playback_settings.event_at, EXCLUDED.event_at),
+                updated_at = NOW()
+            WHERE movie_playback_settings.event_at <= EXCLUDED.event_at
+            """,
+            (rel, Jsonb(audio) if audio is not None else None, Jsonb(subtitle) if subtitle is not None else None, event),
+        )
+    return {"ok": True, "path": rel}
+
+
+def _sync_subtitle_appearance(payload: dict[str, Any]):
+    cleaned = _clean_subtitle_appearance(payload)
+    if cleaned is None:
+        raise HTTPException(400, "Invalid subtitle appearance")
+    with db_connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO kv_state (key, value, updated_at)
+            VALUES ('playbackSettings:subtitleAppearance', %s, NOW())
+            ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
+            """,
+            (Jsonb(cleaned),),
+        )
+    return {"ok": True}
+
+
+def _migrate_playback_settings(payload: dict[str, Any]):
+    """Idempotently seeds per-movie track choices and subtitle appearance without clobbering existing cloud rows."""
+    if not isinstance(payload, dict):
+        return
+    with db_connection() as conn:
+        if conn.execute("SELECT 1 FROM kv_state WHERE key = 'playbackSettingsMigrationV1'").fetchone():
+            return
+        raw_tracks = payload.get("tracks")
+        if isinstance(raw_tracks, dict):
+            for raw_rel, entry in list(raw_tracks.items())[:5000]:
+                if not isinstance(raw_rel, str) or raw_rel.startswith("@local/") or not isinstance(entry, dict):
+                    continue
+                try:
+                    rel = _clean_path(raw_rel)
+                except HTTPException:
+                    continue
+                audio = _clean_track_choice(entry.get("audio"))
+                subtitle = _clean_track_choice(entry.get("subtitle"))
+                if audio is None and subtitle is None:
+                    continue
+                conn.execute(
+                    """
+                    INSERT INTO movie_playback_settings (path, audio, subtitle, updated_at)
+                    VALUES (%s, %s, %s, NOW())
+                    ON CONFLICT (path) DO NOTHING
+                    """,
+                    (rel, Jsonb(audio) if audio is not None else None, Jsonb(subtitle) if subtitle is not None else None),
+                )
+        sub = _clean_subtitle_appearance(payload.get("subtitleAppearance"))
+        if sub is not None:
+            conn.execute(
+                """
+                INSERT INTO kv_state (key, value, updated_at)
+                VALUES ('playbackSettings:subtitleAppearance', %s, NOW())
+                ON CONFLICT (key) DO NOTHING
+                """,
+                (Jsonb(sub),),
+            )
+        conn.execute("INSERT INTO kv_state (key, value) VALUES ('playbackSettingsMigrationV1', 'true'::jsonb) ON CONFLICT DO NOTHING")
+
+
 @app.post("/api/sync/exchange", dependencies=[Depends(require_auth)])
 def exchange(payload: dict[str, Any]):
     operations = payload.get("operations")
@@ -1782,7 +1967,10 @@ def exchange(payload: dict[str, Any]):
     progress_only = payload.get("progressOnly") is True
     if progress_only and operations:
         raise HTTPException(400, "Progress polls require no operations")
-    domains = ("progress",) if progress_only else SYNC_DOMAINS
+    include_playback = payload.get("includePlaybackSettings") is True or (
+        isinstance(known, dict) and "playbackSettings" in known
+    )
+    domains = ("progress",) if progress_only else (SYNC_DOMAINS if include_playback else BASE_SYNC_DOMAINS)
     if not isinstance(known, dict) or any(
         key not in SYNC_DOMAINS or not isinstance(value, str) or not value.isascii() or not value.isdigit()
         for key, value in known.items()
@@ -1791,6 +1979,9 @@ def exchange(payload: dict[str, Any]):
     routes = {
         "/api/sync/migrate": _migrate_desktop,
         "/api/watchlist/migrate": _migrate_watchlist,
+        "/api/playback-settings/migrate": _migrate_playback_settings,
+        "/api/playback-settings/tracks": _sync_playback_tracks,
+        "/api/playback-settings/subtitle-appearance": _sync_subtitle_appearance,
         "/api/preferences": patch_preferences, "/api/preferences/seed": seed_preferences,
         "/api/library/upsert": upsert_library_file,
         "/api/library/reconcile": _reconcile_library,

@@ -726,3 +726,114 @@ test("the resume anchor holds the saved point only inside the rewind window", ()
   assert.equal(createResumeAnchor(0, 8).persist(3), 8, "a short point rewound to 0 is still a resume");
   assert.equal(createResumeAnchor(0, 0).persist(3), 3);
 });
+
+test("playback track memory and subtitle appearance sync without clobbering local display settings", (t) => {
+  const root = fixture(t);
+  require(path.join(dist, "main/config")).getDataDir = () => root;
+  const events = require(path.join(dist, "main/sync-events"));
+  const pb = require(path.join(dist, "main/movie-playback-settings"));
+  const sub = require(path.join(dist, "main/subtitle-appearance"));
+  const cloud = require(path.join(dist, "main/cloud-sync"));
+  const sent = [];
+  events.setSyncSink((endpoint, payload) => sent.push({ endpoint, payload }));
+  t.after(() => events.setSyncSink(null));
+
+  // Local-only display settings and @local/ movies must not queue sync mutations.
+  pb.saveMoviePlaybackSettings("Movie.mkv", { subBrightness: 300 });
+  pb.saveMoviePlaybackSettings("@local/Local.mkv", { audio: { id: 2, lang: "jpn", ordinal: 0 } });
+  assert.equal(sent.length, 0);
+
+  // Saving audio/subtitle on a shared Drive path queues /api/playback-settings/tracks.
+  pb.saveMoviePlaybackSettings("Movie.mkv", { audio: { id: 2, lang: "jpn", codec: "aac", ordinal: 0 } });
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].endpoint, "/api/playback-settings/tracks");
+  assert.equal(sent[0].payload.path, "Movie.mkv");
+  assert.deepEqual(sent[0].payload.audio, { id: 2, lang: "jpn", codec: "aac", ordinal: 0 });
+  assert.equal(sent[0].payload.subtitle, undefined);
+
+  // Applying synced tracks merges without echoing or wiping local subBrightness / @local/ entries.
+  const changed = pb.applySyncedPlaybackTracks({
+    "Movie.mkv": { subtitle: { id: 3, lang: "eng", ordinal: 0 } },
+    "@local/Local.mkv": { audio: { id: 1, lang: "eng", ordinal: 0 } },
+  });
+  assert.equal(changed, true);
+  assert.equal(sent.length, 1, "applying synced tracks must not echo back to cloud");
+  assert.deepEqual(pb.readMoviePlaybackSettings("Movie.mkv"), {
+    subBrightness: 300,
+    audio: { id: 2, lang: "jpn", codec: "aac", ordinal: 0 },
+    subtitle: { id: 3, lang: "eng", ordinal: 0 },
+  });
+  assert.deepEqual(pb.readMoviePlaybackSettings("@local/Local.mkv").audio, { id: 2, lang: "jpn", ordinal: 0 });
+  assert.deepEqual(pb.getPlaybackTracksSyncBootstrap(), {
+    "Movie.mkv": {
+      audio: { id: 2, lang: "jpn", codec: "aac", ordinal: 0 },
+      subtitle: { id: 3, lang: "eng", ordinal: 0 },
+    },
+  });
+
+  // Rename and delete follow the movie path locally.
+  cloud.renamePlayback("Movie.mkv", "Renamed.mkv");
+  assert.deepEqual(pb.readMoviePlaybackSettings("Movie.mkv"), {});
+  assert.equal(pb.readMoviePlaybackSettings("Renamed.mkv").audio.lang, "jpn");
+  cloud.deletePlayback("Renamed.mkv");
+  assert.deepEqual(pb.readMoviePlaybackSettings("Renamed.mkv"), {});
+
+  // Subtitle appearance queues sync on local save, and applies synced state without echo.
+  sub.saveSubtitleAppearance({ scale: 1.25, yellow: true, background: false });
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].endpoint, "/api/playback-settings/subtitle-appearance");
+  assert.deepEqual(sent[1].payload, { scale: 1.25, yellow: true, background: false });
+  assert.equal(sub.applySyncedSubtitleAppearance({ scale: 1.5, yellow: false, background: true }), true);
+  assert.equal(sent.length, 2, "applying synced subtitle appearance must not echo back to cloud");
+  assert.deepEqual(sub.readSubtitleAppearance(), { scale: 1.5, yellow: false, background: true });
+});
+
+test("SyncEngine gates playback-settings operations until the server advertises playbackSettings", async (t) => {
+  const root = fixture(t);
+  let serverSupportsPlayback = false;
+  const receivedEndpoints = [];
+  const applied = [];
+  const item = new SyncEngine({
+    filename: path.join(root, "outbox.json"),
+    url: "http://localhost",
+    token: "fixture",
+    bootstrap: () => ({ library: { files: [] } }),
+    playbackSettingsBootstrap: () => ({ tracks: { "Movie.mkv": { audio: { id: 2, lang: "jpn" } } } }),
+    apply: (patch) => applied.push(patch),
+    request: async (_url, options) => {
+      const batch = JSON.parse(options.body);
+      assert.equal(batch.includePlaybackSettings, true);
+      for (const op of batch.operations) receivedEndpoints.push(op.endpoint);
+      if (!serverSupportsPlayback) {
+        return partialAnswer(batch, state(), revisionMap());
+      }
+      return partialAnswer(
+        batch,
+        {
+          ...state(),
+          playbackSettings: {
+            tracks: { "Movie.mkv": { audio: { id: 2, lang: "jpn" } } },
+            subtitleAppearance: { scale: 1.25, yellow: true, background: false },
+          },
+        },
+        { ...revisionMap(), playbackSettings: "1" },
+      );
+    },
+  });
+  t.after(() => item.stop());
+
+  // Initial sync against an older server: playbackSettings ops are held without failing normal sync.
+  item.enqueue("/api/playback-settings/tracks", { path: "Movie.mkv", audio: { id: 2, lang: "jpn" } });
+  await item.flush();
+  assert.equal(item.getStatus().connected, true);
+  assert.equal(receivedEndpoints.includes("/api/playback-settings/tracks"), false);
+  assert.equal(item.getStatus().pending, 1);
+
+  // Once the server is upgraded and returns playbackSettings, the client discovers support and flushes held ops.
+  serverSupportsPlayback = true;
+  await item.flush();
+  await item.flush();
+  assert.equal(receivedEndpoints.includes("/api/playback-settings/tracks"), true);
+  assert.equal(item.getStatus().pending, 0);
+  assert.equal(applied.at(-1).playbackSettings.tracks["Movie.mkv"].audio.lang, "jpn");
+});
