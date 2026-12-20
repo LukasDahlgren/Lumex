@@ -1,6 +1,6 @@
 # Web Share hardening plan for public access
 
-Phase 4 reviews done on macOS and their fixes applied · Windows evidence and deployment pending · 2026-12-20 · Public access stays off by default.
+Phase 5 live on Windows (`lumex.lukasdahlgren.com`, HTTPS + HSTS) · 2026-12-20 · Browser access starts off on every Lumex launch.
 
 **Goal** — Open a dedicated HTTPS address in a new browser, enter one permanent password and watch a movie. No Tailscale client, pairing code or access to the host display is needed after setup. Lumex must be running and reachable. A shared computer gets a temporary session by default.
 
@@ -135,7 +135,13 @@ Open items to finish before the controlled trial:
 
 ### Phase 5 — Deployment
 
-Follow the [controlled external trial and rollback](#controlled-external-trial-and-rollback) only after verification and explicit deployment approval.
+**Deployed on Windows · 2026-12-20** — Switched the host from private staging to `lumex.lukasdahlgren.com` (owner-approved, skipping the disposable test-catalog step and going straight to the full library with a strong generated password):
+
+- **DNS & routing:** verified public IPv4 (no CGNAT), replaced the legacy LAN A record with the updater-owned DNS-only A record (TTL 120, `proxied=false`, no `AAAA`), enabled the scoped IPv4 TCP 443 firewall rule (IPv6 block stays enabled), forwarded TCP 443 only on the Telia router with a static DHCP lease, disabled the old Caddy logon task, and removed `cloudflareTokenFile` / `customDomain` from installed Lumex settings.
+- **TLS & HSTS:** Let's Encrypt issued the certificate over TLS-ALPN-01 (TCP 443 only; port 80 closed) using `XDG_DATA_HOME` pointed at the ACL-protected `caddy\data` directory. Verified `LUMEX_ENABLE_HSTS=true` emits `Strict-Transport-Security: max-age=31536000; includeSubDomains` along with `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and `Cache-Control: no-store`.
+- **Health & boundaries:** `Check-Health.ps1 -Hostname 'lumex.lukasdahlgren.com'` passed 9/9 (restricted SIDs on both services, loopback-only listeners on `47101`/`47102`/`47103`, Caddy admin `2019` closed, `/health` 200, TLS 1.3 cert valid 89 days, IPv4 allow + IPv6 block). Verified anonymous `/api/library` returns 401, `/api/transfers` and `/api/pair` return 404, unknown SNI fails the TLS handshake, and port 80 is closed.
+- **Hairpinning & playback:** Router NAT loopback works from the LAN (`https://lumex.lukasdahlgren.com` works identically at home and on mobile data without local DNS overrides or Tailscale). iPhone Safari playback worked cleanly; on Auto, Apple's native HLS player chose the 1080p rung while selecting Original (No re-encode) played 4K directly.
+- **Still open for later passes:** transfer isolation check, reboot/sign-in/locked-screen/sleep-wake checks, automated test for the player stall rule, info-panel audio reason/tags cosmetic mismatch, and optional Auto-quality / quality-persistence polish for iPhone Safari.
 
 ### Integration boundaries
 
