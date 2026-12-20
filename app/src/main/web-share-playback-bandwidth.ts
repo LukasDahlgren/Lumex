@@ -1,0 +1,165 @@
+// Aggregate bandwidth limits for public Web Share playback. One shared bucket caps public egress
+// across every browser playback (300 Mbps by default); an optional second bucket caps source
+// (Drive) reads. Throttling never forces a transcode. Reads are pull-based: the source is not
+// read ahead of the bucket, so a slow or paused client holds at most a few chunks in memory.
+import { Readable } from "node:stream";
+import { setTimeout as sleepTimer } from "node:timers/promises";
+import { WEB_SHARE_BROWSER_DEFAULTS } from "../shared/web-share-browser";
+
+export const PLAYBACK_CHUNK_BYTES = 64 * 1024;
+
+export interface RateLimiterOptions {
+  bytesPerSecond: number;
+  /** Bytes that may pass without waiting after an idle period. Default: 250 ms at full rate. */
+  burstBytes?: number;
+  now?: () => number;
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+}
+
+export function mbpsToBytesPerSecond(mbps: number): number {
+  return Math.floor((mbps * 1_000_000) / 8);
+}
+
+function abortError(signal?: AbortSignal): Error {
+  const reason = signal?.reason;
+  if (reason instanceof Error) return reason;
+  const err = new Error("Aborted");
+  err.name = "AbortError";
+  return err;
+}
+
+/**
+ * Shared rate limiter (generic cell rate algorithm). Each `take` reserves its bytes in call order,
+ * so concurrent streams interleave fairly at chunk granularity. Any size works; large requests just
+ * wait longer. An aborted wait returns its reservation.
+ */
+export class AggregateRateLimiter {
+  readonly bytesPerSecond: number;
+  private readonly burstMs: number;
+  private readonly now: () => number;
+  private readonly sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
+  /** Theoretical time at which all reserved bytes have passed at the configured rate. */
+  private tat = 0;
+  private reserved = 0;
+
+  constructor(opts: RateLimiterOptions) {
+    if (!(opts.bytesPerSecond > 0) || !Number.isFinite(opts.bytesPerSecond)) throw new RangeError("bytesPerSecond must be positive");
+    this.bytesPerSecond = opts.bytesPerSecond;
+    const burst = opts.burstBytes ?? Math.max(PLAYBACK_CHUNK_BYTES, opts.bytesPerSecond / 4);
+    this.burstMs = (Math.max(0, burst) * 1000) / opts.bytesPerSecond;
+    this.now = opts.now ?? (() => performance.now());
+    this.sleep = opts.sleep ?? ((ms, signal) => sleepTimer(ms, undefined, { signal }));
+  }
+
+  /** Bytes reserved since creation (diagnostics and tests). */
+  get reservedBytes(): number {
+    return this.reserved;
+  }
+
+  async take(bytes: number, signal?: AbortSignal): Promise<void> {
+    if (!(bytes > 0)) return;
+    if (signal?.aborted) throw abortError(signal);
+    const now = this.now();
+    const cost = (bytes * 1000) / this.bytesPerSecond;
+    this.tat = Math.max(this.tat, now) + cost;
+    this.reserved += bytes;
+    const wait = this.tat - now - this.burstMs;
+    if (wait <= 0) return;
+    try {
+      await this.sleep(wait, signal);
+    } catch (err) {
+      // Never sent: hand the time back so the cap is not under-used after cancellations.
+      this.tat = Math.max(this.now(), this.tat - cost);
+      this.reserved -= bytes;
+      throw signal?.aborted ? abortError(signal) : err;
+    }
+  }
+}
+
+export interface PlaybackLimiters {
+  /** Public egress across all browser playbacks. Omit only for source-only throttling (HLS input). */
+  egress?: AggregateRateLimiter;
+  /** Optional separate source read budget (Drive). Required before cloud sources are public. */
+  source?: AggregateRateLimiter;
+}
+
+export function createPlaybackLimiters(opts: { aggregateMbps?: number; sourceMbps?: number } = {}): PlaybackLimiters {
+  const egressMbps = opts.aggregateMbps ?? WEB_SHARE_BROWSER_DEFAULTS.aggregateMbps;
+  return {
+    egress: new AggregateRateLimiter({ bytesPerSecond: mbpsToBytesPerSecond(egressMbps) }),
+    source: opts.sourceMbps ? new AggregateRateLimiter({ bytesPerSecond: mbpsToBytesPerSecond(opts.sourceMbps) }) : undefined,
+  };
+}
+
+export interface ThrottleOptions {
+  limiters: PlaybackLimiters;
+  signal?: AbortSignal;
+  chunkBytes?: number;
+  onSourceBytes?(n: number): void;
+  onDeliveredBytes?(n: number): void;
+}
+
+/**
+ * Wrap a source so bytes leave no faster than the shared limiters allow. With only `source` set it
+ * meters reads of an HLS input (WebShareSource.createStream) against the Drive budget. The source is read only
+ * when the consumer asks for more, one chunk at a time. Destroying the result (or aborting
+ * `signal`) cancels any wait and destroys the source.
+ */
+export function throttlePlayback(source: Readable, opts: ThrottleOptions): Readable {
+  const chunkBytes = Math.max(1024, Math.floor(opts.chunkBytes ?? PLAYBACK_CHUNK_BYTES));
+  const stop = new AbortController();
+  const signal = opts.signal ? AbortSignal.any([opts.signal, stop.signal]) : stop.signal;
+  const iterator = source[Symbol.asyncIterator]() as AsyncIterator<Buffer | string>;
+  let pending: Buffer | null = null;
+  let pumping = false;
+
+  const onAbort = () => out.destroy(abortError(opts.signal));
+  const out: Readable = new Readable({
+    highWaterMark: chunkBytes,
+    read() {
+      if (!pumping) void pump();
+    },
+    destroy(err, callback) {
+      stop.abort();
+      opts.signal?.removeEventListener("abort", onAbort);
+      pending = null;
+      if (!source.destroyed) source.destroy();
+      callback(err);
+    },
+  });
+  if (opts.signal?.aborted) queueMicrotask(onAbort);
+  else opts.signal?.addEventListener("abort", onAbort, { once: true });
+
+  async function pump(): Promise<void> {
+    pumping = true;
+    try {
+      while (!out.destroyed) {
+        if (!pending) {
+          const next = await iterator.next();
+          if (out.destroyed) return;
+          if (next.done) {
+            out.push(null);
+            return;
+          }
+          const raw = typeof next.value === "string" ? Buffer.from(next.value) : next.value;
+          if (!raw.length) continue;
+          opts.onSourceBytes?.(raw.length);
+          await opts.limiters.source?.take(raw.length, signal);
+          pending = raw;
+        }
+        const piece: Buffer = pending.length > chunkBytes ? pending.subarray(0, chunkBytes) : pending;
+        await opts.limiters.egress?.take(piece.length, signal);
+        if (out.destroyed) return;
+        pending = piece.length < pending.length ? pending.subarray(piece.length) : null;
+        opts.onDeliveredBytes?.(piece.length);
+        if (!out.push(piece)) return;
+      }
+    } catch (err) {
+      if (!out.destroyed) out.destroy(err as Error);
+    } finally {
+      pumping = false;
+    }
+  }
+
+  return out;
+}

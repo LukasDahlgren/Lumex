@@ -1,0 +1,77 @@
+{
+  "schemaVersion": 1,
+  "baseDir": "C:\\ProgramData\\Lumex\\web-share",
+  "defaultHostname": "lumex.lukasdahlgren.com",
+  "ports": {
+    "publicHttps": 443,
+    "gatewayLoopback": 47101,
+    "managementLoopback": 47103,
+    "hostBackendLoopback": 47102,
+    "legacyNativeLan": 47100,
+    "caddyAdminDisabled": 2019
+  },
+  "loopbackAddress": "127.0.0.1",
+  "services": {
+    "caddy": {
+      "name": "LumexWebShareCaddy",
+      "displayName": "Lumex Web Share Edge (Caddy)",
+      "account": "NT SERVICE\\LumexWebShareCaddy",
+      "sidType": "restricted",
+      "defaultStartType": "demand",
+      "autoStartLumexDesktop": false,
+      "directories": {
+        "config": "C:\\ProgramData\\Lumex\\web-share\\caddy\\config",
+        "data": "C:\\ProgramData\\Lumex\\web-share\\caddy\\data",
+        "logs": "C:\\ProgramData\\Lumex\\web-share\\caddy\\logs"
+      }
+    },
+    "gateway": {
+      "name": "LumexWebShareGateway",
+      "displayName": "Lumex Web Share Login Gateway",
+      "account": "NT SERVICE\\LumexWebShareGateway",
+      "sidType": "restricted",
+      "defaultStartType": "demand",
+      "autoStartLumexDesktop": false,
+      "directories": {
+        "config": "C:\\ProgramData\\Lumex\\web-share\\gateway\\config",
+        "state": "C:\\ProgramData\\Lumex\\web-share\\gateway\\state",
+        "logs": "C:\\ProgramData\\Lumex\\web-share\\gateway\\logs"
+      }
+    }
+  },
+  "sharedAuth": {
+    "directory": "C:\\ProgramData\\Lumex\\web-share\\shared-auth",
+    "backendServiceKeyFile": "C:\\ProgramData\\Lumex\\web-share\\shared-auth\\backend-service-key.txt",
+    "allowedReaders": [
+      "SYSTEM",
+      "Administrators",
+      "NT SERVICE\\LumexWebShareGateway",
+      "<desktop-owner-user>"
+    ],
+    "explicitlyExcluded": [
+      "NT SERVICE\\LumexWebShareCaddy",
+      "Users",
+      "Authenticated Users",
+      "Everyone"
+    ]
+  },
+  "dnsUpdater": {
+    "directory": "C:\\ProgramData\\Lumex\\web-share\\dns-updater",
+    "allowedPrincipals": [
+      "SYSTEM",
+      "Administrators"
+    ],
+    "recordType": "A",
+    "proxied": false,
+    "publishAAAA": false
+  },
+  "firewall": {
+    "group": "Lumex Web Share",
+    "ipv4AllowRuleName": "Lumex Web Share - Caddy HTTPS (IPv4 Inbound)",
+    "ipv6BlockRuleName": "Lumex Web Share - Block Caddy IPv6 Inbound",
+    "protocol": "TCP",
+    "localPort": 443,
+    "defaultEnabled": false,
+    "defaultProfile": "Private"
+  }
+}

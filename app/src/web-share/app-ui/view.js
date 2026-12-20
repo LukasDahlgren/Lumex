@@ -292,10 +292,16 @@ export function buildGrid(doc, id, title, items, rendered, countLabel = "") {
   return section;
 }
 
-export function buildEmpty(doc, title, hint) {
+export function buildEmpty(doc, title, hint, retryLabel = "") {
   const wrap = el(doc, "div", "empty");
   wrap.append(icon(doc, "film", 28), el(doc, "p", "empty-title", title));
   if (hint) wrap.append(el(doc, "p", "empty-hint", hint));
+  if (retryLabel) {
+    const retry = button(doc, "btn btn-quiet");
+    retry.dataset.action = "retry-library";
+    retry.textContent = retryLabel;
+    wrap.append(retry);
+  }
   return wrap;
 }
 
@@ -359,10 +365,14 @@ export function buildHero(doc, item, idx) {
 }
 
 /**
- * Detail sheet content. `ctx`: { role, screen, canEdit, busy }.
+ * Detail sheet content. `ctx`: { role, screen, canEdit, canEditFavorites, canEditWatchlist, allowHistory, busy }.
  * Actions carry data-action: play, play-start, favorite, watchlist, choose-screen, close.
  */
 export function buildDetail(doc, item, ctx = {}) {
+  const allowHistory = ctx.allowHistory !== false;
+  const canEditWatchlist = ctx.canEditWatchlist !== undefined ? Boolean(ctx.canEditWatchlist) : Boolean(ctx.canEdit);
+  const canEditFavorites = ctx.canEditFavorites !== undefined ? Boolean(ctx.canEditFavorites) : Boolean(ctx.canEdit);
+
   const wrap = el(doc, "div", "detail-inner");
   const top = el(doc, "div", item.backdrop ? "detail-art" : "detail-art is-empty");
   if (item.backdrop) top.append(img(doc, "detail-img", item.backdrop));
@@ -379,11 +389,11 @@ export function buildDetail(doc, item, ctx = {}) {
   head.append(title);
 
   const actions = el(doc, "div", "detail-actions");
-  const resume = resumePosition(item.progress);
+  const resume = allowHistory ? resumePosition(item.progress) : 0;
   const play = button(doc, "btn btn-primary");
   play.dataset.action = "play";
   play.disabled = !item.playable || Boolean(ctx.busy);
-  play.append(icon(doc, "play", 16), el(doc, "span", "", playLabel(item)));
+  play.append(icon(doc, "play", 16), el(doc, "span", "", allowHistory ? playLabel(item) : "Play"));
   actions.append(play);
   if (resume && item.playable) {
     const restart = button(doc, "btn btn-round", "Play from the beginning");
@@ -393,11 +403,15 @@ export function buildDetail(doc, item, ctx = {}) {
     restart.append(icon(doc, "restart", 18));
     actions.append(restart);
   }
-  if (ctx.canEdit) {
+  if (canEditWatchlist) {
     actions.append(
       listToggle(doc, "watchlist", item.inWatchlist === true, {
         on: "Remove from Watchlist", off: "Add to Watchlist", iconOn: "check", iconOff: "plus",
       }),
+    );
+  }
+  if (canEditFavorites) {
+    actions.append(
       listToggle(doc, "favorite", item.favorite === true, {
         on: "Remove from Favorites", off: "Add to Favorites", iconOn: "heartFilled", iconOff: "heart",
       }),
@@ -409,11 +423,13 @@ export function buildDetail(doc, item, ctx = {}) {
 
   const body = el(doc, "div", "detail-body");
   body.append(metaLine(doc, item));
-  const { progress, timeLeft } = cardProgress(item);
-  if (progress) {
-    const p = el(doc, "div", "detail-progress");
-    p.append(progressBar(doc, progress), el(doc, "span", "", timeLeft));
-    body.append(p);
+  if (allowHistory) {
+    const { progress, timeLeft } = cardProgress(item);
+    if (progress) {
+      const p = el(doc, "div", "detail-progress");
+      p.append(progressBar(doc, progress), el(doc, "span", "", timeLeft));
+      body.append(p);
+    }
   }
   if (item.tagline) body.append(el(doc, "p", "detail-tagline", item.tagline));
   if (item.overview) body.append(el(doc, "p", "detail-overview", item.overview));

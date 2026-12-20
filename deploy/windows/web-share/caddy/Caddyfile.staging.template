@@ -1,0 +1,41 @@
+# Lumex Web Share — Private Staging & Offline Validation Caddyfile template
+#
+# Uses private test TLS certificates only (no ACME, no internet calls, no port 80).
+# Admin API is disabled (`admin off`). Unknown hosts/SNI fail closed (`strict_sni_host on`).
+# Enforces the exact same boundary rules as production via `lumex-boundary.caddy`.
+#
+# Required environment variables (in caddy.env):
+#   LUMEX_WEB_SHARE_HOST   - Staging hostname matching the private TLS cert SAN
+#   LUMEX_EDGE_KEY         - High-entropy shared secret between Caddy and local gateway
+#   LUMEX_TLS_CERT_FILE    - Path to private staging TLS certificate PEM
+#   LUMEX_TLS_KEY_FILE     - Path to private staging TLS private key PEM
+#   LUMEX_LOG_DIR          - ACL-protected directory for redacted JSON access logs
+# Optional environment variables:
+#   LUMEX_BIND_ADDRESS     - Interface to bind (default: 127.0.0.1 for private loopback staging)
+#   LUMEX_HTTPS_PORT       - Staging HTTPS port (default: 443; use an unprivileged port for offline tests)
+#   LUMEX_GATEWAY_UPSTREAM - Loopback gateway address (default: 127.0.0.1:47101)
+#   LUMEX_ENABLE_HSTS      - Keep "false" in private staging
+{
+	admin off
+	auto_https off
+	servers {
+		strict_sni_host on
+		protocols h1 h2
+		timeouts {
+			read_header 10s
+			read_body 30s
+			idle 2m
+		}
+		max_header_size 16KB
+	}
+}
+
+import ./lumex-boundary.caddy
+
+https://{$LUMEX_WEB_SHARE_HOST}:{$LUMEX_HTTPS_PORT:443} {
+	bind {$LUMEX_BIND_ADDRESS:127.0.0.1}
+	tls {$LUMEX_TLS_CERT_FILE} {$LUMEX_TLS_KEY_FILE} {
+		protocols tls1.2 tls1.3
+	}
+	import lumex_public_boundary
+}

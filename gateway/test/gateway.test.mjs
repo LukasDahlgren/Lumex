@@ -1,0 +1,409 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import {
+  EDGE_KEY, HOST, ORIGIN, PASSWORD, rawRequest, startHarness, tick,
+} from "./helpers.mjs";
+
+const MIN = 60_000;
+const TOKEN = "t".repeat(32);
+
+async function withHarness(opts, fn) {
+  const h = await startHarness(opts);
+  try {
+    await fn(h);
+  } finally {
+    await h.close();
+  }
+}
+
+test("edge: missing or wrong key, bad forwarding and wrong host reach nothing", () => withHarness({}, async (h) => {
+  const { jar } = await h.login();
+  const before = h.fakeHost.requests.length;
+  const cases = [
+    [{ headers: { "x-lumex-edge-key": null } }, 403],
+    [{ headers: { "x-lumex-edge-key": `${EDGE_KEY}x` } }, 403],
+    [{ headers: { "x-forwarded-for": null } }, 403],
+    [{ headers: { "x-forwarded-for": "203.0.113.5, 10.0.0.1" } }, 403],
+    [{ headers: { "x-forwarded-for": "not-an-ip" } }, 403],
+    [{ headers: { host: "evil.example" } }, 421],
+    [{ headers: { host: `${HOST}:8443` } }, 421],
+    [{ headers: { "x-lumex-gateway-session": "f".repeat(32) } }, 403],
+  ];
+  for (const [opts, status] of cases) {
+    const res = await h.request({ path: "/api/library", jar, ...opts });
+    assert.equal(res.status, status, JSON.stringify(opts));
+  }
+  const dupKey = await rawRequest(h.port, `GET /api/library HTTP/1.1\r\nHost: ${HOST}\r\nX-Lumex-Edge-Key: ${EDGE_KEY}\r\nX-Lumex-Edge-Key: ${EDGE_KEY}\r\nX-Forwarded-For: 203.0.113.5\r\nConnection: close\r\n\r\n`);
+  assert.match(dupKey, /^HTTP\/1\.1 400/);
+  const dupXff = await rawRequest(h.port, `GET /login HTTP/1.1\r\nHost: ${HOST}\r\nX-Lumex-Edge-Key: ${EDGE_KEY}\r\nX-Forwarded-For: 203.0.113.5\r\nX-Forwarded-For: 198.51.100.9\r\nConnection: close\r\n\r\n`);
+  assert.match(dupXff, /^HTTP\/1\.1 400/);
+  assert.equal(h.fakeHost.requests.length, before, "no upstream request for rejected edge traffic");
+}));
+
+test("anonymous access: only login resources respond; everything else stops at the gateway", () => withHarness({}, async (h) => {
+  const page = await h.request({ path: "/login" });
+  assert.equal(page.status, 200);
+  assert.match(page.body, /<input type="hidden" name="csrfToken" value="\d+\.[A-Za-z0-9_-]{43}">/);
+  assert.match(page.headers["content-security-policy"], /script-src 'self'/);
+  assert.match(page.headers["content-security-policy"], /frame-ancestors 'none'/);
+  assert.equal(page.headers["x-frame-options"], "DENY");
+  assert.equal(page.headers["cache-control"], "no-store");
+  assert.match(page.setCookie.join("\n"), /^__Host-lumex_prelogin=[^;]+; Path=\/; Secure; HttpOnly; SameSite=Strict/m);
+  assert.equal((await h.request({ path: "/assets/login.js" })).status, 200);
+  assert.equal((await h.request({ path: "/assets/login.css" })).status, 200);
+  assert.equal((await h.request({ path: "/assets/tokens.css" })).status, 404, "built-in page has no template assets");
+  assert.equal((await h.request({ path: "/login.js" })).status, 404);
+
+  assert.equal((await h.request({ path: "/" })).headers.location, "/login");
+  for (const p of ["/api/library", "/api/session", "/api/movie/m1", "/assets/app-ui/app.js", `/s/${TOKEN}/media/m1`]) {
+    const res = await h.request({ path: p });
+    assert.equal(res.status, 401, p);
+    assert.deepEqual(res.json, { ok: false, error: "unauthenticated" });
+  }
+  assert.equal((await h.request({ method: "HEAD", path: `/s/${TOKEN}/media/m1` })).status, 401);
+  assert.equal((await h.request({ method: "OPTIONS", path: "/api/library" })).status, 405);
+  assert.equal((await h.request({ path: "/api/transfers" })).status, 404);
+  assert.equal(h.fakeHost.requests.length, 0, "zero Lumex requests for anonymous traffic");
+}));
+
+test("login: CSRF, origin, body shape and wrong passwords are rejected generically", () => withHarness({}, async (h) => {
+  const jar = new Map();
+  const page = await h.request({ path: "/login", jar });
+  const csrf = /name="csrfToken" value="([^"]+)"/.exec(page.body)[1];
+  const post = (over = {}) => h.request({
+    method: "POST", path: "/login", jar, json: { password: PASSWORD, rememberDevice: false },
+    ...over, headers: { origin: ORIGIN, "x-lumex-csrf": csrf, ...(over.headers || {}) },
+  });
+  assert.equal((await post({ headers: { "x-lumex-csrf": null } })).json.error, "forbidden");
+  assert.equal((await post({ headers: { "x-lumex-csrf": "1.abc" } })).json.error, "forbidden");
+  assert.equal((await post({ headers: { origin: "https://evil.example" } })).json.error, "forbidden");
+  assert.equal((await post({ headers: { origin: null } })).json.error, "forbidden");
+  assert.equal((await post({ headers: { "sec-fetch-site": "cross-site" } })).json.error, "forbidden");
+  assert.equal((await post({ headers: { "content-type": "text/plain" } })).json.error, "bad_request");
+  assert.equal((await post({ json: { password: PASSWORD } })).json.error, "bad_request");
+  assert.equal((await post({ json: { password: PASSWORD, rememberDevice: false, role: "admin" } })).json.error, "bad_request");
+  assert.equal((await post({ json: { password: "x".repeat(1025), rememberDevice: false } })).json.error, "bad_request");
+  assert.equal((await post({ body: "x".repeat(5000), json: undefined, headers: { "content-type": "application/json" } })).status, 400);
+  const wrong = await post({ json: { password: "wrong password here", rememberDevice: false } });
+  assert.equal(wrong.status, 401);
+  assert.deepEqual(wrong.json, { ok: false, error: "invalid_credentials" });
+  assert.equal(wrong.setCookie.some((c) => c.startsWith("__Host-lumex_session=")), false);
+
+  const cookieless = await h.request({
+    method: "POST", path: "/login", json: { password: PASSWORD, rememberDevice: false },
+    headers: { origin: ORIGIN, "x-lumex-csrf": csrf },
+  });
+  assert.equal(cookieless.json.error, "forbidden", "the challenge is bound to the pre-login cookie");
+}));
+
+test("login success issues a host-only session cookie and a BrowserSession", () => withHarness({}, async (h) => {
+  const { res, jar, session } = await h.login();
+  assert.equal(res.status, 200);
+  assert.equal(session.role, "viewer");
+  assert.deepEqual(session.permissions, ["browse", "play", "editFavorites", "editWatchlist"]);
+  assert.match(session.csrfToken, /^[A-Za-z0-9_-]{43}$/);
+  assert.equal(session.expiresAtMs, h.clock.now() + 30 * MIN);
+  const set = res.setCookie.join("\n");
+  assert.match(set, /^__Host-lumex_session=[A-Za-z0-9_-]{43}; Path=\/; Secure; HttpOnly; SameSite=Strict$/m);
+  assert.match(set, /^__Host-lumex_prelogin=; .*Max-Age=0/m);
+  assert.match(set, /^__Host-lumex_remember=; .*Max-Age=0/m);
+  assert.doesNotMatch(JSON.stringify(res.json), /lumex_session/);
+  const s = await h.request({ path: "/api/session", jar });
+  assert.deepEqual(s.json, session);
+  assert.equal(h.gateway.sessions.list()[0].sessionId.length, 32);
+}));
+
+test("throttle rejects before hashing with 429 and Retry-After", () => {
+  let calls = 0;
+  return withHarness({ verifyPassword: async (pw) => { calls += 1; return pw === PASSWORD; } }, async (h) => {
+    for (let i = 0; i < 5; i++) {
+      assert.equal((await h.login({ password: `wrong password ${i}` })).res.status, 401);
+    }
+    const blocked = (await h.login({ password: PASSWORD })).res;
+    assert.equal(blocked.status, 429);
+    assert.equal(blocked.json.error, "rate_limited");
+    assert.equal(blocked.json.retryAfterSec, 60);
+    assert.equal(blocked.headers["retry-after"], "60");
+    assert.equal(calls, 5, "the sixth attempt never reached the password check");
+    h.clock.advance(MIN);
+    assert.equal((await h.login()).res.status, 200, "throttle is temporary, not a lockout");
+  });
+});
+
+test("throttle caps concurrent password checks", () => {
+  const gates = [];
+  return withHarness({ verifyPassword: () => new Promise((r) => gates.push(r)) }, async (h) => {
+    const first = h.login();
+    const second = h.login();
+    while (gates.length < 2) await tick(5);
+    const third = await h.login();
+    assert.equal(third.res.status, 429);
+    assert.equal(gates.length, 2);
+    gates.forEach((r) => r(false));
+    assert.equal((await first).res.status, 401);
+    assert.equal((await second).res.status, 401);
+  });
+});
+
+test("proxy sends a signed context, strips credentials and filters response headers", () => withHarness({}, async (h) => {
+  const { jar } = await h.login();
+  jar.set("lumex_device", "legacy-device-credential");
+  const res = await h.request({ path: "/api/library", jar, headers: { "x-custom": "1", accept: "application/json" } });
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.json, { movies: [], watchlist: [] });
+  assert.equal(res.headers["x-private"], undefined);
+  assert.equal(res.headers.location, undefined, "unsafe upstream redirects are dropped");
+  assert.equal(res.setCookie.some((c) => c.startsWith("evil=")), false, "upstream cookies never reach the browser");
+  assert.ok(res.setCookie.some((c) => /^lumex_device=; .*Max-Age=0/.test(c)), "legacy device cookie is cleared");
+  assert.equal(res.headers["cache-control"], "no-store");
+  const up = h.fakeHost.requests.at(-1);
+  assert.equal(up.context.role, "viewer");
+  assert.equal(up.context.profileId, "shared");
+  assert.equal(up.context.sessionId, h.gateway.sessions.list()[0].sessionId);
+  for (const name of ["cookie", "x-lumex-edge-key", "x-forwarded-for", "x-custom", "authorization", "origin"]) {
+    assert.equal(up.headers[name], undefined, name);
+  }
+  assert.equal(up.headers.host, `127.0.0.1:${h.fakeHost.port}`);
+  assert.equal(up.headers.accept, "application/json");
+
+  const page = await h.request({ path: "/", jar });
+  assert.equal(page.headers["x-frame-options"], "SAMEORIGIN", "host page framing policy is kept");
+  assert.equal(page.headers["content-security-policy"], "default-src 'self'");
+
+  for (const headers of [{ authorization: "Bearer abc" }, { "x-lumex-credential": "abc" }]) {
+    assert.equal((await h.request({ path: "/api/library", jar, headers })).status, 403);
+  }
+}));
+
+test("media: ranges, 416 and HEAD pass through without a body", () => withHarness({}, async (h) => {
+  const { jar } = await h.login();
+  const ranged = await h.request({ path: `/s/${TOKEN}/media/m1`, jar, headers: { range: "bytes=10-19" } });
+  assert.equal(ranged.status, 206);
+  assert.equal(ranged.headers["content-range"], "bytes 10-19/1000");
+  assert.equal(ranged.headers["content-length"], "10");
+  assert.equal(ranged.headers["accept-ranges"], "bytes");
+  assert.equal(ranged.body.length, 10);
+  assert.equal((await h.request({ path: `/s/${TOKEN}/file/m1`, jar, headers: { range: "bytes=5000-" } })).status, 416);
+  const head = await h.request({ method: "HEAD", path: `/s/${TOKEN}/media/m1`, jar });
+  assert.equal(head.status, 200);
+  assert.equal(head.headers["content-length"], "1000");
+  assert.equal(head.body, "");
+  assert.equal((await h.request({ path: `/s/${TOKEN}/media/m1`, jar, headers: { range: "bytes=0-1,5-6" } })).status, 400);
+  assert.equal((await h.request({ path: "/api/library", jar, headers: { range: "bytes=0-1" } })).status, 400);
+}));
+
+test("state-changing API calls need exact origin, session CSRF and an exact body", () => withHarness({}, async (h) => {
+  const { jar, session } = await h.login();
+  const post = (over = {}) => h.request({
+    method: "POST", path: "/api/favorite", jar, json: { movieId: "m1", on: true },
+    ...over, headers: { origin: ORIGIN, "x-lumex-csrf": session.csrfToken, ...(over.headers || {}) },
+  });
+  const before = h.fakeHost.requests.length;
+  assert.equal((await post({ headers: { "x-lumex-csrf": null } })).status, 403);
+  assert.equal((await post({ headers: { "x-lumex-csrf": "x".repeat(43) } })).status, 403);
+  assert.equal((await post({ headers: { origin: "https://evil.example" } })).status, 403);
+  assert.equal((await post({ json: { movieId: "m1", on: true, profileId: "other" } })).status, 400);
+  assert.equal((await post({ json: { movieId: "../x", on: true } })).status, 400);
+  assert.equal((await post({ json: { movieId: "m1", on: "yes" } })).status, 400);
+  assert.equal(h.fakeHost.requests.length, before);
+  const ok = await post();
+  assert.equal(ok.status, 200);
+  assert.deepEqual(JSON.parse(h.fakeHost.requests.at(-1).body), { movieId: "m1", on: true });
+  assert.equal((await h.request({ path: "/api/library", jar, body: "x", headers: { "content-type": "application/json" } })).status, 400,
+    "GET with a body is rejected");
+}));
+
+test("logout revokes the session, closes its open stream and notifies the host", () => withHarness({}, async (h) => {
+  const { jar, session } = await h.login({ rememberDevice: true });
+  const stream = await h.request({ path: `/s/${TOKEN}/media/slow`, jar: new Map(jar), abortAfterHeaders: true });
+  assert.equal(stream.status, 200);
+  const closed = new Promise((r) => stream.res.on("close", r));
+  const sessionId = h.gateway.sessions.list()[0].sessionId;
+  assert.equal(h.gateway.openCount(sessionId), 1);
+  const out = await h.request({ method: "POST", path: "/logout", jar, headers: { origin: ORIGIN, "x-lumex-csrf": session.csrfToken } });
+  assert.deepEqual(out.json, { ok: true });
+  await closed;
+  await tick(50);
+  assert.equal(h.fakeHost.open.size, 0, "upstream stream was cancelled");
+  assert.equal(h.gateway.openCount(sessionId), 0);
+  assert.equal(h.gateway.devices.list().length, 0, "the remembered device is revoked too");
+  assert.equal(jar.size, 0, "cookies cleared");
+  assert.ok(h.fakeHost.revokes.some((n) => n && n.sessionIds && n.sessionIds.includes(sessionId)));
+  assert.equal((await h.request({ path: "/api/library", jar })).status, 401);
+}));
+
+test("logout needs the session CSRF token", () => withHarness({}, async (h) => {
+  const { jar } = await h.login();
+  const res = await h.request({ method: "POST", path: "/logout", jar, headers: { origin: ORIGIN } });
+  assert.equal(res.status, 403);
+  assert.equal((await h.request({ path: "/api/session", jar })).status, 200);
+}));
+
+test("idle expiry: playback bytes count as activity, /api/session polling does not", () => withHarness({ limits: { mediaActivityIntervalMs: 0 } }, async (h) => {
+  const { jar } = await h.login();
+  h.clock.advance(20 * MIN);
+  assert.equal((await h.request({ path: "/api/session", jar })).status, 200);
+  h.clock.advance(11 * MIN);
+  assert.equal((await h.request({ path: "/api/session", jar })).status, 401, "heartbeats do not extend idle time");
+
+  const second = await h.login();
+  const stream = await h.request({ path: `/s/${TOKEN}/media/slow`, jar: second.jar, abortAfterHeaders: true });
+  stream.res.resume();
+  for (let i = 0; i < 4; i++) {
+    h.clock.advance(20 * MIN);
+    await tick(60);
+    h.gateway.sweep();
+  }
+  assert.equal(h.gateway.sessions.list().length, 1, "an active stream keeps the session alive past 30 minutes");
+  const closed = new Promise((r) => stream.res.on("close", r));
+  h.clock.advance(12 * 60 * MIN);
+  h.gateway.sweep();
+  await closed;
+  assert.equal(h.gateway.sessions.list().length, 0, "absolute expiry closes even an active stream");
+}));
+
+test("remember device: restores after session loss and restart, rotates, and dies with password reset", () => withHarness({}, async (h) => {
+  const { jar } = await h.login({ rememberDevice: true });
+  const first = jar.get("__Host-lumex_remember");
+  assert.match(first, /^[a-f0-9]{32}\.[A-Za-z0-9_-]{43}$/);
+  h.clock.advance(31 * MIN);
+  const restored = await h.request({ path: "/api/library", jar });
+  assert.equal(restored.status, 200);
+  assert.notEqual(jar.get("__Host-lumex_remember"), first, "credential rotated on use");
+  assert.match(restored.setCookie.find((c) => c.startsWith("__Host-lumex_remember=")), /Max-Age=\d+/);
+
+  h.gateway.sessions.revokeAll("shutdown"); // simulate a restart: live sessions are gone
+  jar.delete("__Host-lumex_session");
+  assert.equal((await h.request({ path: "/api/session", jar })).status, 200);
+
+  const stolen = new Map([["__Host-lumex_remember", first]]);
+  h.clock.advance(2 * MIN);
+  assert.equal((await h.request({ path: "/api/session", jar: stolen })).status, 401, "a rotated-out credential fails");
+  assert.equal(h.gateway.devices.list().length, 0, "and revokes the device");
+  assert.equal(h.gateway.sessions.list().length, 0);
+
+  const again = await h.login({ rememberDevice: true });
+  await h.gateway.setPassword("a different long passphrase");
+  again.jar.delete("__Host-lumex_session");
+  assert.equal((await h.request({ path: "/api/session", jar: again.jar })).status, 401);
+}));
+
+test("backend failure fails closed with a generic 503", () => withHarness({}, async (h) => {
+  const { jar } = await h.login();
+  h.fakeHost.down = true;
+  const res = await h.request({ path: "/api/library", jar });
+  assert.equal(res.status, 503);
+  assert.deepEqual(res.json, { ok: false, error: "unavailable" });
+}));
+
+test("no password configured: login is unavailable, nothing else opens", () => withHarness({ setPassword: false }, async (h) => {
+  const { res } = await h.login();
+  assert.equal(res.status, 503);
+  assert.equal(res.json.error, "unavailable");
+  assert.equal((await h.request({ path: "/api/library" })).status, 401);
+}));
+
+test("logs never contain passwords, cookies or tokens", () => withHarness({}, async (h) => {
+  const { jar, session } = await h.login({ rememberDevice: true });
+  await h.login({ password: "wrong password here" });
+  await h.request({ path: `/s/${TOKEN}/media/m1`, jar });
+  const text = JSON.stringify(h.events);
+  for (const secret of [PASSWORD, "wrong password here", session.csrfToken, ...jar.values(), TOKEN, "/api/"]) {
+    assert.equal(text.includes(secret), false, secret);
+  }
+}));
+
+const FRONTEND_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "app", "src", "web-share");
+const hasFrontend = fs.existsSync(path.join(FRONTEND_DIR, "login.html")) && fs.existsSync(path.join(FRONTEND_DIR, "assets", "login.js"));
+
+test("frontend login template: token injected, four anonymous assets, the rest of /assets stays private",
+  { skip: !hasFrontend && "frontend login assets not present" },
+  () => withHarness({ loginDir: FRONTEND_DIR }, async (h) => {
+    const page = await h.request({ path: "/login" });
+    assert.equal(page.status, 200);
+    assert.equal(page.body.includes("__LUMEX_CSRF_TOKEN__"), false);
+    assert.match(page.body, /name="csrfToken" value="\d+\.[A-Za-z0-9_-]{43}"/);
+    assert.match(page.headers["content-security-policy"], /font-src 'self'/);
+    for (const p of ["/assets/login.js", "/assets/login.css", "/assets/tokens.css", "/assets/fonts/Inter.ttf"]) {
+      assert.equal((await h.request({ path: p })).status, 200, p);
+    }
+    assert.equal((await h.request({ path: "/assets/api.js" })).status, 401);
+    assert.equal(h.fakeHost.requests.length, 0);
+    assert.equal((await h.login()).res.status, 200, "the injected token works for POST /login");
+  }));
+
+test("parallel requests restoring from one remember cookie share a single new session", () => withHarness({}, async (h) => {
+  const { jar } = await h.login({ rememberDevice: true });
+  h.clock.advance(31 * MIN);
+  jar.delete("__Host-lumex_session");
+  const cookieOnly = () => h.request({ path: "/api/library", jar: new Map(jar) });
+  const results = await Promise.all([cookieOnly(), cookieOnly(), cookieOnly()]);
+  assert.deepEqual(results.map((r) => r.status), [200, 200, 200]);
+  assert.equal(h.gateway.sessions.list().length, 1);
+  assert.equal(results.filter((r) => r.setCookie.some((c) => c.startsWith("__Host-lumex_session="))).length, 1);
+}));
+
+test("an unusable login directory fails closed at startup", async () => {
+  const { buildConfig } = await import("../src/config.mjs");
+  const { createGateway } = await import("../src/gateway.mjs");
+  const { EDGE_KEY: e, SERVICE_KEY, MANAGEMENT_KEY, tempDir } = await import("./helpers.mjs");
+  const dir = tempDir();
+  try {
+    const config = buildConfig({ hosts: [HOST], edgeKey: e, serviceKey: SERVICE_KEY, managementKey: MANAGEMENT_KEY, stateDir: dir, loginDir: dir });
+    assert.throws(() => createGateway({ config }), /login assets unusable/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("revoking a remembered session prevents immediate cookie restoration", () => withHarness({}, async h => {
+  const { jar } = await h.login({ rememberDevice: true });
+  assert.equal(h.gateway.revokeSession(h.gateway.sessions.list()[0].sessionId), true);
+  assert.equal((await h.request({ path: "/api/session", jar })).status, 401);
+  assert.equal(h.gateway.devices.list().length, 0);
+}));
+
+test("cold stream header timeout fails closed and leaves the session usable", () =>
+  withHarness({ limits: { upstreamHeadersTimeoutMs: 100 } }, async h => {
+    const { jar } = await h.login();
+    assert.equal((await h.request({ path: "/s/" + TOKEN + "/media/cold", jar })).status, 503);
+    assert.equal((await h.request({ path: "/api/library", jar })).status, 200);
+  }));
+
+test("a password reset during an in-flight login refuses the old password", async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const h = await startHarness({ verifyPassword: async () => { await gate; return true; } });
+  try {
+    const pending = h.login({ rememberDevice: true });
+    await tick(20);
+    await h.gateway.setPassword("a different long passphrase");
+    release();
+    const { res } = await pending;
+    assert.equal(res.status, 401);
+    assert.equal(h.gateway.sessions.list().length, 0);
+    assert.equal(h.gateway.devices.list().length, 0);
+  } finally {
+    await h.close();
+  }
+});
+
+test("a rotated-out remember secret never mints a session once no sibling exists", () => withHarness({}, async (h) => {
+  const { jar } = await h.login({ rememberDevice: true });
+  const first = jar.get("__Host-lumex_remember");
+  h.clock.advance(31 * MIN);
+  jar.delete("__Host-lumex_session");
+  assert.equal((await h.request({ path: "/api/library", jar })).status, 200, "rotates");
+  h.gateway.sessions.revokeAll("shutdown"); // restart inside the grace window
+  const old = new Map([["__Host-lumex_remember", first]]);
+  assert.equal((await h.request({ path: "/api/session", jar: old })).status, 401);
+  assert.equal(h.gateway.sessions.list().length, 0);
+}));
+
+test("an explicit :443 in Host names the same origin; other ports do not", () => withHarness({}, async (h) => {
+  assert.equal((await h.request({ path: "/login", headers: { host: HOST + ":443" } })).status, 200);
+  assert.equal((await h.request({ path: "/login", headers: { host: HOST + ":8443" } })).status, 421);
+}));

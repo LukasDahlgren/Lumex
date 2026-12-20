@@ -1,0 +1,636 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const http = require("node:http");
+const os = require("node:os");
+const path = require("node:path");
+const { test } = require("node:test");
+const vm = require("node:vm");
+
+const {
+  MANAGEMENT_KEY_HEADER,
+  WEB_SHARE_MANAGEMENT_HOST,
+  WEB_SHARE_MANAGEMENT_PORT,
+  createWebShareManagementClient,
+  readManagementKey,
+  resolveManagementKeyPath,
+} = require("../dist/main/web-share-management");
+const { registerSharingIpcHandlers } = require("../dist/main/ipc/sharing");
+
+const VALID_KEY = "A".repeat(40) + "9876543210";
+
+function withTempKeyFile(contents, fn) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-mgmt-test-"));
+  const filePath = path.join(dir, "management-key.txt");
+  if (contents !== null) fs.writeFileSync(filePath, contents, "utf8");
+  return Promise.resolve()
+    .then(() => fn(filePath))
+    .finally(() => fs.rmSync(dir, { recursive: true, force: true }));
+}
+
+function startMockGateway(handler) {
+  return new Promise((resolve, reject) => {
+    const server = http.createServer((req, res) => {
+      const chunks = [];
+      req.on("data", (c) => chunks.push(c));
+      req.on("end", () => {
+        let body = null;
+        if (chunks.length) {
+          try {
+            body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          } catch {
+            body = null;
+          }
+        }
+        handler(req, res, body);
+      });
+    });
+    server.on("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const addr = server.address();
+      resolve({
+        port: addr.port,
+        close: () => new Promise((done) => server.close(done)),
+      });
+    });
+  });
+}
+
+function sendJson(res, status, payload) {
+  const buf = Buffer.from(JSON.stringify(payload), "utf8");
+  res.writeHead(status, { "Content-Type": "application/json", "Content-Length": buf.length });
+  res.end(buf);
+}
+
+test("constants pin loopback host 127.0.0.1 and port 47103", () => {
+  assert.equal(WEB_SHARE_MANAGEMENT_HOST, "127.0.0.1");
+  assert.equal(WEB_SHARE_MANAGEMENT_PORT, 47103);
+  assert.equal(MANAGEMENT_KEY_HEADER, "x-lumex-management-key");
+});
+
+test("resolveManagementKeyPath uses env override or Windows ProgramData default", () => {
+  const fromEnv = resolveManagementKeyPath(
+    { LUMEX_GATEWAY_MANAGEMENT_KEY_FILE: "/etc/lumex/management-key.txt" },
+    "darwin",
+  );
+  assert.deepEqual(fromEnv, { ok: true, filePath: "/etc/lumex/management-key.txt" });
+
+  const relEnv = resolveManagementKeyPath({ LUMEX_GATEWAY_MANAGEMENT_KEY_FILE: "relative/key.txt" }, "darwin");
+  assert.equal(relEnv.ok, false);
+  assert.equal(relEnv.error, "key_invalid");
+
+  const winDefault = resolveManagementKeyPath({ ProgramData: "D:\\ProgramData" }, "win32");
+  assert.deepEqual(winDefault, {
+    ok: true,
+    filePath: "D:\\ProgramData\\Lumex\\web-share\\shared-auth\\management-key.txt",
+  });
+
+  const winFallback = resolveManagementKeyPath({}, "win32");
+  assert.deepEqual(winFallback, {
+    ok: true,
+    filePath: "C:\\ProgramData\\Lumex\\web-share\\shared-auth\\management-key.txt",
+  });
+
+  const macUnset = resolveManagementKeyPath({}, "darwin");
+  assert.equal(macUnset.ok, false);
+  assert.equal(macUnset.error, "key_missing");
+});
+
+test("readManagementKey validates length, charset, BOM, and error states without leaking key", async () => {
+  await withTempKeyFile(`\uFEFF${VALID_KEY}\r\n`, (filePath) => {
+    const res = readManagementKey({ LUMEX_GATEWAY_MANAGEMENT_KEY_FILE: filePath }, process.platform);
+    assert.deepEqual(res, { ok: true, key: VALID_KEY });
+  });
+
+  await withTempKeyFile("too-short-secret", (filePath) => {
+    const res = readManagementKey({ LUMEX_GATEWAY_MANAGEMENT_KEY_FILE: filePath }, process.platform);
+    assert.equal(res.ok, false);
+    assert.equal(res.error, "key_invalid");
+    assert.doesNotMatch(res.message, /too-short-secret/);
+  });
+
+  await withTempKeyFile("contains spaces ".repeat(3), (filePath) => {
+    const res = readManagementKey({ LUMEX_GATEWAY_MANAGEMENT_KEY_FILE: filePath }, process.platform);
+    assert.equal(res.ok, false);
+    assert.equal(res.error, "key_invalid");
+  });
+
+  await withTempKeyFile(null, (filePath) => {
+    const res = readManagementKey({ LUMEX_GATEWAY_MANAGEMENT_KEY_FILE: filePath }, process.platform);
+    assert.equal(res.ok, false);
+    assert.equal(res.error, "key_missing");
+  });
+
+  const unreadable = readManagementKey(
+    { LUMEX_GATEWAY_MANAGEMENT_KEY_FILE: "/restricted/management-key.txt" },
+    "darwin",
+    {
+      statSync: () => {
+        const err = new Error("EACCES");
+        err.code = "EACCES";
+        throw err;
+      },
+      readFileSync: () => {
+        throw new Error("should not reach");
+      },
+    },
+  );
+  assert.equal(unreadable.ok, false);
+  assert.equal(unreadable.error, "key_unreadable");
+});
+
+test("management client sends strict loopback headers, projects state, and handles actions and errors", async () => {
+  await withTempKeyFile(VALID_KEY, async (keyFile) => {
+    const seenRequests = [];
+    let passwordConfigured = false;
+    let sessions = [
+      {
+        sessionId: "a1b2c3d4e5f60718293a4b5c6d7e8f90",
+        deviceId: "00112233445566778899aabbccddeeff",
+        createdAtMs: 1_700_000_000_000,
+        lastActiveAtMs: 1_700_000_100_000,
+        expiresAtMs: 1_700_001_900_000,
+        absoluteExpiresAtMs: 1_700_043_200_000,
+        secretLeak: "must-be-stripped",
+      },
+    ];
+    let devices = [
+      {
+        deviceId: "00112233445566778899aabbccddeeff",
+        createdAtMs: 1_700_000_000_000,
+        lastUsedAtMs: 1_700_000_100_000,
+        expiresAtMs: 1_702_592_000_000,
+        secretHash: "must-be-stripped",
+      },
+    ];
+
+    const gw = await startMockGateway((req, res, body) => {
+      seenRequests.push({ method: req.method, url: req.url, headers: { ...req.headers }, body });
+      if (req.headers[MANAGEMENT_KEY_HEADER] !== VALID_KEY) {
+        return sendJson(res, 403, { ok: false, error: "forbidden" });
+      }
+      if (req.headers.origin !== undefined || req.headers.cookie !== undefined) {
+        return sendJson(res, 403, { ok: false, error: "forbidden" });
+      }
+      if (req.method === "GET" && req.url === "/health") {
+        return sendJson(res, 200, { ok: true, passwordConfigured, sessions: sessions.length, devices: devices.length });
+      }
+      if (req.method === "GET" && req.url === "/sessions") {
+        return sendJson(res, 200, { ok: true, sessions, devices });
+      }
+      if (req.method === "POST" && req.url === "/password") {
+        if (body?.password === "password123456") {
+          return sendJson(res, 400, { ok: false, error: "weak_password", reason: "common" });
+        }
+        if (body?.password === "trigger-busy-123456") {
+          return sendJson(res, 409, { ok: false, error: "busy" });
+        }
+        passwordConfigured = true;
+        sessions = [];
+        devices = [];
+        return sendJson(res, 200, { ok: true });
+      }
+      if (req.method === "POST" && req.url === "/sessions/revoke") {
+        const before = sessions.length;
+        sessions = sessions.filter((s) => s.sessionId !== body?.sessionId);
+        return sendJson(res, 200, { ok: true, revoked: sessions.length !== before });
+      }
+      if (req.method === "POST" && req.url === "/devices/revoke") {
+        const before = devices.length;
+        devices = devices.filter((d) => d.deviceId !== body?.deviceId);
+        return sendJson(res, 200, { ok: true, revoked: devices.length !== before });
+      }
+      if (req.method === "POST" && req.url === "/revoke-all") {
+        sessions = [];
+        devices = [];
+        return sendJson(res, 200, { ok: true });
+      }
+      return sendJson(res, 404, { ok: false, error: "not_found" });
+    });
+
+    try {
+      const client = createWebShareManagementClient({
+        port: gw.port,
+        env: { LUMEX_GATEWAY_MANAGEMENT_KEY_FILE: keyFile },
+      });
+
+      const state = await client.getManagementState(true);
+      assert.equal(state.viewerEnabled, true);
+      assert.equal(state.gateway.reachable, true);
+      assert.equal(state.gateway.passwordConfigured, false);
+      assert.equal(state.sessions.length, 1);
+      assert.equal("secretLeak" in state.sessions[0], false);
+      assert.equal(state.devices.length, 1);
+      assert.equal("secretHash" in state.devices[0], false);
+      assert.equal(seenRequests[0].headers.host, `127.0.0.1:${gw.port}`);
+      assert.equal(seenRequests[0].headers.origin, undefined);
+      assert.equal(seenRequests[0].headers.cookie, undefined);
+
+      // Weak password error does not echo the password
+      const weak = await client.setPassword("password123456");
+      assert.equal(weak.ok, false);
+      assert.equal(weak.error, "weak_password");
+      assert.equal(weak.reason, "common");
+      assert.doesNotMatch(JSON.stringify(weak), /password123456/);
+
+      // Busy error
+      const busy = await client.setPassword("trigger-busy-123456");
+      assert.equal(busy.ok, false);
+      assert.equal(busy.error, "busy");
+
+      // Invalid session/device IDs rejected locally
+      const badSession = await client.revokeSession("../evil");
+      assert.equal(badSession.ok, false);
+      assert.equal(badSession.error, "bad_request");
+
+      const badDevice = await client.revokeDevice("not-hex!");
+      assert.equal(badDevice.ok, false);
+      assert.equal(badDevice.error, "bad_request");
+
+      // Revoke individual session & device
+      const revSession = await client.revokeSession("a1b2c3d4e5f60718293a4b5c6d7e8f90");
+      assert.deepEqual(revSession, { ok: true, revoked: true });
+      const revDevice = await client.revokeDevice("00112233445566778899aabbccddeeff");
+      assert.deepEqual(revDevice, { ok: true, revoked: true });
+
+      // Set valid password
+      const pwOk = await client.setPassword("correct-horse-battery-staple-2026");
+      assert.deepEqual(pwOk, { ok: true });
+      assert.doesNotMatch(JSON.stringify(pwOk), /correct-horse-battery-staple-2026/);
+
+      // Revoke all
+      const revAll = await client.revokeAll();
+      assert.deepEqual(revAll, { ok: true });
+
+      // Unauthorized key never leaks key in result
+      const wrongKey = "B".repeat(40);
+      await withTempKeyFile(wrongKey, async (wrongKeyFile) => {
+        const badClient = createWebShareManagementClient({
+          port: gw.port,
+          env: { LUMEX_GATEWAY_MANAGEMENT_KEY_FILE: wrongKeyFile },
+        });
+        const unauth = await badClient.getManagementState(false);
+        assert.equal(unauth.gateway.reachable, false);
+        assert.equal(unauth.gateway.error, "unauthorized");
+        assert.doesNotMatch(JSON.stringify(unauth), new RegExp(wrongKey));
+      });
+    } finally {
+      await gw.close();
+    }
+
+    // Unreachable gateway after server closes
+    const offlineClient = createWebShareManagementClient({
+      port: gw.port,
+      env: { LUMEX_GATEWAY_MANAGEMENT_KEY_FILE: keyFile },
+    });
+    const offline = await offlineClient.getManagementState(false);
+    assert.equal(offline.gateway.reachable, false);
+    assert.equal(offline.gateway.error, "gateway_unreachable");
+    assert.doesNotMatch(JSON.stringify(offline), new RegExp(VALID_KEY));
+  });
+});
+
+test("registerSharingIpcHandlers wires trusted management IPC and viewer toggle", async () => {
+  const handlers = new Map();
+  let viewerEnabled = false;
+  let passwordSetCalls = 0;
+  let revokeSessionCalls = [];
+  let revokeDeviceCalls = [];
+  let revokeAllCalls = 0;
+  let gatewayUp = true;
+
+  const mockManagement = {
+    async getManagementState(enabled) {
+      return {
+        viewerEnabled: enabled,
+        gateway: { reachable: gatewayUp, passwordConfigured: passwordSetCalls > 0, sessionCount: 1, deviceCount: 1 },
+        sessions: [
+          {
+            sessionId: "abcdef0123456789abcdef0123456789",
+            deviceId: null,
+            createdAtMs: 1000,
+            lastActiveAtMs: 2000,
+            expiresAtMs: 5000,
+            absoluteExpiresAtMs: 9000,
+          },
+        ],
+        devices: [
+          {
+            deviceId: "1234567890abcdef1234567890abcdef",
+            createdAtMs: 1000,
+            lastUsedAtMs: 2000,
+            expiresAtMs: 9000,
+          },
+        ],
+      };
+    },
+    async setPassword(pw) {
+      passwordSetCalls += 1;
+      if (pw.length < 12) return { ok: false, error: "weak_password", reason: "too_short", message: "Too short" };
+      return { ok: true };
+    },
+    async revokeSession(id) {
+      revokeSessionCalls.push(id);
+      return { ok: true, revoked: true };
+    },
+    async revokeDevice(id) {
+      revokeDeviceCalls.push(id);
+      return { ok: true, revoked: true };
+    },
+    async revokeAll() {
+      revokeAllCalls += 1;
+      return gatewayUp ? { ok: true } : { ok: false, error: "unavailable", message: "offline" };
+    },
+  };
+
+  registerSharingIpcHandlers(
+    {
+      handleTrusted: (channel, handler) => handlers.set(channel, handler),
+      getMainWindow: () => null,
+      answerQuitPrompt: () => {},
+      syncSharingPowerSaveBlocker: () => {},
+      choosePlaybackStart: async () => 0,
+    },
+    {
+      management: mockManagement,
+      isViewerEnabled: () => viewerEnabled,
+      setViewerEnabled: async (enabled) => {
+        viewerEnabled = enabled;
+      },
+    },
+  );
+
+  for (const ch of [
+    "lumex:getWebShareManagementState",
+    "lumex:setWebShareViewerEnabled",
+    "lumex:setWebSharePassword",
+    "lumex:revokeWebShareSession",
+    "lumex:revokeWebShareRememberedDevice",
+    "lumex:revokeAllWebShareSessions",
+  ]) {
+    assert.equal(typeof handlers.get(ch), "function", `missing trusted IPC handler ${ch}`);
+  }
+
+  const initial = await handlers.get("lumex:getWebShareManagementState")({});
+  assert.equal(initial.viewerEnabled, false);
+  assert.equal(initial.gateway.reachable, true);
+
+  const badToggle = await handlers.get("lumex:setWebShareViewerEnabled")({}, "yes");
+  assert.equal(badToggle.ok, false);
+  assert.equal(badToggle.error, "bad_request");
+
+  assert.equal((await handlers.get("lumex:setWebShareViewerEnabled")({}, true)).ok, false);
+
+  const badPwType = await handlers.get("lumex:setWebSharePassword")({}, 12345);
+  assert.equal(badPwType.ok, false);
+  assert.equal(badPwType.error, "bad_request");
+
+  const pwRes = await handlers.get("lumex:setWebSharePassword")({}, "long-unique-viewer-passphrase-2026");
+  assert.equal(pwRes.ok, true);
+  assert.equal(pwRes.state.gateway.passwordConfigured, true);
+
+  const enabledRes = await handlers.get("lumex:setWebShareViewerEnabled")({}, true);
+  assert.equal(enabledRes.ok, true);
+  assert.equal(enabledRes.state.viewerEnabled, true);
+
+  const revS = await handlers.get("lumex:revokeWebShareSession")({}, "abcdef0123456789abcdef0123456789");
+  assert.equal(revS.ok, true);
+  assert.deepEqual(revokeSessionCalls, ["abcdef0123456789abcdef0123456789"]);
+
+  const revD = await handlers.get("lumex:revokeWebShareRememberedDevice")({}, "1234567890abcdef1234567890abcdef");
+  assert.equal(revD.ok, true);
+  assert.deepEqual(revokeDeviceCalls, ["1234567890abcdef1234567890abcdef"]);
+
+  const revAll = await handlers.get("lumex:revokeAllWebShareSessions")({});
+  assert.equal(revAll.ok, true);
+  assert.equal(revokeAllCalls, 1);
+  assert.equal((await handlers.get("lumex:setWebShareViewerEnabled")({}, false)).ok, true);
+  assert.equal(viewerEnabled, false);
+  assert.equal(revokeAllCalls, 2);
+
+  // Disabling while the gateway is offline owes a revoke-all, delivered on the next reachable poll.
+  assert.equal((await handlers.get("lumex:setWebShareViewerEnabled")({}, true)).ok, true);
+  gatewayUp = false;
+  const offline = await handlers.get("lumex:setWebShareViewerEnabled")({}, false);
+  assert.equal(offline.ok, false);
+  assert.equal(viewerEnabled, false, "the listener still closes");
+  assert.equal(revokeAllCalls, 3, "one attempt on disable");
+  await handlers.get("lumex:getWebShareManagementState")({});
+  assert.equal(revokeAllCalls, 3, "no attempt while unreachable");
+  gatewayUp = true;
+  await handlers.get("lumex:getWebShareManagementState")({});
+  assert.equal(revokeAllCalls, 4, "delivered once the gateway responds");
+  await handlers.get("lumex:getWebShareManagementState")({});
+  assert.equal(revokeAllCalls, 4, "and only once");
+});
+
+test("preload exposes management IPC methods and never touches key files or headers", () => {
+  const preloadSrc = fs.readFileSync(path.join(__dirname, "../src/preload/index.ts"), "utf8");
+  for (const method of [
+    "getWebShareManagementState",
+    "setWebShareViewerEnabled",
+    "setWebSharePassword",
+    "revokeWebShareSession",
+    "revokeWebShareRememberedDevice",
+    "revokeAllWebShareSessions",
+  ]) {
+    assert.match(preloadSrc, new RegExp(`\\b${method}\\b`), `preload missing ${method}`);
+  }
+  assert.doesNotMatch(preloadSrc, /LUMEX_GATEWAY_MANAGEMENT_KEY_FILE|management-key\.txt|x-lumex-management-key/);
+});
+
+test("renderer sharing-page management controls handle toggle, password, revocation, and secret clearing", async () => {
+  function makeNode(tag, id = "") {
+    const listeners = new Map();
+    const classes = new Set();
+    const node = {
+      tagName: String(tag).toUpperCase(),
+      id,
+      className: "",
+      textContent: "",
+      value: "",
+      type: "",
+      title: "",
+      hidden: false,
+      disabled: false,
+      dataset: {},
+      style: {},
+      children: [],
+      attributes: {},
+      classList: {
+        add: (...c) => c.forEach((x) => classes.add(x)),
+        remove: (...c) => c.forEach((x) => classes.delete(x)),
+        toggle: (c, force) => (force === undefined ? (classes.has(c) ? classes.delete(c) : classes.add(c)) : (force ? classes.add(c) : classes.delete(c))),
+        contains: (c) => classes.has(c),
+      },
+      setAttribute(k, v) { this.attributes[k] = String(v); },
+      getAttribute(k) { return this.attributes[k]; },
+      append(...items) { this.children.push(...items); },
+      appendChild(item) { this.children.push(item); return item; },
+      replaceChildren(...items) { this.children = [...items]; },
+      querySelector() { return null; },
+      remove() {},
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      async trigger(type, event = { preventDefault() {} }) {
+        for (const fn of listeners.get(type) || []) await fn(event);
+      },
+    };
+    return node;
+  }
+
+  const ids = [
+    "sharingPage", "sharingClients", "sharingPairedGroup", "webShareDevices",
+    "sharingClientsTitle", "sharingSummary", "sharingDlnaStatus", "sharingDlnaStatusSub",
+    "sharingDlnaLanRow", "sharingDlnaNote", "sharingDlnaError",
+    "webShareMgmtCard", "webShareViewerStatusPill", "webShareGatewayStatusPill",
+    "webShareMgmtSummary", "webShareMgmtRefreshBtn", "webShareViewerToggleBtn",
+    "webShareMgmtError", "webSharePasswordForm", "webSharePasswordInput",
+    "webSharePasswordConfirmInput", "webSharePasswordToggleBtn", "webSharePasswordSubmitBtn",
+    "webSharePasswordError", "webShareSessionsHeading", "webShareRevokeAllBtn",
+    "webShareSessionsList", "webShareRememberedHeading", "webShareRememberedDevicesList",
+  ];
+  const nodes = new Map(ids.map((id) => [id, makeNode("div", id)]));
+  nodes.get("webSharePasswordInput").type = "password";
+  nodes.get("webSharePasswordConfirmInput").type = "password";
+
+  const now = Date.now();
+  let state = {
+    viewerEnabled: false,
+    gateway: { reachable: true, passwordConfigured: false, sessionCount: 1, deviceCount: 1 },
+    sessions: [
+      {
+        sessionId: "aaaa1111bbbb2222cccc3333dddd4444",
+        deviceId: "eeee5555ffff66660000777788889999",
+        createdAtMs: now - 60_000,
+        lastActiveAtMs: now - 30_000,
+        expiresAtMs: now + 1_200_000,
+        absoluteExpiresAtMs: now + 3_600_000,
+      },
+    ],
+    devices: [
+      {
+        deviceId: "eeee5555ffff66660000777788889999",
+        createdAtMs: now - 86_400_000,
+        lastUsedAtMs: now - 30_000,
+        expiresAtMs: now + 86_400_000 * 10,
+      },
+    ],
+  };
+
+  const calls = [];
+  const toasts = [];
+  const lumex = {
+    getSharingActivity: async () => ({ generatedAt: now, dlnaRunning: false, webRunning: false, totals: {}, clients: [] }),
+    getDlnaState: async () => ({ status: "stopped" }),
+    onDlnaState: () => () => {},
+    getWebShareState: async () => ({ running: false, urls: [], devices: [] }),
+    onWebShareState: () => () => {},
+    getWebShareManagementState: async () => { calls.push(["getState"]); return state; },
+    setWebShareViewerEnabled: async (enabled) => {
+      calls.push(["setEnabled", enabled]);
+      state = { ...state, viewerEnabled: enabled };
+      return { ok: true, state };
+    },
+    setWebSharePassword: async (pw) => {
+      calls.push(["setPassword", pw.length]);
+      state = {
+        ...state,
+        gateway: { ...state.gateway, passwordConfigured: true, sessionCount: 0, deviceCount: 0 },
+        sessions: [],
+        devices: [],
+      };
+      return { ok: true, state };
+    },
+    revokeWebShareSession: async (id) => {
+      calls.push(["revokeSession", id]);
+      state = { ...state, sessions: state.sessions.filter((s) => s.sessionId !== id) };
+      return { ok: true, revoked: true, state };
+    },
+    revokeWebShareRememberedDevice: async (id) => {
+      calls.push(["revokeDevice", id]);
+      state = { ...state, devices: state.devices.filter((d) => d.deviceId !== id) };
+      return { ok: true, revoked: true, state };
+    },
+    revokeAllWebShareSessions: async () => {
+      calls.push(["revokeAll"]);
+      state = { ...state, sessions: [], devices: [] };
+      return { ok: true, state };
+    },
+  };
+
+  const sandbox = {
+    window: {},
+    document: {
+      hidden: false,
+      createElement: (tag) => makeNode(tag),
+      addEventListener: () => {},
+    },
+    setInterval: () => 1,
+    clearInterval: () => {},
+    Date,
+    Math,
+    JSON,
+    Number,
+    String,
+    Boolean,
+    Array,
+    Map,
+    Set,
+  };
+  const src = fs.readFileSync(path.join(__dirname, "../src/renderer/sharing-page.js"), "utf8");
+  vm.runInNewContext(src, sandbox, { filename: "sharing-page.js" });
+
+  const ctl = sandbox.window.LumexSharingPage.init({
+    $: (id) => nodes.get(id) || null,
+    lumex,
+    showToast: (msg, kind) => toasts.push([msg, kind]),
+    getAllMovies: () => [],
+    posterUrl: () => "",
+    openSettingsToTab: () => {},
+  });
+
+  ctl.show();
+  await new Promise((r) => setImmediate(r));
+
+  assert.equal(nodes.get("webShareViewerStatusPill").textContent, "Disabled");
+  assert.equal(nodes.get("webShareGatewayStatusPill").textContent, "Password not set");
+  assert.equal(nodes.get("webShareSessionsList").children.length, 1);
+  assert.equal(nodes.get("webShareRememberedDevicesList").children.length, 1);
+  assert.equal(nodes.get("webShareRevokeAllBtn").disabled, false);
+
+  // Enable browser access
+  await nodes.get("webShareViewerToggleBtn").trigger("click");
+  assert.equal(nodes.get("webShareViewerStatusPill").textContent, "Enabled");
+  assert.equal(nodes.get("webShareViewerToggleBtn").textContent, "Disable browser access");
+
+  // Revoke session from row button
+  const sessionRevokeBtn = nodes.get("webShareSessionsList").children[0].children[1];
+  await sessionRevokeBtn.trigger("click");
+  assert.deepEqual(calls.find((c) => c[0] === "revokeSession"), ["revokeSession", "aaaa1111bbbb2222cccc3333dddd4444"]);
+
+  // Password mismatch validation
+  nodes.get("webSharePasswordInput").value = "correct-horse-battery-staple";
+  nodes.get("webSharePasswordConfirmInput").value = "different-password-value";
+  await nodes.get("webSharePasswordForm").trigger("submit");
+  assert.match(nodes.get("webSharePasswordError").textContent, /do not match/i);
+
+  // Show/hide toggle & valid submit clears inputs and resets type to password
+  await nodes.get("webSharePasswordToggleBtn").trigger("click");
+  assert.equal(nodes.get("webSharePasswordInput").type, "text");
+  nodes.get("webSharePasswordConfirmInput").value = "correct-horse-battery-staple";
+  await nodes.get("webSharePasswordForm").trigger("submit");
+  assert.equal(nodes.get("webSharePasswordInput").value, "");
+  assert.equal(nodes.get("webSharePasswordConfirmInput").value, "");
+  assert.equal(nodes.get("webSharePasswordInput").type, "password");
+  assert.equal(nodes.get("webShareGatewayStatusPill").textContent, "Gateway ready");
+  assert.equal(nodes.get("webSharePasswordSubmitBtn").textContent, "Reset password");
+
+  // Hiding clears any typed secret
+  nodes.get("webSharePasswordInput").value = "unsaved-secret-value";
+  ctl.hide();
+  assert.equal(nodes.get("webSharePasswordInput").value, "");
+});

@@ -3,6 +3,8 @@
  * TV Sharing share restrictions, header safety checks, progress, and mDNS (`lumex.local`).
  */
 import crypto from "node:crypto";
+import { listenViewer } from "./web-share-viewer-server";
+import { createPlaybackLimiters, throttlePlayback } from "./web-share-playback-bandwidth";
 import fs from "node:fs";
 import path from "node:path";
 import type { DlnaSettings, LibraryFacets, MediaMeta, MovieProgress, TransferJob } from "../shared/types";
@@ -85,6 +87,8 @@ import {
 import { isRfc1918Ipv4, startWebShareMdns, type WebShareMdnsHandle } from "./web-share-mdns";
 import { lanAddressFromUrls, syncCloudflareARecord } from "./web-share-dns";
 import type { WebShareTrustData, WebShareTrustStore } from "./web-share-pairing";
+import { WebShareViewerLists, type ViewerListsData } from "./web-share-viewer-lists";
+import type { WebShareViewerCatalog, WebShareViewerStreaming } from "./web-share-viewer";
 import {
   ensureVerifiedHeader,
   inFlightHeaderChecks,
@@ -366,7 +370,7 @@ const attemptedPosterUrls = new Set<string>();
  * Warm missing posters once in the background when Web Sharing starts (never per HTTP request)
  * into Lumex's own disk cache directory using the SSRF-hardened `fetchPublicHttpsBuffer`.
  */
-function warmPosterDiskCache(entries: Iterable<SharedEntry>, cacheDir: string, generation: number): void {
+function warmPosterDiskCache(entries: Iterable<SharedEntry>, cacheDir: string, alive: () => boolean): void {
   const queue: string[] = [];
   for (const entry of entries) {
     if (queue.length >= POSTER_WARM_MAX_PER_SESSION) break;
@@ -392,7 +396,7 @@ function warmPosterDiskCache(entries: Iterable<SharedEntry>, cacheDir: string, g
     let cursor = 0;
     const worker = async () => {
       while (cursor < queue.length) {
-        if (generation !== hostGeneration) return;
+        if (!alive()) return;
         const url = queue[cursor++];
         try {
           const res = await fetchPublicHttpsBuffer(url, {
@@ -400,7 +404,7 @@ function warmPosterDiskCache(entries: Iterable<SharedEntry>, cacheDir: string, g
             timeoutMs: POSTER_WARM_TIMEOUT_MS,
             headers: { Accept: "image/jpeg,image/png,image/webp;q=0.9" },
           });
-          if (generation !== hostGeneration) return;
+          if (!alive()) return;
           if (!res.ok || res.data.length === 0 || res.data.length > MAX_POSTER_BYTES) continue;
           const detected = sniffPosterImageType(res.data);
           if (!detected) continue;
@@ -567,12 +571,12 @@ function buildSharedHomeShelves(items: ShelfItem[], exclude: string[]): WebShare
   }
 }
 
-function classifySharedEntry(movieId: string, entry: SharedEntry, cachedMedia: MediaMeta | null | undefined) {
+function classifySharedEntry(movieId: string, entry: SharedEntry, cachedMedia: MediaMeta | null | undefined, hls = activeHls) {
   const fileName = entry.localPath ? path.basename(entry.localPath) : entry.title;
-  return classifyForListing(activeHls, movieId, fileName, cachedMedia ?? undefined);
+  return classifyForListing(hls, movieId, fileName, cachedMedia ?? undefined);
 }
 
-export function isSharedMoviePlayable(movieId: string): boolean {
+export function isSharedMoviePlayable(movieId: string, hls = activeHls): boolean {
   const candidate = sharedEntry(movieId);
   if (!candidate) return false;
 
@@ -594,7 +598,7 @@ export function isSharedMoviePlayable(movieId: string): boolean {
     isSanitizedDriveEntry(entry.relPath, entry.size, entry.modTime ?? "", settings.deepCleanedOnly === true)
     ? [entry.relPath] : [];
   return applyShareRestrictions([entry], settings, sanitizedPaths).length > 0 &&
-    classifySharedEntry(movieId, entry, cachedMedia).playable;
+    classifySharedEntry(movieId, entry, cachedMedia, hls).playable;
 }
 
 async function buildLibrary(): Promise<WebShareLibrary> {
@@ -674,6 +678,50 @@ async function buildLibrary(): Promise<WebShareLibrary> {
   return { movies, continueWatching, watchlist, ...(homeShelves.length ? { homeShelves } : {}) };
 }
 
+/**
+ * Every shared title with display metadata only, for browser viewers. Unlike buildLibrary it never
+ * reads the owner's progress, watched flags, favorites, Watchlist, recent order or Home preferences.
+ */
+async function buildViewerCatalog(hls: WebShareHls | null): Promise<WebShareLibrary> {
+  const movies: WebShareMovie[] = [];
+  const cacheDir = getWebSharePosterCacheDir();
+  for (const [id, entry] of sharedEntries(true)) {
+    const meta = resolveMovieMetadata(entry);
+    const hasPoster = meta.remotePosterUrl !== null && findCachedPosterFile(cacheDir, meta.remotePosterUrl) !== null;
+    const cachedMedia = lookupMetaCached(`${entry.relPath}|${entry.size}|${entry.modTime ?? ""}`);
+    const cls = classifySharedEntry(id, entry, cachedMedia, hls);
+    const durationSec = cachedMedia?.duration && cachedMedia.duration > 0 ? cachedMedia.duration : undefined;
+    const { remoteArtUrls: _remoteArtUrls, favorite: _ownerFavorite, ...richMeta } = resolveRichMovieMeta(entry, id);
+    const episode = episodeForPath(entry.relPath, entry.localPath);
+    movies.push({
+      id,
+      title: meta.title,
+      ...(meta.year !== undefined ? { year: meta.year } : {}),
+      ...(hasPoster ? { posterUrl: `/api/poster/${id}` } : {}),
+      ...(meta.overview ? { overview: meta.overview } : {}),
+      ...(durationSec !== undefined ? { durationSec } : {}),
+      playable: cls.playable,
+      ...(cls.playable && cls.delivery ? { delivery: cls.delivery } : {}),
+      ...(!cls.playable && cls.unplayableReason ? { unplayableReason: cls.unplayableReason } : {}),
+      ...(cls.badges?.length ? { badges: cls.badges } : {}),
+      ...richMeta,
+      ...(episode
+        ? {
+          episode: {
+            show: episode.show,
+            showKey: episode.showYear ? `${episode.showKey}|${episode.showYear}` : episode.showKey,
+            season: episode.season,
+            episode: episode.episode,
+            ...(episode.episodeTitle ? { title: episode.episodeTitle } : {}),
+          },
+        }
+        : {}),
+    });
+  }
+  movies.sort((a, b) => a.title.localeCompare(b.title));
+  return { movies, continueWatching: [] };
+}
+
 async function openArt(movieId: string, kind: string): Promise<WebSharePoster | null> {
   if (!isWebShareArtKind(kind)) return null;
   const entry = sharedEntry(movieId);
@@ -737,6 +785,10 @@ function openMedia(movieId: string): Promise<WebShareMediaSource | null> {
 async function openOriginal(movieId: string): Promise<WebShareMediaSource | null> {
   // Over the TV Sharing cap, the TV must take the capped HLS stream; a 404 makes its player fall back to it.
   if (activeHls && await activeHls.overQualityCap(movieId).catch(() => false)) return null;
+  return openViewerOriginal(movieId);
+}
+
+function openViewerOriginal(movieId: string): Promise<WebShareMediaSource | null> {
   return openSharedFile(movieId, (entry) => ORIGINAL_TYPES[path.extname(entry.localPath || entry.relPath).toLowerCase()] ?? null);
 }
 
@@ -757,7 +809,7 @@ async function openSharedFile(
       verifyLocalVideoHeader(localPath, path.basename(localPath)),
     ).catch(() => false);
     if (!safe) return null;
-    return { size: stat.size, contentType, createStream: (start, end) => fs.createReadStream(localPath, { start, end }) };
+    return { size: stat.size, contentType, local: true, createStream: (start, end) => fs.createReadStream(localPath, { start, end }) };
   }
 
   if (!(entry.size > 0)) return null;
@@ -773,9 +825,9 @@ async function openSharedFile(
   return {
     size,
     contentType,
-    createStream: (start, end) => {
+    createStream: (start, end, signal) => {
       allowPlaybackPrefetch(relPath);
-      return openPlaybackRangeStream(relPath, start, end, { size });
+      return openPlaybackRangeStream(relPath, start, end, { size, signal });
     },
   };
 }
@@ -827,6 +879,150 @@ export async function openHlsSource(movieId: string): Promise<WebShareSource | n
       return openPlaybackRangeStream(relPath, start, undefined, { size });
     },
   };
+}
+
+// ---------- Browser viewer adapter ----------
+
+/** Read-only HLS and subtitles over the running sharing session's media pipeline. */
+const viewerStreaming: WebShareViewerStreaming = Object.freeze({
+  async movieInfo(movieId, call) {
+    const hls = activeHls;
+    return hls && sharedEntry(movieId) ? hls.movieInfo(movieId, { signal: call?.signal, client: call?.client }) : null;
+  },
+  async hls(movieId, subPath, query, call) {
+    const hls = activeHls;
+    return hls && sharedEntry(movieId) ? hls.hls(movieId, subPath, query, { signal: call?.signal, client: call?.client }) : null;
+  },
+  async subtitle(movieId, trackId, call) {
+    const hls = activeHls;
+    return hls && sharedEntry(movieId)
+      ? hls.subtitle(movieId, trackId, {
+        signal: call?.signal,
+        client: call?.client,
+        ...(call?.subtitleFormat ? { subtitleFormat: call.subtitleFormat } : {}),
+        ...(call?.subtitlePage !== undefined ? { subtitlePage: call.subtitlePage } : {}),
+      })
+      : null;
+  },
+} satisfies WebShareViewerStreaming);
+
+/**
+ * The only host surface a browser viewer may reach: shared-title lookup, read-only media and
+ * streaming. No progress, history, track memory, prefetch, owner lists, Drive mutation, job or
+ * transfer callback is reachable from it. Viewer lists live in createWebShareViewerLists().
+ */
+export function createWebShareViewerCatalog(streaming: WebShareViewerStreaming = viewerStreaming): WebShareViewerCatalog {
+  return Object.freeze({
+    library: () => buildViewerCatalog(streaming instanceof WebShareHls ? streaming : null),
+    isShared: (movieId: string) => typeof movieId === "string" && sharedEntry(movieId) !== undefined,
+    isMoviePlayable: (id: string) => isSharedMoviePlayable(id, streaming instanceof WebShareHls ? streaming : null),
+    openMedia,
+    openOriginal: openViewerOriginal,
+    openPoster,
+    openArt,
+    streaming,
+  });
+}
+
+/** Viewer Favorites and Watchlist file. Separate from the owner's synced lists and the trust store. */
+export function getWebShareViewerListsPath(): string {
+  return path.join(getDataDir(), "web-share-viewer-lists.json");
+}
+
+/** Atomic owner-only write that reports failure, so a viewer never sees an unsaved change as saved. */
+function writeViewerListsFile(file: string, data: ViewerListsData): void {
+  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(tmp, JSON.stringify(data), { encoding: "utf-8", mode: 0o600 });
+    fs.renameSync(tmp, file);
+  } catch (err) {
+    try { fs.unlinkSync(tmp); } catch { /* already gone */ }
+    throw err;
+  }
+}
+
+/** Persistent viewer lists backed by their own JSON file under the data directory. */
+export function createWebShareViewerLists(): WebShareViewerLists {
+  const file = getWebShareViewerListsPath();
+  return new WebShareViewerLists({
+    store: {
+      load: () => readJsonFile<unknown>(file),
+      save: (data: ViewerListsData) => writeViewerListsFile(file, data),
+    },
+  });
+}
+
+let viewer: { close(): void } | undefined;
+let viewerChange = Promise.resolve();
+/** Bumped on every disable so an enable still in flight closes what it opened. */
+let viewerEpoch = 0;
+
+function viewerKeyFile(): string {
+  return process.env.LUMEX_GATEWAY_SERVICE_KEY_FILE || (process.platform === "win32"
+    ? path.join(process.env.ProgramData || "C:\\ProgramData", "Lumex", "web-share", "shared-auth", "backend-service-key.txt") : "");
+}
+
+export function isWebShareViewerEnabled(): boolean {
+  return !!viewer;
+}
+
+/** Closes the browser viewer and its HLS workers immediately. Safe on synchronous quit paths. */
+export function closeWebShareViewerNow(): void {
+  viewerEpoch += 1;
+  const active = viewer;
+  viewer = undefined;
+  active?.close();
+}
+
+// Session-only opt-in. The gateway and native pairing service have independent lifecycles.
+export function setWebShareViewerEnabled(enabled: boolean): Promise<void> {
+  if (!enabled) {
+    closeWebShareViewerNow();
+    return viewerChange;
+  }
+  const epoch = viewerEpoch;
+  const change = viewerChange.then(async () => {
+    if (viewer || epoch !== viewerEpoch) return;
+    const keyFile = viewerKeyFile();
+    if (!keyFile) throw new Error("Configure the local Web Share gateway service key first.");
+    const key = (await fs.promises.readFile(keyFile, "utf8")).replace(/^\uFEFF/, "").trim();
+    const limiters = createPlaybackLimiters({ sourceMbps: 300 });
+    const hls = new WebShareHls({
+      // Probes and init segments get their own pool so a third viewer browsing never evicts a stream.
+      maxConcurrentWorkers: 2, maxWorkersPerMovie: 2, maxShortWorkers: 2, listSidecarSubtitles,
+      async openSource(id) {
+        const source = await openHlsSource(id);
+        if (!source || source.local) return source;
+        return { ...source, async createStream(start, end) {
+          return throttlePlayback(await source.createStream(start, end), { limiters: { source: limiters.source } });
+        } };
+      },
+    });
+    try {
+      const listener = await listenViewer({
+        key, limiters, pagesDir: path.join(__dirname, "..", "web-share"),
+        catalog: createWebShareViewerCatalog(hls), lists: createWebShareViewerLists(),
+        cancelClient: id => hls.cancelClient(id),
+      });
+      const instance = { close() { listener.close(); hls.close(); } };
+      if (epoch !== viewerEpoch) {
+        instance.close();
+        return;
+      }
+      viewer = instance;
+      // Browser access can run without Start Sharing, so warm artwork for this lifecycle too.
+      const alive = () => viewer === instance;
+      const entries = Array.from(sharedEntries().values());
+      warmPosterDiskCache(entries, getWebSharePosterCacheDir(), alive);
+      void warmArtDiskCache(entries, getWebShareArtCacheDir(), alive);
+    } catch (error) {
+      hls.close();
+      throw error;
+    }
+  });
+  viewerChange = change.catch(() => {});
+  return change;
 }
 
 // ---------- Progress ----------
@@ -1244,7 +1440,8 @@ export async function startWebShareHost(
   await stopWebShareHostMdns();
   clearSessionCaches();
 
-  const customDomain = getConfiguredCustomDomain();
+  const gatewayConfigured = !!process.env.LUMEX_GATEWAY_SERVICE_KEY_FILE || fs.existsSync(viewerKeyFile());
+  const customDomain = gatewayConfigured ? undefined : getConfiguredCustomDomain();
   const dnsTokenFile = customDomain ? getCloudflareTokenFile() : undefined;
   // Re-check on every start: another machine may have taken the record since.
   dnsSyncedAddress = null;
@@ -1277,6 +1474,8 @@ export async function startWebShareHost(
   activeHls = hls;
 
   const state = await startWebShare({
+    browserGatewayEnabled: () => true,
+    remoteLibrary: () => buildViewerCatalog(hls),
     pagesDir: path.join(__dirname, "..", "web-share"),
     trustStore,
     library: buildLibrary,
@@ -1349,8 +1548,9 @@ export async function startWebShareHost(
 
   // Warm missing poster and TMDB art bytes into Lumex's own disk caches in the background (never per HTTP request).
   const currentEntries = Array.from(sharedEntries().values());
-  warmPosterDiskCache(currentEntries, getWebSharePosterCacheDir(), generation);
-  void warmArtDiskCache(currentEntries, getWebShareArtCacheDir(), () => generation === hostGeneration);
+  const hostAlive = () => generation === hostGeneration;
+  warmPosterDiskCache(currentEntries, getWebSharePosterCacheDir(), hostAlive);
+  void warmArtDiskCache(currentEntries, getWebShareArtCacheDir(), hostAlive);
 
   // Custom-domain mode: no mDNS. It would put lumex.local ahead of the HTTPS domain (and the pairing
   // link), and the LAN listener can move between addresses while sharing runs.

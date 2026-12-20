@@ -27,9 +27,7 @@ import {
   type WebShareSession,
   type WebShareState,
   type WebShareTransfer,
-  type WebShareTransferStatus,
   type WebShareUploadUrlRequest,
-  type WebShareUploadUrlResponse,
 } from "../shared/web-share-protocol";
 import { isRfc1918Ipv4, normalizeClientIp, selectPrivateLanAddress } from "./lan-network";
 import { qrSvgFor } from "./qr-code";
@@ -62,6 +60,8 @@ import {
 import type { TrackChoice } from "./movie-playback-settings";
 import { describeWebTrack, resolveWebTrack } from "./web-share-track-memory";
 import { MOVIE_ID_RE, parseCommand, parsePlayerState, sanitizeLibrary, sanitizeMovieInfo } from "./web-share-sanitize";
+import { DEFAULT_TRANSFERS_POLL_MS, TRANSFER_PERMISSIONS, WebShareTransferAdmin, type TransferAdminResult } from "./web-share-transfer-admin";
+import { roleCan, webShareRoleFor } from "./web-share-viewer-policy";
 
 export {
   type ByteRange,
@@ -82,6 +82,8 @@ export {
   sanitizeMovieInfo,
 } from "./web-share-sanitize";
 
+export { parseUploadUrlRequest, sanitizeTransfers } from "./web-share-transfer-admin";
+
 // ---------- Integration interfaces ----------
 
 /** One playable source. `createStream` reads the inclusive byte range [start, end]. */
@@ -89,7 +91,9 @@ export interface WebShareMediaSource {
   size: number;
   /** Pass 1 serves only video/mp4 and video/x-m4v. */
   contentType: string;
-  createStream(start: number, end: number): Readable | Promise<Readable>;
+  /** A file on this computer: it does not count against the Drive source budget. */
+  local?: boolean;
+  createStream(start: number, end: number, signal?: AbortSignal): Readable | Promise<Readable>;
 }
 
 export interface WebSharePoster {
@@ -152,11 +156,14 @@ export interface WebShareDependencies {
   ): void | boolean | Promise<boolean>;
   /** Optional: POST /api/prefetch { cancel: true }. Cancels speculative prefetch. */
   cancelPrefetch?(movieId?: string, client?: string, reason?: "episode"): void;
-  /** Optional: GET /api/transfers + SSE "transfers" events (authorized devices with canUpload only). */
+  /**
+   * Retained administrator transfer implementation (web-share-transfer-admin.ts). Unreachable in v1:
+   * GET /api/transfers, POST /api/transfers/url and /cancel, and SSE "transfers" events need a role
+   * holding the transfer permissions, and no paired device or session has one. Legacy canUpload
+   * grants are ignored. These callbacks are never invoked for a denied request.
+   */
   listTransfers?(): Promise<WebShareTransfer[]>;
-  /** Optional: POST /api/transfers/url (authorized devices with canUpload only). */
   uploadUrl?(req: WebShareUploadUrlRequest): string | Promise<string>;
-  /** Optional: POST /api/transfers/cancel (authorized devices with canUpload only, host jobs only). */
   cancelTransfer?(jobId: string): Promise<{ ok: boolean; error?: string }>;
 }
 
@@ -212,6 +219,8 @@ export interface WebShareStreaming {
 }
 
 export interface WebShareStartOptions extends WebShareDependencies {
+  browserGatewayEnabled?(): boolean;
+  remoteLibrary?(): Promise<WebShareLibrary>;
   /** Pass 2: GET /api/movie/:id, /hls/:id/..., /subs/:id/:track.vtt. Absent = those routes 404. */
   streaming?: WebShareStreaming;
   /** Directory with app.html, player.html, remote.html and assets/ (dist/web-share). */
@@ -239,7 +248,7 @@ export interface WebShareStartOptions extends WebShareDependencies {
   onState?(state: WebShareState): void;
   now?: () => number;
   heartbeatMs?: number;
-  /** Active transfer SSE poll interval while jobs are active and authorized clients are connected (default 1500ms). */
+  /** Admin transfer SSE poll interval while jobs are active and authorized clients are connected (default 1500ms). */
   transfersPollMs?: number;
   /** Poll interval for LAN address changes; false disables. Default 5 s when bindAddress is not injected or the LAN address is followed. */
   watchNetworkMs?: number | false;
@@ -270,15 +279,8 @@ const MAX_STATIC_FILE_BYTES = 32 * 1024 * 1024;
 const MAX_STREAMS_PER_DEVICE = 4;
 const MAX_STREAMS_TOTAL = 128;
 const DEFAULT_HEARTBEAT_MS = 20_000;
-const DEFAULT_TRANSFERS_POLL_MS = 1_500;
 const DEFAULT_NETWORK_WATCH_MS = 5_000;
 const PROGRESS_INTERVAL_MS = 10_000;
-const MAX_UPLOAD_URL_LENGTH = 4096;
-const MAX_UPLOAD_FILENAME_LENGTH = 255;
-const TRANSFER_ID_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
-const UPLOAD_VIDEO_EXTS = new Set([".mkv", ".webm", ".mp4", ".mov", ".m4v", ".avi", ".wmv", ".ts", ".m2ts"]);
-const TRANSFER_STATUSES = new Set<WebShareTransferStatus>(["queued", "running", "paused", "done", "error", "cancelled"]);
-const ACTIVE_TRANSFER_STATUSES = new Set<WebShareTransferStatus>(["queued", "running", "paused"]);
 
 const MEDIA_CONTENT_TYPES = new Set(["video/mp4", "video/x-m4v"]);
 /** /file/: original sources for app clients with a native decoder. */
@@ -442,10 +444,8 @@ class WebShareServer {
   private readonly imageTokens = new Map<string, string>();
   private readonly imageTokenDevices = new Map<string, string>();
   private heartbeat: NodeJS.Timeout | null = null;
-  private transfersTimer: NodeJS.Timeout | null = null;
-  private transfersInFlight = false;
-  private transfersQueued = false;
-  private hasActiveTransfers = false;
+  /** Administrator-only transfer feed; every entry point is denied to v1 roles. */
+  private readonly transfers: WebShareTransferAdmin;
   private readonly unsubscribe: Array<() => void> = [];
   private closed = false;
 
@@ -458,6 +458,7 @@ class WebShareServer {
     this.customDomain = normalizeCustomDomain(opts.customDomain);
     this.pagesRoot = safeRealpath(path.resolve(opts.pagesDir));
     this.server = this.createHttpServer();
+    this.transfers = new WebShareTransferAdmin(opts, opts.transfersPollMs ?? DEFAULT_TRANSFERS_POLL_MS);
     this.unsubscribe.push(pairing.onRevoke((id) => this.onDeviceRevoked(id)));
   }
 
@@ -516,10 +517,7 @@ class WebShareServer {
     this.closed = true;
     if (this.heartbeat) clearInterval(this.heartbeat);
     this.heartbeat = null;
-    if (this.transfersTimer) clearInterval(this.transfersTimer);
-    this.transfersTimer = null;
-    this.hasActiveTransfers = false;
-    this.transfersQueued = false;
+    this.transfers.close();
     for (const u of this.unsubscribe.splice(0)) u();
     for (const set of this.sse.values()) for (const c of set) endQuietly(c.res);
     this.sse.clear();
@@ -623,6 +621,15 @@ class WebShareServer {
           bearer = true;
         }
       }
+      // When the gateway owns browser playback, the legacy listener only serves native
+      // bearers, scoped TV resources and paired phone remotes. Do not revive browser players.
+      const browserRestricted = this.opts.browserGatewayEnabled?.() === true;
+      if (browserRestricted && !bearer && method !== "OPTIONS" &&
+          (pathname === "/player" || pathname === "/api/state" || pathname === "/api/tracks" ||
+           pathname === "/api/prefetch" || pathname === "/api/favorite" || pathname === "/api/watchlist" ||
+           pathname.startsWith("/api/stream/"))) {
+        return sendJson(res, 403, { error: "forbidden" });
+      }
       if (this.applyCors(req, res, pathname, secure)) {
         if (method === "OPTIONS") return this.answerPreflight(res);
       } else if (method === "OPTIONS") {
@@ -630,7 +637,7 @@ class WebShareServer {
         return sendJson(res, 405, { error: "method_not_allowed" });
       }
       let rotated: string | undefined;
-      const device = credential
+      let device = credential
         ? this.pairing.authenticate(credential, ip, (next) => { rotated = next; })
         : null;
       if (device && rotated) {
@@ -638,6 +645,16 @@ class WebShareServer {
         if (bearer) res.setHeader(WEB_SHARE_CREDENTIAL_HEADER, rotated);
         else res.setHeader("Set-Cookie", buildCookie(rotated, device.guest, secure));
         credential = rotated;
+      }
+      if (browserRestricted && !bearer && device?.role === "player" && pathname !== "/api/unpair") {
+        // Retire the browser player record itself, not just its cookie, so the same secret
+        // cannot be replayed later as a native Bearer credential.
+        this.pairing.revoke(device.deviceId);
+        res.setHeader("Set-Cookie", clearCookie(secure));
+        // A page visit continues as an unpaired browser so it can pair as a remote or follow a QR invite.
+        if (method !== "GET" || pathname !== "/") return sendJson(res, 403, { error: "forbidden" });
+        device = null;
+        credential = undefined;
       }
       const ctx: RequestContext = {
         req,
@@ -739,8 +756,9 @@ class WebShareServer {
       case "/api/session":
         return this.sendSession(ctx);
       case "/api/library": {
-        this.requireDevice(ctx);
-        const lib = sanitizeLibrary(await this.opts.library());
+        const device = this.requireDevice(ctx);
+        const lib = sanitizeLibrary(device.role === "remote" && this.opts.remoteLibrary
+          ? await this.opts.remoteLibrary() : await this.opts.library());
         return sendJson(res, 200, lib);
       }
       case "/api/stream-rate": {
@@ -771,10 +789,20 @@ class WebShareServer {
     return ctx.device;
   }
 
-  private requireUploadDevice(ctx: RequestContext): AuthenticatedDevice {
-    const device = this.requireDevice(ctx);
-    if (device.guest || !device.canUpload) throw new HttpError(403, { error: "forbidden" });
-    return device;
+  /**
+   * Transfer routes need a role holding the permission. No paired device has one in v1 (cookie,
+   * bearer, guest or a legacy canUpload grant alike), so this throws 403 before any job is read,
+   * any request body is parsed or any transfer callback runs.
+   */
+  private requireTransferPermission(device: AuthenticatedDevice, permission: (typeof TRANSFER_PERMISSIONS)[keyof typeof TRANSFER_PERMISSIONS]): "viewer" {
+    const role = webShareRoleFor(device);
+    if (!roleCan(role, permission)) throw new HttpError(403, { error: "forbidden" });
+    return role;
+  }
+
+  private sendTransferResult(ctx: RequestContext, result: TransferAdminResult): void {
+    if (result.status === 200) ctx.res.setHeader("Cache-Control", "no-store");
+    sendJson(ctx.res, result.status, result.body);
   }
 
   private sendSession(ctx: RequestContext): void {
@@ -789,14 +817,14 @@ class WebShareServer {
         csrfToken: this.pairing.csrfTokenFor(ctx.credential) ?? undefined,
         hostName,
         ...(ctx.device.guest ? { guest: true } : {}),
-        canUpload: ctx.device.canUpload === true && !ctx.device.guest,
+        canUpload: false,
         ...this.imageTokenField(ctx.device.deviceId),
       };
     } else {
       if (ctx.credential !== undefined && !ctx.bearer) ctx.res.setHeader("Set-Cookie", clearCookie(ctx.secure));
       session = { paired: false, hostName };
     }
-    sendJson(ctx.res, 200, session);
+    sendJson(ctx.res, 200, this.opts.browserGatewayEnabled?.() && !ctx.bearer ? { ...session, remoteOnly: true } : session);
   }
 
   private async serveStatic(res: http.ServerResponse, subPath: string, head: boolean, isPage: boolean): Promise<void> {
@@ -1090,6 +1118,7 @@ class WebShareServer {
    * request with no credential at all, the device a standalone (app client) stream token was issued to.
    */
   private streamDevice(ctx: RequestContext): AuthenticatedDevice {
+    if (this.opts.browserGatewayEnabled?.() && ctx.credential !== undefined && !ctx.bearer) throw new HttpError(403, { error: "forbidden" });
     if (ctx.device || ctx.credential !== undefined) return this.requireDevice(ctx, "player");
     const t = ctx.streamToken ? this.streamTokens.get(ctx.streamToken) : undefined;
     const entry = t?.standalone ? this.pairing.getDevice(t.deviceId) : null;
@@ -1296,7 +1325,6 @@ class WebShareServer {
       s.delete(client);
       if (!s.size) this.sse.delete(client.deviceId);
       if (before.size !== this.onlinePlayerIds().size) this.broadcastScreens();
-      this.syncTransfersTimer();
     });
 
     if (client.role === "player" && !wasOnline.has(client.deviceId)) {
@@ -1307,87 +1335,20 @@ class WebShareServer {
     if (client.role === "remote") {
       for (const st of this.latestState.values()) writeEvent(res, "state", st);
     }
-    if (this.opts.listTransfers && this.canDeviceUpload(client.deviceId)) {
-      void this.pushTransfersToClient(client);
+    // Transfer events (and their initial snapshot) go only to a role holding viewTransfers: none in v1.
+    const role = webShareRoleFor(device);
+    if (roleCan(role, TRANSFER_PERMISSIONS.list)) {
+      const unsubscribe = this.transfers.subscribe(role, {
+        write: (event, data) => writeEvent(res, event, data),
+        get ended() { return res.writableEnded || res.destroyed; },
+      });
+      if (unsubscribe) res.on("close", unsubscribe);
     }
   }
 
-  private canDeviceUpload(deviceId: string): boolean {
-    const dev = this.pairing.getDevice(deviceId);
-    return Boolean(dev && !dev.guest && dev.canUpload === true);
-  }
-
-  private authorizedTransferClients(): SseClient[] {
-    const out: SseClient[] = [];
-    for (const [deviceId, set] of this.sse) {
-      if (!this.canDeviceUpload(deviceId)) continue;
-      for (const c of set) out.push(c);
-    }
-    return out;
-  }
-
-  private syncTransfersTimer(): void {
-    const shouldPoll = Boolean(
-      !this.closed &&
-      this.opts.listTransfers &&
-      this.hasActiveTransfers &&
-      this.authorizedTransferClients().length > 0,
-    );
-    if (shouldPoll && !this.transfersTimer) {
-      const interval = Math.max(20, this.opts.transfersPollMs ?? DEFAULT_TRANSFERS_POLL_MS);
-      this.transfersTimer = setInterval(() => {
-        void this.broadcastTransfers();
-      }, interval);
-      this.transfersTimer.unref?.();
-    } else if (!shouldPoll && this.transfersTimer) {
-      clearInterval(this.transfersTimer);
-      this.transfersTimer = null;
-    }
-  }
-
-  private async pushTransfersToClient(client: SseClient): Promise<void> {
-    if (this.closed || !this.opts.listTransfers || !this.canDeviceUpload(client.deviceId)) return;
-    try {
-      const list = sanitizeTransfers(await this.opts.listTransfers());
-      if (this.closed || client.res.writableEnded || !this.canDeviceUpload(client.deviceId)) return;
-      writeEvent(client.res, "transfers", list);
-      this.hasActiveTransfers = list.some((t) => ACTIVE_TRANSFER_STATUSES.has(t.status));
-      this.syncTransfersTimer();
-    } catch {
-      // Best-effort snapshot; next poll or change event retries.
-    }
-  }
-
-  async broadcastTransfers(): Promise<void> {
-    if (this.closed || !this.opts.listTransfers) return;
-    if (this.transfersInFlight) {
-      this.transfersQueued = true;
-      return;
-    }
-    const clients = this.authorizedTransferClients();
-    if (!clients.length) {
-      this.hasActiveTransfers = false;
-      this.syncTransfersTimer();
-      return;
-    }
-    this.transfersInFlight = true;
-    try {
-      const list = sanitizeTransfers(await this.opts.listTransfers());
-      if (this.closed) return;
-      this.hasActiveTransfers = list.some((t) => ACTIVE_TRANSFER_STATUSES.has(t.status));
-      for (const c of this.authorizedTransferClients()) {
-        writeEvent(c.res, "transfers", list);
-      }
-      this.syncTransfersTimer();
-    } catch {
-      // Best-effort push.
-    } finally {
-      this.transfersInFlight = false;
-      if (this.transfersQueued && !this.closed) {
-        this.transfersQueued = false;
-        void this.broadcastTransfers();
-      }
-    }
+  /** Push a transfer snapshot to administrator subscribers. Reads no jobs while there are none (always in v1). */
+  broadcastTransfers(): Promise<void> {
+    return this.transfers.broadcast();
   }
 
   broadcastLibrary(): void {
@@ -1395,17 +1356,6 @@ class WebShareServer {
     for (const set of this.sse.values()) {
       for (const c of set) writeEvent(c.res, "library", {});
     }
-  }
-
-  onDeviceUploadChanged(deviceId: string): void {
-    if (this.closed) return;
-    if (this.canDeviceUpload(deviceId)) {
-      const clients = this.sse.get(deviceId);
-      if (clients && this.opts.listTransfers) {
-        for (const c of clients) void this.pushTransfersToClient(c);
-      }
-    }
-    this.syncTransfersTimer();
   }
 
   private sendHeartbeat(): void {
@@ -1441,7 +1391,6 @@ class WebShareServer {
     this.progressMark.delete(deviceId);
     for (const [key, t] of this.streamTokens) if (t.deviceId === deviceId) this.streamTokens.delete(key);
     this.dropImageToken(deviceId);
-    this.syncTransfersTimer();
     if (!this.closed) this.broadcastScreens();
   }
 
@@ -1498,6 +1447,9 @@ class WebShareServer {
       return sendJson(res, 404, { error: "not_found" });
     }
     const device = this.requireDevice(ctx);
+    // Deny transfer writes on role before CSRF, body parsing or any callback.
+    if (pathname === "/api/transfers/url") this.requireTransferPermission(device, TRANSFER_PERMISSIONS.upload);
+    if (pathname === "/api/transfers/cancel") this.requireTransferPermission(device, TRANSFER_PERMISSIONS.cancel);
     if (!ctx.bearer && !this.pairing.verifyCsrf(ctx.credential, csrf)) return sendJson(res, 403, { error: "forbidden" });
     const body = await readJsonBody(req);
     switch (pathname) {
@@ -1517,63 +1469,17 @@ class WebShareServer {
       case "/api/prefetch":
         return this.handlePrefetch(ctx, device, body);
       case "/api/transfers/url":
-        return this.handleUploadUrl(ctx, body);
+        return this.sendTransferResult(ctx, await this.transfers.upload(this.requireTransferPermission(device, TRANSFER_PERMISSIONS.upload), body));
       case "/api/transfers/cancel":
-        return this.handleCancelTransfer(ctx, body);
+        return this.sendTransferResult(ctx, await this.transfers.cancel(this.requireTransferPermission(device, TRANSFER_PERMISSIONS.cancel), body));
       default:
         return this.handleState(ctx, device, body);
     }
   }
 
   private async handleGetTransfers(ctx: RequestContext): Promise<void> {
-    this.requireUploadDevice(ctx);
-    if (!this.opts.listTransfers) return sendJson(ctx.res, 404, { error: "not_found" });
-    const transfers = sanitizeTransfers(await this.opts.listTransfers());
-    ctx.res.setHeader("Cache-Control", "no-store");
-    return sendJson(ctx.res, 200, { transfers });
-  }
-
-  private async handleUploadUrl(ctx: RequestContext, body: unknown): Promise<void> {
-    this.requireUploadDevice(ctx);
-    if (!this.opts.uploadUrl) return sendJson(ctx.res, 404, { error: "not_found" });
-    const parsed = parseUploadUrlRequest(body);
-    if (!parsed.ok) {
-      const out: WebShareUploadUrlResponse = { ok: false, error: parsed.error };
-      return sendJson(ctx.res, 400, out);
-    }
-    try {
-      const jobId = await this.opts.uploadUrl(parsed.req);
-      if (typeof jobId !== "string" || !TRANSFER_ID_RE.test(jobId)) {
-        return sendJson(ctx.res, 500, { ok: false, error: "upload_failed" });
-      }
-      void this.broadcastTransfers();
-      const out: WebShareUploadUrlResponse = { ok: true, jobId };
-      return sendJson(ctx.res, 200, out);
-    } catch (err) {
-      if (err instanceof HttpError) return sendJson(ctx.res, err.status, err.body);
-      return sendJson(ctx.res, 400, { ok: false, error: "upload_failed" });
-    }
-  }
-
-  private async handleCancelTransfer(ctx: RequestContext, body: unknown): Promise<void> {
-    this.requireUploadDevice(ctx);
-    if (!this.opts.cancelTransfer) return sendJson(ctx.res, 404, { error: "not_found" });
-    const b = (body && typeof body === "object" && !Array.isArray(body) ? body : null) as Record<string, unknown> | null;
-    const jobId = typeof b?.jobId === "string" ? b.jobId.trim() : "";
-    if (!jobId || !TRANSFER_ID_RE.test(jobId)) {
-      return sendJson(ctx.res, 400, { ok: false, error: "bad_request" });
-    }
-    const result = await this.opts.cancelTransfer(jobId);
-    if (!result?.ok) {
-      const errCode = typeof result?.error === "string" ? result.error : "cancel_failed";
-      const status = errCode === "forbidden" ? 403 : errCode === "not_found" ? 404 : 400;
-      const safeError = errCode === "forbidden" || errCode === "not_found"
-        ? errCode
-        : stripSecretsFromTransferText(errCode, 160) || "cancel_failed";
-      return sendJson(ctx.res, status, { ok: false, error: safeError });
-    }
-    void this.broadcastTransfers();
-    return sendJson(ctx.res, 200, { ok: true });
+    const role = this.requireTransferPermission(this.requireDevice(ctx), TRANSFER_PERMISSIONS.list);
+    return this.sendTransferResult(ctx, await this.transfers.list(role));
   }
 
   /** Favorites and Watchlist belong to the host's owner (Railway-synced), so guests can only read them. */
@@ -1629,6 +1535,9 @@ class WebShareServer {
 
   private handlePair(ctx: RequestContext, body: unknown, appClient = false): void {
     const b = (body && typeof body === "object" && !Array.isArray(body) ? body : {}) as Record<string, unknown>;
+    if (!appClient && this.opts.browserGatewayEnabled?.() && b.role !== "remote") {
+      return sendJson(ctx.res, 403, { error: "forbidden" });
+    }
     const result = this.pairing.pair(
       { code: b.code, role: b.role, deviceName: b.deviceName, guest: b.guest },
       ctx.ip,
@@ -1653,7 +1562,7 @@ class WebShareServer {
         csrfToken: this.pairing.csrfTokenFor(result.credential) ?? undefined,
         hostName: this.opts.hostName || "Lumex",
         ...(result.device.guest ? { guest: true } : {}),
-        canUpload: result.device.canUpload === true && !result.device.guest,
+        canUpload: false,
         ...this.imageTokenField(result.device.deviceId),
       },
     };
@@ -1727,7 +1636,7 @@ class WebShareServer {
         csrfToken: this.pairing.csrfTokenFor(credential) ?? undefined,
         hostName: this.opts.hostName || "Lumex",
         ...(result.device.guest ? { guest: true } : {}),
-        canUpload: result.device.canUpload === true && !result.device.guest,
+        canUpload: false,
       },
     };
     sendJson(ctx.res, 200, out);
@@ -2059,15 +1968,15 @@ export function revokeWebShareDevice(deviceId: string): WebShareState {
   return buildState();
 }
 
-/** Toggle URL upload + live transfer permission for a trusted device (guests are always denied). */
-export function setWebShareDeviceUpload(deviceId: string, canUpload: boolean): WebShareState {
-  if (pairing?.setDeviceCanUpload(deviceId, canUpload)) {
-    active?.onDeviceUploadChanged(deviceId);
-  }
+/**
+ * Retired: the desktop upload grant. Transfer access needs a future administrator role, so no grant
+ * is stored or honoured and this only returns the current state. Kept for the existing IPC handler.
+ */
+export function setWebShareDeviceUpload(_deviceId: string, _canUpload: boolean): WebShareState {
   return buildState();
 }
 
-/** Push updated transfer snapshots to authorized Web Sharing SSE clients. No-op while stopped. */
+/** Push updated transfer snapshots to administrator SSE subscribers (none in v1). No-op while stopped. */
 export function notifyWebShareTransfersChanged(): void {
   void active?.broadcastTransfers();
 }
@@ -2117,135 +2026,4 @@ function parseHlsPrewarm(value: unknown): Omit<HlsPrewarmParams, "preferAac"> | 
     out.sound = h.sound;
   }
   return out;
-}
-
-function stripSecretsFromTransferText(raw: unknown, max: number): string | undefined {
-  if (typeof raw !== "string") return undefined;
-  const cleaned = raw
-    .replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/gu, " ")
-    .replace(/\b(?:https?|file):\/\/\S+/gi, "")
-    .replace(/[A-Za-z]:\\[^\s"']+/g, "")
-    .replace(/(?:^|\s)\/(?:[^\s/]+\/)+[^\s"']*/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  return cleaned ? cleaned.slice(0, max) : undefined;
-}
-
-/** Copy only safe contract fields of WebShareTransfer entries so URLs, cookies, and local paths can never leak. */
-export function sanitizeTransfers(list: unknown): WebShareTransfer[] {
-  const out: WebShareTransfer[] = [];
-  const seen = new Set<string>();
-  for (const raw of Array.isArray(list) ? list.slice(0, 100) : []) {
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
-    const t = raw as Record<string, unknown>;
-    if (typeof t.id !== "string" || !TRANSFER_ID_RE.test(t.id) || seen.has(t.id)) continue;
-    if (typeof t.status !== "string" || !TRANSFER_STATUSES.has(t.status as WebShareTransferStatus)) continue;
-    seen.add(t.id);
-    const rawFile = typeof t.filename === "string" ? path.posix.basename(t.filename.replace(/\\/g, "/")) : "";
-    const filename = stripSecretsFromTransferText(rawFile, MAX_UPLOAD_FILENAME_LENGTH) || "Transfer";
-    const rawTitle = typeof t.title === "string" ? path.posix.basename(t.title.replace(/\\/g, "/")) : "";
-    const title = stripSecretsFromTransferText(rawTitle, 300) || filename;
-    const kind = typeof t.kind === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(t.kind) ? t.kind : "copyurl";
-    const remote = t.remote === true;
-    const item: WebShareTransfer = {
-      id: t.id,
-      title,
-      filename,
-      kind,
-      status: t.status as WebShareTransferStatus,
-      canCancel: t.canCancel === true && !remote,
-    };
-    if (typeof t.pct === "number" && Number.isFinite(t.pct) && t.pct >= 0) {
-      item.pct = Math.round(Math.min(100, t.pct) * 10) / 10;
-    }
-    if (typeof t.bytes === "number" && Number.isFinite(t.bytes) && t.bytes >= 0) {
-      item.bytes = Math.floor(t.bytes);
-    }
-    if (typeof t.totalBytes === "number" && Number.isFinite(t.totalBytes) && t.totalBytes > 0) {
-      item.totalBytes = Math.floor(t.totalBytes);
-    }
-    if (typeof t.speed === "number" && Number.isFinite(t.speed) && t.speed >= 0) {
-      item.speed = Math.round(t.speed);
-    }
-    if (t.eta === null) {
-      item.eta = null;
-    } else if (typeof t.eta === "number" && Number.isFinite(t.eta) && t.eta >= 0) {
-      item.eta = Math.round(t.eta);
-    }
-    if (typeof t.exact === "boolean") item.exact = t.exact;
-    const stage = stripSecretsFromTransferText(t.stage, 120);
-    if (stage) item.stage = stage;
-    const log = stripSecretsFromTransferText(t.log, 160);
-    if (log) item.log = log;
-    if (remote) item.remote = true;
-    const deviceName = stripSecretsFromTransferText(t.deviceName, 80);
-    if (deviceName) item.deviceName = deviceName;
-    out.push(item);
-  }
-  return out;
-}
-
-/** Validate POST /api/transfers/url body. */
-export function parseUploadUrlRequest(
-  body: unknown,
-): { ok: true; req: WebShareUploadUrlRequest } | { ok: false; error: string } {
-  if (!body || typeof body !== "object" || Array.isArray(body)) {
-    return { ok: false, error: "bad_request" };
-  }
-  const b = body as Record<string, unknown>;
-  if (typeof b.url !== "string") return { ok: false, error: "invalid_url" };
-  if (/[\u0000-\u001f\u007f]/.test(b.url)) return { ok: false, error: "invalid_url" };
-  const url = b.url.trim();
-  if (!url || url.length > MAX_UPLOAD_URL_LENGTH || !/^https?:\/\//i.test(url)) {
-    return { ok: false, error: "invalid_url" };
-  }
-  let parsedUrl: URL;
-  try {
-    parsedUrl = new URL(url);
-  } catch {
-    return { ok: false, error: "invalid_url" };
-  }
-  if ((parsedUrl.protocol !== "https:" && parsedUrl.protocol !== "http:") || !parsedUrl.hostname) {
-    return { ok: false, error: "invalid_url" };
-  }
-
-  let filename: string | undefined;
-  if (b.filename !== undefined) {
-    if (typeof b.filename !== "string") return { ok: false, error: "invalid_filename" };
-    if (/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(b.filename)) {
-      return { ok: false, error: "invalid_filename" };
-    }
-    const trimmed = b.filename.trim();
-    if (trimmed) {
-      if (
-        trimmed.length > MAX_UPLOAD_FILENAME_LENGTH ||
-        trimmed.includes("/") ||
-        trimmed.includes("\\") ||
-        trimmed.includes("..") ||
-        trimmed.includes(":") ||
-        trimmed.startsWith(".")
-      ) {
-        return { ok: false, error: "invalid_filename" };
-      }
-      const ext = path.posix.extname(trimmed).toLowerCase();
-      const stem = trimmed.slice(0, trimmed.length - ext.length).trim();
-      if (!UPLOAD_VIDEO_EXTS.has(ext) || !stem) {
-        return { ok: false, error: "invalid_filename" };
-      }
-      filename = trimmed;
-    }
-  }
-
-  if (b.deepClean !== undefined && typeof b.deepClean !== "boolean") {
-    return { ok: false, error: "bad_request" };
-  }
-
-  return {
-    ok: true,
-    req: {
-      url,
-      ...(filename ? { filename } : {}),
-      ...(b.deepClean === true ? { deepClean: true } : {}),
-    },
-  };
 }

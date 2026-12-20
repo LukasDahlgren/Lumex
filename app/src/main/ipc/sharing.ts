@@ -1,5 +1,11 @@
 import * as path from "path";
-import type { DlnaDeviceDecision, DlnaSettings, DlnaStartOptions } from "../../shared/types";
+import type {
+  DlnaDeviceDecision,
+  DlnaSettings,
+  DlnaStartOptions,
+  WebShareManagementActionResult,
+  WebShareManagementState,
+} from "../../shared/types";
 import { WEB_SHARE_IPC, type WebShareState } from "../../shared/web-share-protocol";
 import {
   getDlnaSettings,
@@ -12,16 +18,63 @@ import {
 import {
   newWebSharePairingCode,
   revokeWebShareDevice,
-  setWebShareDeviceUpload,
   setWebShareStateListener,
   stopWebShare,
 } from "../web-share";
-import { getWebShareHostState, initWebShareTrust, startWebShareHost, withActiveMdnsUrl } from "../web-share-host";
+import { isWebShareViewerEnabled, setWebShareViewerEnabled, getWebShareHostState, initWebShareTrust, startWebShareHost, withActiveMdnsUrl } from "../web-share-host";
+import { getWebShareManagementClient, type WebShareManagementClient } from "../web-share-management";
 import { getSharingActivity } from "../sharing-dashboard";
-import type { IpcContext } from "./shared";
+import { errorMessage, type IpcContext } from "./shared";
 
-export function registerSharingIpcHandlers(ctx: IpcContext): void {
+export interface SharingIpcDependencies {
+  management?: WebShareManagementClient;
+  isViewerEnabled?: () => boolean;
+  setViewerEnabled?: (enabled: boolean) => Promise<void>;
+}
+
+function unavailableState(viewerEnabled: boolean, message: string): WebShareManagementState {
+  return {
+    viewerEnabled,
+    gateway: {
+      reachable: false,
+      passwordConfigured: false,
+      sessionCount: 0,
+      deviceCount: 0,
+      error: "unavailable",
+      message,
+    },
+    sessions: [],
+    devices: [],
+  };
+}
+
+export function registerSharingIpcHandlers(ctx: IpcContext, deps: SharingIpcDependencies = {}): void {
   const { handleTrusted, getMainWindow, syncSharingPowerSaveBlocker, choosePlaybackStart } = ctx;
+  const isViewerEnabled = deps.isViewerEnabled ?? isWebShareViewerEnabled;
+  const setViewerEnabled = deps.setViewerEnabled ?? setWebShareViewerEnabled;
+
+  const managementClient = (): WebShareManagementClient | null => {
+    if (deps.management) return deps.management;
+    return typeof getWebShareManagementClient === "function" ? getWebShareManagementClient() : null;
+  };
+
+  // Disabling while the gateway is offline still owes a revoke-all; deliver it on the next reachable poll.
+  let pendingRevokeAll = false;
+  const flushPendingRevoke = async (client: WebShareManagementClient | null): Promise<boolean> => {
+    if (!pendingRevokeAll) return true;
+    const result = await client?.revokeAll().catch(() => null);
+    if (result?.ok) pendingRevokeAll = false;
+    return !pendingRevokeAll;
+  };
+
+  const loadManagementState = async (): Promise<WebShareManagementState> => {
+    const enabled = isViewerEnabled();
+    const client = managementClient();
+    if (!client) return unavailableState(enabled, "Web Share management client is unavailable.");
+    const state = await client.getManagementState(enabled);
+    if (!pendingRevokeAll || !state.gateway.reachable) return state;
+    return await flushPendingRevoke(client) ? client.getManagementState(enabled) : state;
+  };
 
   const publishDlnaState = (dlnaState: ReturnType<typeof getDlnaState>) => {
     syncSharingPowerSaveBlocker();
@@ -69,10 +122,105 @@ export function registerSharingIpcHandlers(ctx: IpcContext): void {
   handleTrusted(WEB_SHARE_IPC.revokeDevice, (_event, deviceId: unknown) =>
     typeof deviceId === "string" ? withActiveMdnsUrl(revokeWebShareDevice(deviceId)) : getWebShareHostState(),
   );
-  handleTrusted(WEB_SHARE_IPC.setDeviceUpload, (_event, deviceId: unknown, canUpload: unknown) =>
-    typeof deviceId === "string" && typeof canUpload === "boolean"
-      ? withActiveMdnsUrl(setWebShareDeviceUpload(deviceId, canUpload))
-      : getWebShareHostState(),
+
+  handleTrusted("lumex:getWebShareManagementState", async (): Promise<WebShareManagementState> => loadManagementState());
+
+  handleTrusted(
+    "lumex:setWebShareViewerEnabled",
+    async (_event, enabled: unknown): Promise<WebShareManagementActionResult> => {
+      if (typeof enabled !== "boolean") {
+        return { ok: false, error: "bad_request", message: "Invalid browser access value." };
+      }
+      try {
+        if (enabled) {
+          const { gateway } = await loadManagementState();
+          if (!gateway.reachable || !gateway.passwordConfigured) {
+            throw new Error("Connect the gateway and set a password before enabling browser access.");
+          }
+          if (!await flushPendingRevoke(managementClient())) {
+            throw new Error("Could not sign out earlier browser sessions. Try again when the gateway responds.");
+          }
+        }
+        await setViewerEnabled(enabled);
+        syncSharingPowerSaveBlocker();
+        if (!enabled) {
+          pendingRevokeAll = true;
+          if (!await flushPendingRevoke(managementClient())) return { ok: false, error: "unavailable",
+            message: "Browser access stopped. Browser sessions will be signed out when the gateway reconnects.",
+            state: await loadManagementState() };
+        }
+      } catch (err) {
+        return {
+          ok: false,
+          error: "unavailable",
+          message: errorMessage(err) || "Could not update browser access.",
+          state: await loadManagementState(),
+        };
+      }
+      return { ok: true, state: await loadManagementState() };
+    },
+  );
+
+  handleTrusted(
+    "lumex:setWebSharePassword",
+    async (_event, password: unknown): Promise<WebShareManagementActionResult> => {
+      if (typeof password !== "string") {
+        return { ok: false, error: "bad_request", message: "Password must be a string." };
+      }
+      const client = managementClient();
+      if (!client) {
+        return { ok: false, error: "unavailable", message: "Web Share management client is unavailable." };
+      }
+      const result = await client.setPassword(password);
+      if (!result.ok) return result;
+      return { ok: true, state: await loadManagementState() };
+    },
+  );
+
+  handleTrusted(
+    "lumex:revokeWebShareSession",
+    async (_event, sessionId: unknown): Promise<WebShareManagementActionResult> => {
+      if (typeof sessionId !== "string") {
+        return { ok: false, error: "bad_request", message: "Invalid session identifier." };
+      }
+      const client = managementClient();
+      if (!client) {
+        return { ok: false, error: "unavailable", message: "Web Share management client is unavailable." };
+      }
+      const result = await client.revokeSession(sessionId);
+      if (!result.ok) return result;
+      return { ok: true, revoked: result.revoked, state: await loadManagementState() };
+    },
+  );
+
+  handleTrusted(
+    "lumex:revokeWebShareRememberedDevice",
+    async (_event, deviceId: unknown): Promise<WebShareManagementActionResult> => {
+      if (typeof deviceId !== "string") {
+        return { ok: false, error: "bad_request", message: "Invalid device identifier." };
+      }
+      const client = managementClient();
+      if (!client) {
+        return { ok: false, error: "unavailable", message: "Web Share management client is unavailable." };
+      }
+      const result = await client.revokeDevice(deviceId);
+      if (!result.ok) return result;
+      return { ok: true, revoked: result.revoked, state: await loadManagementState() };
+    },
+  );
+
+  handleTrusted(
+    "lumex:revokeAllWebShareSessions",
+    async (): Promise<WebShareManagementActionResult> => {
+      const client = managementClient();
+      if (!client) {
+        return { ok: false, error: "unavailable", message: "Web Share management client is unavailable." };
+      }
+      const result = await client.revokeAll();
+      if (!result.ok) return result;
+      pendingRevokeAll = false;
+      return { ok: true, state: await loadManagementState() };
+    },
   );
 
   handleTrusted("lumex:getSharingActivity", () => getSharingActivity());

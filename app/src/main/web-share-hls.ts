@@ -216,6 +216,12 @@ export interface WebShareHlsOptions {
   selectNvdec?(ffmpegBin: string, encoder: LiveVideoEncoder, source: NvdecSource): Promise<VideoHwDecode | undefined>;
   maxConcurrentWorkers?: number;
   maxWorkersPerMovie?: number;
+  /**
+   * Separate limit for short probe, init and subtitle workers. When set they never evict an idle
+   * playback session, so browsing cannot interrupt another viewer's stream. Default: share the
+   * playback worker pool.
+   */
+  maxShortWorkers?: number;
   /** Override how long an unclaimed browser HLS prewarm lives (tests). Defaults to the TV prewarm TTL. */
   prewarmTtlMs?: number;
 }
@@ -425,6 +431,7 @@ function hlsAudioTrack(track: AudioPlan, call: HlsCallOptions): AudioPlan {
 export class WebShareHls implements WebShareStreaming {
   private readonly movies = new Map<string, MovieEntry>();
   private readonly global: Semaphore;
+  private readonly short: Semaphore | null;
   private readonly perMovie = new Map<string, Semaphore>();
   private readonly liveStreams = new Set<PassThrough>();
   private readonly activeClientLive = new Map<string, AbortController>();
@@ -440,6 +447,7 @@ export class WebShareHls implements WebShareStreaming {
 
   constructor(private readonly opts: WebShareHlsOptions) {
     this.global = new Semaphore(opts.maxConcurrentWorkers ?? DEFAULT_MAX_WORKERS);
+    this.short = opts.maxShortWorkers ? new Semaphore(opts.maxShortWorkers) : null;
     if (!opts.detectEncoder && this.gpuWorkers()) prewarmLiveGpu(opts.ffmpegPath ?? findFfmpeg());
   }
 
@@ -766,6 +774,19 @@ export class WebShareHls implements WebShareStreaming {
       if (client !== undefined && pw.client !== client) continue;
       this.discardHlsPrewarm(pw, "cancel");
     }
+  }
+
+  /**
+   * Stop all work started for one client (public playbacks use their playbackId): live streams,
+   * HLS prewarms and continuous sessions. For release and revocation, so FFmpeg does not outlive
+   * the playback until the idle timeout.
+   */
+  cancelClient(client: string): void {
+    if (!client) return;
+    this.cancelClientLive(client);
+    this.cancelPrewarmHls(undefined, client);
+    if (this.prewarmedLive?.client === client) this.cancelPrewarmLive(undefined, client);
+    for (const session of [...this.sessions]) if (session.client === client) this.dropSession(session, "cancel");
   }
 
   private armHlsPrewarmTtl(pw: PrewarmedHls): void {
@@ -1652,7 +1673,7 @@ export class WebShareHls implements WebShareStreaming {
     const prefix = await (read ? read(0, prefixEnd) : readRange(source, 0, prefixEnd));
     // The same passive header gate as playback, before any parser sees the bytes.
     assertVideoHeader(prefix.subarray(0, HEADER_BYTES), source.name);
-    const release = await this.acquireGlobal();
+    const release = await this.acquireShort();
     try {
       const worker = startWorker(this.launch(bin, buildProbeArgs(), "probe"), "probe");
       const chunks: Buffer[] = [];
@@ -1970,6 +1991,11 @@ export class WebShareHls implements WebShareStreaming {
     return this.global.acquire(signal);
   }
 
+  /** Probe, init and subtitle work: its own pool when configured, else the shared playback pool. */
+  private acquireShort(): Promise<() => void> {
+    return this.short ? this.short.acquire() : this.acquireGlobal();
+  }
+
   private async acquireSessionSlots(movieId: string, signal: AbortSignal): Promise<() => void> {
     const movieSem = this.semaphoreFor(movieId);
     while (!movieSem.hasAvailable()) {
@@ -1991,7 +2017,7 @@ export class WebShareHls implements WebShareStreaming {
   private async makeInit(source: WebShareSource, plan: MoviePlan, layout: MatroskaLayout, variant: VariantKey, transcode?: SegmentTranscodeOptions): Promise<Buffer> {
     const seg = layout.segments[0];
     const end = Math.min(seg.byteEnd, seg.byteStart + INIT_INPUT_BYTES) - 1;
-    const release = await this.acquireGlobal();
+    const release = await this.acquireShort();
     const abort = new AbortController();
     try {
       const body = await source.createStream(seg.byteStart, end);
@@ -2119,7 +2145,7 @@ export class WebShareHls implements WebShareStreaming {
   }
 
   private async extractSubtitle(source: WebShareSource, ordinal: number): Promise<string> {
-    const release = await this.acquireGlobal();
+    const release = await this.acquireShort();
     const abort = new AbortController();
     try {
       const body = await source.createStream(0, source.size - 1);

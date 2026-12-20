@@ -1552,3 +1552,50 @@ test("episode readiness waits for completion while its cancel request can finish
   resolveEpisode(true);
   assert.deepEqual((await completed).json, { ok: true, ready: true });
 });
+
+test("gateway mode retires paired browser playback while retaining remotes and native TVs", async () => {
+  let restricted = false;
+  const lists = [];
+  const { port } = await startTestServer({ opts: {
+    browserGatewayEnabled: () => restricted,
+    remoteLibrary: async () => ({ movies: [], continueWatching: [] }),
+    async setFavorite(id, on) { lists.push(["favorite", id, on]); return true; },
+    async setWatchlist(id, on) { lists.push(["watchlist", id, on]); return true; },
+  } });
+  try {
+    const old = await pairDevice(port, "player");
+    restricted = true;
+    assert.equal((await request(port, { reqPath: "/api/session" })).json.remoteOnly, true);
+    // A page visit clears the retired cookie and serves the unpaired shell instead of raw JSON.
+    const page = await request(port, { reqPath: "/", headers: { Cookie: old.cookie } });
+    assert.equal(page.status, 200);
+    assert.match(String(page.headers["set-cookie"]), /Max-Age=0/);
+    for (const reqPath of ["/api/library", "/api/stream/movie1", "/player", "/api/favorite", "/api/watchlist", "/api/state"]) {
+      assert.ok([401, 403].includes((await request(port, { reqPath, headers: { Cookie: old.cookie } })).status), reqPath);
+    }
+    // The record itself is retired, so its secret cannot come back as a native Bearer credential.
+    const secret = /=([^;]+)/.exec(old.cookie)[1];
+    assert.notEqual((await request(port, { reqPath: "/api/library", headers: { Authorization: "Bearer " + secret, Origin: "null" } })).status, 200);
+    const pair = { method: "POST", reqPath: "/api/pair",
+      body: { code: getWebShareState().pairingCode, role: "player", deviceName: "TV" } };
+    assert.equal((await request(port, pair)).status, 403);
+    const tv = await request(port, { ...pair, headers: { Authorization: "Bearer new", Origin: "null" } });
+    assert.equal(tv.status, 200);
+    assert.ok(tv.json.credential);
+    // Paired TVs keep their Favorite and Watchlist toggles, including the CORS preflight.
+    const tvAuth = { Authorization: "Bearer " + tv.json.credential, Origin: "null" };
+    const preflight = await request(port, { method: "OPTIONS", reqPath: "/api/favorite",
+      headers: { Origin: "null", "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "authorization, content-type" } });
+    assert.notEqual(preflight.status, 403);
+    for (const kind of ["favorite", "watchlist"]) {
+      const res = await request(port, { method: "POST", reqPath: "/api/" + kind, headers: tvAuth, body: { movieId: "movie1", on: true } });
+      assert.equal(res.status, 200, kind);
+    }
+    assert.deepEqual(lists, [["favorite", "movie1", true], ["watchlist", "movie1", true]]);
+    ws.newWebSharePairingCode();
+    const remote = await pairDevice(port, "remote");
+    const result = await request(port, { reqPath: "/api/library", headers: { Cookie: remote.cookie } });
+    assert.equal(result.status, 200);
+    assert.deepEqual(result.json.movies, []);
+  } finally { await stopWebShare({ silent: true }); }
+});

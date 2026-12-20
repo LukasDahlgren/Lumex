@@ -15,7 +15,7 @@
     "build:win-ffmpeg": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-ffmpeg.ps1",
     "dev:win-player": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/run-windows-player.ps1",
     "build": "tsc -p tsconfig.json && node scripts/copy-renderer.mjs",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc --strict --noEmit --skipLibCheck --target ES2022 --module CommonJS tests/web-share-browser.types.ts",
     "tv:package": "node scripts/build-tizen.mjs",
     "test:tv": "npm run build:ts && node --test tests/tv-app.cjs",
     "fixture:video": "node scripts/generate-dev-video.mjs",
@@ -26,6 +26,7 @@
     "test:folders-ui": "node tests/run-folders-ui.mjs",
     "test:player": "node tests/run-player.mjs",
     "test:window-controls": "node tests/run-window-controls.mjs",
+    "test:web-share": "npm run build && node --test tests/web-share-integration.mjs && npm --prefix ../gateway test && node --test ../deploy/windows/web-share/validation/validate-offline.mjs",
     "test:safety": "npm run build:ts && npm run test:safety:built",
     "test:stream": "npm run build:ts && node --test tests/direct-stream.cjs tests/shared-cache.cjs tests/playback-prefetch.cjs tests/stream-errors.cjs tests/drive-request-trace.cjs tests/drive-throughput.cjs tests/matroska-index.cjs tests/matroska-dolby-vision.cjs tests/matroska-subtitles.cjs",
     "test:win-sandbox": "npm run build:win-sandbox -- -WithTest && npm run build:ts && node --test --test-name-pattern=Windows tests/process-isolation.cjs",
@@ -46,7 +47,7 @@
     "build:mac-ffmpeg": "bash scripts/build-mac-ffmpeg.sh",
     "build:mac-libmpv": "bash scripts/build-mac-libmpv.sh",
     "test:headless:built": "node --test tests/local-library.cjs tests/episodes.cjs tests/shows-renderer.cjs tests/movie-page-back.cjs tests/movie-page-perf.cjs tests/library-commit.cjs tests/setup-wizard.cjs tests/direct-stream.cjs tests/shared-cache.cjs tests/playback-prefetch.cjs tests/stream-errors.cjs tests/drive-request-trace.cjs tests/drive-throughput.cjs tests/matroska-index.cjs tests/matroska-dolby-vision.cjs tests/matroska-subtitles.cjs tests/updater.cjs tests/movie-description.cjs tests/imdb-ratings.cjs tests/home-shelves.cjs tests/discover-watchlist.cjs tests/renderer-format.cjs tests/hdr-dialog.cjs tests/movie-playback-settings.cjs",
-    "test:safety:built": "node --test tests/electron-fuses.cjs tests/clean-swap.cjs tests/deep-clean-queue.cjs tests/media-safety.cjs tests/url-pipe.cjs tests/remux-stream.cjs tests/download-quality.cjs tests/gpu-encode.cjs tests/process-isolation.cjs tests/rclone-rc-auth.cjs tests/ipc-renderer-security.cjs tests/dlna-security.cjs tests/lan-mac.cjs tests/web-share-security.cjs tests/web-share-upload.cjs tests/web-share-dns.cjs tests/web-share-pages.cjs tests/web-share-app-ui.cjs tests/web-share-host.cjs tests/web-share-hls.cjs tests/sharing-subtitles.cjs tests/web-share-connect.cjs tests/tv-app.cjs tests/sharing-activity.cjs tests/windows-security.cjs"
+    "test:safety:built": "node --test tests/electron-fuses.cjs tests/clean-swap.cjs tests/deep-clean-queue.cjs tests/media-safety.cjs tests/url-pipe.cjs tests/remux-stream.cjs tests/download-quality.cjs tests/gpu-encode.cjs tests/process-isolation.cjs tests/rclone-rc-auth.cjs tests/ipc-renderer-security.cjs tests/dlna-security.cjs tests/lan-mac.cjs tests/web-share-browser.cjs tests/web-share-management.cjs tests/web-share-playback.cjs tests/web-share-viewer-ui.cjs tests/web-share-viewer.cjs tests/web-share-security.cjs tests/web-share-upload.cjs tests/web-share-dns.cjs tests/web-share-pages.cjs tests/web-share-app-ui.cjs tests/web-share-host.cjs tests/web-share-hls.cjs tests/sharing-subtitles.cjs tests/web-share-connect.cjs tests/tv-app.cjs tests/sharing-activity.cjs tests/windows-security.cjs"
   },
   "dependencies": {
     "electron-updater": "^6.8.11",

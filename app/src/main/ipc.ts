@@ -3,7 +3,7 @@ import { pathToFileURL } from "node:url";
 import { ipcMain, powerSaveBlocker, type BrowserWindow } from "electron";
 import { diagnosticLog } from "./diagnostic-log";
 import { getDlnaState } from "./dlna";
-import { getWebShareHostState } from "./web-share-host";
+import { getWebShareHostState, isWebShareViewerEnabled } from "./web-share-host";
 import type { IpcContext } from "./ipc/shared";
 import { registerAppIpcHandlers } from "./ipc/app";
 import { registerCloudIpcHandlers } from "./ipc/cloud";
@@ -38,7 +38,7 @@ let sharingPowerSaveBlockerId: number | null = null;
  */
 export function syncSharingPowerSaveBlocker(active?: boolean): void {
   const shouldHold = active ?? (
-    getWebShareHostState().running ||
+    getWebShareHostState().running || isWebShareViewerEnabled() ||
     getDlnaState().status === "running" ||
     getDlnaState().status === "starting"
   );

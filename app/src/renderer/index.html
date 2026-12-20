@@ -308,7 +308,7 @@
         <div class="storage-head">
           <div class="storage-head-text">
             <h2 id="sharingPageTitle" tabindex="-1">Sharing</h2>
-            <p id="sharingSummary" class="sharing-summary">Start Sharing turns on Web Sharing. Turn on TV (DLNA) separately when needed.</p>
+            <p id="sharingSummary" class="sharing-summary">Start Sharing pairs TV apps and phone remotes. Manage browser access separately below.</p>
           </div>
           <div class="sharing-head-actions">
             <button class="btn btn-ghost" id="sharingSettingsBtn" type="button" title="Stream quality and shared library filters">Stream settings</button>
@@ -328,7 +328,7 @@
             <section class="settings-card sharing-rail-card web-share-card" id="webShareCard" aria-labelledby="webSharePairTitle">
               <h5 class="sharing-rail-label" id="webSharePairTitle">Pair a new device</h5>
               <p class="folder-error web-share-error" id="webShareError" role="alert"></p>
-              <p class="sharing-rail-hint" id="webShareOffHint">Web Sharing is off. Start Sharing to pair a phone, tablet or browser.</p>
+              <p class="sharing-rail-hint" id="webShareOffHint">Start Sharing to pair a TV app or phone remote.</p>
               <div class="web-share-details" id="webShareDetails" hidden>
                 <div class="web-share-qr" id="webShareQr" hidden></div>
                 <strong id="webShareCode" class="web-share-code" aria-live="polite">------</strong>
@@ -342,7 +342,7 @@
             <section class="settings-card sharing-rail-card" id="sharingDlnaCard" aria-labelledby="sharingAddressesTitle">
               <h5 class="sharing-rail-label" id="sharingAddressesTitle">Addresses</h5>
               <dl class="sharing-kv">
-                <div><dt>Web</dt><dd id="webShareUrls" class="sharing-kv-mono">Off</dd></div>
+                <div><dt>Remote</dt><dd id="webShareUrls" class="sharing-kv-mono">Off</dd></div>
                 <div id="webShareLanRow" hidden><dt>TV app</dt><dd id="webShareLanUrl" class="sharing-kv-mono"></dd></div>
                 <div><dt>TV name</dt><dd id="sharingDlnaStatus">Off</dd></div>
                 <div id="sharingDlnaLanRow" hidden><dt>LAN</dt><dd id="sharingDlnaStatusSub"></dd></div>
@@ -355,6 +355,53 @@
             </section>
           </aside>
         </div>
+
+        <section class="settings-card web-share-mgmt-card" id="webShareMgmtCard" aria-labelledby="webShareMgmtTitle">
+          <div class="web-share-mgmt-head">
+            <div class="web-share-mgmt-title-group">
+              <div class="web-share-mgmt-title-row">
+                <h5 class="sharing-rail-label" id="webShareMgmtTitle">Browser access</h5>
+                <span class="web-share-mgmt-pill" id="webShareViewerStatusPill" data-state="off">Disabled</span>
+                <span class="web-share-mgmt-pill" id="webShareGatewayStatusPill" data-state="muted">Checking…</span>
+              </div>
+              <p class="sharing-rail-hint" id="webShareMgmtSummary">Manage the browser viewer password, active sessions, and remembered devices.</p>
+            </div>
+            <div class="sharing-head-actions">
+              <button class="btn btn-ghost" id="webShareMgmtRefreshBtn" type="button">Refresh</button>
+              <button class="btn btn-primary" id="webShareViewerToggleBtn" type="button">Enable browser access</button>
+            </div>
+          </div>
+          <p class="folder-error web-share-error web-share-mgmt-error" id="webShareMgmtError" role="alert"></p>
+
+          <div class="web-share-mgmt-section">
+            <h6 class="sharing-rail-label" id="webSharePasswordHeading">Viewer password</h6>
+            <p class="sharing-rail-hint" id="webSharePasswordHint">Set a unique password (20+ characters recommended). Changing the password signs out all browsers and remembered devices.</p>
+            <form class="web-share-password-form" id="webSharePasswordForm" novalidate autocomplete="off">
+              <div class="web-share-password-fields">
+                <input id="webSharePasswordInput" class="web-share-password-input" type="password" autocomplete="new-password" spellcheck="false" minlength="12" maxlength="1024" placeholder="New viewer password (12+ characters)" aria-label="New viewer password" />
+                <input id="webSharePasswordConfirmInput" class="web-share-password-input" type="password" autocomplete="new-password" spellcheck="false" minlength="12" maxlength="1024" placeholder="Confirm password" aria-label="Confirm viewer password" />
+              </div>
+              <div class="web-share-password-actions">
+                <button class="btn btn-ghost" id="webSharePasswordToggleBtn" type="button" aria-pressed="false">Show</button>
+                <button class="btn btn-primary" id="webSharePasswordSubmitBtn" type="submit">Set password</button>
+              </div>
+            </form>
+            <p class="folder-error web-share-error" id="webSharePasswordError" role="alert"></p>
+          </div>
+
+          <div class="web-share-mgmt-section">
+            <div class="web-share-mgmt-section-head">
+              <h6 class="sharing-rail-label" id="webShareSessionsHeading">Active browser sessions</h6>
+              <button class="btn btn-danger-ghost sharing-client-action" id="webShareRevokeAllBtn" type="button" disabled>Sign out everywhere</button>
+            </div>
+            <div class="web-share-mgmt-list" id="webShareSessionsList"></div>
+          </div>
+
+          <div class="web-share-mgmt-section">
+            <h6 class="sharing-rail-label" id="webShareRememberedHeading">Remembered devices</h6>
+            <div class="web-share-mgmt-list" id="webShareRememberedDevicesList"></div>
+          </div>
+        </section>
       </div>
     </main>
   </div>

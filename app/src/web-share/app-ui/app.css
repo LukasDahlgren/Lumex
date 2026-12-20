@@ -827,6 +827,10 @@ body.keyboard-nav .wide-card:focus-visible .wide-play {
   font-size: 13.5px;
 }
 
+.empty .btn {
+  margin-top: 10px;
+}
+
 /* ---------- Detail sheet ---------- */
 
 .detail-layer {

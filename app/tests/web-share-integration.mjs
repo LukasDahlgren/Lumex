@@ -1,0 +1,188 @@
+// Local TLS only. No router, public DNS, real account or Drive access.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import https from "node:https";
+import net from "node:net";
+import { once } from "node:events";
+import { Readable } from "node:stream";
+import { setTimeout as delay } from "node:timers/promises";
+import { createRequire } from "node:module";
+import { buildConfig } from "../../gateway/src/config.mjs";
+import { startGateway } from "../../gateway/src/server.mjs";
+import { signContext } from "../../gateway/src/proof.mjs";
+import { CHEAP_ARGON2, EDGE_KEY, HOST, MANAGEMENT_KEY, ORIGIN, PASSWORD, SERVICE_KEY, request, tempDir } from "../../gateway/test/helpers.mjs";
+
+const require = createRequire(import.meta.url);
+const dist = process.env.LUMEX_TEST_DIST || path.resolve(import.meta.dirname, "../dist");
+const main = name => require(path.join(dist, "main/web-share-" + name + ".js"));
+const { listenViewer } = main("viewer-server");
+const { WebShareViewerLists } = main("viewer-lists");
+const { createPlaybackLimiters } = main("playback-bandwidth");
+const { createWebShareManagementClient } = main("management");
+const pagesDir = path.join(dist, "web-share");
+const movie = { id: "fixture", title: "Test", playable: true, delivery: "original", watched: true, resumeSec: 42 };
+const media = Buffer.from("0123456789");
+const open = async () => ({ size: media.length, contentType: "video/mp4",
+  createStream: (first, last) => Readable.from([media.subarray(first, last + 1)]) });
+
+async function stack(t) {
+  const stateDir = tempDir();
+  const cancelled = [];
+  const host = await listenViewer({
+    key: SERVICE_KEY, port: 0, pagesDir, lists: new WebShareViewerLists(), limiters: createPlaybackLimiters(),
+    cancelClient: id => cancelled.push(id),
+    catalog: {
+      library: async () => ({ movies: [movie], continueWatching: [movie.id] }),
+      isShared: id => id === movie.id, isMoviePlayable: () => true,
+      openMedia: open, openOriginal: open,
+      streaming: {
+        hls: async () => ({ contentType: "application/vnd.apple.mpegurl", body: Buffer.from("#EXTM3U") }),
+        subtitle: async () => ({ contentType: "text/vtt", body: Buffer.from("WEBVTT") }),
+      },
+    },
+  });
+  t.after(() => { host.close(); fs.rmSync(stateDir, { recursive: true, force: true }); });
+  const config = buildConfig({ hosts: [HOST], stateDir, edgeKey: EDGE_KEY, serviceKey: SERVICE_KEY,
+    managementKey: MANAGEMENT_KEY, loginDir: pagesDir, listenPort: 0, managementPort: 0,
+    backendPort: host.port, argon2: CHEAP_ARGON2 });
+  const gw = await startGateway(config);
+  t.after(() => gw.close());
+  const key = path.join(stateDir, "management-key.txt");
+  fs.writeFileSync(key, MANAGEMENT_KEY, { mode: 0o600 });
+  const management = createWebShareManagementClient({ port: gw.managementServer.address().port,
+    env: { LUMEX_GATEWAY_MANAGEMENT_KEY_FILE: key } });
+  assert.equal((await management.setPassword(PASSWORD)).ok, true);
+  return { stateDir, host, management, port: gw.publicServer.address().port, cancelled };
+}
+
+async function login(send) {
+  const page = await send({ path: "/login" });
+  assert.equal(page.status, 200);
+  const challenge = /name="csrfToken" value="([^"]+)"/.exec(page.body)[1];
+  const result = await send({ path: "/login", method: "POST", headers: { origin: ORIGIN, "x-lumex-csrf": challenge },
+    json: { password: PASSWORD, rememberDevice: true } });
+  assert.equal(result.status, 200, result.body);
+  return { origin: ORIGIN, "x-lumex-csrf": result.json.session.csrfToken };
+}
+
+test("gateway, management and host enforce viewer ownership and revoke active playback", async t => {
+  const { host, port, management, cancelled } = await stack(t);
+  const jar = new Map();
+  const send = options => request(port, { jar, ...options });
+  assert.equal((await send({ path: "/api/library" })).status, 401);
+  const headers = await login(send);
+  const token = async () => (await send({ path: "/api/stream/fixture" })).json.token;
+  const a = await token();
+  const b = await token();
+  assert.ok(a && b && a !== b);
+  assert.equal((await send({ path: "/api/stream/fixture" })).status, 429);
+  const second = new Map();
+  await login(opts => request(port, { jar: second, ...opts }));
+  const mediaPath = "/s/" + a + "/media/fixture";
+  assert.equal((await send({ path: mediaPath, jar: second })).status, 403);
+  const head = await send({ path: mediaPath, method: "HEAD", headers: { range: "bytes=2-5" } });
+  assert.equal(head.status, 206);
+  assert.equal(head.headers["content-length"], "4");
+  assert.equal(head.body, "");
+  const range = await send({ path: mediaPath, headers: { range: "bytes=2-5" } });
+  assert.equal(range.status, 206);
+  assert.equal(range.body, "2345");
+  assert.equal((await send({ path: mediaPath, headers: { range: "bytes=999-" } })).status, 416);
+  assert.equal((await send({ path: "/s/" + a + "/subs/fixture/s1.vtt" })).body, "WEBVTT");
+  const playlist = id => send({ path: "/s/" + id + "/hls/fixture/master.m3u8?video=h264" });
+  assert.equal((await playlist(a)).body, "#EXTM3U");
+  assert.equal((await send({ path: "/s/" + a + "/hls/fixture/master.m3u8?video=h264", headers: {range: "bytes=0-"} })).status, 200);
+  assert.equal((await playlist(b)).status, 429);
+  // Switching back to the original stream frees the single transcode slot; switching up again needs it.
+  assert.equal((await send({ path: "/s/" + a + "/hls/fixture/master.m3u8?quality=original" })).status, 200);
+  assert.equal((await playlist(b)).status, 200);
+  assert.equal((await playlist(a)).status, 429);
+  assert.equal((await send({ path: "/s/" + b + "/hls/fixture/master.m3u8?quality=auto" })).status, 200);
+  for (const stop of [false, true]) {
+    assert.equal((await send({ path: "/api/playback", method: "POST", headers, json: { token: a, stop } })).status, 200);
+  }
+  assert.ok(cancelled.includes(a));
+  assert.equal((await playlist(b)).status, 200);
+  assert.ok(await token());
+  assert.equal((await management.getManagementState(true)).sessions.length, 2);
+  assert.ok((await management.revokeAll()).ok);
+  for (let n = 0; n < 50 && !cancelled.includes(b); n++) await delay(10);
+  assert.ok(cancelled.includes(b));
+  assert.equal((await send({ path: "/api/library" })).status, 401);
+
+  const target = "/api/favorite";
+  const method = "POST";
+  const body = JSON.stringify({ movieId: "fixture", on: true });
+  const proof = signContext(SERVICE_KEY, { method, target, body,
+    session: { sessionId: "a".repeat(32), profileId: "shared", role: "viewer" }, expiresAtMs: Date.now()+60000 }, Date.now()+1);
+  const direct = (payload, signed) => request(host.port, { edge: false, method, path: target, body: payload,
+    headers: { host: "127.0.0.1:" + host.port, "content-type": "application/json", ...signed } });
+  assert.equal((await direct(body, {})).status, 403);
+  assert.equal((await direct(body.replace("true","false"), proof)).status, 403);
+  assert.equal((await direct(body, proof)).status, 200);
+  assert.equal((await direct(body, proof)).status, 403);
+});
+
+const tlsAvailable = ["caddy", "openssl"].every(bin => spawnSync(bin, ["version"]).status === 0);
+test("real Caddy TLS through the gateway to the browser listener", { skip: !tlsAvailable }, async t => {
+  const { stateDir, port } = await stack(t);
+  const key = path.join(stateDir, "key.pem");
+  const cert = path.join(stateDir, "cert.pem");
+  execFileSync("openssl", ["req","-x509","-newkey","ec","-pkeyopt","ec_paramgen_curve:prime256v1",
+    "-nodes","-days","1","-subj","/CN="+HOST,"-addext","subjectAltName=DNS:"+HOST,"-keyout",key,"-out",cert], { stdio: "ignore" });
+  const probe = net.createServer().listen(Number(process.env.LUMEX_TEST_HTTPS_PORT || 0), "127.0.0.1");
+  await once(probe, "listening");
+  const tlsPort = probe.address().port;
+  await new Promise(resolve => probe.close(resolve));
+  const child = spawn("caddy", ["run","--adapter","caddyfile","--config",
+    path.resolve(import.meta.dirname, "../../deploy/windows/web-share/caddy/Caddyfile.staging.template")], {
+    stdio: "ignore", env: { ...process.env, LUMEX_BIND_ADDRESS: "127.0.0.1", LUMEX_WEB_SHARE_HOST: HOST,
+      LUMEX_HTTPS_PORT: String(tlsPort), LUMEX_GATEWAY_UPSTREAM: "127.0.0.1:" + port, LUMEX_EDGE_KEY: EDGE_KEY,
+      LUMEX_TLS_CERT_FILE: cert, LUMEX_TLS_KEY_FILE: key, LUMEX_LOG_DIR: stateDir,
+      XDG_DATA_HOME: stateDir, XDG_CONFIG_HOME: stateDir },
+  });
+  t.after(async () => { if (child.exitCode === null) { child.kill(); await once(child, "exit"); } });
+  const jar = new Map();
+  const send = ({ path, method = "GET", headers = {}, json }) => new Promise((resolve, reject) => {
+    const body = json && JSON.stringify(json);
+    const req = https.request({ host: "127.0.0.1", port: tlsPort, servername: HOST, ca: fs.readFileSync(cert),
+      method, path, agent: false, headers: { host: HOST, ...headers, cookie: [...jar.values()].join("; "),
+        ...(body && { "content-type": "application/json", "content-length": Buffer.byteLength(body) }) } }, res => {
+      for (const c of res.headers["set-cookie"] || []) {
+        const name = c.split("=")[0];
+        if (c.includes("Max-Age=0")) jar.delete(name);
+        else jar.set(name, c.split(";")[0]);
+      }
+      const chunks = [];
+      res.on("data", chunk => chunks.push(chunk));
+      res.on("end", () => {
+        const text = Buffer.concat(chunks).toString();
+        resolve({ status: res.statusCode, headers: res.headers, body: text,
+          json: res.headers["content-type"]?.includes("json") ? JSON.parse(text) : null });
+      });
+    });
+    req.on("error", reject);
+    req.end(body);
+  });
+  for (let i=0; i<100; i++) {
+    try { await send({ path: "/" }); break; }
+    catch (err) { if (err.code !== "ECONNREFUSED" || child.exitCode !== null || i === 99) throw err; await delay(30); }
+  }
+  const headers = await login(send);
+  assert.equal((await send({path: "/"})).status, 200);
+  assert.equal((await send({path: "/assets/app-ui/app.js"})).status, 200);
+  assert.equal((await send({path: "/player?movieId=fixture"})).headers["x-frame-options"], "SAMEORIGIN");
+  assert.equal((await send({path: "/api/transfers"})).status, 404);
+  assert.equal((await send({path: "/api/watchlist", method: "POST", headers, json: { movieId: "fixture", on: true } })).status, 200);
+  const lib = (await send({path: "/api/library"})).json;
+  assert.deepEqual(lib.watchlist, ["fixture"]);
+  assert.equal(lib.movies[0].resumeSec, undefined);
+  const { token } = (await send({path: "/api/stream/fixture"})).json;
+  const stream = await send({path: "/s/" + token + "/file/fixture", headers: { range: "bytes=3-5" }});
+  assert.equal(stream.status, 206);
+  assert.equal(stream.body, "345");
+  assert.equal((await send({ path: "/api/playback", method:"POST", headers, json:{ token, stop:true } })).status, 200);
+});

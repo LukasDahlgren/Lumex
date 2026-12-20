@@ -28,6 +28,7 @@ playback-cache-settings.json
 dlna-settings.json
 web-share-settings.json
 web-share-trust.json
+web-share-viewer-lists.json
 sync-outbox-*.json
 drive-activity-outbox-*.json
 playback-outbox-*.json
@@ -43,9 +44,14 @@ playback-outbox-*.json
 *.m4v
 *.ts
 !app/src/**/*.ts
+!app/tests/web-share-browser.types.ts
 *.srt
 *.ass
 *.vtt
+
+# Web Share gateway dependencies and local build output
+/gateway/node_modules/
+/gateway/dist/
 
 # Electron dependencies and generated build files
 app/node_modules/

@@ -6,6 +6,7 @@
 export const CSRF_HEADER = "x-lumex-csrf";
 export const PAIRING_CODE_LENGTH = 6;
 export const DEVICE_NAME_MAX_LENGTH = 40;
+export const LOGIN_NOTICE_KEY = "lumex_web_share_login_notice";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -14,13 +15,200 @@ let csrfToken = null;
 let unpairedHandler = null;
 
 export class ApiError extends Error {
-  constructor(status, code, body) {
+  constructor(status, code, body, retryAfterSec = 0) {
     super(code || `HTTP ${status}`);
     this.name = "ApiError";
     this.status = status;
     this.code = code || "request_failed";
     this.body = body;
+    this.retryAfterSec = Number.isFinite(retryAfterSec) && retryAfterSec > 0 ? Math.ceil(retryAfterSec) : 0;
   }
+}
+
+export function setLoginNotice(code) {
+  if (code !== "expired" && code !== "signed_out") return;
+  try {
+    sessionStorage.setItem(LOGIN_NOTICE_KEY, code);
+  } catch {
+    // Ignore when sessionStorage is unavailable.
+  }
+}
+
+export function isBrowserSession(session) {
+  return Boolean(
+    session &&
+    typeof session === "object" &&
+    (session.role === "viewer" || session.role === "admin") &&
+    Array.isArray(session.permissions)
+  );
+}
+
+export function isAuthenticatedSession(session) {
+  if (!session || typeof session !== "object") return false;
+  if (isBrowserSession(session)) {
+    return typeof session.csrfToken === "string" && session.csrfToken.length > 0;
+  }
+  return session.paired === true;
+}
+
+/**
+ * Derive effective frontend capabilities from either a BrowserSession (viewer / future admin)
+ * or a legacy paired WebShareSession (player / remote).
+ *
+ * Legacy `canUpload` grants are ignored: transfer capabilities require an explicit administrator
+ * browser session, which cannot be obtained in production v1.
+ */
+export function getSessionCapabilities(session) {
+  if (!isAuthenticatedSession(session)) {
+    return Object.freeze({
+      authenticated: false,
+      isBrowser: false,
+      isViewer: false,
+      isAdmin: false,
+      canBrowse: false,
+      canPlay: false,
+      canEditFavorites: false,
+      canEditWatchlist: false,
+      canViewTransfers: false,
+      canUpload: false,
+      canCancelTransfer: false,
+      useEvents: false,
+      reportState: false,
+      usePrefetch: false,
+      persistTrackChoices: false,
+      allowHistory: false,
+      allowRemoteControls: false,
+      authRedirectUrl: "/",
+    });
+  }
+
+  if (isBrowserSession(session)) {
+    const perms = new Set(session.permissions.filter((p) => typeof p === "string"));
+    const isAdmin = session.role === "admin";
+    const isViewer = session.role === "viewer";
+    return Object.freeze({
+      authenticated: true,
+      isBrowser: true,
+      isViewer,
+      isAdmin,
+      canBrowse: perms.has("browse"),
+      canPlay: perms.has("play"),
+      canEditFavorites: perms.has("editFavorites"),
+      canEditWatchlist: perms.has("editWatchlist"),
+      canViewTransfers: isAdmin && perms.has("viewTransfers"),
+      canUpload: isAdmin && perms.has("upload"),
+      canCancelTransfer: isAdmin && perms.has("cancelTransfer"),
+      useEvents: false,
+      reportState: false,
+      usePrefetch: false,
+      persistTrackChoices: false,
+      allowHistory: false,
+      allowRemoteControls: false,
+      authRedirectUrl: "/login",
+    });
+  }
+
+  const isPlayer = session.role === "player";
+  const isRemote = session.role === "remote";
+  // Gateway mode leaves paired phones as remote-only controllers without list or history access.
+  const remoteOnly = session.remoteOnly === true;
+  const editable = session.guest !== true && !remoteOnly;
+  return Object.freeze({
+    authenticated: true,
+    isBrowser: false,
+    isViewer: false,
+    isAdmin: false,
+    canBrowse: true,
+    canPlay: isPlayer,
+    canEditFavorites: editable,
+    canEditWatchlist: editable,
+    canViewTransfers: false,
+    canUpload: false,
+    canCancelTransfer: false,
+    useEvents: true,
+    reportState: isPlayer,
+    usePrefetch: isPlayer,
+    persistTrackChoices: isPlayer,
+    allowHistory: !remoteOnly,
+    allowRemoteControls: isRemote,
+    authRedirectUrl: "/",
+  });
+}
+
+function formatRetryWait(seconds) {
+  const sec = Math.max(1, Math.ceil(Number(seconds) || 0));
+  if (sec < 60) return `${sec} ${sec === 1 ? "second" : "seconds"}`;
+  const mins = Math.ceil(sec / 60);
+  return `${mins} ${mins === 1 ? "minute" : "minutes"}`;
+}
+
+export function classifyPlaybackError(err, fallbackTitle = "Playback error", fallbackMessage = "Could not play this video stream.") {
+  const status = Number(err && err.status) || 0;
+  const body = err && err.body && typeof err.body === "object" ? err.body : null;
+  const code = String((body && body.error) || (err && err.code) || "");
+  const retryAfterSec = Math.max(
+    0,
+    Math.ceil(Number((err && err.retryAfterSec) || (body && body.retryAfterSec) || 0)) || 0
+  );
+
+  if (status === 401 || code === "unauthenticated" || code === "unpaired") {
+    return {
+      kind: "expired",
+      title: "Session expired",
+      message: "Your session has expired. Sign in again to continue.",
+      retryAfterSec: 0,
+    };
+  }
+  if (code === "busy") {
+    return {
+      kind: "busy",
+      title: "All playback slots are busy",
+      message: retryAfterSec > 0
+        ? `Two streams are already playing right now. Try again in ${formatRetryWait(retryAfterSec)}.`
+        : "Two streams are already playing right now. Try again in a moment.",
+      retryAfterSec,
+    };
+  }
+  if (code === "rate_limited" || status === 429) {
+    return {
+      kind: "rate_limited",
+      title: "Too many requests",
+      message: retryAfterSec > 0
+        ? `Please wait ${formatRetryWait(retryAfterSec)} and try again.`
+        : "Please wait a moment and try again.",
+      retryAfterSec,
+    };
+  }
+  if (code === "unavailable" || status === 503) {
+    return {
+      kind: "unavailable",
+      title: "Lumex is unavailable",
+      message: "Lumex is currently offline or restarting on the host. Try again in a moment.",
+      retryAfterSec,
+    };
+  }
+  if (code === "not_found" || status === 404) {
+    return {
+      kind: "not_found",
+      title: "Movie unavailable",
+      message: "This movie is no longer available in the shared library.",
+      retryAfterSec: 0,
+    };
+  }
+  if (code === "forbidden" || status === 403) {
+    return {
+      kind: "forbidden",
+      title: "Playback unavailable",
+      message: "You don't have permission to play this movie right now.",
+      retryAfterSec: 0,
+    };
+  }
+  return {
+    kind: "error",
+    title: fallbackTitle,
+    message: fallbackMessage,
+    retryAfterSec: 0,
+  };
 }
 
 export function onUnpaired(fn) {
@@ -33,7 +221,9 @@ export function getCachedSession() {
 
 export function setCachedSession(session) {
   cachedSession = session || null;
-  csrfToken = session && session.paired && session.csrfToken ? session.csrfToken : null;
+  csrfToken = isAuthenticatedSession(session) && typeof session.csrfToken === "string" && session.csrfToken
+    ? session.csrfToken
+    : null;
 }
 
 export function clearSessionState() {
@@ -41,11 +231,24 @@ export function clearSessionState() {
   csrfToken = null;
 }
 
-function handleUnauthorized() {
+function handleUnauthorized(err) {
   clearSessionState();
   if (unpairedHandler) {
-    unpairedHandler();
+    unpairedHandler(err);
   }
+}
+
+function readRetryAfterSec(data, response) {
+  const fromBody = Number(data && data.retryAfterSec);
+  if (Number.isFinite(fromBody) && fromBody > 0) return Math.ceil(fromBody);
+  const header = response && response.headers && typeof response.headers.get === "function"
+    ? response.headers.get("retry-after")
+    : null;
+  if (header) {
+    const parsed = Number(header);
+    if (Number.isFinite(parsed) && parsed > 0) return Math.ceil(parsed);
+  }
+  return 0;
 }
 
 async function parseJsonSafe(response) {
@@ -76,22 +279,32 @@ export async function apiFetch(path, options = {}) {
   const response = await fetch(path, {
     method: upperMethod,
     credentials: "same-origin",
+    keepalive: options.keepalive === true,
     headers,
     body: body !== undefined ? JSON.stringify(body) : undefined,
     signal,
   });
 
   const data = await parseJsonSafe(response);
+  const retryAfterSec = readRetryAfterSec(data, response);
 
-  if (response.status === 401) {
-    if (!skipUnpairedRedirect) {
-      handleUnauthorized();
+  if (response.status === 403 && !options.retried && isBrowserSession(cachedSession) &&
+      upperMethod === "POST" && ["/api/favorite", "/api/watchlist", "/api/playback", "/logout"].includes(path)) {
+    const fresh = await getSession();
+    if (isBrowserSession(fresh) && fresh.csrfToken !== headers[CSRF_HEADER]) {
+      return apiFetch(path, { ...options, retried: true });
     }
-    throw new ApiError(401, (data && data.error) || "unpaired", data);
+  }
+  if (response.status === 401) {
+    const err = new ApiError(401, (data && data.error) || "unpaired", data, retryAfterSec);
+    if (!skipUnpairedRedirect) {
+      handleUnauthorized(err);
+    }
+    throw err;
   }
 
   if (!response.ok) {
-    throw new ApiError(response.status, (data && data.error) || "request_failed", data);
+    throw new ApiError(response.status, (data && data.error) || "request_failed", data, retryAfterSec);
   }
 
   return data;
@@ -222,6 +435,16 @@ export async function unpairDevice() {
     await apiFetch("/api/unpair", { method: "POST", body: {}, skipUnpairedRedirect: true });
   } finally {
     clearSessionState();
+    clearMovieInfoCache();
+  }
+}
+
+export async function logoutSession() {
+  try {
+    await apiFetch("/logout", { method: "POST", skipUnpairedRedirect: true });
+  } finally {
+    clearSessionState();
+    clearMovieInfoCache();
   }
 }
 
@@ -231,6 +454,9 @@ export async function getLibrary() {
 
 /** Pass 2: tracks + playback info for one movie. Cached per page load; the host may probe on first call. */
 const movieInfoCache = new Map();
+export function clearMovieInfoCache() {
+  movieInfoCache.clear();
+}
 export function getMovieInfo(movieId) {
   const key = String(movieId);
   if (!movieInfoCache.has(key)) {

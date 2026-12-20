@@ -1,16 +1,23 @@
-# Public Web Share hardening plan
+# Web Share hardening plan for public access
 
-Ready for local implementation · Deployment pending · 2026-12-20 · Public access stays off by default.
+Phase 4 reviews done on macOS and their fixes applied · Windows evidence and deployment pending · 2026-12-20 · Public access stays off by default.
 
 **Goal** — Open a dedicated HTTPS address in a new browser, enter one permanent password and watch a movie. No Tailscale client, pairing code or access to the host display is needed after setup. Lumex must be running and reachable. A shared computer gets a temporary session by default.
 
-**First release** — One public viewer profile with playback, Favorites and Watchlist. Keep the existing private service for LAN, Tailscale, native TV pairing, phone remotes and administration. Public access can be disabled independently. The checkboxes below describe proposed requirements, not implemented protections.
+**One Web Share** — Use the same browser app, login, API, shared profile and permission checks over LAN, Tailscale and the internet. Network location controls reachability only. All browser sessions are viewers in v1. The desktop app retains its existing management tools. This document describes planned behavior.
+
+### Preserve transfers for future administrator access
+
+- Keep the existing transfer views, upload and cancellation handlers, job integration and tests. Isolate them behind an administrator permission in the same application. No production Web Share session can obtain that permission in v1.
+- Omit transfer navigation, badges and requests from the viewer UI. Deny transfer listing, URL imports, uploads and cancellation on the server before reading jobs or invoking callbacks. Suppress transfer events and initial snapshots on every transport, including paired clients.
+- Ignore legacy `canUpload` grants for authorization, stop issuing new grants and retire the desktop grant control while admin access is unavailable. Revalidate existing sessions on upgrade. Never convert an old grant into administrator access. Leave running desktop jobs untouched.
+- Later, add explicit administrator authentication and authorization to this same Web Share. A familiar network, paired device or viewer password alone must never confer that role.
 
 ## Confirmed first-release behavior
 
 - **Profile** — One shared viewer profile across browsers. Favorites and Watchlist belong to that profile.
-- **Catalog** — Once public sharing is enabled, include the entire available Lumex library. Newly available titles appear on the next catalog refresh without per-title approval. Preserve existing source permissions and media safety checks. Never expose arbitrary Drive files or incomplete transfers.
-- **Playback** — Allow two simultaneous public streams, including originals. Browsing does not consume a playback slot.
+- **Catalog** — Once Web Share is enabled, include the entire available Lumex library. Newly available titles appear on the next catalog refresh without per-title approval. Preserve existing source permissions and media safety checks. Never expose arbitrary Drive files or incomplete transfers.
+- **Playback** — Allow two simultaneous browser streams, including originals. Browsing does not consume a playback slot.
 - **History** — Keep the playhead in page memory only. Do not persist public Continue Watching or change the owner's progress, watched status or synced history.
 - **Windows** — Start Lumex manually. No launch at boot or sign-in in this release.
 
@@ -24,7 +31,7 @@ Ready for local implementation · Deployment pending · 2026-12-20 · Public acc
 | Personal lists | Add or remove shared titles in Favorites and Watchlist. These are the only persistent viewer edits to library-related data. |
 | Library and storage | No upload, URL import, rename, move, replace, delete, metadata edit, rescan or change to sharing permissions. No Drive or local filesystem management. |
 | Transfers | No transfer page, status, counts, filenames, notifications, events or controls. No ability to enqueue, pause, resume or cancel jobs. |
-| Administration | No public administrator role, upgrade path, management API or hidden admin switch. Any future remote administration requires a separate design and authorization boundary. |
+| Administration | No administrator login or management access in v1. |
 
 **Profile storage** — Anyone with that password can see and edit the same two lists. Persist membership locally on the host in a dedicated store keyed by profile and stable shared title ID. Keep it separate from the desktop owner's synced lists and playback history. A session ending must not erase the lists. Keep the profile ID independent of the password, session and device. Future personal profiles and per-profile Continue Watching can use the same ID model. Defer profile selection and history writes.
 
@@ -45,7 +52,7 @@ Browser → home router TCP 443 → Caddy on the Windows PC
                            Lumex playback listener → media workers and Drive
 ```
 
-**Primary design** — Self-host on the Windows PC with the reported 600/600 Mbps home connection. No external relay is required if inbound HTTPS works. The public IP becomes visible and a flood can saturate the home connection. Keep private Web Share, sync, desktop control and remote administration outside this route.
+**Primary design** — Self-host on the Windows PC with the reported 600/600 Mbps home connection. No external relay is required if inbound HTTPS works. The public IP becomes visible and a flood can saturate the home connection. Route all browsers through the same HTTPS gateway. Use local DNS or router loopback for home access to the same hostname. Keep native TV pairing and phone control on their existing restricted transport without exposing a second browser app.
 
 ### Network evidence · 2026-12-20
 
@@ -60,23 +67,68 @@ The authoritative nameservers for `lukasdahlgren.com` are on Cloudflare. Use a s
 - **Separate fallback design if inbound HTTPS is unavailable** — An [Oracle Always Free VM](https://docs.oracle.com/en-us/iaas/Content/FreeTier/freetier_topic-Always_Free_Resources.htm) with HTTPS directly on the VM and a restricted private tunnel to Lumex. Oracle lists [10 TB of free outbound data per month](https://www.oracle.com/europe/cloud/networking/virtual-cloud-network/pricing/). Check regional capacity, idle reclamation, actual VM throughput, free quota and media terms before choosing. Avoid the 10 Mbps free load balancer. Measure sustained throughput through the tunnel including peak bitrate and seeks.
 - Keep video traffic off [Cloudflare Tunnel public hostnames](https://developers.cloudflare.com/cloudflare-one/faq/cloudflare-tunnels-faq/). No external relay or tunnel is required for the Windows implementation.
 
-## Implementation order
+## Implementation phases
 
-Each milestone should be independently testable with public ingress disabled. The numbered control sections below define the acceptance criteria. New module names are suggestions.
+### Phase 1 — Shared foundation
 
-| Step | Work | Done when |
+[Browser contracts](../../app/src/shared/web-share-browser.ts) define permissions, the shared profile, gateway session context, browser JSON operations, playback admission and disabled-by-default configuration. [Runtime tests](../../app/tests/web-share-browser.cjs) cover the default values and [type tests](../../app/tests/web-share-browser.types.ts) check the API boundary. Run `npm run typecheck`, `npm run build:ts` and `node --test tests/web-share-browser.cjs` from `app/`.
+
+Phase 1 introduced the contracts without changing runtime behavior. The paired-device protocol remains separate from browser authorization.
+
+### Phase 2 — Five parallel tracks
+
+The five tracks used the same checkout because the Phase 1 contracts were uncommitted. Each track was tested independently. The current server denies device transfer grants, and the desktop grant control has been retired. Phase 3 connects these components and retires paired browser playback. Keep the native device listener private.
+
+| Track | File ownership | Deliverable and independent check |
 | --- | --- | --- |
-| 1. Policy and fixtures | Add a public-only method/path policy and test cases under `app/tests/`. Start with a fake library, fake clock and counters for file, Drive, worker, transfer, storage mutation and progress calls. | Unknown routes, missing credentials and unshared titles cause zero side effects. Existing private tests still pass. |
-| 2. Playback listener | Add a separate loopback listener in `app/src/main/` and a narrow host adapter. Reuse range parsing, media sources and sandboxed workers. Keep token maps, cancellation and session state separate. | A test gateway can stream a fixture, seek and revoke access without creating a paired device or changing history. |
-| 3. Login gateway | Build a standalone service with its own tests, dependency lockfile and Windows service configuration. Implement sections 1–2 and test through Caddy using local TLS. | Login, throttling, remember, expiry, revocation and backend failure pass through the full proxy chain. |
-| 4. Browser and owner controls | Adapt the browser player and library. Add isolated viewer lists and omit all transfer and management UI. Add private setup, password reset, session list, revoke and enable/disable controls through [sharing IPC](../../app/src/main/ipc/sharing.ts). Read [design.md](../../design.md) before UI work. | A fresh browser can watch without host interaction. Disabling public access leaves private playback running. |
-| 5. Windows staging | Package service setup and removal, apply resource limits, exercise the release matrix and rehearse rollback. | Record results on the Windows PC before any internet-facing trial. |
+| Authentication | New `gateway/` service and its dependency lockfile | Login, session lifecycle, CSRF, throttling and authenticated gateway context. Use a fake host and clock to verify expiry, reset and revocation. |
+| Permissions | `app/src/main/web-share.ts`, `web-share-host.ts`, `web-share-pairing.ts` and viewer policy modules alongside them | One viewer policy, catalog projection and isolated lists. Test direct requests and legacy grants with counters for Drive, transfer, storage and progress calls. Retain the admin transfer implementation. |
+| Frontend | `app/src/web-share/` including login assets | Reuse the current app. Read [design.md](../../design.md) first. Use mocked API responses for login, lists, playback, busy and expired states. Verify no viewer transfer UI or requests. |
+| Playback | New admission module in `app/src/main/`, existing `web-share-hls*.ts` and media helpers | Implement playback admission, bandwidth limits and cleanup. Exercise two fixture streams, one transcode, concurrent ranges and revocation. Leave HTTP handler wiring to integration. |
+| Windows hosting | New `deploy/windows/web-share/` templates and scripts | Prepare Caddy, service identities, DNS update, firewall and removal procedures. Validate offline with a mock gateway. No public DNS, router or live firewall changes. |
+
+### Phase 3 — Integration
+
+Implemented for private staging. Internet ingress stays closed. The desktop **Browser access** switch starts off each time Lumex launches. Set a password through the private gateway management channel before enabling it. Disabling closes the listener and cancels playback immediately, then asks the gateway to revoke all sessions and devices. If the gateway is offline, revoke all once it reconnects. Stopping phone and TV sharing is independent.
+
+- All browsers use the same HTTPS hostname, gateway login, viewer catalog and lists. The legacy listener retains private TV bearer pairing, scoped TV media tokens and phone remotes. Old browser player cookies cannot access the owner library. Transfer code remains dormant.
+- The [viewer listener](../../app/src/main/web-share-viewer-server.ts) verifies signed requests on loopback. A nonce and body digest cover each POST. The gateway owns browser cookies, CSRF, session restoration and revocation. List edits refresh stale CSRF once. The host rejects unsigned requests and repeated POST proofs.
+- Two browser playbacks share one transcode allowance and a 300 Mbps egress ceiling. Each token identifies one playback across ranges and tracks. A heartbeat renews it every 12 seconds. Stop, revocation and lease expiry free capacity. The browser pipeline uses its own HLS workers. The initial source limiter is separately set to 300 Mbps for direct streams and remote HLS reads. Measure actual Drive and gateway traffic before release.
+- Run `npm run test:web-share` in `app/` with Node 24.7+, Caddy and OpenSSL. This builds the app and runs the [integration tests](../../app/tests/web-share-integration.mjs), gateway tests and offline Caddy checks. Check that the TLS test ran. It uses disposable loopback TLS, the production gateway and viewer handler, built pages and a synthetic media adapter. Header timeout tests use a shortened deadline.
+- Follow the [Windows staging procedure](../../deploy/windows/web-share/README.md) before release. Verify HTTPS on 443, LAN and Tailscale access to the same hostname, native Safari HLS, Windows service isolation, actual cold playback within the 15-second header deadline and concurrent high-bitrate seeks. Single HLS range requests receive the complete resource. Original media supports partial responses.
+- Exclude gateway credential state from backups. If both credential files are restored together, old access can return. Keep Caddy stopped and reset the password before reopening. The recovery test checks that this rotates the credential epoch and clears devices.
+
+### Phase 4 — Independent verification
+
+Run three reviews in parallel on the integrated revision. Security covers the login and permission boundaries, storage isolation and revoked credentials. Performance measures high-bitrate playback, seeking and resource limits. Regression covers desktop playback, Tizen, transfers and cloud sync. Record Windows evidence against the [private release checks](#private-release-checks) and resolve failures before deployment.
+
+**macOS round · 2026-12-20** — Three independent reviews and an owner pass ran on the uncommitted integrated tree. Every headless suite passed before and after the fixes: `typecheck`, `test:web-share`, `test:safety`, `test:stream`, `test:sync`, `test:player`, `test:local`, `test:tv` and `test:updater`. Measured on Apple Silicon with loopback TLS and the real Caddy, gateway and viewer listener: two streams shared 300 Mbps at about 150 Mbps each. A slow client held about 3 MiB. Revocation stopped the source within 6 ms. The egress limiter stayed within 0.1% of its target.
+
+Fixed in this round, each with a regression test:
+
+- Paired TVs regained Favorite and Watchlist. Old browser player records are revoked on use and cannot return as Bearer credentials. Paired phones are remote-only in the UI.
+- A password reset during an in-flight login refuses the old password. A rotated-out remember secret never creates a session. Disabling Browser access while the gateway is offline queues a revoke-all for the next reachable poll and before re-enabling.
+- Browsing from a third browser no longer evicts a playing HLS worker. Probe, init and subtitle work have their own pool in the viewer. Returning to the original quality frees the single transcode slot. A busy adaptive rung no longer ends playback. Player errors and stale token requests release their slot.
+- Local direct files skip the Drive source budget. Direct reads receive the abort signal. Buffered playlists and subtitles send Content-Length. The range slot opens after range validation. Malformed JSON returns 400. The POST replay set prunes before refusing.
+- Caddy strips the real gateway context and management headers and no longer logs credential, management, proof or Referer headers. The offline validation now checks the real names. The gateway accepts an explicit `:443`. Windows scripts accept any valid management key. BOM-prefixed key files load. Browser access closes synchronously on quit and warms artwork without Start Sharing.
+
+Open items to finish before the controlled trial:
+
+- Windows evidence for every private release check, including cold Drive and HDR `?video=h264` starts within the 15-second header deadline.
+- Probe, init and subtitle workers still run to completion after a client disconnects or the gateway times out.
+- HLS meters output bytes as source bytes. Drive range-cache prefetch bypasses the source limiter.
+- Each viewer HLS session can buffer 160 MiB. Measure two high-bitrate sessions on Windows before lowering the cap per viewer.
+- On gateway shutdown the host stops work at lease expiry, within 30 seconds. The gateway does not wait for its revoke notice. IPv6 throttle grouping is approximate. A CLI password reset reaches a running gateway within 5 seconds.
+
+### Phase 5 — Deployment
+
+Follow the [controlled external trial and rollback](#controlled-external-trial-and-rollback) only after verification and explicit deployment approval.
 
 ### Integration boundaries
 
-- [Web Share server](../../app/src/main/web-share.ts) — Keep the private listener and its IP checks unchanged. Do not proxy public traffic to port 47100. The existing `streamDevice` supports standalone TV tokens. Public media must always require an authenticated session as well as a scoped stream token. Use a distinct public viewer type with no pairing capabilities.
+- [Web Share server](../../app/src/main/web-share.ts) — Retain IP checks for native traffic. Retire direct browser access on the legacy listener and direct old browser entry points to the common HTTPS login. Do not forward port 47100. The existing `streamDevice` supports standalone TV tokens. Public media must always require an authenticated session as well as a scoped stream token. Use a distinct public viewer type with no pairing capabilities.
 - [Host adapter](../../app/src/main/web-share-host.ts) — Project only shared titles and playback metadata. Exclude owner resume positions, watched flags, recent ordering and saved preferences. Do not call `handleState`, `maybeReportProgress`, `recordPlayback` or `savePlaybackProgress` for public viewers. Test for zero sync writes and private broadcasts.
-- **Viewer lists** — The existing `handleListToggle` writes to the owner's synced lists. Implement distinct public handlers. Derive the profile from the authenticated session, validate current sharing on each read and write, and filter removed titles from list responses. Build flags, shelves and ordering from the public profile. Never call the owner's `setFavorite` or `setWatchlist`.
+- **Viewer lists** — The existing `handleListToggle` writes to the owner's synced lists. Use the same viewer handlers on all networks. Derive the profile from the authenticated session, validate current sharing on each read and write, and filter removed titles from list responses. Build flags, shelves and ordering from the public profile. Never call the owner's `setFavorite` or `setWatchlist`.
 - **Read-only media access** — Give the public adapter only shared title lookup, read-only media access, bounded playback workers and the two viewer list operations. Do not inject Drive mutation, job or transfer callbacks. Enforce this on the server even for direct API calls. Exclude transfer data from every response, including errors and events.
 - [Library bridge](../../app/src/web-share/app-ui/bridge.js) and [player](../../app/src/web-share/assets/player.js) — Supply a public capability set. Never load transfer views, poll transfer status or display transfer badges. Skip private event subscriptions, state posts, prefetch and track persistence. Keep playback position and track choices in page memory. On expiry stop playback, clear the view and return to login.
 - **Deployment separation** — Keep the gateway outside Electron. Deliver a sample Caddy configuration, service identities and file permissions, local setup instructions, a health check restricted to the host and a removal procedure. Installation must not change router settings or publish DNS.
@@ -109,7 +161,7 @@ Start with an empty allowlist. Add only routes exercised by the browser player. 
 
 ### Initial route contract
 
-Only the login routes are anonymous. Gateway routes below are proposed. Match exact paths and validated IDs, reject unknown methods and query parameters, and enumerate required static assets and media suffixes in tests. No generic forwarding of `/api/*` or `/s/*`.
+Apply this contract to every browser connection, including local ones. Only the login routes are anonymous. The Phase 1 API map covers JSON operations. Validate binary and static routes separately. Match exact paths and validated IDs, reject unknown methods and query parameters, and enumerate required static assets and media suffixes in tests. No generic forwarding of `/api/*` or `/s/*`.
 
 | Method and path | Handler and scope |
 | --- | --- |
@@ -118,6 +170,7 @@ Only the login routes are anonymous. Gateway routes below are proposed. Match ex
 | `GET /`, `GET /player`, named assets, `GET /api/session` | Authenticated shell and public capabilities only. No private device credentials. |
 | `GET /api/library`, `GET /api/movie/:id`, `GET /api/poster/:id`, `GET /api/art/:id/:kind` | Return all available catalog titles in production. Resolve IDs against the current catalog on each request. Omit local paths, provider IDs, source URLs and transfer details. |
 | `POST /api/favorite`, `POST /api/watchlist` | Public profile only. Require session, exact origin and CSRF validation. Accept only `{movieId, on}` with a shared ID and boolean. Set membership idempotently. Reject extra fields and unavailable titles. Return current list membership via the public library. |
+| `POST /api/playback` | Require exact origin, session CSRF and `{token, stop}`. Renew or release only the session’s own playback. Heartbeats alone never refresh the login idle timer. |
 | `GET /api/stream/:id` | Issue a short-lived token scoped to this session and title. Never issue standalone tokens. No shared cache. |
 | `GET` or `HEAD` on `/s/:token/media/:id` and `/s/:token/file/:id` | Allow original bytes and single ranges. Preserve 200, 206, 416, Content-Length, Accept-Ranges and Content-Range. HEAD must not start a stream. |
 | `GET` on approved tokenized HLS and subtitle paths | Authorize every playlist, segment and subtitle. Validate quality and track selections against the title. No HEAD or unscoped media aliases. |
@@ -125,13 +178,13 @@ Only the login routes are anonymous. Gateway routes below are proposed. Match ex
 
 Streaming permits copying the delivered bytes. Direct play can deliver the whole original movie. Offer a compatible playback mode when a browser cannot decode the original container or codecs. Never bypass the configured traffic budget.
 
-- [ ] Use a separate public browser session adapter. Avoid silently creating a trusted private player. Check authorization again on seek, playlist refresh, reconnect and library removal.
+- [ ] Use one browser session adapter across networks. Avoid silently creating a trusted private player. Check authorization again on seek, playlist refresh, reconnect and library removal.
 - [ ] Keep authenticated pages, APIs and media out of shared caches. Disable proxy disk buffering for media. Redact existing tokenized paths everywhere. Keep playback buffers small and in memory.
 - [ ] Verify playback with same-origin cookies on supported browsers. If a browser cannot send them for a media request, reject that mode until a safe alternative is reviewed.
 
 ## 4. Protect the host and budget
 
-- [ ] Allow two active public playbacks across all browsers and at most one public transcode. Atomically reserve a slot before opening media. Count each playback independently of the shared profile. Reuse its slot for seeks, ranges, segments and track changes. Reject a third playback or a second required transcode with a clear busy response without interrupting existing streams. Release slots on stop, failure, revocation or disconnect timeout. Reserve capacity for private playback. Bound probes, seeks, open ranges, event streams and queued work per session and globally.
+- [ ] Allow two active browser playbacks across all networks combined and at most one browser transcode. Atomically reserve a slot before opening media. Count each playback independently of the shared profile. Reuse its slot for seeks, ranges, segments and track changes. Reject a third playback or a second required transcode with a clear busy response without interrupting existing streams. Release slots on stop, failure, revocation or disconnect timeout. Reserve capacity for desktop and native TV playback. Bound probes, seeks, open ranges, event streams and queued work per session and globally.
 - [ ] Start staging at 300 Mbps aggregate public egress on the reported 600 Mbps line. This is a tunable ceiling, not a forced transcode. Set a separate Drive read budget before enabling cloud sources. Meter source bytes, requests, delivered bytes and gateway egress. A reduced output bitrate can still require full-rate source reads. Honor provider cooldowns and stop retry loops.
 - [ ] Cancel upstream reads, timers and workers on disconnect, timeout, revocation or gateway disconnect. Bound memory, CPU and worker lifetime. Reject excess work early with 429 or 503. Test slow clients and repeated seeking against a local fixture. See [OWASP resource consumption guidance](https://owasp.org/API-Security/editions/2023/en/0xa4-unrestricted-resource-consumption/).
 - [ ] Keep media parsing sandboxed on macOS and Windows. Never expose Drive credentials, rclone control ports, filesystem paths or arbitrary fetch destinations. Run the gateway and any optional tunnel with minimal privileges. Patch the gateway, tunnel client, Electron and media binaries before launch and on an ongoing schedule.
@@ -140,7 +193,7 @@ Streaming permits copying the delivered bytes. Direct play can deliver the whole
 
 - [ ] Record login outcomes, new sessions, revocation, throttling, worker counts and traffic totals. Use short retention and restricted access. Exclude passwords, cookies, tokens, raw URLs, movie titles and request bodies from gateway, tunnel, app and crash logs.
 - [ ] Alert on unusual logins, sustained failures, bandwidth spikes, certificate failures and gateway outages. Enforce local traffic caps and alert on Drive cooldowns.
-- [ ] Provide a private emergency switch usable away from the host. Disable ingress, revoke public sessions, stop the public gateway and stop public workers. Verify LAN playback continues. Keep an independent gateway shutdown path if Lumex is unresponsive.
+- [ ] Provide a private emergency switch usable away from the host. Close internet ingress at the router without stopping the shared gateway. For a full emergency shutdown, revoke all browser sessions, stop the gateway and cancel browser workers. Verify desktop playback continues. Keep an independent gateway shutdown path if Lumex is unresponsive.
 - [ ] For suspected compromise, disable public access first. Review redacted logs, reset the password, rotate affected machine credentials and investigate host access. Revoke provider credentials if exposed. Reopen only after fixing the cause and repeating the release checks.
 
 ## Windows staging
@@ -160,13 +213,14 @@ Use a disposable local video and a private staging gateway first. Record the bui
 | Boundary | Direct origin access fails. Untrusted headers, private credentials and unknown routes grant no access. Gateway or backend failure leaves the service closed. |
 | Authentication | Wrong passwords trigger throttling. Login works from a fresh browser without host interaction. Logout, expiry, reset and revocation interrupt active playback. Verify revoked and expired remember tokens cannot restore access. |
 | Authorization | A viewer cannot use private features or read another session's events or media. Copied links fail in a clean browser. Removed titles stop playing. |
+| Network parity | Sign in over LAN, Tailscale and external staging. Verify identical viewer permissions, shared lists and a single two-stream limit. Confirm legacy URLs, paired credentials and old grants cannot restore transfer access. |
 | Catalog | Confirm that all available titles appear, a newly available title appears after refresh and a removed title stops resolving. Verify no partial transfers or unrelated files appear. |
 | Viewer lists | Add and remove a shared title from each list. Verify persistence after login from another browser, no duplicates on retry and no change to the movie, visibility, owner lists or sync. Reject unshared IDs, profile overrides and missing CSRF tokens. |
-| Storage and transfers | Seed a private transfer with a distinctive filename. Verify no trace in public UI, responses or event feeds. Send direct transfer, upload, deletion and admin requests with a valid viewer session. Assert denial and zero job reads, job changes or storage mutations. Confirm private transfers continue. |
+| Storage and transfers | Seed a desktop transfer with a distinctive filename. Verify no trace in public UI, responses or event feeds. Send direct transfer, upload, deletion and admin requests with a valid viewer session. Assert denial and zero job reads, job changes or storage mutations. Repeat over LAN, Tailscale and internet staging with a previously upload-enabled device. Confirm desktop jobs continue. Exercise retained transfer logic in isolated tests with a simulated administrator, without a production bypass. |
 | Playback | Verify start, seek, subtitles, audio switching, long playback and reconnect on desktop and mobile browsers. Verify original-file range playback and seek. Compare local and synced owner progress before and after seeking, finishing, disconnecting and signing out. Confirm private TV pairing and remote control still work. |
 | Stream slots | Start two original streams from separate browsers on the same profile. Seek in both and browse from a third. Verify a third playback is refused until a slot is freed. Repeat with one transcode and one original. Confirm failed starts and abandoned players release capacity. |
 | Resource limits | Measure peak memory, workers, upstream reads and egress under concurrent playback and disconnects. Confirm limits hold and resources return to baseline. |
-| Operations | Inspect logs and caches for secrets. Exercise shutdown, recovery, test certificate rotation and restart. Confirm private playback survives public shutdown. |
+| Operations | Inspect logs and caches for secrets. Exercise shutdown, recovery, test certificate rotation and restart. Confirm LAN access survives closing internet ingress and desktop playback survives a full gateway shutdown. |
 
 Add gateway integration tests and extend [Web Share security tests](../../app/tests/web-share-security.cjs). Run `npm run typecheck`, `npm run test:safety`, `npm run test:stream` and `npm run test:sync` from `app/` for implementation changes. Record OS-specific listener, secret storage, worker isolation and shutdown results in [platform verification](../development/platform-verification.md).
 
@@ -179,4 +233,4 @@ Local implementation does not require public DNS, firewall changes or port forwa
 3. Enable only the fixture. Repeat anonymous, login, range, revocation and shutdown checks from outside the LAN. Verify that private routes remain inaccessible. Measure on a sufficiently fast external link with a high-bitrate fixture for at least 30 minutes. Record sustained Mbps, peak source bitrate, stalls, first frame time and seek recovery. Aim for no stalls, startup under 3 seconds and seek recovery under 2 seconds. Report misses separately from security failures.
 4. Revoke trial credentials, reset the password privately and repeat with a small authorized Drive fixture. Confirm bounded provider reads and unchanged history. Switch from the isolated test catalog to the entire available Lumex library only after the security checks pass. Record supported bitrate and any playback limitations.
 
-**Rollback on failed checks** — Disable public sharing, revoke sessions and stop public workers. Disable the dedicated firewall rule, remove the TCP 443 forward, stop the dedicated services and remove only the trial DNS record. Verify externally that access has ended even with cached DNS. Confirm LAN and Tailscale playback still work. Leave the main website and unrelated router rules untouched.
+**Rollback on failed checks** — Remove the TCP 443 forward, revoke trial sessions and remove only trial firewall and DNS changes. Preserve local DNS and the common gateway for LAN and Tailscale unless a full emergency shutdown is needed. Verify externally that access has ended even with cached DNS. Verify local access after rollback without restoring legacy browser routes. Leave the main website and unrelated router rules untouched.

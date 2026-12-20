@@ -858,6 +858,57 @@ export interface SharingActivity {
   clients: SharingActivityClient[];
 }
 
+export type WebShareManagementErrorCode =
+  | "key_missing"
+  | "key_unreadable"
+  | "key_invalid"
+  | "gateway_unreachable"
+  | "unauthorized"
+  | "weak_password"
+  | "busy"
+  | "bad_request"
+  | "not_found"
+  | "unavailable";
+
+export interface WebShareGatewaySession {
+  sessionId: string;
+  deviceId: string | null;
+  createdAtMs: number;
+  lastActiveAtMs: number;
+  expiresAtMs: number;
+  absoluteExpiresAtMs: number;
+}
+
+export interface WebShareGatewayDevice {
+  deviceId: string;
+  createdAtMs: number;
+  lastUsedAtMs: number;
+  expiresAtMs: number;
+}
+
+export interface WebShareManagementState {
+  viewerEnabled: boolean;
+  gateway: {
+    reachable: boolean;
+    passwordConfigured: boolean;
+    sessionCount: number;
+    deviceCount: number;
+    error?: WebShareManagementErrorCode;
+    message?: string;
+  };
+  sessions: WebShareGatewaySession[];
+  devices: WebShareGatewayDevice[];
+}
+
+export interface WebShareManagementActionResult {
+  ok: boolean;
+  revoked?: boolean;
+  error?: WebShareManagementErrorCode;
+  reason?: string;
+  message?: string;
+  state?: WebShareManagementState;
+}
+
 export interface DriveActivity {
   readPerSecond: number;
   uploadPerSecond: number;
@@ -919,8 +970,13 @@ export interface LumexBridge {
   setWebShareRunning: (running: boolean) => Promise<WebShareState>;
   newWebSharePairingCode: () => Promise<WebShareState>;
   revokeWebShareDevice: (deviceId: string) => Promise<WebShareState>;
-  setWebShareDeviceUpload: (deviceId: string, canUpload: boolean) => Promise<WebShareState>;
   onWebShareState: (cb: (state: WebShareState) => void) => () => void;
+  getWebShareManagementState: () => Promise<WebShareManagementState>;
+  setWebShareViewerEnabled: (enabled: boolean) => Promise<WebShareManagementActionResult>;
+  setWebSharePassword: (password: string) => Promise<WebShareManagementActionResult>;
+  revokeWebShareSession: (sessionId: string) => Promise<WebShareManagementActionResult>;
+  revokeWebShareRememberedDevice: (deviceId: string) => Promise<WebShareManagementActionResult>;
+  revokeAllWebShareSessions: () => Promise<WebShareManagementActionResult>;
   getSharingActivity: () => Promise<SharingActivity>;
   getDlnaSettings: () => Promise<DlnaSettings>;
   updateDlnaSettings: (patch: Partial<DlnaSettings>) => Promise<DlnaSettings>;

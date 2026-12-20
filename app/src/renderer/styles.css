@@ -7486,6 +7486,123 @@ body.keyboard-nav .setup-choice:focus-visible { background: var(--surface-hover)
   font-size: 11px;
 }
 
+.web-share-mgmt-card {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.web-share-mgmt-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px;
+}
+.web-share-mgmt-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.web-share-mgmt-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.web-share-mgmt-pill {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 550;
+  color: var(--text-2);
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.05);
+}
+.web-share-mgmt-pill[data-state="on"] {
+  color: var(--green);
+  border-color: color-mix(in srgb, var(--green) 35%, transparent);
+}
+.web-share-mgmt-pill[data-state="warn"] {
+  color: var(--yellow);
+  border-color: color-mix(in srgb, var(--yellow) 35%, transparent);
+}
+.web-share-mgmt-pill[data-state="err"] {
+  color: var(--red);
+  border-color: color-mix(in srgb, var(--red) 35%, transparent);
+}
+.web-share-mgmt-error {
+  margin: 0 14px 12px;
+}
+.web-share-mgmt-section {
+  border-top: 1px solid var(--divider);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.web-share-mgmt-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.web-share-password-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.web-share-password-fields {
+  display: flex;
+  flex: 1 1 320px;
+  gap: 8px;
+  min-width: 0;
+}
+.web-share-password-input {
+  flex: 1 1 160px;
+  min-width: 0;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 12px;
+  outline: none;
+}
+.web-share-password-input::placeholder { color: var(--muted); }
+.web-share-password-input:hover,
+body.keyboard-nav .web-share-password-input:focus-visible,
+.web-share-password-input:focus {
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+}
+.web-share-password-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.web-share-mgmt-list {
+  display: flex;
+  flex-direction: column;
+}
+.web-share-mgmt-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 0;
+}
+.web-share-mgmt-row + .web-share-mgmt-row {
+  border-top: 1px solid var(--divider);
+}
+.web-share-mgmt-empty {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
 .sidebar-sharing-live {
   width: 7px;
   height: 7px;

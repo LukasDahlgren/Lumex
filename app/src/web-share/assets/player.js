@@ -8,6 +8,10 @@ import { readSubtitleAppearance, renderSubtitleAppearance } from "./subtitle-app
  */
 
 import {
+  apiFetch,
+  classifyPlaybackError,
+  clearMovieInfoCache,
+  clearSessionState,
   connectEvents,
   formatClock,
   formatDurationHuman,
@@ -15,8 +19,11 @@ import {
   getMovieInfo,
   getStreamToken,
   getSession,
+  getSessionCapabilities,
+  isBrowserSession,
   onUnpaired,
   postPlayerState,
+  setLoginNotice,
   setRangeFill,
   setupKeyboardNav,
   showToast,
@@ -76,13 +83,16 @@ const volumeRange = $("volumeRange");
 
 const state = {
   session: null,
+  capabilities: getSessionCapabilities(null),
   moviesById: new Map(),
   events: null,
+  sessionExpiryTimer: null,
   sessionSeq: 0,
   movieId: null,
   status: "ready", // WebSharePlaybackStatus
   needsGesture: false,
   error: null,
+  errorTitle: "Playback error",
   pendingStartSec: null,
   lastNonZeroVolume: 1,
   draggingSeek: false,
@@ -158,7 +168,92 @@ function notifyHost(type, detail = {}) {
   window.parent.postMessage({ ...detail, type }, window.location.origin);
 }
 
-function redirectToPairing() {
+function canPersistLocalPrefs() {
+  return Boolean(state.capabilities.persistTrackChoices);
+}
+
+function clearExpiryTimer() {
+  if (state.sessionExpiryTimer !== null) {
+    window.clearTimeout(state.sessionExpiryTimer);
+    state.sessionExpiryTimer = null;
+  }
+}
+
+function scheduleExpiryCheck(session) {
+  clearExpiryTimer();
+  if (!isBrowserSession(session)) return;
+  const expiresAtMs = Number(session.expiresAtMs);
+  if (!Number.isFinite(expiresAtMs) || expiresAtMs <= 0) return;
+  const delay = Math.min(2_147_483_647, Math.max(1000, expiresAtMs - Date.now() + 250));
+  state.sessionExpiryTimer = window.setTimeout(async () => {
+    state.sessionExpiryTimer = null;
+    if (!isBrowserSession(state.session)) return;
+    try {
+      const fresh = await getSession();
+      if (!isBrowserSession(fresh)) {
+        handleSessionExpired();
+        return;
+      }
+      state.session = fresh;
+      state.capabilities = getSessionCapabilities(fresh);
+      scheduleExpiryCheck(fresh);
+    } catch (err) {
+      if (err && err.status === 401) handleSessionExpired();
+    }
+  }, delay);
+}
+
+function handleSessionExpired() {
+  window.clearInterval(leaseTimer);
+  leaseTimer = null;
+  clearExpiryTimer();
+  state.sessionSeq += 1;
+  state.movieId = null;
+  state.pendingStartSec = null;
+  state.needsGesture = false;
+  state.error = null;
+  state.errorTitle = "Playback error";
+  state.reloading = false;
+  state.info = null;
+  state.audioTrackId = null;
+  state.subtitleTrackId = null;
+  state.streamToken = null;
+  state.lastPositionSec = 0;
+  state.moviesById.clear();
+  primedToken = null;
+  cancelNudge();
+  endSeekLoad();
+  closeMenus();
+  setInfoPanelOpen(false);
+  renderCue(null);
+  stopMediaElement();
+  stage.hidden = true;
+  $("hudMovieTitle").textContent = "";
+  $("hudMovieMeta").textContent = "";
+  $("infoRows").replaceChildren();
+  if (state.events) {
+    state.events.close();
+    state.events = null;
+  }
+  state.session = null;
+  state.capabilities = getSessionCapabilities(null);
+  clearSessionState();
+  clearMovieInfoCache();
+  void exitFullscreen();
+  if (hostFrame) {
+    notifyHost("lumex-player-expired");
+  } else {
+    setLoginNotice("expired");
+    window.location.replace("/login");
+  }
+}
+
+function redirectToPairing(err) {
+  if (state.capabilities.isBrowser || (err && err.code === "unauthenticated")) {
+    handleSessionExpired();
+    return;
+  }
+  clearExpiryTimer();
   stopMediaElement();
   if (state.events) {
     state.events.close();
@@ -255,9 +350,10 @@ function syncHeartbeat() {
   }
 }
 
-function setStatus(nextStatus, errorMsg = null) {
+function setStatus(nextStatus, errorMsg = null, errorTitle = "Playback error") {
   state.status = nextStatus;
   state.error = errorMsg;
+  state.errorTitle = errorTitle || "Playback error";
   syncHeartbeat();
   updatePlaybackUi();
   flushStateReport();
@@ -612,6 +708,8 @@ function updatePlaybackUi() {
   $("gestureOverlay").hidden = !state.needsGesture || Boolean(state.error);
   $("errorOverlay").hidden = !state.error;
   if (state.error) {
+    const titleEl = $("errorTitle");
+    if (titleEl) titleEl.textContent = state.errorTitle || "Playback error";
     $("errorMessage").textContent = state.error;
   }
 
@@ -719,7 +817,7 @@ async function attemptPlay() {
       updatePlaybackUi();
       flushStateReport();
     } else if (err && err.name !== "AbortError") {
-      setStatus("error", "Browser could not start video playback.");
+      failPlayback("Browser could not start video playback.");
     }
   }
 }
@@ -821,10 +919,42 @@ function describeHlsError(data) {
   return "Could not play this video stream.";
 }
 
-function failPlayback(message) {
+function parseHlsHttpError(data) {
+  const status = Number(data && data.response && data.response.code) || 0;
+  if (!status) return null;
+  let body = null;
+  const rawText = (data.response && typeof data.response.text === "string" && data.response.text)
+    || (data.networkDetails && typeof data.networkDetails.responseText === "string" && data.networkDetails.responseText)
+    || "";
+  if (rawText) {
+    try { body = JSON.parse(rawText); } catch { body = null; }
+  }
+  let retryAfterSec = 0;
+  if (data.networkDetails && typeof data.networkDetails.getResponseHeader === "function") {
+    const header = Number(data.networkDetails.getResponseHeader("retry-after"));
+    if (Number.isFinite(header) && header > 0) retryAfterSec = Math.ceil(header);
+  }
+  return { status, body, code: body && typeof body.error === "string" ? body.error : "", retryAfterSec };
+}
+
+let leaseTimer = null;
+
+function releaseViewerPlayback() {
+  window.clearInterval(leaseTimer);
+  leaseTimer = null;
+  if (!state.capabilities.isBrowser || !state.streamToken) return;
+  const token = state.streamToken;
+  state.streamToken = null;
+  void apiFetch("/api/playback", { method: "POST", body: { token, stop: true }, keepalive: true }).catch(() => {});
+}
+
+window.addEventListener("pagehide", releaseViewerPlayback);
+
+function failPlayback(message, title = "Playback error") {
+  releaseViewerPlayback();
   state.reloading = false;
   state.needsGesture = false;
-  setStatus("error", message);
+  setStatus("error", message, title);
 }
 
 async function attachHlsJs(movieId, url, startSec, seq) {
@@ -865,7 +995,36 @@ async function attachHlsJs(movieId, url, startSec, seq) {
     state.hlsCodecs = (attrs && (attrs.CODECS || attrs.codecs)) || [level && level.videoCodec, level && level.audioCodec].filter(Boolean).join(",");
   });
   hls.on(Hls.Events.ERROR, (_event, data) => {
-    if (state.hls !== hls || !data || !data.fatal) return;
+    if (state.hls !== hls || !data) return;
+    const httpErr = parseHlsHttpError(data);
+    if (httpErr && httpErr.status === 401) {
+      teardownHls();
+      redirectToPairing({ status: 401, code: httpErr.code || "unauthenticated" });
+      return;
+    }
+    // A non-fatal error (for example a busy adaptive rung) leaves hls.js on its current level.
+    if (!data.fatal) return;
+    if (httpErr && (httpErr.status === 429 || httpErr.status === 503 || httpErr.status === 404)) {
+      const classified = classifyPlaybackError(httpErr);
+      if (classified.kind === "busy" || classified.kind === "rate_limited" || classified.kind === "unavailable" || classified.kind === "not_found") {
+        teardownHls();
+        failPlayback(classified.message, classified.title);
+        return;
+      }
+    }
+    if (httpErr && httpErr.status === 403 && state.capabilities.isBrowser) {
+      teardownHls();
+      getSession().then(() => {
+        if (seq === state.sessionSeq) {
+          const classified = classifyPlaybackError(httpErr);
+          failPlayback(classified.message, classified.title);
+        }
+      }).catch((err) => {
+        if (err && err.status === 401) handleSessionExpired();
+        else if (seq === state.sessionSeq) failPlayback(describeHlsError(data));
+      });
+      return;
+    }
     if (data.type === Hls.ErrorTypes.NETWORK_ERROR && state.hlsRecoveries.network < 1) {
       state.hlsRecoveries.network += 1;
       hls.startLoad();
@@ -925,20 +1084,53 @@ function takePrimedToken(movieId) {
 /** Point the <video> at the right source for the current movie/delivery/audio track. */
 async function attachSource(startSec, seq) {
   const movieId = state.movieId;
-  // Every attach (start, retry, audio or quality switch) gets a fresh token, so an expired one never sticks.
+  // A browser playback keeps one admission slot across track and quality changes.
   let token = null;
+  let tokenErr = null;
+  const reused = state.capabilities.isBrowser && state.streamToken;
   try {
-    const answer = await (takePrimedToken(movieId) || getStreamToken(movieId));
+    const answer = reused
+      ? { token: state.streamToken }
+      : await (takePrimedToken(movieId) || getStreamToken(movieId));
     token = answer && typeof answer.token === "string" ? answer.token : null;
   } catch (err) {
-    if (err && err.status === 401) return;
+    if (err && err.status === 401) {
+      redirectToPairing(err);
+      return;
+    }
+    tokenErr = err;
   }
-  if (seq !== state.sessionSeq || state.movieId !== movieId) return;
+  if (seq !== state.sessionSeq || state.movieId !== movieId) {
+    // Stop or a movie switch won the race: give back the slot this request just took.
+    if (token && !reused && state.capabilities.isBrowser && token !== state.streamToken) {
+      void apiFetch("/api/playback", { method: "POST", body: { token, stop: true }, keepalive: true }).catch(() => {});
+    }
+    return;
+  }
   if (!token) {
-    failPlayback("Could not start the stream. The movie may no longer be shared.");
+    const classified = classifyPlaybackError(
+      tokenErr,
+      "Playback error",
+      "Could not start the stream. The movie may no longer be shared."
+    );
+    if (classified.kind === "expired") {
+      redirectToPairing(tokenErr);
+      return;
+    }
+    failPlayback(classified.message, classified.title);
     return;
   }
   state.streamToken = token;
+  if (state.capabilities.isBrowser) {
+    window.clearInterval(leaseTimer);
+    leaseTimer = window.setInterval(() => {
+      void apiFetch("/api/playback", { method: "POST", body: { token, stop: false } }).catch((err) => {
+        if (state.streamToken !== token || err.status !== 403) return;
+        stopMediaElement();
+        failPlayback("Start playback again to renew this stream.");
+      });
+    }, 12000);
+  }
   teardownHls();
   video.removeAttribute("src");
   if (state.delivery !== "hls") {
@@ -957,6 +1149,7 @@ async function attachSource(startSec, seq) {
 
 async function startMovie(movieId, startSec = 0) {
   if (!movieId) return;
+  if (state.movieId !== movieId) releaseViewerPlayback();
   await ensureMovieKnown(movieId);
 
   state.sessionSeq += 1;
@@ -975,7 +1168,7 @@ async function startMovie(movieId, startSec = 0) {
   state.videoFormatReason = null;
   state.audioFormat = "auto";
   state.flacFailed = false;
-  state.lastPositionSec = 0;
+  state.lastPositionSec = Number.isFinite(startSec) && startSec > 0 ? startSec : 0;
   state.pendingStartSec = Number.isFinite(startSec) && startSec > 0 ? startSec : null;
   cancelNudge();
   endSeekLoad();
@@ -991,7 +1184,17 @@ async function startMovie(movieId, startSec = 0) {
   try {
     info = await getMovieInfo(movieId);
   } catch (err) {
-    if (err && err.status === 401) return;
+    if (err && err.status === 401) {
+      redirectToPairing(err);
+      return;
+    }
+    const classified = classifyPlaybackError(err);
+    if (classified.kind === "busy" || classified.kind === "rate_limited" || classified.kind === "unavailable" || classified.kind === "not_found") {
+      if (seq === state.sessionSeq && state.movieId === movieId) {
+        failPlayback(classified.message, classified.title);
+      }
+      return;
+    }
   }
   if (seq !== state.sessionSeq || state.movieId !== movieId) return;
 
@@ -1027,10 +1230,12 @@ async function switchAudio(trackId) {
 /** Quality switch: reload the HLS master with ?quality=<value> (keeping ?audio=), remember the choice. */
 async function switchQuality(quality) {
   if (!QUALITY_OPTIONS.some((o) => o.value === quality) || quality === state.quality) return;
-  try {
-    localStorage.setItem(QUALITY_KEY, quality);
-  } catch {
-    // Storage blocked: the choice still applies to this page.
+  if (canPersistLocalPrefs()) {
+    try {
+      localStorage.setItem(QUALITY_KEY, quality);
+    } catch {
+      // Storage blocked: the choice still applies to this page.
+    }
   }
   if (!state.movieId || state.delivery !== "hls") {
     state.quality = quality;
@@ -1071,6 +1276,7 @@ async function reloadHls(apply) {
 }
 
 async function stopPlayback() {
+  releaseViewerPlayback();
   state.sessionSeq += 1;
   state.movieId = null;
   state.pendingStartSec = null;
@@ -1094,16 +1300,19 @@ async function stopPlayback() {
   // Tell the host (and any remote) playback stopped before leaving, then go back to the home page.
   state.status = "ready";
   syncHeartbeat();
-  try {
-    await postPlayerState(buildStatePayload());
-  } catch {
-    // The home page reconnects either way.
+  if (state.session && state.session.paired && state.session.role === "player") {
+    try {
+      await postPlayerState(buildStatePayload());
+    } catch {
+      // The home page reconnects either way.
+    }
   }
   goHome();
 }
 
 /** The player page only exists while a movie is on screen; otherwise this device is on the home page. */
 function goHome() {
+  clearExpiryTimer();
   if (state.events) {
     state.events.close();
     state.events = null;
@@ -1428,7 +1637,24 @@ function bindVideoEvents() {
     const code = video.error && video.error.code;
     if ((code === 3 || code === 4) && (fallBackFromFlac() || fallBackToH264())) return;
     state.needsGesture = false;
-    setStatus("error", describeMediaError(video.error));
+    const message = describeMediaError(video.error);
+    if (state.capabilities.isBrowser) {
+      const seq = state.sessionSeq;
+      getSession().then(() => {
+        if (seq === state.sessionSeq && state.movieId) {
+          failPlayback(message);
+        }
+      }).catch((err) => {
+        if (err && err.status === 401) {
+          handleSessionExpired();
+        } else if (seq === state.sessionSeq && state.movieId) {
+          const classified = classifyPlaybackError(err, "Playback error", message);
+          failPlayback(classified.message, classified.title);
+        }
+      });
+      return;
+    }
+    failPlayback(message);
   });
 }
 
@@ -1448,6 +1674,8 @@ function bindControls() {
     if (state.movieId) {
       const resumeAt = Number.isFinite(video.currentTime) && video.currentTime > 0 ? video.currentTime : state.lastPositionSec;
       startMovie(state.movieId, resumeAt);
+    } else {
+      window.location.reload();
     }
   });
   $("errorReadyBtn").addEventListener("click", stopPlayback);
@@ -1844,6 +2072,11 @@ function toggleSubtitlesQuick() {
 }
 
 function loadSubtitleStyle(movieId) {
+  if (!canPersistLocalPrefs()) {
+    const fromHost = hostFrame && hostFrame.lumexSubtitleAppearance ? hostFrame.lumexSubtitleAppearance : null;
+    applySubtitleStyle({ size: 1, brightness: 1, color: "white", background: false, ...state.subStyle, ...fromHost }, false);
+    return;
+  }
   let stored = null;
   try {
     stored = JSON.parse(localStorage.getItem(SUB_STYLE_KEY_PREFIX + movieId) || "null");
@@ -1864,7 +2097,7 @@ function applySubtitleStyle(next, persist) {
   $("subBrightness").value = String(Math.round(brightness * 100));
   $("subBrightnessOut").textContent = `${Math.round(brightness * 100)}%`;
   setRangeFill($("subBrightness"));
-  if (persist && state.movieId) {
+  if (persist && state.movieId && canPersistLocalPrefs()) {
     try {
       localStorage.setItem(SUB_STYLE_KEY_PREFIX + state.movieId, JSON.stringify({ size, brightness }));
     } catch {
@@ -2090,18 +2323,45 @@ async function init() {
   let session;
   try {
     session = await getSession();
-  } catch {
+  } catch (err) {
+    if (err && err.status === 401) {
+      handleSessionExpired();
+      return;
+    }
+    if (err && (err.status === 503 || err.status === 429 || err.code === "unavailable" || err.code === "busy" || err.code === "rate_limited")) {
+      const classified = classifyPlaybackError(err);
+      stage.hidden = false;
+      $("hudCenterTransport").hidden = true;
+      $("bufferingOverlay").hidden = true;
+      $("gestureOverlay").hidden = true;
+      const titleEl = $("errorTitle");
+      if (titleEl) titleEl.textContent = classified.title;
+      $("errorMessage").textContent = classified.message;
+      $("errorOverlay").hidden = false;
+      return;
+    }
     showToast("Could not connect to the Lumex host.", "error");
+    redirectToPairing(err);
+    return;
+  }
+
+  const caps = getSessionCapabilities(session);
+  state.capabilities = caps;
+
+  if (!caps.authenticated) {
     redirectToPairing();
     return;
   }
 
-  if (!session || !session.paired) {
-    redirectToPairing();
-    return;
-  }
-
-  if (session.role !== "player") {
+  if (caps.isBrowser) {
+    // Viewer sessions keep quality and track choices in page memory only.
+    state.quality = "auto";
+    if (!caps.canPlay) {
+      $("roleMismatchView").hidden = false;
+      return;
+    }
+    scheduleExpiryCheck(session);
+  } else if (session.role !== "player") {
     $("roleMismatchView").hidden = false;
     return;
   }
@@ -2145,7 +2405,7 @@ function unlockInlinePlayback() {
 async function beginPlayback(session, initialMovieId, initialStartSec) {
   state.session = session;
   // Start the authorized movie-info and token requests before any metadata lookup.
-  primeStart(initialMovieId);
+  if (!state.capabilities?.isBrowser) primeStart(initialMovieId);
 
   const initialMovie = hostFrame?.lumexInitialMovie;
   if (initialMovie && initialMovie.id === initialMovieId) {
@@ -2157,19 +2417,24 @@ async function beginPlayback(session, initialMovieId, initialStartSec) {
         state.moviesById.set(movie.id, movie);
       }
     } catch (err) {
-      if (err && err.status === 401) return;
+      if (err && err.status === 401) {
+        if (typeof redirectToPairing === "function") redirectToPairing(err);
+        return;
+      }
     }
   }
 
-  state.events = connectEvents({
-    onCommand: (cmd) => {
-      handleCommand(cmd);
-    },
-    onRevoked: () => {
-      showToast("This screen was disconnected by the host.", "error");
-      redirectToPairing();
-    },
-  });
+  if (session && session.paired && session.role === "player") {
+    state.events = connectEvents({
+      onCommand: (cmd) => {
+        handleCommand(cmd);
+      },
+      onRevoked: () => {
+        showToast("This screen was disconnected by the host.", "error");
+        redirectToPairing();
+      },
+    });
+  }
 
   updateVolumeUi();
   await startMovie(initialMovieId, initialStartSec);

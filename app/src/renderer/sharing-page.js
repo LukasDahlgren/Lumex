@@ -51,6 +51,21 @@ function formatAgo(ms) {
   return `${days} day${days === 1 ? "" : "s"} ago`;
 }
 
+function formatRemaining(ms) {
+  const diff = Number(ms) || 0;
+  if (diff <= 0) return "expired";
+  const mins = Math.ceil(diff / 60000);
+  if (mins < 60) return `in ${mins} min`;
+  if (mins < 1440) return `in ${Math.round(mins / 60)} h`;
+  const days = Math.round(mins / 1440);
+  return `in ${days} day${days === 1 ? "" : "s"}`;
+}
+
+function shortId(id) {
+  const s = String(id || "");
+  return s.length > 8 ? s.slice(0, 8) : s;
+}
+
 /** Best-effort friendly name for a DLNA renderer from its User-Agent. */
 function deviceFromUserAgent(ua) {
   const s = String(ua || "");
@@ -184,52 +199,13 @@ function initSharingPage(host) {
     metrics.append(rate, sent);
 
     const actions = el("div", "sharing-head-actions");
-    const uploadBtn = el("button", "btn sharing-client-action");
-    uploadBtn.type = "button";
-    uploadBtn.hidden = true;
-    uploadBtn.addEventListener("click", () => {
-      const c = row._client;
-      if (!c || c.source !== "web") return;
-      const dev = webDevices.find((d) => d.deviceId === c.key);
-      if (dev) void toggleDeviceUpload(dev, uploadBtn);
-    });
     const action = el("button", "btn btn-danger-ghost sharing-client-action");
     action.type = "button";
     action.addEventListener("click", () => runRowAction(row, action));
-    actions.append(uploadBtn, action);
+    actions.append(action);
     row.append(art, main, metrics, actions);
-    row._parts = { art, primary, mode, secondary, progress, progressFill, rate, sent, uploadBtn, action };
+    row._parts = { art, primary, mode, secondary, progress, progressFill, rate, sent, action };
     return row;
-  };
-
-  const applyUploadBtnState = (btn, dev) => {
-    const allowed = dev.canUpload === true;
-    const label = dev.name || "device";
-    btn.textContent = allowed ? "Uploads on" : "Allow uploads";
-    btn.className = allowed ? "btn btn-primary sharing-client-action" : "btn sharing-client-action";
-    btn.setAttribute("aria-pressed", String(allowed));
-    btn.title = allowed
-      ? "Revoke URL upload permission and live transfer access for this device"
-      : "Allow this device to upload movies by URL and view live transfers";
-    btn.setAttribute("aria-label", `${allowed ? "Revoke uploads for" : "Allow uploads for"} ${label}`);
-  };
-
-  const toggleDeviceUpload = async (dev, btn) => {
-    if (!dev || dev.guest || typeof lumex.setWebShareDeviceUpload !== "function") return;
-    const next = dev.canUpload !== true;
-    btn.disabled = true;
-    try {
-      const nextState = await lumex.setWebShareDeviceUpload(dev.deviceId, next);
-      if (nextState) applyWebState(nextState);
-      showToast(
-        next ? `Uploads enabled for ${dev.name || "device"}` : `Uploads disabled for ${dev.name || "device"}`,
-        "ok",
-      );
-    } catch (err) {
-      showToast(err?.message || "Could not update upload permission", "err");
-    } finally {
-      btn.disabled = false;
-    }
   };
 
   /** Poster when the device is on a movie with artwork, otherwise a device icon. Only touches the DOM on change. */
@@ -324,11 +300,6 @@ function initSharingPage(host) {
       ? "Unpair this device and stop its streams"
       : "Block this TV from Lumex TV sharing";
     p.action.setAttribute("aria-label", `${p.action.textContent} ${name}`);
-
-    const dev = c.source === "web" ? webDevices.find((d) => d.deviceId === c.key) : null;
-    const showUpload = Boolean(dev && !dev.guest && typeof lumex.setWebShareDeviceUpload === "function");
-    p.uploadBtn.hidden = !showUpload;
-    if (showUpload && !p.uploadBtn.disabled) applyUploadBtnState(p.uploadBtn, dev);
   };
 
   const sortClients = (clients) => clients.slice().sort((a, b) => {
@@ -352,7 +323,7 @@ function initSharingPage(host) {
     const web = Boolean(activity?.webRunning);
     const tv = Boolean(activity?.dlnaRunning);
     if (!web && !tv) {
-      summary.textContent = "Start Sharing turns on Web Sharing. Turn on TV (DLNA) separately when needed.";
+      summary.textContent = "Start Sharing pairs TV apps and phone remotes. Manage browser access separately below.";
       return;
     }
     const t = activity.totals || {};
@@ -370,7 +341,7 @@ function initSharingPage(host) {
     pairedGroup.hidden = away.length === 0;
     // Rebuild only when the list changes so polls keep hover and focus on the Revoke buttons.
     const minute = Math.floor(Date.now() / 60000);
-    const sig = JSON.stringify([minute, away.map((d) => [d.deviceId, d.name, d.role, d.guest, Boolean(d.canUpload), d.lastSeenAt, d.pairedAt])]);
+    const sig = JSON.stringify([minute, away.map((d) => [d.deviceId, d.name, d.role, d.guest, d.lastSeenAt, d.pairedAt])]);
     if (sig === pairedSig) return;
     pairedSig = sig;
     pairedEl.replaceChildren(...away.map((dev) => {
@@ -386,13 +357,6 @@ function initSharingPage(host) {
       const seen = Number.isFinite(seenAt) ? `seen ${formatAgo(Date.now() - seenAt)}` : "never seen";
       main.append(head, el("div", "sharing-client-status", `Web · ${dev.role === "player" ? "Screen" : "Remote"} · ${seen}`));
       const actions = el("div", "sharing-head-actions");
-      if (!dev.guest && typeof lumex.setWebShareDeviceUpload === "function") {
-        const uploadBtn = el("button", "btn sharing-client-action");
-        uploadBtn.type = "button";
-        applyUploadBtnState(uploadBtn, dev);
-        uploadBtn.addEventListener("click", () => { void toggleDeviceUpload(dev, uploadBtn); });
-        actions.append(uploadBtn);
-      }
       const btn = el("button", "btn btn-danger-ghost sharing-client-action", "Revoke");
       btn.type = "button";
       btn.title = "Unpair this device";
@@ -446,7 +410,7 @@ function initSharingPage(host) {
     if (clients.length) {
       empty?.remove();
     } else if (!activity.dlnaRunning && !activity.webRunning) {
-      renderEmpty("Sharing is off. Start Sharing to let phones, browsers and TVs connect.");
+      renderEmpty("Start Sharing to connect a TV app or phone remote.");
     } else if (activity.webRunning && activity.dlnaRunning) {
       renderEmpty("No devices online. Pair a device with the code, or pick Lumex in your TV's media app.");
     } else if (activity.webRunning) {
@@ -478,7 +442,337 @@ function initSharingPage(host) {
       clearInterval(timer);
       timer = null;
     }
+    syncMgmtTimer();
   };
+
+  // ----- Browser access management (gateway loopback management channel) -----
+  const mgmtCard = $("webShareMgmtCard");
+  const hasMgmtApi = Boolean(mgmtCard && typeof lumex.getWebShareManagementState === "function");
+  let mgmtState = null;
+  let mgmtBusy = false;
+  /** Last failed Browser access toggle; kept until the next action or refresh. */
+  let mgmtActionError = "";
+  let mgmtTimer = null;
+  let mgmtLoading = false;
+  let sessionsSig = "";
+  let devicesSig = "";
+
+  const clearPasswordFields = () => {
+    const pw = $("webSharePasswordInput");
+    const confirm = $("webSharePasswordConfirmInput");
+    const toggle = $("webSharePasswordToggleBtn");
+    if (pw) {
+      pw.value = "";
+      pw.type = "password";
+    }
+    if (confirm) {
+      confirm.value = "";
+      confirm.type = "password";
+    }
+    if (toggle) {
+      toggle.textContent = "Show";
+      toggle.setAttribute("aria-pressed", "false");
+    }
+  };
+
+  const renderMgmtState = (state) => {
+    if (!hasMgmtApi) return;
+    mgmtState = state;
+    const viewerOn = Boolean(state?.viewerEnabled);
+    const gw = state?.gateway || { reachable: false, passwordConfigured: false, sessionCount: 0, deviceCount: 0 };
+    const sessions = Array.isArray(state?.sessions) ? state.sessions : [];
+    const devices = Array.isArray(state?.devices) ? state.devices : [];
+
+    const viewerPill = $("webShareViewerStatusPill");
+    if (viewerPill) {
+      viewerPill.textContent = viewerOn ? "Enabled" : "Disabled";
+      viewerPill.dataset.state = viewerOn ? "on" : "off";
+    }
+
+    const gwPill = $("webShareGatewayStatusPill");
+    if (gwPill) {
+      if (!gw.reachable) {
+        gwPill.textContent = "Gateway offline";
+        gwPill.dataset.state = "err";
+      } else if (!gw.passwordConfigured) {
+        gwPill.textContent = "Password not set";
+        gwPill.dataset.state = "warn";
+      } else {
+        gwPill.textContent = "Gateway ready";
+        gwPill.dataset.state = "on";
+      }
+    }
+
+    const toggleBtn = $("webShareViewerToggleBtn");
+    if (toggleBtn) {
+      toggleBtn.textContent = viewerOn ? "Disable browser access" : "Enable browser access";
+      toggleBtn.classList.toggle("btn-primary", !viewerOn);
+      toggleBtn.classList.toggle("btn-danger-ghost", viewerOn);
+      toggleBtn.disabled = mgmtBusy || (!viewerOn && (!gw.reachable || !gw.passwordConfigured));
+    }
+
+    const errEl = $("webShareMgmtError");
+    if (errEl) {
+      errEl.textContent = gw.error && gw.message ? gw.message : mgmtActionError;
+    }
+
+    const pwSubmit = $("webSharePasswordSubmitBtn");
+    if (pwSubmit) {
+      pwSubmit.textContent = gw.passwordConfigured ? "Reset password" : "Set password";
+      pwSubmit.disabled = mgmtBusy || !gw.reachable;
+    }
+    const pwInput = $("webSharePasswordInput");
+    const pwConfirm = $("webSharePasswordConfirmInput");
+    if (pwInput) pwInput.disabled = mgmtBusy || !gw.reachable;
+    if (pwConfirm) pwConfirm.disabled = mgmtBusy || !gw.reachable;
+
+    const revokeAllBtn = $("webShareRevokeAllBtn");
+    if (revokeAllBtn) {
+      revokeAllBtn.disabled = mgmtBusy || !gw.reachable || (sessions.length === 0 && devices.length === 0);
+    }
+
+    const sessionsHeading = $("webShareSessionsHeading");
+    if (sessionsHeading) {
+      sessionsHeading.textContent = sessions.length
+        ? `Active browser sessions · ${sessions.length}`
+        : "Active browser sessions";
+    }
+    const devicesHeading = $("webShareRememberedHeading");
+    if (devicesHeading) {
+      devicesHeading.textContent = devices.length
+        ? `Remembered devices · ${devices.length}`
+        : "Remembered devices";
+    }
+
+    const now = Date.now();
+    const minute = Math.floor(now / 60000);
+
+    const sessionsList = $("webShareSessionsList");
+    if (sessionsList) {
+      const nextSig = JSON.stringify([
+        minute,
+        gw.reachable,
+        sessions.map((s) => [s.sessionId, s.deviceId, s.lastActiveAtMs, s.expiresAtMs]),
+      ]);
+      if (nextSig !== sessionsSig) {
+        sessionsSig = nextSig;
+        if (!gw.reachable) {
+          sessionsList.replaceChildren(el("p", "web-share-mgmt-empty", "Connect the Web Share gateway to list browser sessions."));
+        } else if (sessions.length === 0) {
+          sessionsList.replaceChildren(el("p", "web-share-mgmt-empty", "No active browser sessions."));
+        } else {
+          sessionsList.replaceChildren(...sessions.map((s) => {
+            const row = el("div", "web-share-mgmt-row");
+            const main = el("div", "sharing-client-main");
+            const head = el("div", "sharing-client-head");
+            head.append(el("strong", "sharing-client-name sharing-kv-mono", `Session ${shortId(s.sessionId)}`));
+            if (s.deviceId) head.append(el("span", "web-share-role-pill", "Remembered"));
+            const detail = `Active ${formatAgo(now - s.lastActiveAtMs)} · Expires ${formatRemaining(s.expiresAtMs - now)}`;
+            main.append(head, el("div", "sharing-client-status", detail));
+            const btn = el("button", "btn btn-danger-ghost sharing-client-action", "Revoke");
+            btn.type = "button";
+            btn.setAttribute("aria-label", `Revoke session ${shortId(s.sessionId)}`);
+            btn.addEventListener("click", async () => {
+              btn.disabled = true;
+              try {
+                const res = await lumex.revokeWebShareSession(s.sessionId);
+                if (!res?.ok) {
+                  showToast(res?.message || "Could not revoke session", "err");
+                  btn.disabled = false;
+                  return;
+                }
+                showToast("Session revoked", "ok");
+                if (res.state) renderMgmtState(res.state);
+                else void refreshMgmt();
+              } catch (err) {
+                btn.disabled = false;
+                showToast(err?.message || "Could not revoke session", "err");
+              }
+            });
+            row.append(main, btn);
+            return row;
+          }));
+        }
+      }
+    }
+
+    const devicesList = $("webShareRememberedDevicesList");
+    if (devicesList) {
+      const nextSig = JSON.stringify([
+        minute,
+        gw.reachable,
+        devices.map((d) => [d.deviceId, d.lastUsedAtMs, d.expiresAtMs]),
+      ]);
+      if (nextSig !== devicesSig) {
+        devicesSig = nextSig;
+        if (!gw.reachable) {
+          devicesList.replaceChildren(el("p", "web-share-mgmt-empty", "Connect the Web Share gateway to list remembered devices."));
+        } else if (devices.length === 0) {
+          devicesList.replaceChildren(el("p", "web-share-mgmt-empty", "No remembered devices."));
+        } else {
+          devicesList.replaceChildren(...devices.map((d) => {
+            const row = el("div", "web-share-mgmt-row");
+            const main = el("div", "sharing-client-main");
+            const head = el("div", "sharing-client-head");
+            head.append(el("strong", "sharing-client-name sharing-kv-mono", `Device ${shortId(d.deviceId)}`));
+            const detail = `Last used ${formatAgo(now - d.lastUsedAtMs)} · Expires ${formatRemaining(d.expiresAtMs - now)}`;
+            main.append(head, el("div", "sharing-client-status", detail));
+            const btn = el("button", "btn btn-danger-ghost sharing-client-action", "Revoke");
+            btn.type = "button";
+            btn.setAttribute("aria-label", `Revoke remembered device ${shortId(d.deviceId)}`);
+            btn.addEventListener("click", async () => {
+              btn.disabled = true;
+              try {
+                const res = await lumex.revokeWebShareRememberedDevice(d.deviceId);
+                if (!res?.ok) {
+                  showToast(res?.message || "Could not revoke remembered device", "err");
+                  btn.disabled = false;
+                  return;
+                }
+                showToast("Remembered device revoked", "ok");
+                if (res.state) renderMgmtState(res.state);
+                else void refreshMgmt();
+              } catch (err) {
+                btn.disabled = false;
+                showToast(err?.message || "Could not revoke remembered device", "err");
+              }
+            });
+            row.append(main, btn);
+            return row;
+          }));
+        }
+      }
+    }
+  };
+
+  const refreshMgmt = async () => {
+    if (!hasMgmtApi || mgmtLoading) return;
+    mgmtLoading = true;
+    try {
+      renderMgmtState(await lumex.getWebShareManagementState());
+    } catch (err) {
+      const errEl = $("webShareMgmtError");
+      if (errEl) errEl.textContent = err?.message || "Could not load browser access status.";
+    } finally {
+      mgmtLoading = false;
+    }
+  };
+
+  const syncMgmtTimer = () => {
+    if (!hasMgmtApi) return;
+    const live = shown && !document.hidden;
+    if (live && !mgmtTimer) {
+      mgmtTimer = setInterval(refreshMgmt, 5000);
+      void refreshMgmt();
+    } else if (!live && mgmtTimer) {
+      clearInterval(mgmtTimer);
+      mgmtTimer = null;
+    }
+  };
+
+  if (hasMgmtApi) {
+    $("webShareMgmtRefreshBtn")?.addEventListener("click", () => {
+      mgmtActionError = "";
+      void refreshMgmt();
+    });
+
+    $("webShareViewerToggleBtn")?.addEventListener("click", async () => {
+      if (mgmtBusy) return;
+      const nextEnabled = !mgmtState?.viewerEnabled;
+      mgmtBusy = true;
+      mgmtActionError = "";
+      renderMgmtState(mgmtState);
+      try {
+        const res = await lumex.setWebShareViewerEnabled(nextEnabled);
+        if (res?.state) mgmtState = res.state;
+        if (!res?.ok) {
+          mgmtActionError = res?.message || "Could not change browser access.";
+          showToast(res?.message || "Could not change browser access", "err");
+        } else {
+          showToast(nextEnabled ? "Browser access enabled" : "Browser access disabled", "ok");
+        }
+      } catch (err) {
+        mgmtActionError = err?.message || "Could not change browser access.";
+        showToast(err?.message || "Could not change browser access", "err");
+      } finally {
+        mgmtBusy = false;
+        renderMgmtState(mgmtState);
+      }
+    });
+
+    $("webSharePasswordToggleBtn")?.addEventListener("click", () => {
+      const pw = $("webSharePasswordInput");
+      const confirm = $("webSharePasswordConfirmInput");
+      const btn = $("webSharePasswordToggleBtn");
+      if (!pw || !btn) return;
+      const revealing = pw.type === "password";
+      pw.type = revealing ? "text" : "password";
+      if (confirm) confirm.type = revealing ? "text" : "password";
+      btn.textContent = revealing ? "Hide" : "Show";
+      btn.setAttribute("aria-pressed", revealing ? "true" : "false");
+    });
+
+    $("webSharePasswordForm")?.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (mgmtBusy) return;
+      const pwInput = $("webSharePasswordInput");
+      const confirmInput = $("webSharePasswordConfirmInput");
+      const pwError = $("webSharePasswordError");
+      const password = pwInput ? pwInput.value : "";
+      const confirm = confirmInput ? confirmInput.value : "";
+      if (pwError) pwError.textContent = "";
+
+      if ([...password].length < 12) {
+        if (pwError) pwError.textContent = "Password must be at least 12 characters.";
+        return;
+      }
+      if (password !== confirm) {
+        if (pwError) pwError.textContent = "Passwords do not match.";
+        return;
+      }
+
+      const wasConfigured = Boolean(mgmtState?.gateway?.passwordConfigured);
+      mgmtBusy = true;
+      renderMgmtState(mgmtState);
+      try {
+        const res = await lumex.setWebSharePassword(password);
+        if (!res?.ok) {
+          if (pwError) pwError.textContent = res?.message || "Could not update viewer password.";
+          showToast(res?.message || "Could not update viewer password", "err");
+        } else {
+          clearPasswordFields();
+          if (res.state) mgmtState = res.state;
+          showToast(wasConfigured ? "Password reset. All browsers signed out." : "Viewer password saved", "ok");
+        }
+      } catch (err) {
+        if (pwError) pwError.textContent = err?.message || "Could not update viewer password.";
+        showToast(err?.message || "Could not update viewer password", "err");
+      } finally {
+        mgmtBusy = false;
+        renderMgmtState(mgmtState);
+      }
+    });
+
+    $("webShareRevokeAllBtn")?.addEventListener("click", async () => {
+      if (mgmtBusy) return;
+      mgmtBusy = true;
+      renderMgmtState(mgmtState);
+      try {
+        const res = await lumex.revokeAllWebShareSessions();
+        if (!res?.ok) {
+          showToast(res?.message || "Could not sign out sessions", "err");
+        } else {
+          if (res.state) mgmtState = res.state;
+          showToast("Signed out all browsers and remembered devices", "ok");
+        }
+      } catch (err) {
+        showToast(err?.message || "Could not sign out sessions", "err");
+      } finally {
+        mgmtBusy = false;
+        renderMgmtState(mgmtState);
+      }
+    });
+  }
 
   // ----- Addresses card: TV (DLNA) rows -----
   const renderDlnaCard = () => {
@@ -563,11 +857,12 @@ function initSharingPage(host) {
     },
     hide() {
       shown = false;
+      clearPasswordFields();
       syncTimer();
     },
     isShown: () => shown,
   };
 }
 
-window.LumexSharingPage = { init: initSharingPage, _test: { formatBytes, formatRate, deviceFromUserAgent } };
+window.LumexSharingPage = { init: initSharingPage, _test: { formatBytes, formatRate, formatRemaining, shortId, deviceFromUserAgent } };
 })();

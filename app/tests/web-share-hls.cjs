@@ -1175,6 +1175,30 @@ describe("FFmpeg integration", { skip: canIntegrate ? false : "ffmpeg/ffprobe or
     }
   });
 
+  test("a separate short-worker pool keeps probes from evicting another viewer's idle session", async () => {
+    const mkv = path.join(tmpRoot, "pool.mkv");
+    assert.equal(spawnSync(ffmpeg, ["-v", "error", "-y", "-i", fixture, "-c", "copy", mkv]).status, 0);
+    const other = path.join(tmpRoot, "pool-other.mkv");
+    fs.copyFileSync(mkv, other);
+    const host = new hls.WebShareHls({
+      openSource: async (id) => (id === "fx" ? localSource(mkv) : id === "other" ? localSource(other) : null),
+      ffmpegPath: ffmpeg, ffprobePath: ffprobe, launch: testLaunch(), maxConcurrentWorkers: 1, maxShortWorkers: 1,
+    });
+    try {
+      await readAll(await host.hls("fx", "master.m3u8", new URLSearchParams()));
+      await readAll(await host.hls("fx", "a0-copy/0.m4s", new URLSearchParams(), { client: "viewer-a" }));
+      const sessions = host["sessions"];
+      assert.equal(sessions.size, 1);
+      const [session] = sessions;
+      assert.ok(session.holdingSlots && session.isIdle(), "the stream is between segments");
+      await host.movieInfo("other"); // a third viewer opens a different title
+      assert.equal(sessions.size, 1, "probing did not evict the playback session");
+      assert.ok(sessions.has(session));
+    } finally {
+      host.close();
+    }
+  });
+
   test("HEVC 10-bit HDR10 with B-frames + AC-3 (copy and AAC variants)", async (t) => {
     const mkv = path.join(tmpRoot, "hevc.mkv");
     const r = spawnSync(ffmpeg, ["-v", "error", "-y", "-i", fixture, "-t", "20", "-c:v", "libx265", "-preset", "ultrafast",

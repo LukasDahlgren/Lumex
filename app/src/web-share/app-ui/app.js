@@ -11,6 +11,9 @@
 import {
   PAIRING_CODE_LENGTH,
   apiFetch,
+  classifyPlaybackError,
+  clearMovieInfoCache,
+  clearSessionState,
   connectEvents,
   connectWithInvite,
   createQrSvg,
@@ -19,10 +22,14 @@ import {
   getCachedSession,
   getScreens,
   getSession,
+  getSessionCapabilities,
+  isBrowserSession,
+  logoutSession,
   onUnpaired,
   pairDevice,
   requestScreenInvite,
   sendCommand,
+  setLoginNotice,
   setupKeyboardNav,
   takeLinkSecret,
   unpairDevice,
@@ -45,6 +52,8 @@ const requestedRole = (() => {
 const lumex = createWebBridge({
   fetch: window.fetch.bind(window),
   csrfToken: () => getCachedSession()?.csrfToken || "",
+  refreshCsrf: async () => state.capabilities.isBrowser ? (await getSession())?.csrfToken || "" : "",
+  capabilities: () => state.capabilities,
 });
 Object.defineProperty(window, "lumex", { value: lumex, writable: false, configurable: false });
 
@@ -82,6 +91,7 @@ const prefetcher = createPrefetcher({
 
 const state = {
   session: null,
+  capabilities: getSessionCapabilities(null),
   items: [],
   continueIds: [],
   watchlistIds: [],
@@ -94,6 +104,8 @@ const state = {
   detailId: "",
   busy: false,
   events: null,
+  sessionExpiryTimer: null,
+  subtitleAppearance: null,
   lastFocus: null,
   userEditedDeviceName: false,
   // Set when a QR link (#pair=<code>) is pairing this browser as a Remote.
@@ -109,8 +121,85 @@ function storeScreen(id) {
   try { sessionStorage.setItem(SELECTED_SCREEN_KEY, id); } catch { /* kept for this page only */ }
 }
 
+function clearExpiryTimer() {
+  if (state.sessionExpiryTimer !== null) {
+    window.clearTimeout(state.sessionExpiryTimer);
+    state.sessionExpiryTimer = null;
+  }
+}
+
+function clearSessionUi() {
+  closeEmbeddedPlayer();
+  $("standbyPlayerFrame")?.remove();
+  closeDetail(false);
+  setMenuOpen(false);
+  setTransfersOpen(false);
+  for (const id of ["settingsDialog", "screenDialog", "connectDialog", "uploadDialog"]) {
+    const dlg = $(id);
+    if (dlg && dlg.open) dlg.close();
+  }
+  state.items = [];
+  state.continueIds = [];
+  state.watchlistIds = [];
+  state.screens = [];
+  state.transfers = [];
+  state.rendered = [];
+  state.heroId = "";
+  state.detailId = "";
+  state.subtitleAppearance = null;
+  movieInfoRequests.clear();
+  clearMovieInfoCache();
+  $("home")?.replaceChildren();
+}
+
+/** Browser session ended (expired, revoked, or signed out): stop playback, clear view and return to login. */
+function goLogin(notice = "expired") {
+  clearExpiryTimer();
+  state.events?.close();
+  state.events = null;
+  clearSessionUi();
+  state.session = null;
+  state.capabilities = getSessionCapabilities(null);
+  clearSessionState();
+  if (notice) setLoginNotice(notice);
+  window.location.replace("/login");
+}
+
+function handleAuthLost(err) {
+  if (state.capabilities.isBrowser || err?.code === "unauthenticated") {
+    goLogin("expired");
+    return;
+  }
+  goPair();
+}
+
+function scheduleExpiryCheck(session) {
+  clearExpiryTimer();
+  if (!isBrowserSession(session)) return;
+  const expiresAtMs = Number(session.expiresAtMs);
+  if (!Number.isFinite(expiresAtMs) || expiresAtMs <= 0) return;
+  const delay = Math.min(2_147_483_647, Math.max(1000, expiresAtMs - Date.now() + 250));
+  state.sessionExpiryTimer = window.setTimeout(async () => {
+    state.sessionExpiryTimer = null;
+    if (!isBrowserSession(state.session)) return;
+    try {
+      const fresh = await getSession();
+      if (!isBrowserSession(fresh)) {
+        goLogin("expired");
+        return;
+      }
+      state.session = fresh;
+      state.capabilities = getSessionCapabilities(fresh);
+      scheduleExpiryCheck(fresh);
+    } catch (err) {
+      if (err?.status === 401) goLogin("expired");
+    }
+  }, delay);
+}
+
 /** Session ended (unpaired, revoked, expired): reload "/", which opens the pairing popup. */
 function goPair() {
+  clearExpiryTimer();
   state.events?.close();
   window.location.replace("/");
 }
@@ -156,7 +245,7 @@ function showPairDialog(hostName, role = requestedRole) {
   renderPlaceholderHome();
   syncTopbar();
   $("pairHostSubtitle").textContent = `Enter the 6-digit code shown on ${hostName || "Lumex"}.`;
-  setPairRole(role || "player");
+  setPairRole($("rolePlayerInput").disabled ? "remote" : role || "player");
   $("pairError").hidden = true;
   $("pairCodeInput").value = "";
   if (!$("pairDialog").open) $("pairDialog").showModal();
@@ -189,7 +278,7 @@ async function submitPair(e) {
       return;
     }
     // Came from /remote or a QR link: go to the remote. Players stay here; /player opens only for a movie.
-    if ((requestedRole === "remote" || state.linkPairing) && result.session.role === "remote") {
+    if ((requestedRole === "remote" || state.linkPairing || $("rolePlayerInput").disabled) && result.session.role === "remote") {
       window.location.replace("/remote");
       return;
     }
@@ -335,30 +424,39 @@ function bindConnectDialog() {
   });
 }
 
-const canEdit = () => Boolean(state.session?.paired) && state.session?.guest !== true;
-const canUpload = () => canEdit() && state.session?.canUpload === true;
+const canEdit = () => state.capabilities.isBrowser
+  ? (state.capabilities.canEditFavorites || state.capabilities.canEditWatchlist)
+  : Boolean(state.session?.paired) && state.session?.guest !== true;
+const canEditFavorites = () => state.capabilities.canEditFavorites;
+const canEditWatchlist = () => state.capabilities.canEditWatchlist;
+const canViewTransfers = () => state.capabilities.canViewTransfers;
+const canUpload = () => state.capabilities.canUpload;
+const canCancelTransfer = () => state.capabilities.canCancelTransfer;
 
-// ---------- URL Uploads & Live Transfers ----------
+// ---------- URL Uploads & Live Transfers (reserved for future administrator access) ----------
 
 function syncUploadUi() {
-  const allowed = canUpload();
-  $("addMovieBtn").hidden = !allowed;
-  $("transfersWrap").hidden = !allowed;
-  if (!allowed) {
+  const allowUpload = canUpload();
+  const allowTransfers = canViewTransfers();
+  $("addMovieBtn").hidden = !allowUpload;
+  $("transfersWrap").hidden = !allowTransfers;
+  if (!allowTransfers) {
     state.transfers = [];
     setTransfersOpen(false);
-    if ($("uploadDialog").open) $("uploadDialog").close();
+  }
+  if (!allowUpload && $("uploadDialog").open) {
+    $("uploadDialog").close();
   }
 }
 
 function setTransfersOpen(open) {
-  const show = Boolean(open) && canUpload();
+  const show = Boolean(open) && canViewTransfers();
   $("transfersPopover").hidden = !show;
   $("transfersBtn").setAttribute("aria-expanded", String(show));
 }
 
 function renderTransfers() {
-  if (!canUpload()) return;
+  if (!canViewTransfers()) return;
   const list = Array.isArray(state.transfers) ? state.transfers : [];
   const activeCount = list.filter((t) => t.status === "queued" || t.status === "running" || t.status === "paused").length;
   const badge = $("transfersBadge");
@@ -378,17 +476,28 @@ function renderTransfers() {
   container.replaceChildren(...list.map((transfer) => view.buildTransferRow(document, transfer)));
 }
 
+function revokeTransferCapabilities() {
+  if (!state.session) return;
+  if (Array.isArray(state.session.permissions)) {
+    state.session = {
+      ...state.session,
+      permissions: state.session.permissions.filter((p) => p !== "viewTransfers" && p !== "upload" && p !== "cancelTransfer"),
+    };
+  } else {
+    state.session.canUpload = false;
+  }
+  state.capabilities = getSessionCapabilities(state.session);
+  syncUploadUi();
+}
+
 async function loadTransfers() {
-  if (!canUpload()) return;
+  if (!canViewTransfers()) return;
   try {
     state.transfers = await lumex.getTransfers();
     renderTransfers();
   } catch (err) {
-    if (err?.status === 401) return goPair();
-    if (err?.status === 403 && state.session) {
-      state.session.canUpload = false;
-      syncUploadUi();
-    }
+    if (err?.status === 401) return handleAuthLost(err);
+    if (err?.status === 403) revokeTransferCapabilities();
   }
 }
 
@@ -441,13 +550,14 @@ async function submitUpload(e) {
     });
     $("uploadDialog").close();
     showToast("Upload started", "ok");
-    setTransfersOpen(true);
-    void loadTransfers();
+    if (canViewTransfers()) {
+      setTransfersOpen(true);
+      void loadTransfers();
+    }
   } catch (err) {
-    if (err?.status === 401) return goPair();
-    if (err?.status === 403 && state.session) {
-      state.session.canUpload = false;
-      syncUploadUi();
+    if (err?.status === 401) return handleAuthLost(err);
+    if (err?.status === 403) {
+      revokeTransferCapabilities();
       showToast(describeUploadError("forbidden"), "error");
       return;
     }
@@ -465,12 +575,14 @@ function bindUploadUi() {
   $("uploadForm").addEventListener("submit", submitUpload);
   $("transfersBtn").addEventListener("click", (e) => {
     e.stopPropagation();
+    if (!canViewTransfers()) return;
     const next = $("transfersPopover").hidden;
     setMenuOpen(false);
     setTransfersOpen(next);
     if (next) void loadTransfers();
   });
   $("transfersList").addEventListener("click", async (e) => {
+    if (!canCancelTransfer()) return;
     const btn = e.target.closest("button[data-cancel-job]");
     if (!btn || btn.disabled) return;
     const jobId = btn.dataset.cancelJob;
@@ -481,7 +593,7 @@ function bindUploadUi() {
       showToast("Transfer stopped", "info");
       void loadTransfers();
     } catch (err) {
-      if (err?.status === 401) return goPair();
+      if (err?.status === 401) return handleAuthLost(err);
       btn.disabled = false;
       showToast(err?.code === "forbidden" ? "Only transfers on this host can be stopped." : "Could not stop transfer.", "error");
     }
@@ -509,7 +621,9 @@ function listFrom(ids) {
   return ids.map((id) => map.get(id)).filter(Boolean);
 }
 
-const continueItems = () => listFrom(state.continueIds).filter((item) => view.resumePosition(item.progress) > 0);
+const continueItems = () => state.capabilities.allowHistory
+  ? listFrom(state.continueIds).filter((item) => view.resumePosition(item.progress) > 0)
+  : [];
 const watchlistItems = () => listFrom(state.watchlistIds).filter((item) => item.inWatchlist);
 const favoriteItems = () => view.sortByTitle(state.items.filter((item) => item.favorite));
 
@@ -555,7 +669,7 @@ function renderHome() {
     const cont = continueItems();
     if (cont.length) sections.push(view.buildRow(document, "continue", "Continue Watching", cont, rendered, { wide: true }));
     const wl = watchlistItems();
-    if (wl.length) sections.push(view.buildRow(document, "watchlist", "My Watchlist", wl, rendered));
+    if (wl.length) sections.push(view.buildRow(document, "watchlist", state.capabilities.isBrowser ? "Watchlist" : "My Watchlist", wl, rendered));
     const favs = favoriteItems();
     if (favs.length) sections.push(view.buildRow(document, "favorites", "Favorites", favs, rendered));
     const recent = view.recentlyAdded(state.items);
@@ -629,6 +743,9 @@ function renderDetail() {
     role: state.session?.role,
     screen: currentScreen(),
     canEdit: canEdit(),
+    canEditFavorites: canEditFavorites(),
+    canEditWatchlist: canEditWatchlist(),
+    allowHistory: state.capabilities.allowHistory,
     busy: state.busy,
   }));
   if (focused) sheet.querySelector(`[data-action="${focused}"]`)?.focus({ preventScroll: true });
@@ -645,7 +762,9 @@ function loadMovieInfo(item) {
     if (typeof pb.hdr === "string" && pb.hdr !== "SDR") badges.add(pb.hdr);
     item.badges = [...badges];
     if (state.detailId === item.id) renderDetail();
-  }).catch(() => {});
+  }).catch((err) => {
+    if (err?.status === 401) handleAuthLost(err);
+  });
 }
 
 function openDetail(item, { push = true } = {}) {
@@ -683,7 +802,8 @@ function navigateBack() {
 // ---------- Favorites & Watchlist ----------
 
 async function toggleList(item, kind) {
-  if (!item || !canEdit()) return;
+  const allowed = kind === "favorite" ? canEditFavorites() : canEditWatchlist();
+  if (!item || !allowed) return;
   const field = kind === "favorite" ? "favorite" : "inWatchlist";
   const next = !item[field];
   const prevWatchlist = state.watchlistIds;
@@ -699,11 +819,20 @@ async function toggleList(item, kind) {
     const label = kind === "favorite" ? "Favorites" : "Watchlist";
     showToast(next ? `Added to ${label}` : `Removed from ${label}`, "ok");
   } catch (err) {
-    if (err?.status === 401) return goPair();
+    if (err?.status === 401) return handleAuthLost(err);
     item[field] = !next;
     if (kind === "watchlist") state.watchlistIds = prevWatchlist;
     renderDetail();
     renderHome();
+    if (err?.status === 404 || err?.code === "not_found") {
+      showToast("This movie is no longer available.", "error");
+      void loadLibrary();
+      return;
+    }
+    if (err?.status === 429 || err?.status === 503 || err?.code === "rate_limited" || err?.code === "unavailable") {
+      showToast(classifyPlaybackError(err, "Couldn't save that change.", "Couldn't save that change.").message, "error");
+      return;
+    }
     showToast(err?.code === "guest" ? "Guest sessions can't change lists." : "Couldn't save that change.", "error");
   }
 }
@@ -743,12 +872,17 @@ function openEmbeddedPlayer(item, startSec) {
   frame.allow = "autoplay; fullscreen";
   frame.allowFullscreen = true;
   frame.lumexInitialMovie = movie;
+  if (state.subtitleAppearance) frame.lumexSubtitleAppearance = { ...state.subtitleAppearance };
   frame.src = target.pathname + target.search;
-  // If the frame did not end up on the player (blocked, or redirected to pairing), play the old way.
+  // If the frame did not end up on the player (blocked, or redirected to login/pairing), handle it cleanly.
   frame.addEventListener("load", () => {
-    let onPlayer = false;
-    try { onPlayer = frame.contentWindow?.location.pathname === "/player"; } catch { /* cross-origin or blocked */ }
-    if (onPlayer || $("playerFrame") !== frame) return;
+    let framePath = "";
+    try { framePath = frame.contentWindow?.location.pathname || ""; } catch { /* cross-origin or blocked */ }
+    if (framePath === "/player" || $("playerFrame") !== frame) return;
+    if (framePath === "/login") {
+      goLogin("expired");
+      return;
+    }
     closeEmbeddedPlayer();
     window.location.href = target.pathname + target.search;
   });
@@ -778,7 +912,7 @@ const nativeVideoFullscreenOnly = typeof HTMLVideoElement !== "undefined" &&
  * synchronously so its own <video> can start audibly, inline in the player's HUD.
  */
 function prepareStandbyPlayer() {
-  if (!nativeVideoFullscreenOnly || state.session?.role !== "player") return;
+  if (!nativeVideoFullscreenOnly || (!state.capabilities.canPlay && state.session?.role !== "player")) return;
   if ($("standbyPlayerFrame") || $("playerFrame")) return;
   const frame = document.createElement("iframe");
   frame.id = "standbyPlayerFrame";
@@ -804,6 +938,7 @@ function startStandbyPlayer(movie, startSec) {
   document.body.classList.add("player-open");
   state.events?.close();
   state.events = null;
+  frame.lumexSubtitleAppearance = state.subtitleAppearance ? { ...state.subtitleAppearance } : null;
   frame.lumexInitialMovie = movie;
   start(movie.id, startSec > 0 ? Math.floor(startSec) : 0);
   return true;
@@ -842,15 +977,17 @@ window.addEventListener("message", (e) => {
   const type = e.data?.type;
   if (type === "lumex-player-closed" && fromPlayer) {
     closeEmbeddedPlayer();
-    if (state.session && !state.events) startEvents(state.session);
-    loadLibrary(); // resume points moved while it played
+    if (state.session && state.capabilities.useEvents && !state.events) startEvents(state.session);
+    loadLibrary(); // resume points or catalog may have changed while it played
     prepareStandbyPlayer();
   } else if (type === "lumex-player-fullscreen" && fromPlayer) {
     setPlayerFramePseudoFullscreen(e.data?.active === true);
+  } else if (type === "lumex-player-expired") {
+    goLogin("expired");
   } else if (type === "lumex-player-unpaired") {
     closeEmbeddedPlayer();
     $("standbyPlayerFrame")?.remove();
-    goPair();
+    handleAuthLost();
   }
 });
 
@@ -863,8 +1000,12 @@ async function play(item, fromStart) {
   const startSec = fromStart ? 0 : Math.floor(view.resumePosition(item.progress));
   prefetcher.playing(item); // the host keeps warming this movie for the player
 
-  if (state.session?.role === "player") {
+  if (state.capabilities.canPlay || state.session?.role === "player") {
     openEmbeddedPlayer(item, startSec);
+    return;
+  }
+  if (!state.capabilities.allowRemoteControls) {
+    showToast("Playback is not available for this session.", "error");
     return;
   }
 
@@ -989,11 +1130,17 @@ function wireImages(root) {
 
 function bindEvents() {
   setupKeyboardNav();
-  onUnpaired(goPair);
+  onUnpaired(handleAuthLost);
   wireImages($("home"));
   wireImages($("detailSheet"));
 
   $("home").addEventListener("click", (e) => {
+    const retry = e.target.closest('[data-action="retry-library"]');
+    if (retry) {
+      if (state.session) void loadLibrary();
+      else void initSession();
+      return;
+    }
     const arrow = e.target.closest("button[data-row-scroll]");
     if (arrow) return scrollRow(arrow);
     const heroAction = e.target.closest(".hero [data-action]");
@@ -1083,7 +1230,8 @@ function bindEvents() {
     return appearance;
   };
   $("settingsBtn").addEventListener("click", () => {
-    const appearance = readSubtitleAppearance() || { size: 1, color: "white", background: false };
+    const saved = state.capabilities.persistTrackChoices ? readSubtitleAppearance() : state.subtitleAppearance;
+    const appearance = saved || { size: 1, color: "white", background: false };
     $("subtitleSize").value = String(Math.round(appearance.size * 100));
     $("subtitleColor").value = appearance.color;
     $("subtitleBackground").checked = appearance.background;
@@ -1097,8 +1245,15 @@ function bindEvents() {
   $("subtitleSettings").addEventListener("input", updateSubtitlePreview);
   $("subtitleSettings").addEventListener("submit", (event) => {
     event.preventDefault();
+    const appearance = updateSubtitlePreview();
+    if (!state.capabilities.persistTrackChoices) {
+      // Viewer sessions keep preferences in page memory only (no shared-browser persistence).
+      state.subtitleAppearance = appearance;
+      $("settingsDialog").close();
+      return;
+    }
     try {
-      saveSubtitleAppearance(updateSubtitlePreview());
+      saveSubtitleAppearance(appearance);
       $("settingsDialog").close();
     } catch {
       const error = $("subtitleSettingsError");
@@ -1118,6 +1273,11 @@ function bindEvents() {
   });
 
   $("disconnectBtn").addEventListener("click", async () => {
+    if (state.capabilities.isBrowser) {
+      try { await logoutSession(); } catch { /* clear local state either way */ }
+      goLogin("signed_out");
+      return;
+    }
     state.events?.close();
     try { await unpairDevice(); } catch { /* the session is cleared either way */ }
     goPair();
@@ -1128,9 +1288,11 @@ function bindEvents() {
     if (document.visibilityState === "hidden") return prefetcher.paused();
     if (!state.session) return;
     loadLibrary();
-    if (canUpload()) void loadTransfers();
-    const item = state.detailId && byId().get(state.detailId);
-    if (item) prefetcher.detailOpened(item, () => state.detailId === item.id && !$("playerFrame"));
+    if (canViewTransfers()) void loadTransfers();
+    if (state.capabilities.usePrefetch) {
+      const item = state.detailId && byId().get(state.detailId);
+      if (item) prefetcher.detailOpened(item, () => state.detailId === item.id && !$("playerFrame"));
+    }
   });
 }
 
@@ -1138,14 +1300,43 @@ async function loadLibrary() {
   try {
     const data = await lumex.getLibrary();
     state.items = data.files;
-    state.continueIds = data.continueWatching;
+    state.continueIds = state.capabilities.allowHistory ? data.continueWatching : [];
     state.watchlistIds = data.watchlist;
     renderHome();
     renderDetail();
   } catch (err) {
-    if (err?.status === 401) return goPair();
-    $("home").replaceChildren(view.buildEmpty(document, "Could not load the shared library", "Check that Lumex is still sharing on the host."));
+    if (err?.status === 401) return handleAuthLost(err);
+    const info = classifyPlaybackError(err, "Could not load the shared library", "Check that Lumex is still running on the host.");
+    $("home").replaceChildren(view.buildEmpty(document, info.title, info.message, "Try again"));
   }
+}
+
+let initialLink = null;
+
+async function initSession() {
+  $("home").replaceChildren(Object.assign(document.createElement("div"), { className: "loading", textContent: "Loading library…" }));
+  let session;
+  try {
+    session = await getSession(); // also caches the CSRF token for POSTs
+  } catch (err) {
+    if (err?.status === 401) return goLogin("expired");
+    const info = classifyPlaybackError(err, "Unable to reach the Lumex host", "Make sure Lumex is running on the host.");
+    $("home").replaceChildren(view.buildEmpty(document, info.title, info.message, "Try again"));
+    return;
+  }
+  if (isBrowserSession(session)) {
+    await enterHome(session);
+    return;
+  }
+  if (session?.remoteOnly) {
+    $("rolePlayerInput").disabled = true;
+    $("rolePlayerCard").hidden = true;
+  }
+  const link = initialLink;
+  initialLink = null;
+  if (link && await handleLink(link, session)) return;
+  if (!session?.paired) return showPairDialog(session?.hostName);
+  await enterHome(session);
 }
 
 async function init() {
@@ -1154,43 +1345,47 @@ async function init() {
   bindConnectDialog();
   bindUploadUi();
   // Strip any QR secret from the address bar before anything can record it.
-  const link = takeLinkSecret();
-  let session;
-  try {
-    session = await getSession(); // also caches the CSRF token for POSTs
-  } catch {
-    $("home").replaceChildren(view.buildEmpty(document, "Unable to reach the Lumex host", "Make sure Web Sharing is on."));
-    return;
-  }
-  if (link && await handleLink(link, session)) return;
-  if (!session?.paired) return showPairDialog(session?.hostName);
-  await enterHome(session);
+  initialLink = takeLinkSecret();
+  await initSession();
 }
 
 async function enterHome(session) {
-  if (!session?.paired) return goPair();
+  const caps = getSessionCapabilities(session);
+  if (!caps.authenticated) return handleAuthLost();
   state.session = session;
+  state.capabilities = caps;
 
-  // A Player device plays from this page (see onCommand); only remotes have a separate page.
-  $("modeLink").hidden = session.role !== "remote";
-  $("connectPhoneBtn").hidden = session.role !== "player";
-  $("menuDeviceName").textContent = session.deviceName || "This device";
-  $("menuHostName").textContent = `${session.guest ? "Guest · " : ""}Streaming from ${session.hostName || "Lumex"}`;
-  $("avatarInitial").textContent = (session.deviceName || "L").trim().charAt(0).toUpperCase() || "L";
+  // A Player or Viewer plays from this page; only legacy remotes have a separate page.
+  $("modeLink").hidden = !caps.allowRemoteControls;
+  $("connectPhoneBtn").hidden = caps.isBrowser || session.role !== "player";
+  $("connectionStatus").hidden = !caps.useEvents;
+  $("disconnectBtnLabel").textContent = caps.isBrowser ? "Sign out" : "Disconnect";
+  if (caps.isBrowser) {
+    $("menuDeviceName").textContent = caps.isAdmin ? "Administrator" : "Shared viewer";
+    $("menuHostName").textContent = "Shared library";
+    $("avatarInitial").textContent = "L";
+  } else {
+    $("menuDeviceName").textContent = session.deviceName || "This device";
+    $("menuHostName").textContent = `${session.guest ? "Guest · " : ""}Streaming from ${session.hostName || "Lumex"}`;
+    $("avatarInitial").textContent = (session.deviceName || "L").trim().charAt(0).toUpperCase() || "L";
+  }
   syncUploadUi();
 
-  const screens = session.role === "remote" ? getScreens().catch(() => []) : Promise.resolve([]);
+  const screens = caps.allowRemoteControls ? getScreens().catch(() => []) : Promise.resolve([]);
   await loadLibrary();
-  if (canUpload()) void loadTransfers();
+  if (!state.session) return;
+  if (canViewTransfers()) void loadTransfers();
   const list = await screens;
   state.screens = Array.isArray(list) ? list : [];
   renderScreenChip();
 
-  startEvents(session);
+  if (caps.useEvents) startEvents(session);
+  scheduleExpiryCheck(session);
   prepareStandbyPlayer();
 }
 
 function startEvents(session) {
+  if (!state.capabilities.useEvents) return;
   state.events = connectEvents({
     onConnectionChange: setConnection,
     onScreens: (next) => {
@@ -1198,14 +1393,14 @@ function startEvents(session) {
       renderScreenChip();
     },
     onTransfers: (next) => {
-      if (!canUpload()) return;
+      if (!canViewTransfers()) return;
       state.transfers = Array.isArray(next) ? next : [];
       renderTransfers();
     },
     onLibrary: () => {
       void loadLibrary();
     },
-    onRevoked: goPair,
+    onRevoked: handleAuthLost,
     onPhoneConnected: ({ name } = {}) => {
       closeConnectDialog();
       showToast(`${typeof name === "string" && name ? name : "Phone"} connected as a remote`, "info");

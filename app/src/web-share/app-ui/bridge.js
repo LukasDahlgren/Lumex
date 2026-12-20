@@ -32,11 +32,12 @@ const MAX_UPLOAD_FILENAME_LENGTH = 255;
 const ART_KINDS = Object.freeze({ backdropUrl: "backdrop", cardBackdropUrl: "card-backdrop", logoUrl: "logo" });
 
 export class BridgeError extends Error {
-  constructor(code, status = 0) {
+  constructor(code, status = 0, retryAfterSec = 0) {
     super(code);
     this.name = "BridgeError";
     this.code = code;
     this.status = status;
+    this.retryAfterSec = Number.isFinite(retryAfterSec) && retryAfterSec > 0 ? Math.ceil(retryAfterSec) : 0;
   }
 }
 
@@ -76,12 +77,12 @@ function isoDate(value) {
  * A WebShareMovie in the shape the desktop's display code reads (LibraryFilePayload plus `_parsed`):
  * `path` carries the opaque host id, never a Drive path. Fields the protocol doesn't carry stay unset.
  */
-export function toLibraryItem(movie) {
+export function toLibraryItem(movie, { allowHistory = true } = {}) {
   if (!movie || typeof movie !== "object" || typeof movie.id !== "string" || !MOVIE_ID_RE.test(movie.id)) return null;
   const title = shortString(movie.title, 300) || "Untitled";
   const year = Number.isInteger(movie.year) ? String(movie.year) : "";
   const durationSec = finiteNonNeg(movie.durationSec) ? movie.durationSec : 0;
-  const resumeSec = finiteNonNeg(movie.resumeSec) ? movie.resumeSec : 0;
+  const resumeSec = allowHistory && finiteNonNeg(movie.resumeSec) ? movie.resumeSec : 0;
   const genres = names(movie.genres, 8);
   const cast = names(movie.cast, 5);
   const director = shortString(movie.director, 160).trim();
@@ -111,7 +112,7 @@ export function toLibraryItem(movie) {
     _parsed: { title, year },
     poster: typeof movie.posterUrl === "string" && POSTER_URL_RE.test(movie.posterUrl) ? movie.posterUrl : "",
     meta: durationSec > 0 ? { duration: durationSec } : null,
-    progress: resumeSec > 0 || durationSec > 0
+    progress: allowHistory && (resumeSec > 0 || durationSec > 0)
       ? { positionSec: resumeSec, durationSec: durationSec || undefined }
       : null,
     playable: movie.playable === true,
@@ -167,10 +168,43 @@ export function toTransferItem(transfer) {
 }
 
 /** Builds the bridge. `fetch` must be same-origin; the page's CSP (connect-src 'self') enforces it too. */
-export function createWebBridge({ fetch: fetchImpl, csrfToken = () => "" } = {}) {
+export function createWebBridge({ fetch: fetchImpl, csrfToken = () => "", refreshCsrf = null, capabilities = null } = {}) {
   if (typeof fetchImpl !== "function") throw new TypeError("createWebBridge needs fetch");
 
-  async function postJson(path, body) {
+  function currentCaps() {
+    if (typeof capabilities === "function") return capabilities();
+    return capabilities;
+  }
+
+  function requireCap(flag) {
+    const caps = currentCaps();
+    if (caps && caps[flag] !== true) {
+      throw new BridgeError("forbidden", 403);
+    }
+  }
+
+  function historyAllowed() {
+    const caps = currentCaps();
+    return caps ? caps.allowHistory === true : true;
+  }
+
+  async function readError(response) {
+    let code = `http_${response.status}`;
+    let retryAfterSec = 0;
+    try {
+      const data = await response.json();
+      if (data && typeof data.error === "string" && data.error) code = data.error;
+      const fromBody = Number(data && data.retryAfterSec);
+      if (Number.isFinite(fromBody) && fromBody > 0) retryAfterSec = Math.ceil(fromBody);
+    } catch { /* keep the status code */ }
+    if (!retryAfterSec && response.headers && typeof response.headers.get === "function") {
+      const header = Number(response.headers.get("retry-after"));
+      if (Number.isFinite(header) && header > 0) retryAfterSec = Math.ceil(header);
+    }
+    return new BridgeError(code, response.status, retryAfterSec);
+  }
+
+  async function postJson(path, body, retried = false) {
     const token = csrfToken();
     const response = await fetchImpl(path, {
       method: "POST",
@@ -182,15 +216,23 @@ export function createWebBridge({ fetch: fetchImpl, csrfToken = () => "" } = {})
       },
       body: JSON.stringify(body),
     });
+    // A restored browser session may have rotated its CSRF token: refresh it once and retry.
+    if (response.status === 403 && !retried && refreshCsrf) {
+      const fresh = await refreshCsrf().catch(() => "");
+      if (typeof fresh === "string" && fresh && fresh !== token) return postJson(path, body, true);
+    }
     if (!response.ok) {
-      let code = `http_${response.status}`;
-      try { code = (await response.json())?.error || code; } catch { /* keep the status code */ }
-      throw new BridgeError(code, response.status);
+      throw await readError(response);
     }
     try { return await response.json(); } catch { return { ok: true }; }
   }
 
-  function toggle(path, movieId, on) {
+  function toggle(path, movieId, on, capFlag) {
+    try {
+      requireCap(capFlag);
+    } catch (err) {
+      return Promise.reject(err);
+    }
     if (typeof movieId !== "string" || !MOVIE_ID_RE.test(movieId)) return Promise.reject(new BridgeError("bad_movie_id"));
     return postJson(path, { movieId, on: on === true }).then(() => true);
   }
@@ -199,9 +241,7 @@ export function createWebBridge({ fetch: fetchImpl, csrfToken = () => "" } = {})
     const response = await fetchImpl(path, { method: "GET", credentials: "same-origin", headers: { Accept: "application/json" } });
     if (response.status === 404) return null;
     if (!response.ok) {
-      let code = `http_${response.status}`;
-      try { code = (await response.json())?.error || code; } catch { /* keep the status code */ }
-      throw new BridgeError(code, response.status);
+      throw await readError(response);
     }
     return response.json();
   }
@@ -209,18 +249,22 @@ export function createWebBridge({ fetch: fetchImpl, csrfToken = () => "" } = {})
   const methods = {
     /** Like the desktop's lumex.getLibrary(): { files } plus the host's Continue Watching order. */
     async getLibrary() {
+      requireCap("canBrowse");
       const data = await getJson("/api/library");
+      const allowHistory = historyAllowed();
       const files = [];
       const ids = new Set();
       for (const movie of Array.isArray(data?.movies) ? data.movies : []) {
-        const item = toLibraryItem(movie);
+        const item = toLibraryItem(movie, { allowHistory });
         if (item && !ids.has(item.id)) {
           ids.add(item.id);
           files.push(item);
         }
       }
-      const continueWatching = (Array.isArray(data?.continueWatching) ? data.continueWatching : [])
-        .filter((id) => typeof id === "string" && ids.has(id));
+      const continueWatching = allowHistory
+        ? (Array.isArray(data?.continueWatching) ? data.continueWatching : [])
+          .filter((id) => typeof id === "string" && ids.has(id))
+        : [];
       const watchlist = [...new Set((Array.isArray(data?.watchlist) ? data.watchlist : [])
         .filter((id) => typeof id === "string" && ids.has(id)))];
       return { files, continueWatching, watchlist };
@@ -228,23 +272,30 @@ export function createWebBridge({ fetch: fetchImpl, csrfToken = () => "" } = {})
 
     /** WebShareMovieInfo for one movie, or null when the host has none (or doesn't serve the route yet). */
     async getMovieInfo(movieId) {
+      requireCap("canBrowse");
       if (typeof movieId !== "string" || !MOVIE_ID_RE.test(movieId)) throw new BridgeError("bad_movie_id");
       const info = await getJson(`/api/movie/${movieId}`);
-      return info && typeof info === "object" && !Array.isArray(info) ? info : null;
+      if (!info || typeof info !== "object" || Array.isArray(info)) return null;
+      if (!historyAllowed() && "remembered" in info) {
+        const { remembered: _ignored, ...rest } = info;
+        return rest;
+      }
+      return info;
     },
 
-    /** Adds or removes a Favorite on the host (synced to Railway like the desktop's heart). */
+    /** Adds or removes a Favorite on the host (shared viewer profile or synced host list). */
     setFavorite(movieId, on) {
-      return toggle("/api/favorite", movieId, on);
+      return toggle("/api/favorite", movieId, on, "canEditFavorites");
     },
 
-    /** Adds or removes a Watchlist entry on the host (synced to Railway like the desktop's Watchlist). */
+    /** Adds or removes a Watchlist entry on the host (shared viewer profile or synced host list). */
     setWatchlist(movieId, on) {
-      return toggle("/api/watchlist", movieId, on);
+      return toggle("/api/watchlist", movieId, on, "canEditWatchlist");
     },
 
-    /** Active & recent sanitized transfers from the host (requires canUpload on the device). */
+    /** Active & recent sanitized transfers from the host (reserved for future admin access). */
     async getTransfers() {
+      requireCap("canViewTransfers");
       const data = await getJson("/api/transfers");
       const list = Array.isArray(data?.transfers) ? data.transfers : [];
       const out = [];
@@ -259,8 +310,9 @@ export function createWebBridge({ fetch: fetchImpl, csrfToken = () => "" } = {})
       return out;
     },
 
-    /** Starts a direct-URL movie upload on the host (requires canUpload + CSRF). */
+    /** Starts a direct-URL movie upload on the host (reserved for future admin access). */
     async uploadUrl(req) {
+      requireCap("canUpload");
       if (!req || typeof req !== "object" || Array.isArray(req)) throw new BridgeError("bad_request");
       if (typeof req.url !== "string" || /[\u0000-\u001f\u007f]/.test(req.url)) throw new BridgeError("invalid_url");
       const url = req.url.trim();
@@ -294,8 +346,9 @@ export function createWebBridge({ fetch: fetchImpl, csrfToken = () => "" } = {})
       return { ok: true, jobId: typeof res?.jobId === "string" ? res.jobId : "" };
     },
 
-    /** Cancels a host-owned active transfer (remote jobs are rejected by the host). */
+    /** Cancels a host-owned active transfer (reserved for future admin access). */
     async cancelTransfer(jobId) {
+      requireCap("canCancelTransfer");
       if (typeof jobId !== "string" || !JOB_ID_RE.test(jobId.trim())) throw new BridgeError("bad_job_id");
       const res = await postJson("/api/transfers/cancel", { jobId: jobId.trim() });
       return { ok: res?.ok !== false };

@@ -18,7 +18,7 @@ import { playMovieFromUpNext } from "./ipc/playback";
 import { setDriveThroughputBusyCheck } from "./drive-throughput";
 import { stopDlnaServer } from "./dlna";
 import { stopWebShare } from "./web-share";
-import { notifyWebShareCloudChange, stopWebShareHostMdns } from "./web-share-host";
+import { closeWebShareViewerNow, notifyWebShareCloudChange, stopWebShareHostMdns } from "./web-share-host";
 import { flushDriveActivity, getDriveActivity } from "./drive-activity";
 import { macProfileEnabled, startMacProfile } from "./mac-profile";
 import { startWindowsProfile, windowsProfileEnabled } from "./windows-profile";
@@ -471,6 +471,7 @@ function cleanupBeforeQuit(): void {
   try {
     cancelAllSpeculativePrefetches(true);
     stopDlnaServer();
+    closeWebShareViewerNow();
     void stopWebShare({ silent: true });
     void stopWebShareHostMdns();
     stopStreamServer();

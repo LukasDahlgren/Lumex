@@ -1,0 +1,179 @@
+/* Lumex Web Share — gateway login page (login.html).
+ * Uses tokens and base components from /assets/tokens.css per design.md. */
+
+.login-body {
+  background: var(--bg);
+}
+
+.login-screen {
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: max(24px, env(safe-area-inset-top)) max(18px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(18px, env(safe-area-inset-left));
+}
+
+.login-card {
+  width: min(390px, 100%);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 26px 24px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.login-header {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.login-header h1 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--text);
+}
+
+.login-subtitle {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-2);
+}
+
+.login-notice {
+  margin: 0;
+  padding: 9px 12px;
+  border-radius: var(--pop-control-radius);
+  border: 1px solid rgba(251, 191, 36, 0.28);
+  background: rgba(251, 191, 36, 0.08);
+  color: var(--yellow);
+  font-size: 12.5px;
+}
+
+.login-notice[data-tone="info"] {
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text-2);
+}
+
+.login-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.password-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.login-password-input {
+  padding-right: 42px;
+}
+
+.password-toggle {
+  position: absolute;
+  right: 4px;
+  min-width: 32px;
+  min-height: 32px;
+  border-radius: var(--pop-control-radius);
+}
+
+.password-toggle .icon {
+  width: 16px;
+  height: 16px;
+}
+
+.remember-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  user-select: none;
+  transition: background 0.14s var(--sidebar-ease), border-color 0.14s var(--sidebar-ease);
+}
+
+.remember-check:hover,
+body.keyboard-nav .remember-check:has(input:focus-visible) {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+}
+
+.remember-check input {
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  margin: 2px 0 0;
+  accent-color: var(--accent);
+}
+
+.remember-check-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.remember-check-copy strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.remember-check-copy small {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--text-2);
+}
+
+.login-error {
+  margin: 0;
+  padding: 9px 12px;
+  border-radius: var(--pop-control-radius);
+  border: 1px solid rgba(248, 113, 113, 0.3);
+  background: rgba(248, 113, 113, 0.1);
+  color: var(--red);
+  font-size: 12.5px;
+}
+
+.login-error[data-tone="warn"] {
+  border-color: rgba(251, 191, 36, 0.3);
+  background: rgba(251, 191, 36, 0.09);
+  color: var(--yellow);
+}
+
+.login-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.login-submit,
+.login-reload {
+  width: 100%;
+  min-height: 40px;
+}
+
+/* iOS Safari zooms inputs smaller than 16px on focus. */
+@media (pointer: coarse) {
+  .login-password-input {
+    font-size: 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}

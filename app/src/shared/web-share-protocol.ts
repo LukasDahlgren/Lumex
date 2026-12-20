@@ -42,13 +42,13 @@ export type WebShareRole = "player" | "remote";
 //        event: "state"   data: WebSharePlayerState   (to remotes; latest per screen)
 //        event: "command" data: WebShareCommand       (to the targeted player only)
 //        event: "screens" data: WebShareScreen[]
-//        event: "transfers" data: WebShareTransfer[]  (only to paired non-guest devices with canUpload)
+//        event: "transfers" data: WebShareTransfer[]  (reserved for future administrators)
 //        event: "library" data: {}                    (library changed, e.g. upload finished)
 //        event: "revoked" data: {}                    (then the stream closes)
 //        event: "phoneConnected" data: { name: string } (to the player whose invite was just used)
-// GET  /api/transfers              -> { transfers: WebShareTransfer[] } (paired non-guest with canUpload)
-// POST /api/transfers/url          WebShareUploadUrlRequest -> WebShareUploadUrlResponse (canUpload + CSRF)
-// POST /api/transfers/cancel       { jobId: string } -> { ok: boolean; error?: string } (canUpload + CSRF, host jobs only)
+// GET  /api/transfers              -> { transfers: WebShareTransfer[] } (future administrator only)
+// POST /api/transfers/url          WebShareUploadUrlRequest -> WebShareUploadUrlResponse (future administrator + CSRF)
+// POST /api/transfers/cancel       { jobId: string } -> { ok: boolean; error?: string } (future administrator + CSRF, host jobs only)
 // GET  /api/stream/:movieId        -> WebShareStreamToken (player role). The token is bound to this device
 //        and movie and to the current sharing session. It expires after 10 idle minutes unless the
 //        player's event stream stays connected, and after 12 hours at most.
@@ -90,6 +90,8 @@ export interface WebShareStreamToken {
 
 export interface WebShareSession {
   paired: boolean;
+  /** Private phone pairing only. Browser playback uses the password gateway. */
+  remoteOnly?: boolean;
   role?: WebShareRole;
   deviceId?: string;
   deviceName?: string;
@@ -98,7 +100,7 @@ export interface WebShareSession {
   hostName: string;
   /** Guest sessions can browse and play but not change Favorites or the Watchlist. */
   guest?: boolean;
-  /** True when the host owner explicitly allowed this trusted device to upload URLs and view live transfers. */
+  /** Legacy field. Paired devices cannot obtain transfer permissions. */
   canUpload?: boolean;
   /**
    * Present when paired: an opaque token for /i/:imageToken/poster/... and /i/:imageToken/art/... image
@@ -438,6 +440,5 @@ export const WEB_SHARE_IPC = {
   setRunning: "lumex:setWebShareRunning", // (running: boolean) -> WebShareState
   newPairingCode: "lumex:newWebSharePairingCode", // () -> WebShareState
   revokeDevice: "lumex:revokeWebShareDevice", // (deviceId: string) -> WebShareState
-  setDeviceUpload: "lumex:web-share:set-device-upload", // (deviceId: string, canUpload: boolean) -> WebShareState
   stateEvent: "lumex:web-share-state", // main -> renderer push: WebShareState
 } as const;

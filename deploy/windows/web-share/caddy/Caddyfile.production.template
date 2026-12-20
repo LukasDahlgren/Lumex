@@ -1,0 +1,42 @@
+# Lumex Web Share — Production Caddyfile template (Windows service)
+#
+# TLS-ALPN-01 on TCP 443 ONLY: HTTP port 80 is never opened or redirected.
+# Admin API is disabled (`admin off`). Unknown hosts/SNI fail closed (`strict_sni_host on`).
+# Load secrets exclusively via `--envfile` protected by Windows NTFS ACLs.
+#
+# Required environment variables (in caddy.env):
+#   LUMEX_WEB_SHARE_HOST   - Dedicated HTTPS hostname (e.g. lumex.lukasdahlgren.com)
+#   LUMEX_EDGE_KEY         - High-entropy shared secret between Caddy and local gateway
+#   LUMEX_ACME_EMAIL       - Email for ACME certificate expiry notifications
+#   LUMEX_LOG_DIR          - ACL-protected directory for redacted JSON access logs
+# Optional environment variables:
+#   LUMEX_GATEWAY_UPSTREAM - Loopback gateway address (default: 127.0.0.1:47101)
+#   LUMEX_ENABLE_HSTS      - Set to "true" ONLY after external HTTPS trial is verified (default: false)
+{
+	admin off
+	auto_https disable_redirects
+	email {$LUMEX_ACME_EMAIL}
+	# Force TLS-ALPN-01 on TCP 443 so port 80 stays closed on Windows and the router.
+	cert_issuer acme {
+		disable_http_challenge
+	}
+	servers {
+		strict_sni_host on
+		protocols h1 h2
+		timeouts {
+			read_header 10s
+			read_body 30s
+			idle 2m
+		}
+		max_header_size 16KB
+	}
+}
+
+import ./lumex-boundary.caddy
+
+https://{$LUMEX_WEB_SHARE_HOST}:443 {
+	tls {
+		protocols tls1.2 tls1.3
+	}
+	import lumex_public_boundary
+}
