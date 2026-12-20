@@ -132,6 +132,7 @@ const state = {
   nativeFullscreen: false,
   pseudoFullscreen: false, // iPhone: the stage (and its host frame) fills the screen; there is no element fullscreen
   forceLandscape: false, // iPhone: CSS 90deg rotated landscape while physically in portrait
+  videoFill: false, // iPhone landscape: object-fit: cover zoom to eliminate windowboxing on scope remuxes
   pictureInPicture: false, // iPhone: Picture in Picture shows; like native fullscreen, cues are drawn by the system
   openMenu: null,
 };
@@ -459,6 +460,7 @@ async function enterFullscreen() {
 async function exitFullscreen() {
   setPseudoFullscreen(false);
   setForceLandscape(false);
+  setVideoFill(false);
   try {
     if (fullscreenDoc.fullscreenElement && typeof fullscreenDoc.exitFullscreen === "function") {
       await fullscreenDoc.exitFullscreen();
@@ -520,6 +522,33 @@ function isPhysicallyLandscape() {
   return window.innerWidth > window.innerHeight;
 }
 
+const FILL_EXPAND_PATH = "M9.5 12H6m0 0 2-2m-2 2 2 2M14.5 12H18m0 0-2-2m2 2-2 2";
+const FILL_FIT_PATH = "M6 12h3.5m0 0-2-2m2 2-2 2M18 12h-3.5m0 0 2-2m-2 2 2 2";
+
+function isEffectiveLandscape() {
+  return isPhysicallyLandscape() || state.forceLandscape;
+}
+
+function syncVideoFill() {
+  const landscape = isEffectiveLandscape();
+  const active = Boolean(state.videoFill) && landscape;
+  stage.classList.toggle("video-fill", active);
+  const fillBtn = $("videoFillBtn");
+  if (fillBtn) {
+    fillBtn.hidden = !landscape;
+    fillBtn.setAttribute("aria-pressed", state.videoFill ? "true" : "false");
+    fillBtn.setAttribute("aria-label", state.videoFill ? "Fit to screen" : "Fill screen");
+    fillBtn.title = state.videoFill ? "Fit to screen" : "Fill screen";
+  }
+  const fillPath = $("videoFillPath");
+  if (fillPath) fillPath.setAttribute("d", state.videoFill ? FILL_FIT_PATH : FILL_EXPAND_PATH);
+}
+
+function setVideoFill(on) {
+  state.videoFill = Boolean(on);
+  syncVideoFill();
+}
+
 function setForceLandscape(on) {
   const next = Boolean(on) && nativeFullscreenOnly && !isPhysicallyLandscape();
   state.forceLandscape = next;
@@ -531,6 +560,7 @@ function setForceLandscape(on) {
     rotateBtn.setAttribute("aria-label", next ? "Exit landscape" : "Rotate to landscape");
     rotateBtn.title = next ? "Exit landscape" : "Rotate to landscape";
   }
+  syncVideoFill();
 }
 
 function syncRotateButton() {
@@ -541,19 +571,62 @@ function syncRotateButton() {
   }
   const rotateBtn = $("rotateBtn");
   if (rotateBtn) rotateBtn.hidden = landscape;
+  syncVideoFill();
 }
 
 /**
- * iPhone only: AirPlay (when a target is around), Picture in Picture, Apple's own fullscreen player,
- * and a CSS-rotated landscape toggle while held in portrait.
- * Desktops and iPad keep their HUD unchanged. Each button calls the video API directly in its tap.
+ * iPhone only: Audio, Subtitles, Quality, and Info stay bottom-right; AirPlay (when available),
+ * Picture in Picture, Fill screen (landscape), Rotate (portrait), and Apple's own fullscreen player
+ * live top-right. Each iOS video API is called directly in its tap.
  */
 function setupIosPresentationControls() {
   if (!nativeFullscreenOnly) return;
   stage.classList.add("ios-controls");
   // Safari on iPhone has no page fullscreen: the player always fills the screen while a movie is open,
-  // and Apple's own fullscreen player is the "Open in iOS player" button.
+  // and Apple's own fullscreen player is the top-right "Open in iOS player" button.
   $("fullscreenBtn").hidden = true;
+  $("videoFillBtn")?.addEventListener("click", () => {
+    closeMenus();
+    setVideoFill(!state.videoFill);
+    bumpHud();
+  });
+
+  // Two-finger pinch on the picture toggles Fill screen / Fit to screen in landscape.
+  let pinchStartDist = 0;
+  let pinchDone = false;
+  const touchDist = (touches) => Math.hypot(
+    touches[0].clientX - touches[1].clientX,
+    touches[0].clientY - touches[1].clientY,
+  );
+  stage.addEventListener("touchstart", (event) => {
+    if (!event.touches || event.touches.length !== 2 || !isEffectiveLandscape()) {
+      pinchStartDist = 0;
+      pinchDone = false;
+      return;
+    }
+    if (event.target && event.target.closest && event.target.closest("input, .hud-bar, .hud-menu, .info-panel, .player-hud-top")) return;
+    pinchStartDist = touchDist(event.touches);
+    pinchDone = false;
+  }, { passive: true });
+  stage.addEventListener("touchmove", (event) => {
+    if (!pinchStartDist || pinchDone || !event.touches || event.touches.length !== 2 || !isEffectiveLandscape()) return;
+    const ratio = touchDist(event.touches) / pinchStartDist;
+    if (ratio > 1.18 && !state.videoFill) {
+      pinchDone = true;
+      setVideoFill(true);
+      showToast("Fill screen", "info");
+    } else if (ratio < 0.85 && state.videoFill) {
+      pinchDone = true;
+      setVideoFill(false);
+      showToast("Fit to screen", "info");
+    }
+  }, { passive: true });
+  stage.addEventListener("touchend", (event) => {
+    if (!event.touches || event.touches.length < 2) {
+      pinchStartDist = 0;
+      pinchDone = false;
+    }
+  }, { passive: true });
 
   const rotateBtn = $("rotateBtn");
   if (rotateBtn) {

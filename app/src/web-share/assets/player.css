@@ -100,6 +100,11 @@ html.pseudo-fullscreen body {
   background: #000000;
 }
 
+/* Landscape fill-to-edge zoom: eliminates windowboxing on 2.39:1 Blu-ray remuxes on ultrawide phones. */
+.player-stage.video-fill .player-video {
+  object-fit: cover;
+}
+
 /* Buffering overlay — clean centered spinner matching Windows player-hud.h */
 .stage-center-status {
   position: absolute;
@@ -227,14 +232,24 @@ html.pseudo-fullscreen body {
   pointer-events: none;
 }
 
-.player-stage.hud-visible .player-hud-top .hud-top-left {
+.player-stage.hud-visible .player-hud-top .hud-top-left,
+.player-stage.hud-visible .player-hud-top .hud-top-right {
   pointer-events: auto;
 }
 
-.hud-top-left {
+.hud-top-left,
+.hud-top-right {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
+}
+
+.hud-top-right .hud-btn[hidden] {
+  display: none;
+}
+
+.hud-top-right .hud-btn[aria-pressed="true"] {
+  color: #ffffff;
 }
 
 /* The macOS player's centre transport (play 76px, skip 52px, 50px apart) as bare icons with a soft drop shadow — exact player-hud.h */
@@ -813,17 +828,9 @@ body.keyboard-nav .menu-option:focus-visible .menu-option-note {
   }
 }
 
-/* Narrow iPhones: the iPhone-only AirPlay / PiP / iOS player buttons must still fit one row. */
+/* Narrow iPhones: keep title clean alongside Audio / Subtitles / Quality / Info. */
 @media (max-width: 400px) {
-  .player-stage.ios-controls .hud-right-controls {
-    gap: 0;
-  }
-
   .player-stage.ios-controls .hud-movie-meta {
     display: none;
-  }
-
-  .player-stage.ios-controls .hud-controls-row .hud-btn {
-    width: 34px;
   }
 }

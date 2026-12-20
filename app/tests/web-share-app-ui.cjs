@@ -498,11 +498,13 @@ test("iPhone fullscreen fills the screen in our HUD; element fullscreen is uncha
   assert.match(iosControls, /requestPictureInPicture\(\)/);
   assert.match(iosControls, /webkitSetPresentationMode\(/);
   const html = read("web-share/player.html");
-  for (const id of ["airplayBtn", "pipBtn", "nativePlayerBtn", "rotateBtn"]) {
+  for (const id of ["airplayBtn", "pipBtn", "videoFillBtn", "rotateBtn", "nativePlayerBtn"]) {
     assert.match(html, new RegExp(`<button class="hud-btn" id="${id}" type="button" aria-label="[^"]+"[^>]* hidden>`), id);
   }
+  assert.match(html, /<div class="hud-top-right" id="hudTopRight">[\s\S]*?id="airplayBtn"[\s\S]*?id="pipBtn"[\s\S]*?id="nativePlayerBtn"/);
   // Pseudo-fullscreen fills the dynamic viewport; the HUD pads by the host page's safe areas in a frame.
   const css = read("web-share/assets/player.css");
+  assert.match(css, /\.player-stage\.video-fill \.player-video \{[^}]*object-fit: cover;/);
   assert.match(css, /\.player-stage\.pseudo-fullscreen \{[^}]*height: 100dvh;/);
   assert.match(css, /--safe-top: max\(env\(safe-area-inset-top\), var\(--host-safe-top, 0px\)\)/);
   assert.match(player, /function syncHostSafeArea\(\) \{\s*if \(!hostFrame \|\| !nativeFullscreenOnly\) return;/, "iPad/Android/desktop frames keep their insets");
