@@ -23,4 +23,5 @@
 
 - [Codebase cleanup roadmap](plans/cleanup-roadmap.md)
 - [Security roadmap](plans/security-roadmap.md)
+- [Public Web Share hardening plan](plans/public-web-share.md)
 - [Large-file refactoring backlog](plans/large-file-refactoring.md)
