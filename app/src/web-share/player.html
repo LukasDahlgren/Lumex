@@ -179,19 +179,40 @@
                 <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M7 12h3M13 12h4M7 15.5h6M16 15.5h1"/></svg>
               </button>
               <div class="hud-menu" id="subtitleMenu" role="menu" aria-label="Subtitles" hidden>
-                <div class="menu-head"><h2>Subtitles</h2></div>
-                <div class="menu-list" id="subtitleList"></div>
-                <div class="menu-sep"></div>
-                <label class="menu-slider">
-                  <span>Brightness</span>
-                  <input class="volume-range" id="subBrightness" type="range" min="20" max="100" step="5" value="100" aria-label="Subtitle brightness" />
-                  <output id="subBrightnessOut">100%</output>
-                </label>
-                <label class="menu-slider">
-                  <span>Height</span>
-                  <input class="volume-range" id="subHeight" type="range" min="0" max="80" step="1" value="0" aria-label="Subtitle height" />
-                  <output id="subHeightOut">0%</output>
-                </label>
+                <div class="menu-view" id="subtitleTracksView">
+                  <div class="menu-head">
+                    <h2>Subtitles</h2>
+                    <button class="menu-head-btn" id="subSettingsBtn" type="button" aria-label="Subtitle settings" aria-controls="subtitleSettingsView" aria-expanded="false" title="Subtitle settings">
+                      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+                    </button>
+                  </div>
+                  <div class="menu-list" id="subtitleList"></div>
+                </div>
+                <div class="menu-view" id="subtitleSettingsView" hidden>
+                  <div class="menu-head menu-head-sub">
+                    <button class="menu-head-btn" id="subSettingsBack" type="button" aria-label="Back to subtitles" title="Back to subtitles">
+                      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+                    </button>
+                    <h2>Subtitle settings</h2>
+                  </div>
+                  <div class="menu-settings-body">
+                    <label class="menu-slider">
+                      <span>Size</span>
+                      <input class="volume-range" id="subSize" type="range" min="50" max="200" step="5" value="100" aria-label="Subtitle size" />
+                      <output id="subSizeOut">100%</output>
+                    </label>
+                    <label class="menu-slider">
+                      <span>Height</span>
+                      <input class="volume-range" id="subHeight" type="range" min="-8" max="80" step="1" value="0" aria-label="Subtitle height" />
+                      <output id="subHeightOut">0%</output>
+                    </label>
+                    <label class="menu-slider">
+                      <span>Brightness</span>
+                      <input class="volume-range" id="subBrightness" type="range" min="20" max="100" step="5" value="100" aria-label="Subtitle brightness" />
+                      <output id="subBrightnessOut">100%</output>
+                    </label>
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -202,12 +223,17 @@
               <div class="hud-menu" id="qualityMenu" role="menu" aria-label="Quality" hidden>
                 <div class="menu-head"><h2>Quality</h2></div>
                 <div class="menu-list" id="qualityList"></div>
-                <div class="menu-sep"></div>
-                <label class="menu-slider menu-bitrate-slider">
-                  <span>Max bitrate</span>
-                  <input class="volume-range" id="qualityBitrate" type="range" min="4" max="100" step="2" value="40" aria-label="Custom max bitrate" />
-                  <output id="qualityBitrateOut">40 Mbps</output>
-                </label>
+                <div class="menu-custom-panel" id="qualityCustomPanel" hidden>
+                  <div class="menu-sep"></div>
+                  <label class="menu-slider menu-bitrate-slider">
+                    <span>Max bitrate</span>
+                    <input class="volume-range" id="qualityBitrate" type="range" min="4" max="100" step="2" value="40" aria-label="Custom max bitrate" />
+                    <output id="qualityBitrateOut">40 Mbps</output>
+                  </label>
+                  <div class="menu-custom-actions">
+                    <button class="menu-apply-btn" id="qualityBitrateApply" type="button">Apply</button>
+                  </div>
+                </div>
               </div>
             </div>
 

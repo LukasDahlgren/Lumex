@@ -211,16 +211,25 @@ describe("Web Sharing browser pages", () => {
     // Info panel keyboard toggle and HTML hooks.
     assert.match(player, /case "i":/);
     const html = readText(path.join(webShareDir, "player.html"));
-    for (const id of ["infoPanel", "infoBtn", "subtitleOverlay", "audioMenu", "subtitleMenu", "subBrightness"]) {
+    for (const id of [
+      "infoPanel", "infoBtn", "subtitleOverlay", "audioMenu", "subtitleMenu",
+      "subtitleTracksView", "subtitleSettingsView", "subSettingsBtn", "subSettingsBack",
+      "subSize", "subSizeOut", "subHeight", "subHeightOut", "subBrightness", "subBrightnessOut",
+    ]) {
       assert.ok(html.includes(`id="${id}"`), `player.html should define #${id}`);
     }
+    assert.match(html, /id="subHeight"[^>]*min="-8"/, "subHeight should allow lowering below 0");
+    const appHtml = readText(path.join(webShareDir, "app.html"));
+    assert.equal(appHtml.includes('id="subtitleSize"'), false, "size should be removed from Settings dialog");
+    const css = readText(path.join(assetsDir, "player.css"));
+    assert.match(css, /\.player-stage\.hud-visible:not\(\.sub-settings-open\)\s+\.subtitle-overlay/, "subtitles should not be pushed up while subtitle settings are open");
   });
 
   it("player offers an HLS quality menu and a buffered timeline bar", () => {
     const player = readText(path.join(assetsDir, "player.js"));
     const html = readText(path.join(webShareDir, "player.html"));
     const css = readText(path.join(assetsDir, "player.css"));
-    for (const id of ["qualityWrap", "qualityBtn", "qualityMenu", "qualityList", "qualityBitrate", "qualityBitrateOut"]) {
+    for (const id of ["qualityWrap", "qualityBtn", "qualityMenu", "qualityList", "qualityCustomPanel", "qualityBitrate", "qualityBitrateOut", "qualityBitrateApply"]) {
       assert.ok(html.includes(`id="${id}"`), `player.html should define #${id}`);
     }
     for (const value of ['"auto"', '"original"', '"1080p"', '"720p"']) {

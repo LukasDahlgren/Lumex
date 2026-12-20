@@ -87,25 +87,27 @@ const TEXT_SAFE = (v: unknown, max: number): string | undefined => {
 };
 
 /**
- * Build the browser catalog from allowed fields only. Private fields (owner list flags and Home shelves) never pass. Favorites and
- * Watchlist come from the viewer profile, restricted to titles in this catalog.
+ * Build the browser catalog from allowed fields only. When a separate viewer `profile` is passed,
+ * Favorites and Watchlist come from that profile; otherwise they come from the synced library.
  */
 export function projectBrowserLibrary(
   lib: WebShareLibrary,
-  profile: { favorites: readonly string[]; watchlist: readonly string[] },
+  profile?: { favorites: readonly string[]; watchlist: readonly string[] },
 ): BrowserLibrary {
   const clean = sanitizeLibrary(lib);
   const ids = new Set(clean.movies.map((m) => m.id));
-  const favorites = new Set(profile.favorites.filter((id) => ids.has(id)));
-  const watchlist = [...new Set(profile.watchlist.filter((id) => ids.has(id)))];
+  const favorites = profile ? new Set(profile.favorites.filter((id) => ids.has(id))) : null;
+  const watchlist = profile
+    ? [...new Set(profile.watchlist.filter((id) => ids.has(id)))]
+    : [...new Set((clean.watchlist ?? []).filter((id) => ids.has(id)))];
   const onWatchlist = new Set(watchlist);
   const movies = clean.movies.map((m): BrowserMovie => {
     const out: BrowserMovie = {
       id: m.id,
       title: m.title,
       playable: m.playable,
-      favorite: favorites.has(m.id),
-      inWatchlist: onWatchlist.has(m.id),
+      favorite: favorites ? favorites.has(m.id) : m.favorite === true,
+      inWatchlist: profile ? onWatchlist.has(m.id) : (m.inWatchlist === true || onWatchlist.has(m.id)),
     };
     if (m.resumeSec !== undefined) out.resumeSec = m.resumeSec;
     if (m.watched) out.watched = true;
@@ -139,7 +141,12 @@ export function projectBrowserLibrary(
     }
     return out;
   });
-  return { movies, watchlist, continueWatching: clean.continueWatching.filter(id => ids.has(id)) };
+  return {
+    movies,
+    watchlist,
+    continueWatching: clean.continueWatching.filter(id => ids.has(id)),
+    ...(clean.homeShelves?.length ? { homeShelves: clean.homeShelves } : {}),
+  };
 }
 
 function projectSourceVideo(raw: unknown): WebShareSourceVideo | undefined {
@@ -185,7 +192,12 @@ export class ViewerApiError extends Error {
 
 export interface WebShareViewerServiceOptions {
   catalog: WebShareViewerCatalog;
-  lists: WebShareViewerLists;
+  /** Optional isolated viewer profile store. When omitted, list flags come from `catalog.library()`. */
+  lists?: WebShareViewerLists;
+  /** Account-synced favorite writer (used when `lists` is not provided). */
+  setFavorite?(movieId: string, on: boolean): boolean | Promise<boolean>;
+  /** Account-synced watchlist writer (used when `lists` is not provided). */
+  setWatchlist?(movieId: string, on: boolean): boolean | Promise<boolean>;
 }
 
 const LIST_FOR: Record<"favorite" | "watchlist", { list: ViewerListName; permission: BrowserPermission }> = {
@@ -199,11 +211,15 @@ const LIST_FOR: Record<"favorite" | "watchlist", { list: ViewerListName; permiss
  */
 export class WebShareViewerService {
   private readonly catalog: WebShareViewerCatalog;
-  private readonly lists: WebShareViewerLists;
+  private readonly lists?: WebShareViewerLists;
+  private readonly writeFavorite?: (movieId: string, on: boolean) => boolean | Promise<boolean>;
+  private readonly writeWatchlist?: (movieId: string, on: boolean) => boolean | Promise<boolean>;
 
   constructor(opts: WebShareViewerServiceOptions) {
     this.catalog = opts.catalog;
     this.lists = opts.lists;
+    this.writeFavorite = opts.setFavorite;
+    this.writeWatchlist = opts.setWatchlist;
   }
 
   private require(session: BrowserSessionContext, permission: BrowserPermission): void {
@@ -216,13 +232,16 @@ export class WebShareViewerService {
     return { role: "viewer", permissions: WEB_SHARE_PERMISSIONS.viewer, csrfToken, expiresAtMs: session.expiresAtMs };
   }
 
-  /** GET /api/library: every currently shared title, with the profile's list flags. */
+  /** GET /api/library: every currently shared title, with synced (or profile) list flags. */
   async library(session: BrowserSessionContext): Promise<BrowserLibrary> {
     this.require(session, "browse");
     const lib = await this.catalog.library();
-    const ids = new Set((Array.isArray(lib?.movies) ? lib.movies : []).map((m) => m?.id));
-    const profile = this.lists.read(session.profileId, (id) => ids.has(id));
-    return projectBrowserLibrary(lib, profile);
+    if (this.lists) {
+      const ids = new Set((Array.isArray(lib?.movies) ? lib.movies : []).map((m) => m?.id));
+      const profile = this.lists.read(session.profileId, (id) => ids.has(id));
+      return projectBrowserLibrary(lib, profile);
+    }
+    return projectBrowserLibrary(lib);
   }
 
   /** GET /api/movie/:id. 404 when the title is not shared or has no playable info. */
@@ -238,26 +257,39 @@ export class WebShareViewerService {
   }
 
   /**
-   * POST /api/favorite and /api/watchlist: set membership on the session's profile. Accepts exactly
-   * {movieId, on}; rejects titles that are not currently shared. Never touches the owner's lists.
+   * POST /api/favorite and /api/watchlist: set membership on the synced account store (or the
+   * isolated viewer profile when `lists` is configured). Accepts exactly {movieId, on}; rejects
+   * titles that are not currently shared.
    */
-  setListMembership(
+  async setListMembership(
     session: BrowserSessionContext,
     which: "favorite" | "watchlist",
     body: unknown,
-  ): { ok: true; movieId: string; on: boolean } {
+  ): Promise<{ ok: true; movieId: string; on: boolean }> {
     const target = Object.prototype.hasOwnProperty.call(LIST_FOR, which) ? LIST_FOR[which] : null;
     if (!target) throw new ViewerApiError(404, "not_found");
     this.require(session, target.permission);
     const parsed = parseViewerListBody(body);
     if (!parsed) throw new ViewerApiError(400, "bad_request");
     if (!this.catalog.isShared(parsed.movieId)) throw new ViewerApiError(404, "not_found");
+    if (this.lists) {
+      try {
+        this.lists.set(session.profileId, target.list, parsed.movieId, parsed.on);
+      } catch (err) {
+        if (err instanceof ViewerListsError && err.code === "bad_request") throw new ViewerApiError(400, "bad_request");
+        throw new ViewerApiError(503, "unavailable");
+      }
+      return { ok: true, movieId: parsed.movieId, on: parsed.on };
+    }
+    const writer = which === "favorite" ? this.writeFavorite : this.writeWatchlist;
+    if (!writer) throw new ViewerApiError(503, "unavailable");
+    let ok: boolean;
     try {
-      this.lists.set(session.profileId, target.list, parsed.movieId, parsed.on);
-    } catch (err) {
-      if (err instanceof ViewerListsError && err.code === "bad_request") throw new ViewerApiError(400, "bad_request");
+      ok = await writer(parsed.movieId, parsed.on);
+    } catch {
       throw new ViewerApiError(503, "unavailable");
     }
+    if (!ok) throw new ViewerApiError(404, "not_found");
     return { ok: true, movieId: parsed.movieId, on: parsed.on };
   }
 }

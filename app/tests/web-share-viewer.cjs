@@ -377,15 +377,28 @@ const BROWSER_MOVIE_KEYS = new Set([
   "rating", "addedAt", "episode", "favorite", "inWatchlist", "resumeSec", "watched",
 ]);
 
-test("catalog projection keeps only browser fields and takes list flags from the viewer profile", () => {
-  const out = projectBrowserLibrary(POLLUTED_LIBRARY, { favorites: ["m2", "gone"], watchlist: ["m2", "gone", "m1"] });
-  assert.deepEqual(Object.keys(out).sort(), ["continueWatching", "movies", "watchlist"]);
-  assert.deepEqual(out.movies.map((m) => m.id), ["m1", "m2"]);
-  for (const m of out.movies) {
+test("catalog projection keeps only browser fields, synced lists and shelves, or overrides from a profile", () => {
+  const synced = projectBrowserLibrary(POLLUTED_LIBRARY);
+  assert.deepEqual(Object.keys(synced).sort(), ["continueWatching", "homeShelves", "movies", "watchlist"]);
+  assert.deepEqual(synced.movies.map((m) => m.id), ["m1", "m2"]);
+  for (const m of synced.movies) {
     for (const key of Object.keys(m)) assert.ok(BROWSER_MOVIE_KEYS.has(key), `unexpected ${key}`);
   }
+  assert.equal(synced.movies[0].favorite, true, "synced favorite preserved");
+  assert.equal(synced.movies[0].inWatchlist, true, "synced watchlist flag preserved");
+  assert.equal(synced.movies[1].favorite, false);
+  assert.equal(synced.movies[1].inWatchlist, true);
+  assert.deepEqual(synced.watchlist, ["m1", "m2"]);
+  assert.deepEqual(synced.homeShelves, [{ id: "recent", title: "Recently watched", movieIds: ["m1"] }]);
+  const syncedRaw = JSON.stringify(synced);
+  for (const secret of ["Movies/Arrival", "owner", "329865", "drive.example", "tmdb.org"]) {
+    assert.ok(!syncedRaw.includes(secret), `${secret} leaked`);
+  }
+
+  const out = projectBrowserLibrary(POLLUTED_LIBRARY, { favorites: ["m2", "gone"], watchlist: ["m2", "gone", "m1"] });
+  assert.deepEqual(Object.keys(out).sort(), ["continueWatching", "homeShelves", "movies", "watchlist"]);
   const [m1, m2] = out.movies;
-  assert.equal(m1.favorite, false, "owner favorite never leaks");
+  assert.equal(m1.favorite, false, "profile favorite overrides");
   assert.equal(m1.inWatchlist, true);
   assert.equal(m2.favorite, true);
   assert.equal(m1.resumeSec, 1200);
@@ -394,7 +407,7 @@ test("catalog projection keeps only browser fields and takes list flags from the
   assert.equal(m2.posterUrl, undefined, "unsafe URL dropped");
   assert.deepEqual(out.watchlist, ["m2", "m1"], "profile order, unshared ids removed");
   const raw = JSON.stringify(out);
-  for (const secret of ["Movies/Arrival", "owner", "329865", "drive.example", "tmdb.org", "Recently watched"]) {
+  for (const secret of ["Movies/Arrival", "owner", "329865", "drive.example", "tmdb.org"]) {
     assert.ok(!raw.includes(secret), `${secret} leaked`);
   }
 });
@@ -450,8 +463,22 @@ function fakeCatalog(shared = ["m1", "m2"]) {
   return catalog;
 }
 
-test("viewer service: session, library and list writes stay on the viewer profile", async () => {
+test("viewer service: session, library and list writes work with synced writers and optional viewer profile", async () => {
   const catalog = fakeCatalog();
+  const syncedWrites = [];
+  const syncedSvc = new WebShareViewerService({
+    catalog,
+    async setFavorite(movieId, on) { syncedWrites.push(["favorite", movieId, on]); return true; },
+    async setWatchlist(movieId, on) { syncedWrites.push(["watchlist", movieId, on]); return true; },
+  });
+  const syncedLib = await syncedSvc.library(SESSION);
+  assert.equal(syncedLib.movies.find((m) => m.id === "m1").favorite, true);
+  assert.deepEqual(syncedLib.watchlist, ["m1", "m2"]);
+  assert.deepEqual(syncedLib.homeShelves, [{ id: "recent", title: "Recently watched", movieIds: ["m1"] }]);
+  assert.deepEqual(await syncedSvc.setListMembership(SESSION, "favorite", { movieId: "m2", on: true }), { ok: true, movieId: "m2", on: true });
+  assert.deepEqual(await syncedSvc.setListMembership(SESSION, "watchlist", { movieId: "m1", on: false }), { ok: true, movieId: "m1", on: false });
+  assert.deepEqual(syncedWrites, [["favorite", "m2", true], ["watchlist", "m1", false]]);
+
   const store = memoryListsStore();
   const lists = new WebShareViewerLists({ store });
   const svc = new WebShareViewerService({ catalog, lists });
@@ -460,9 +487,9 @@ test("viewer service: session, library and list writes stay on the viewer profil
   assert.deepEqual(sess, { role: "viewer", permissions: WEB_SHARE_PERMISSIONS.viewer, csrfToken: "csrf-token", expiresAtMs: SESSION.expiresAtMs });
   assert.equal(JSON.stringify(sess).includes(SESSION.sessionId), false);
 
-  assert.deepEqual(svc.setListMembership(SESSION, "favorite", { movieId: "m2", on: true }), { ok: true, movieId: "m2", on: true });
-  assert.deepEqual(svc.setListMembership(SESSION, "favorite", { movieId: "m2", on: true }), { ok: true, movieId: "m2", on: true });
-  svc.setListMembership(SESSION, "watchlist", { movieId: "m1", on: true });
+  assert.deepEqual(await svc.setListMembership(SESSION, "favorite", { movieId: "m2", on: true }), { ok: true, movieId: "m2", on: true });
+  assert.deepEqual(await svc.setListMembership(SESSION, "favorite", { movieId: "m2", on: true }), { ok: true, movieId: "m2", on: true });
+  await svc.setListMembership(SESSION, "watchlist", { movieId: "m1", on: true });
   assert.equal(store.saves, 2, "retry wrote nothing");
 
   const lib = await svc.library(SESSION);
@@ -472,19 +499,19 @@ test("viewer service: session, library and list writes stay on the viewer profil
 
   // Unavailable titles, extra fields, profile overrides and unknown lists are rejected without writes.
   const savesBefore = store.saves;
-  const expectErr = (fn, status) => assert.throws(fn, (e) => e instanceof ViewerApiError && e.status === status);
-  expectErr(() => svc.setListMembership(SESSION, "favorite", { movieId: "gone", on: true }), 404);
-  expectErr(() => svc.setListMembership(SESSION, "favorite", { movieId: "m1", on: true, profileId: "other" }), 400);
-  expectErr(() => svc.setListMembership(SESSION, "watchlist", { movieId: "m1" }), 400);
-  expectErr(() => svc.setListMembership(SESSION, "history", { movieId: "m1", on: true }), 404);
-  expectErr(() => svc.setListMembership(SESSION, "__proto__", { movieId: "m1", on: true }), 404);
-  expectErr(() => svc.setListMembership({ ...SESSION, role: "admin" }, "favorite", { movieId: "m1", on: true }), 403);
+  const expectErr = (fn, status) => assert.rejects(fn, (e) => e instanceof ViewerApiError && e.status === status);
+  await expectErr(() => svc.setListMembership(SESSION, "favorite", { movieId: "gone", on: true }), 404);
+  await expectErr(() => svc.setListMembership(SESSION, "favorite", { movieId: "m1", on: true, profileId: "other" }), 400);
+  await expectErr(() => svc.setListMembership(SESSION, "watchlist", { movieId: "m1" }), 400);
+  await expectErr(() => svc.setListMembership(SESSION, "history", { movieId: "m1", on: true }), 404);
+  await expectErr(() => svc.setListMembership(SESSION, "__proto__", { movieId: "m1", on: true }), 404);
+  await expectErr(() => svc.setListMembership({ ...SESSION, role: "admin" }, "favorite", { movieId: "m1", on: true }), 403);
   await assert.rejects(svc.library({ ...SESSION, role: "admin" }), (e) => e.status === 403);
   assert.equal(store.saves, savesBefore);
 
   // A title that stops being shared disappears from the lists but its entry survives.
   catalog.shared.delete("m2");
-  expectErr(() => svc.setListMembership(SESSION, "favorite", { movieId: "m2", on: false }), 404);
+  await expectErr(() => svc.setListMembership(SESSION, "favorite", { movieId: "m2", on: false }), 404);
   assert.equal(lists.has("shared", "favorites", "m2"), true);
 
   // Movie info: projected, keyed to the session (never a device), and 404 for unshared titles.
@@ -500,9 +527,9 @@ test("viewer service: session, library and list writes stay on the viewer profil
   }
 });
 
-// ---------- Host adapter: read-only, isolated from owner state ----------
+// ---------- Host adapter: synced lists & progress, no transfers/jobs ----------
 
-test("host viewer catalog reads progress without modifying owner lists, sync or jobs", async (t) => {
+test("host viewer catalog shares synced favorites, watchlist and progress without touching jobs or transfers", async (t) => {
   const host = require(path.join(distMain, "web-share-host.js"));
   const store = require(path.join(distMain, "store.js"));
   const cloudSync = require(path.join(distMain, "cloud-sync.js"));
@@ -519,7 +546,7 @@ test("host viewer catalog reads progress without modifying owner lists, sync or 
   t.mock.method(store, "getLibrarySnapshot", () => ({ version: 1, files }));
   t.mock.method(store, "getLocalLibraryItemsWithStatus", () => []);
   t.mock.method(store, "getDlnaSettings", () => ({}));
-  t.mock.method(store, "getOverride", () => ({ favorite: true }));
+  t.mock.method(store, "getOverride", (relPath) => (relPath === files[0].Path ? { favorite: true } : {}));
 
   const ownerWrites = [];
   const spy = (mod, name, ret) => t.mock.method(mod, name, (...args) => { ownerWrites.push(name); return typeof ret === "function" ? ret(...args) : ret; });
@@ -531,7 +558,7 @@ test("host viewer catalog reads progress without modifying owner lists, sync or 
   spy(cloudSync, "getPreferences", () => ({}));
   spy(watchlistStore, "addToWatchlist");
   spy(watchlistStore, "removeFromWatchlist");
-  spy(watchlistStore, "getWatchlistItems", () => []);
+  spy(watchlistStore, "getWatchlistItems", () => [{ id: "wl1", libraryPath: files[1].Path, title: "Heat" }]);
   spy(jobs, "getMergedJobs", async () => ({}));
   spy(jobs, "enqueueCopyUrlJob", "job");
   spy(jobs, "cancelJob", async () => ({ ok: true }));
@@ -547,36 +574,22 @@ test("host viewer catalog reads progress without modifying owner lists, sync or 
     assert.equal(forbidden in catalog || forbidden in catalog.streaming, false, forbidden);
   }
 
+  const arrival = host.movieIdFor(files[0].Path);
+  const heat = host.movieIdFor(files[1].Path);
   const lib = await catalog.library();
   assert.equal(lib.movies.length, 2);
-  for (const m of lib.movies) {
-    assert.equal("favorite" in m || "inWatchlist" in m, false, JSON.stringify(m));
-  }
+  assert.equal(lib.movies.find(m => m.id === arrival).favorite, true);
+  assert.equal(lib.movies.find(m => m.id === heat).favorite, undefined);
+  assert.equal(lib.movies.find(m => m.id === heat).inWatchlist, true);
+  assert.deepEqual(lib.watchlist, [heat]);
   assert.deepEqual(lib.continueWatching.sort(), lib.movies.map(m => m.id).sort());
   assert.ok(lib.movies.every(m => m.resumeSec === 600 && m.watched));
-  assert.equal("homeShelves" in lib, false);
-  const arrival = host.movieIdFor(files[0].Path);
   assert.equal(catalog.isShared(arrival), true);
   assert.equal(catalog.isShared("nope"), false);
   // Streaming is inert while sharing is stopped.
   assert.equal(await catalog.streaming.movieInfo(arrival), null);
 
-  // Lists go to their own owner-only file; the owner's lists and sync stay untouched.
-  const lists = host.createWebShareViewerLists();
-  const svc = new WebShareViewerService({ catalog, lists });
-  svc.setListMembership(SESSION, "favorite", { movieId: arrival, on: true });
-  svc.setListMembership(SESSION, "watchlist", { movieId: arrival, on: true });
-  const listFile = host.getWebShareViewerListsPath();
-  assert.equal(path.dirname(listFile), dataDir);
-  const saved = JSON.parse(fs.readFileSync(listFile, "utf8"));
-  assert.deepEqual(saved.profiles, [{ profileId: "shared", favorites: [arrival], watchlist: [arrival] }]);
-  if (process.platform !== "win32") assert.equal(fs.statSync(listFile).mode & 0o777, 0o600);
-  assert.deepEqual(fs.readdirSync(dataDir).filter((f) => f.endsWith(".tmp")), []);
-  const browserLib = await svc.library(SESSION);
-  assert.equal(browserLib.movies.find((m) => m.id === arrival).favorite, true);
-  assert.deepEqual(browserLib.watchlist, [arrival]);
-  // A fresh store (new session, restart) sees the same lists.
-  assert.deepEqual(host.createWebShareViewerLists().read("shared", () => true).favorites, [arrival]);
-
-  assert.deepEqual(ownerWrites.filter(name => name !== "getProgress"), [], `owner state touched: ${ownerWrites.join(", ")}`);
+  // Reading the catalog never triggers writes or jobs.
+  const readOnlyAllowed = new Set(["getProgress", "getPreferences", "getWatchlistItems"]);
+  assert.deepEqual(ownerWrites.filter(name => !readOnlyAllowed.has(name)), [], `unexpected writes: ${ownerWrites.join(", ")}`);
 });

@@ -5,7 +5,10 @@
 (() => {
 "use strict";
 
+let initializedApi = null;
+
 function initRemoteHostSettings(host) {
+  if (initializedApi) return initializedApi;
   const { $, lumex, showToast, loadLibrary } = host;
   const pane = $("settingsPaneRemoteHost");
   if (!pane || typeof lumex.getRemoteHostState !== "function") {
@@ -190,7 +193,8 @@ function initRemoteHostSettings(host) {
     void refresh();
   });
 
-  return { refresh };
+  initializedApi = { refresh };
+  return initializedApi;
 }
 
 window.LumexRemoteHostSettings = { init: initRemoteHostSettings };

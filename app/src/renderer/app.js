@@ -636,7 +636,6 @@ function renderFolders(now) {
   setHtmlIfChanged($("folderNav"), topHtml + sharingHtml + libraryHtml + foldersHtml);
   syncSharingNav();
   sharingCtl?.refreshNav();
-window.LumexRemoteHostSettings?.init({ $, lumex, showToast, loadLibrary });
   const moreWrap = $("sidebarMore");
   const moreItems = $("sidebarMoreItems");
   const moreFilters = $("sidebarMoreFilters");

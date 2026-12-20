@@ -147,6 +147,8 @@ const state = {
   subtitleTrackId: null,
   quality: loadQuality(),
   customBitrateMbps: parseCustomBitrateMbps(loadQuality()) ?? DEFAULT_CUSTOM_BITRATE_MBPS,
+  customBitrateDraftMbps: parseCustomBitrateMbps(loadQuality()) ?? DEFAULT_CUSTOM_BITRATE_MBPS,
+  customQualityOpen: false,
   // WebShareVideoFormat for HLS: "h264" when this browser can't decode the source or show its HDR.
   videoFormat: "auto",
   videoFormatReason: null, // "codec" | "hdr" | "error" while videoFormat is "h264"
@@ -178,12 +180,17 @@ const state = {
   forceLandscape: false, // iPhone: CSS 90deg rotated landscape while physically in portrait
   videoFill: false, // iPhone landscape: object-fit: cover zoom to eliminate windowboxing on scope remuxes
   openMenu: null,
+  subSettingsOpen: false,
+  showAllAudio: false,
+  showAllSubs: false,
 };
 
 const SUB_SIZE_MIN = 0.5;
 const SUB_SIZE_MAX = 2;
 const SUB_BRIGHTNESS_MIN = 0.2;
 const SUB_BRIGHTNESS_MAX = 1;
+const SUB_POS_MIN = 20;
+const SUB_POS_MAX = 108;
 
 /**
  * Set when the home page opened this player in a frame (Play pressed on this device). Fullscreen then
@@ -261,6 +268,8 @@ function handleSessionExpired() {
   state.info = null;
   state.audioTrackId = null;
   state.subtitleTrackId = null;
+  state.showAllAudio = false;
+  state.showAllSubs = false;
   state.streamToken = null;
   state.lastPositionSec = 0;
   state.moviesById.clear();
@@ -1511,6 +1520,8 @@ async function startMovie(movieId, startSec = 0) {
   state.info = null;
   state.audioTrackId = null;
   state.subtitleTrackId = null;
+  state.showAllAudio = false;
+  state.showAllSubs = false;
   state.videoFormat = "auto";
   state.videoFormatReason = null;
   state.audioFormat = "auto";
@@ -1657,6 +1668,8 @@ async function stopPlayback() {
   state.info = null;
   state.audioTrackId = null;
   state.subtitleTrackId = null;
+  state.showAllAudio = false;
+  state.showAllSubs = false;
   state.streamToken = null;
   primedToken = null;
   cancelNudge();
@@ -2154,6 +2167,9 @@ function bindControls() {
     onInput: handleSeekInput,
     onCommit: () => finishSeek(true),
     onCancel: () => finishSeek(false),
+  });
+  bindRotatedRangeTouch($("subSize"), {
+    onInput: () => applySubtitleStyle({ size: Number($("subSize").value) / 100 }, true),
   });
   bindRotatedRangeTouch($("subBrightness"), {
     onInput: () => applySubtitleStyle({ brightness: Number($("subBrightness").value) / 100 }, true),
@@ -2852,14 +2868,14 @@ function readLocalSubtitlePosition(movieId) {
   if (!canPersistLocalPrefs()) return state.localSubPos?.movieId === movieId ? state.localSubPos.pos : undefined;
   try {
     const pos = Number(localStorage.getItem(SUB_POS_KEY_PREFIX + movieId));
-    return localStorage.getItem(SUB_POS_KEY_PREFIX + movieId) !== null && pos >= 20 && pos <= 100 ? pos : undefined;
+    return localStorage.getItem(SUB_POS_KEY_PREFIX + movieId) !== null && pos >= SUB_POS_MIN && pos <= SUB_POS_MAX ? pos : undefined;
   } catch {
     return undefined;
   }
 }
 
 function applySubtitlePosition(pos, persist) {
-  const valid = Number.isFinite(pos) && pos >= 20 && pos <= 100;
+  const valid = Number.isFinite(pos) && pos >= SUB_POS_MIN && pos <= SUB_POS_MAX;
   const raise = valid ? Math.round(100 - pos) : 0;
   stage.style.setProperty("--sub-raise", String(raise));
   $("subHeight").value = String(raise);
@@ -2900,6 +2916,13 @@ function applySubtitleStyle(next, persist) {
   state.subStyle = { size, brightness, color, background };
   renderSubtitleAppearance(stage, state.subStyle);
   stage.style.setProperty("--sub-brightness", String(brightness));
+  const subSize = $("subSize");
+  if (subSize) {
+    subSize.value = String(Math.round(size * 100));
+    setRangeFill(subSize);
+  }
+  const subSizeOut = $("subSizeOut");
+  if (subSizeOut) subSizeOut.textContent = `${Math.round(size * 100)}%`;
   $("subBrightness").value = String(Math.round(brightness * 100));
   $("subBrightnessOut").textContent = `${Math.round(brightness * 100)}%`;
   setRangeFill($("subBrightness"));
@@ -2914,13 +2937,76 @@ function applySubtitleStyle(next, persist) {
 
 // ---------- Audio / subtitle menus and playback information ----------
 
-function appendOption(list, { label, note, checked, disabled, onSelect }) {
+const TRACK_LANG_ALIASES = {
+  eng: "en", english: "en", swe: "sv", swedish: "sv",
+  ara: "ar", ben: "bn", bul: "bg", cat: "ca", ces: "cs", cze: "cs",
+  chi: "zh", zho: "zh", cmn: "zh", dan: "da", deu: "de", ger: "de",
+  dut: "nl", nld: "nl", ell: "el", gre: "el", est: "et", fas: "fa",
+  per: "fa", fin: "fi", fra: "fr", fre: "fr", heb: "he", hin: "hi",
+  hrv: "hr", hun: "hu", ind: "id", isl: "is", ice: "is", ita: "it",
+  jpn: "ja", kor: "ko", lav: "lv", lit: "lt", mal: "ml", mar: "mr",
+  msa: "ms", may: "ms", nor: "no", nob: "no", nno: "no", nb: "no",
+  nn: "no", pol: "pl", por: "pt", ron: "ro", rum: "ro", rus: "ru",
+  slk: "sk", slo: "sk", slv: "sl", spa: "es", srp: "sr", tam: "ta",
+  tel: "te", tha: "th", tur: "tr", ukr: "uk", urd: "ur", vie: "vi",
+  kan: "kn", guj: "gu", pan: "pa", tgl: "tl", fil: "tl",
+};
+const DEFAULT_TRACK_LANGS = new Set(["", "und", "mul", "zxx", "en", "sv"]);
+
+function canonicalTrackLanguage(raw) {
+  if (typeof raw !== "string") return "";
+  const base = raw.trim().toLowerCase().split(/[-_]/)[0] || "";
+  return TRACK_LANG_ALIASES[base] || base;
+}
+
+// Match the desktop apps: English, Swedish, untagged tracks, and the title's original language are shown by default.
+function isPreferredTrackLanguage(track, originalLanguage) {
+  const lang = canonicalTrackLanguage(track && track.language);
+  if (DEFAULT_TRACK_LANGS.has(lang)) return true;
+  const orig = canonicalTrackLanguage(originalLanguage);
+  return Boolean(orig) && lang === orig;
+}
+
+function preferredLanguagesLabel(originalLanguage) {
+  const orig = canonicalTrackLanguage(originalLanguage);
+  if (DEFAULT_TRACK_LANGS.has(orig)) return "Show English / Swedish";
+  let name = "";
+  try {
+    if (typeof Intl !== "undefined" && typeof Intl.DisplayNames === "function") {
+      name = new Intl.DisplayNames(["en"], { type: "language" }).of(orig) || "";
+    }
+  } catch {
+    name = "";
+  }
+  return `Show English / Swedish / ${name || orig}`;
+}
+
+function filterVisibleTracks(tracks, showAll, originalLanguage, selectedId) {
+  const visible = [];
+  let hasHidden = false;
+  for (const track of tracks) {
+    const preferred = isPreferredTrackLanguage(track, originalLanguage);
+    if (!preferred) hasHidden = true;
+    if (showAll || preferred || (selectedId && track.id === selectedId)) {
+      visible.push(track);
+    }
+  }
+  return { visible, hasHidden };
+}
+
+function appendOption(list, { label, note, checked, disabled, keepOpen, expanded, controls, onSelect }) {
   const btn = document.createElement("button");
   btn.type = "button";
   btn.className = "menu-option";
-  btn.setAttribute("role", "menuitemradio");
-  btn.setAttribute("aria-checked", checked ? "true" : "false");
+  if (typeof checked === "boolean") {
+    btn.setAttribute("role", "menuitemradio");
+    btn.setAttribute("aria-checked", checked ? "true" : "false");
+  } else {
+    btn.setAttribute("role", "menuitem");
+  }
   if (disabled) btn.setAttribute("aria-disabled", "true");
+  if (typeof expanded === "boolean") btn.setAttribute("aria-expanded", expanded ? "true" : "false");
+  if (controls) btn.setAttribute("aria-controls", controls);
   const name = document.createElement("span");
   name.textContent = label;
   btn.appendChild(name);
@@ -2932,24 +3018,38 @@ function appendOption(list, { label, note, checked, disabled, onSelect }) {
   }
   btn.addEventListener("click", () => {
     if (disabled) return;
-    closeMenus();
+    if (!keepOpen) closeMenus();
     onSelect();
   });
   list.appendChild(btn);
+  return btn;
 }
 
 function renderTrackMenus() {
+  const originalLanguage = state.moviesById.get(state.movieId)?.originalLanguage || "";
   const audioTracks = (state.info && state.info.audioTracks) || [];
   const canSwitchAudio = state.delivery === "hls" && audioTracks.length > 1;
   $("audioWrap").hidden = !canSwitchAudio;
   const audioList = $("audioList");
   audioList.replaceChildren();
   if (canSwitchAudio) {
-    for (const track of audioTracks) {
+    const { visible, hasHidden } = filterVisibleTracks(audioTracks, state.showAllAudio, originalLanguage, state.audioTrackId);
+    for (const track of visible) {
       appendOption(audioList, {
         label: track.label,
         checked: track.id === state.audioTrackId,
         onSelect: () => switchAudio(track.id),
+      });
+    }
+    if (hasHidden) {
+      appendOption(audioList, {
+        label: state.showAllAudio ? preferredLanguagesLabel(originalLanguage) : "Show all tracks",
+        keepOpen: true,
+        onSelect: () => {
+          state.showAllAudio = !state.showAllAudio;
+          renderTrackMenus();
+          keepHudVisible();
+        },
       });
     }
   }
@@ -2969,12 +3069,16 @@ function renderTrackMenus() {
         onSelect: () => switchQuality(option.value),
       });
     }
-    appendOption(qualityList, {
+    const customBtn = appendOption(qualityList, {
       label: "Custom",
-      note: `${state.customBitrateMbps} Mbps`,
+      note: activeCustomMbps !== null ? `${activeCustomMbps} Mbps` : "",
       checked: activeCustomMbps !== null,
-      onSelect: () => switchQuality(formatCustomQuality(state.customBitrateMbps)),
+      keepOpen: true,
+      expanded: state.customQualityOpen,
+      controls: "qualityCustomPanel",
+      onSelect: () => setCustomQualityOpen(!state.customQualityOpen),
     });
+    customBtn.id = "qualityCustomBtn";
     syncQualityBitrateSlider();
   }
 
@@ -2984,7 +3088,8 @@ function renderTrackMenus() {
   subList.replaceChildren();
   if (subs.length > 0) {
     appendOption(subList, { label: "Off", checked: !state.subtitleTrackId, onSelect: () => selectSubtitle(null) });
-    for (const track of subs) {
+    const { visible, hasHidden } = filterVisibleTracks(subs, state.showAllSubs, originalLanguage, state.subtitleTrackId);
+    for (const track of visible) {
       const selectable = isSubtitleSelectable(track);
       appendOption(subList, {
         label: track.label,
@@ -2994,11 +3099,40 @@ function renderTrackMenus() {
         onSelect: () => selectSubtitle(track.id),
       });
     }
+    if (hasHidden) {
+      appendOption(subList, {
+        label: state.showAllSubs ? preferredLanguagesLabel(originalLanguage) : "Show all tracks",
+        keepOpen: true,
+        onSelect: () => {
+          state.showAllSubs = !state.showAllSubs;
+          renderTrackMenus();
+          keepHudVisible();
+        },
+      });
+    }
   }
+}
+
+function setSubtitleSettingsOpen(open) {
+  state.subSettingsOpen = Boolean(open);
+  const tracksView = $("subtitleTracksView");
+  const settingsView = $("subtitleSettingsView");
+  if (tracksView) tracksView.hidden = state.subSettingsOpen;
+  if (settingsView) settingsView.hidden = !state.subSettingsOpen;
+  const settingsBtn = $("subSettingsBtn");
+  if (settingsBtn) settingsBtn.setAttribute("aria-expanded", state.subSettingsOpen ? "true" : "false");
+  stage.classList.toggle("sub-settings-open", state.subSettingsOpen);
+  if (state.subSettingsOpen) keepHudVisible();
 }
 
 function closeMenus() {
   state.openMenu = null;
+  state.customQualityOpen = false;
+  setSubtitleSettingsOpen(false);
+  const customPanel = $("qualityCustomPanel");
+  if (customPanel) customPanel.hidden = true;
+  const customBtn = $("qualityCustomBtn");
+  if (customBtn) customBtn.setAttribute("aria-expanded", "false");
   for (const name of ["audio", "quality", "subtitle"]) {
     $(`${name}Menu`).hidden = true;
     $(`${name}Btn`).setAttribute("aria-expanded", "false");
@@ -3078,6 +3212,15 @@ function deliveredAudioTrack(track) {
   return { ...track, delivered: "flac" };
 }
 
+const INFO_SECTIONS = [
+  { name: "Playback", labels: ["Mode", "Reason", "Quality"] },
+  { name: "Source", labels: ["Container", "Source video", "Resolution", "HDR", "Source bitrate", "Delivered video", "Tags"] },
+  { name: "Audio & subtitles", labels: ["Audio", "Audio channels", "Subtitles"] },
+  { name: "Stream", labels: ["Current bitrate", "Buffer ahead", "Delivery speed", "Segment transfer", "Host wait", "Buffer append", "Player estimate", "Stalls"] },
+  { name: "Display", labels: ["Display output", "Decoded size", "Dropped frames"] },
+];
+const INFO_SECTION_BY_LABEL = Object.fromEntries(INFO_SECTIONS.flatMap((s) => s.labels.map((l) => [l, s.name])));
+
 function renderInfoPanel() {
   const panel = $("infoPanel");
   if (panel.hidden || !state.movieId) return;
@@ -3110,9 +3253,20 @@ function renderInfoPanel() {
     }
   }
   rows.push(...liveInfoRows());
+  const sectionOrder = (label) => INFO_SECTIONS.findIndex((s) => s.name === (INFO_SECTION_BY_LABEL[label] || "Playback"));
+  rows.sort((a, b) => sectionOrder(a[0]) - sectionOrder(b[0])); // stable: keeps order within a section
   const dl = $("infoRows");
   dl.replaceChildren();
+  let section = null;
   for (const [label, value] of rows) {
+    const name = INFO_SECTION_BY_LABEL[label] || "Playback";
+    if (name !== section) {
+      section = name;
+      const title = document.createElement("div");
+      title.className = "info-section-title";
+      title.textContent = name;
+      dl.append(title);
+    }
     const dt = document.createElement("dt");
     dt.textContent = label;
     const dd = document.createElement("dd");
@@ -3144,13 +3298,34 @@ async function copyStreamLog() {
   window.setTimeout(() => { button.textContent = "Copy stream log"; }, 1600);
 }
 
+function setCustomQualityOpen(open) {
+  state.customQualityOpen = Boolean(open);
+  if (state.customQualityOpen) {
+    state.customBitrateDraftMbps = parseCustomBitrateMbps(state.quality) ?? state.customBitrateMbps;
+  }
+  const customBtn = $("qualityCustomBtn");
+  if (customBtn) customBtn.setAttribute("aria-expanded", state.customQualityOpen ? "true" : "false");
+  syncQualityBitrateSlider();
+  keepHudVisible();
+}
+
 function syncQualityBitrateSlider() {
+  const panel = $("qualityCustomPanel");
+  if (panel) panel.hidden = !state.customQualityOpen;
   const input = $("qualityBitrate");
   const out = $("qualityBitrateOut");
-  if (!input) return;
-  input.value = String(state.customBitrateMbps);
-  if (out) out.textContent = `${state.customBitrateMbps} Mbps`;
-  setRangeFill(input);
+  const applyBtn = $("qualityBitrateApply");
+  const draftMbps = state.customBitrateDraftMbps;
+  if (input) {
+    input.value = String(draftMbps);
+    setRangeFill(input);
+  }
+  if (out) out.textContent = `${draftMbps} Mbps`;
+  if (applyBtn) {
+    const alreadyApplied = parseCustomBitrateMbps(state.quality) === draftMbps;
+    applyBtn.disabled = alreadyApplied;
+    applyBtn.textContent = alreadyApplied ? "Applied" : "Apply";
+  }
 }
 
 function bindTrackControls() {
@@ -3169,6 +3344,16 @@ function bindTrackControls() {
       bumpHud();
     }
   });
+  const subSettingsBtn = $("subSettingsBtn");
+  if (subSettingsBtn) subSettingsBtn.addEventListener("click", () => setSubtitleSettingsOpen(true));
+  const subSettingsBack = $("subSettingsBack");
+  if (subSettingsBack) subSettingsBack.addEventListener("click", () => setSubtitleSettingsOpen(false));
+  const subSize = $("subSize");
+  if (subSize) {
+    subSize.addEventListener("input", () => {
+      applySubtitleStyle({ size: Number(subSize.value) / 100 }, true);
+    });
+  }
   $("subBrightness").addEventListener("input", () => {
     applySubtitleStyle({ brightness: Number($("subBrightness").value) / 100 }, true);
   });
@@ -3179,16 +3364,15 @@ function bindTrackControls() {
   if (qualityBitrate) {
     qualityBitrate.addEventListener("input", () => {
       const mbps = parseCustomBitrateMbps(formatCustomQuality(qualityBitrate.value)) ?? DEFAULT_CUSTOM_BITRATE_MBPS;
-      state.customBitrateMbps = mbps;
-      const out = $("qualityBitrateOut");
-      if (out) out.textContent = `${mbps} Mbps`;
-      setRangeFill(qualityBitrate);
-      const customNote = $("qualityList")?.lastElementChild?.querySelector?.(".menu-option-note");
-      if (customNote) customNote.textContent = `${mbps} Mbps`;
+      state.customBitrateDraftMbps = mbps;
+      syncQualityBitrateSlider();
       keepHudVisible();
     });
-    qualityBitrate.addEventListener("change", () => {
-      const mbps = parseCustomBitrateMbps(formatCustomQuality(qualityBitrate.value)) ?? DEFAULT_CUSTOM_BITRATE_MBPS;
+  }
+  const qualityBitrateApply = $("qualityBitrateApply");
+  if (qualityBitrateApply) {
+    qualityBitrateApply.addEventListener("click", () => {
+      const mbps = parseCustomBitrateMbps(formatCustomQuality(state.customBitrateDraftMbps)) ?? DEFAULT_CUSTOM_BITRATE_MBPS;
       state.customBitrateMbps = mbps;
       closeMenus();
       void switchQuality(formatCustomQuality(mbps));

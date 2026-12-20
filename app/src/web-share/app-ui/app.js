@@ -712,8 +712,7 @@ const continueItems = () => state.capabilities.allowHistory
   : [];
 const watchlistItems = () => listFrom(state.watchlistIds).filter((item) => item.inWatchlist);
 const favoriteItems = () => view.sortByTitle(state.items.filter((item) => item.favorite));
-// Recently Added and its file dates stay a paired-device list, as before; viewers never see it.
-const showRecent = () => !state.capabilities.isBrowser;
+const showRecent = () => state.capabilities.allowHistory;
 const recentItems = () => showRecent()
   ? state.items.filter((item) => view.isRecentMovie(item)).sort((a, b) => String(b.addedAt).localeCompare(String(a.addedAt)))
   : [];
@@ -1677,16 +1676,13 @@ function bindEvents() {
   });
 
   const updateSubtitlePreview = () => {
-    const size = Number($("subtitleSize").value);
-    const appearance = { size: size / 100, color: $("subtitleColor").value, background: $("subtitleBackground").checked };
-    $("subtitleSizeValue").textContent = size + "%";
+    const appearance = { color: $("subtitleColor").value, background: $("subtitleBackground").checked };
     renderSubtitleAppearance($("subtitlePreview"), appearance);
     return appearance;
   };
   $("settingsBtn").addEventListener("click", () => {
     const saved = state.capabilities.persistTrackChoices ? readSubtitleAppearance() : state.subtitleAppearance;
-    const appearance = saved || { size: 1, color: "white", background: false };
-    $("subtitleSize").value = String(Math.round(appearance.size * 100));
+    const appearance = saved || { color: "white", background: false };
     $("subtitleColor").value = appearance.color;
     $("subtitleBackground").checked = appearance.background;
     $("subtitleSettingsError").hidden = true;

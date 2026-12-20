@@ -188,6 +188,12 @@
 @property PlaybackInspectorView *inspector;
 @property PlaybackInspectorView *popoverInspector;
 @property NSButton *infoButton;
+@property NSButton *qualityButton;
+@property BOOL showingCustomQuality;
+@property NSInteger customBitrateMbps;
+@property NSInteger customBitrateDraftMbps;
+@property NSTextField *qualityBitrateLabel;
+@property NSButton *qualityApplyButton;
 @property NSView *transportMerge;
 @property NSArray<CinemaSelectionGlass *> *loadingDrops;
 @property double dropProgress;      // 0 = drops gathered in the centre, 1 = out on their orbit
@@ -392,6 +398,11 @@
         self.remaining = [NSTextField labelWithString:@"--:--"]; self.remaining.font = self.clock.font; self.remaining.alignment = NSTextAlignmentRight; [self.seekPanel.content addSubview:self.remaining];
         [self button:@"Audio" symbol:@"waveform" action:@selector(tracks:) in:self.trackPanel.content].tag = 1;
         [self button:@"Subtitles" symbol:@"captions.bubble" action:@selector(tracks:) in:self.trackPanel.content].tag = 2;
+        self.qualityButton = [self button:@"Quality" symbol:@"slider.horizontal.3" action:@selector(showQualityPopover:) in:self.trackPanel.content];
+        self.qualityButton.tag = 4;
+        self.qualityButton.hidden = YES;
+        self.customBitrateMbps = 40;
+        self.customBitrateDraftMbps = 40;
         self.infoButton = [self button:@"Playback info" symbol:@"info.circle" action:@selector(showInspectorPopover:) in:self.trackPanel.content];
         self.infoButton.tag = 3;
         self.skipPanel = [CinemaMaterialPanel new];
@@ -677,18 +688,25 @@
     self.scrub.frame = NSMakeRect(64*scale,2*scale,MAX(0,b-128*scale),24*scale);
     ((CinemaSliderCell *)self.scrub.cell).visualScale = scale;
     ((CinemaSliderCell *)self.volumeSlider.cell).visualScale = scale;
-    self.mediaLabel.frame = NSMakeRect(0,38*scale,MAX(0,b-182*scale),32*scale);
+    BOOL showQuality = self.player.remoteQualityEnabled;
+    self.qualityButton.hidden = !showQuality;
+    NSMutableArray<NSView *> *trackButtons = [NSMutableArray arrayWithCapacity:4];
+    for (NSNumber *tagNum in (showQuality ? @[@1, @2, @4, @3] : @[@1, @2, @3])) {
+        NSView *btn = [self.trackPanel.content viewWithTag:tagNum.integerValue];
+        if (btn) [trackButtons addObject:btn];
+    }
+    CGFloat trackW = (4 + trackButtons.count * 32) * scale;
+    self.mediaLabel.frame = NSMakeRect(0,38*scale,MAX(0,b-(trackW + 82*scale)),32*scale);
     self.mediaLabel.font = [NSFont systemFontOfSize:20*scale weight:NSFontWeightSemibold];
     self.clock.frame = NSMakeRect(8*scale,8*scale,52*scale,12*scale);
     self.remaining.frame = NSMakeRect(MAX(0,b-60*scale),8*scale,52*scale,12*scale);
     self.clock.font = self.remaining.font = [NSFont monospacedDigitSystemFontOfSize:9*scale weight:NSFontWeightMedium];
     self.clock.textColor = self.remaining.textColor = [NSColor colorWithWhite:0.66 alpha:1];
     // Speaker circle, an 8pt gap, then the track pill at the right edge of the column.
-    self.trackPanel.frame = NSMakeRect(MAX(0,b-100*scale),38*scale,100*scale,30*scale);
+    self.trackPanel.frame = NSMakeRect(MAX(0,b-trackW),38*scale,trackW,30*scale);
     self.trackPanel.cornerRadius = 15*scale;
-    for (NSView *v in self.trackPanel.content.subviews) if (v.tag >= 1 && v.tag <= 4) {
-        // Audio, Subtitles, Playback info (tag 3). The Picture button (tag 4) was removed.
-        NSInteger slot = v.tag - 1;
+    for (NSUInteger slot = 0; slot < trackButtons.count; slot++) {
+        NSView *v = trackButtons[slot];
         v.frame = NSMakeRect((3 + slot * 32)*scale,0,30*scale,30*scale);
         ((NSButton *)v).symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:18*scale weight:NSFontWeightRegular];
     }
@@ -1473,9 +1491,205 @@
 - (void)popoverDidClose:(NSNotification *)notification {
     if (notification.object != self.popover) return;
     self.popoverInspector = nil;
+    self.showingCustomQuality = NO;
+    self.qualityBitrateLabel = nil;
+    self.qualityApplyButton = nil;
     // Fallback only: don't restart the fade after the native closing animation.
     if (self.activeTrackButton) [self selectTrackButton:nil];
     [self wake];
+}
+- (NSInteger)activeCustomBitrateMbps {
+    NSString *q = self.player.remoteQuality;
+    if (![q hasSuffix:@"mbps"] || q.length < 5 || q.length > 7) return 0;
+    NSInteger mbps = [[q substringToIndex:q.length - 4] integerValue];
+    return (mbps >= 2 && mbps <= 100) ? mbps : 0;
+}
+- (void)updateRemoteQuality {
+    NSInteger activeCustom = [self activeCustomBitrateMbps];
+    if (activeCustom > 0) self.customBitrateMbps = activeCustom;
+    BOOL enabled = self.player.remoteQualityEnabled;
+    self.qualityButton.hidden = !enabled;
+    if (!enabled && self.popover.shown && self.activeTrackButton == self.qualityButton) {
+        [self.popover close];
+    }
+    [self setNeedsLayout:YES];
+    if (enabled && self.popover.shown && self.activeTrackButton == self.qualityButton) {
+        [self rebuildQualityMenu:self.qualityButton];
+    }
+}
+- (void)syncQualityApplyButton {
+    if (!self.qualityApplyButton) return;
+    NSInteger activeCustom = [self activeCustomBitrateMbps];
+    BOOL applied = activeCustom > 0 && activeCustom == self.customBitrateDraftMbps;
+    self.qualityApplyButton.enabled = !applied;
+    self.qualityApplyButton.title = applied ? @"Applied" : @"Apply";
+    self.qualityApplyButton.contentTintColor = applied ? [NSColor colorWithWhite:0.55 alpha:1] : [NSColor colorWithWhite:0.08 alpha:1];
+    self.qualityApplyButton.layer.backgroundColor = applied
+        ? [NSColor colorWithWhite:1 alpha:0.08].CGColor
+        : [NSColor colorWithWhite:0.93 alpha:1].CGColor;
+}
+- (void)showQualityPopover:(NSButton *)sender {
+    [self wake];
+    BOOL closeOnly = self.activeTrackButton == sender;
+    [self.popover close];
+    if (self.activeTrackButton) [self selectTrackButton:nil];
+    if (closeOnly || !self.player.remoteQualityEnabled) return;
+    self.showingCustomQuality = NO;
+    [self rebuildQualityMenu:sender];
+}
+- (void)qualityOptionSelected:(NSButton *)sender {
+    NSString *value = sender.identifier;
+    [self.popover close];
+    [self wake];
+    if (value.length) [self.player selectRemoteQuality:value];
+}
+- (void)toggleCustomQuality:(id)sender {
+    [self wake];
+    self.showingCustomQuality = !self.showingCustomQuality;
+    if (self.showingCustomQuality) {
+        NSInteger activeCustom = [self activeCustomBitrateMbps];
+        self.customBitrateDraftMbps = activeCustom > 0 ? activeCustom : self.customBitrateMbps;
+    }
+    [self rebuildQualityMenu:self.qualityButton];
+}
+- (void)qualityBitrateSlider:(NSSlider *)s {
+    [self wake];
+    NSInteger mbps = MAX(4, MIN(100, lround(s.doubleValue / 2.0) * 2));
+    self.customBitrateDraftMbps = mbps;
+    if (self.qualityBitrateLabel) {
+        self.qualityBitrateLabel.stringValue = [NSString stringWithFormat:@"Max bitrate: %ld Mbps", (long)mbps];
+    }
+    [self syncQualityApplyButton];
+}
+- (void)applyCustomQuality:(id)sender {
+    [self wake];
+    NSInteger mbps = MAX(4, MIN(100, self.customBitrateDraftMbps));
+    self.customBitrateMbps = mbps;
+    [self.popover close];
+    [self.player selectRemoteQuality:[NSString stringWithFormat:@"%ldmbps", (long)mbps]];
+}
+- (NSView *)qualityOptionRow:(NSString *)label note:(NSString *)note checked:(BOOL)checked identifier:(NSString *)identifier action:(SEL)action {
+    NSStackView *row = [NSStackView new];
+    row.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+    row.alignment = NSLayoutAttributeCenterY;
+    row.spacing = 8;
+    NSButton *b = [NSButton buttonWithTitle:label target:self action:action];
+    b.bordered = NO;
+    b.alignment = NSTextAlignmentLeft;
+    b.font = [NSFont systemFontOfSize:13];
+    b.identifier = identifier;
+    [b setAccessibilityLabel:note.length ? [NSString stringWithFormat:@"%@ (%@)", label, note] : label];
+    [b setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+    if (checked) {
+        b.image = [NSImage imageWithSystemSymbolName:@"checkmark" accessibilityDescription:@"Selected"];
+        b.imagePosition = NSImageLeading;
+    }
+    [row addArrangedSubview:b];
+    if (note.length) {
+        NSTextField *noteField = [NSTextField labelWithString:note];
+        noteField.font = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightRegular];
+        noteField.textColor = [NSColor colorWithWhite:0.62 alpha:1];
+        noteField.alignment = NSTextAlignmentRight;
+        [row addArrangedSubview:noteField];
+    }
+    [row.widthAnchor constraintEqualToConstant:256].active = YES;
+    return row;
+}
+- (void)rebuildQualityMenu:(NSButton *)sender {
+    if (!sender) return;
+    BOOL updating = self.popover.shown && self.activeTrackButton == sender;
+    NSStackView *stack = [NSStackView new];
+    stack.orientation = NSUserInterfaceLayoutOrientationVertical;
+    stack.alignment = NSLayoutAttributeLeading;
+    stack.spacing = 10;
+    NSViewController *vc = updating ? self.popover.contentViewController : nil;
+    CinemaMaterialPanel *container = (CinemaMaterialPanel *)vc.view;
+    if (![container isKindOfClass:CinemaMaterialPanel.class]) {
+        updating = NO;
+        vc = [NSViewController new];
+        container = [CinemaMaterialPanel new];
+        container.cornerRadius = 16;
+        container.appearance = self.appearance;
+        vc.view = container;
+    }
+    for (NSView *old in container.content.subviews.copy) [old removeFromSuperview];
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [container.content addSubview:stack];
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.leadingAnchor constraintEqualToAnchor:container.content.leadingAnchor constant:12],
+        [stack.trailingAnchor constraintEqualToAnchor:container.content.trailingAnchor constant:-12],
+        [stack.topAnchor constraintEqualToAnchor:container.content.topAnchor constant:12],
+        [stack.bottomAnchor constraintEqualToAnchor:container.content.bottomAnchor constant:-12]
+    ]];
+    NSTextField *heading = [NSTextField labelWithString:@"Quality"];
+    heading.font = [NSFont systemFontOfSize:14 weight:NSFontWeightSemibold];
+    [stack addArrangedSubview:heading];
+
+    NSString *current = self.player.remoteQuality ?: @"original";
+    NSInteger activeCustom = [self activeCustomBitrateMbps];
+    NSStackView *choices = [NSStackView new];
+    choices.orientation = NSUserInterfaceLayoutOrientationVertical;
+    choices.alignment = NSLayoutAttributeLeading;
+    choices.spacing = 8;
+    [choices addArrangedSubview:[self qualityOptionRow:@"Original" note:@"No re-encode" checked:[current isEqualToString:@"original"] identifier:@"original" action:@selector(qualityOptionSelected:)]];
+    [choices addArrangedSubview:[self qualityOptionRow:@"1080p" note:@"15 Mbps" checked:[current isEqualToString:@"1080p"] identifier:@"1080p" action:@selector(qualityOptionSelected:)]];
+    [choices addArrangedSubview:[self qualityOptionRow:@"720p" note:@"8 Mbps" checked:[current isEqualToString:@"720p"] identifier:@"720p" action:@selector(qualityOptionSelected:)]];
+    [choices addArrangedSubview:[self qualityOptionRow:@"Custom" note:(activeCustom > 0 ? [NSString stringWithFormat:@"%ld Mbps", (long)activeCustom] : @"") checked:(activeCustom > 0) identifier:@"custom" action:@selector(toggleCustomQuality:)]];
+    [stack addArrangedSubview:choices];
+
+    self.qualityBitrateLabel = nil;
+    self.qualityApplyButton = nil;
+    if (self.showingCustomQuality) {
+        NSBox *sep = [NSBox new];
+        sep.boxType = NSBoxSeparator;
+        [sep.widthAnchor constraintEqualToConstant:256].active = YES;
+        [stack addArrangedSubview:sep];
+
+        NSTextField *label = [NSTextField labelWithString:[NSString stringWithFormat:@"Max bitrate: %ld Mbps", (long)self.customBitrateDraftMbps]];
+        label.font = [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightMedium];
+        self.qualityBitrateLabel = label;
+        [stack addArrangedSubview:label];
+
+        [stack addArrangedSubview:[self subtitleSliderPanel:self.customBitrateDraftMbps min:4 max:100 label:@"Custom max bitrate" action:@selector(qualityBitrateSlider:)]];
+
+        NSStackView *actions = [NSStackView new];
+        actions.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+        actions.alignment = NSLayoutAttributeCenterY;
+        NSView *spacer = [NSView new];
+        [spacer setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+        NSButton *apply = [NSButton buttonWithTitle:@"Apply" target:self action:@selector(applyCustomQuality:)];
+        apply.bordered = NO;
+        apply.wantsLayer = YES;
+        apply.layer.cornerRadius = 6;
+        apply.font = [NSFont systemFontOfSize:12 weight:NSFontWeightSemibold];
+        [apply.widthAnchor constraintGreaterThanOrEqualToConstant:68].active = YES;
+        [apply.heightAnchor constraintEqualToConstant:26].active = YES;
+        self.qualityApplyButton = apply;
+        [self syncQualityApplyButton];
+        [actions addArrangedSubview:spacer];
+        [actions addArrangedSubview:apply];
+        [actions.widthAnchor constraintEqualToConstant:256].active = YES;
+        [stack addArrangedSubview:actions];
+    }
+
+    if (!updating) {
+        self.popover = [NSPopover new];
+        self.popover.behavior = NSPopoverBehaviorTransient;
+        self.popover.delegate = self;
+    }
+    NSSize size = NSMakeSize(280, MAX(120, stack.fittingSize.height + 24));
+    if (updating) {
+        NSPopover *popover = self.popover;
+        popover.animates = NO;
+        popover.contentSize = size;
+        [container layoutSubtreeIfNeeded];
+        dispatch_async(dispatch_get_main_queue(), ^{ popover.animates = YES; });
+        return;
+    }
+    self.popover.contentViewController = vc;
+    self.popover.contentSize = size;
+    [self selectTrackButton:sender];
+    [self.popover showRelativeToRect:sender.bounds ofView:sender preferredEdge:NSMaxYEdge];
 }
 - (void)tracks:(NSButton *)sender {
     [self wake];

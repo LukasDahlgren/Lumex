@@ -310,6 +310,21 @@ async function startMockGateway({ password = "super-secret-password-123" } = {})
       return;
     }
 
+    const hlsMatch = /^\/s\/([^/]+)\/hls\/([^/]+)\/(.+)$/.exec(urlPath);
+    if ((method === "GET" || method === "HEAD") && hlsMatch) {
+      if (hlsMatch[1] !== activeStreamToken) {
+        res.writeHead(403, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: "forbidden" }));
+        return;
+      }
+      const qIdx = (req.url || "").indexOf("?");
+      const query = qIdx >= 0 ? (req.url || "").slice(qIdx) : "";
+      const body = Buffer.from(`#EXTM3U\n# movie=${hlsMatch[2]} sub=${hlsMatch[3]} query=${query}\n`, "utf8");
+      res.writeHead(200, { "Content-Type": "application/vnd.apple.mpegurl", "Content-Length": body.length });
+      res.end(method === "HEAD" ? undefined : body);
+      return;
+    }
+
     const fileMatch = /^\/s\/([^/]+)\/file\/([^/]+)$/.exec(urlPath);
     if ((method === "GET" || method === "HEAD") && fileMatch) {
       if (fileMatch[1] !== activeStreamToken) {
@@ -486,7 +501,17 @@ test("RemoteHostManager end-to-end: login, Drive+local movies, loopback streamin
     const info = await manager.fetchMovieInfo("driveMovie1");
     const streamRes = await manager.createPlayerStreams("driveMovie1", info);
     assert.equal(streamRes.ok, true);
-    const { url, subtitles, onProgress, release } = streamRes.streams;
+    const { url, subtitles, canSelectQuality, urlForQuality, onProgress, release } = streamRes.streams;
+    assert.equal(canSelectQuality, true, "HLS-capable remote movie should enable quality switching");
+    assert.equal(urlForQuality("original", 120), url);
+    assert.equal(urlForQuality("bogus"), null);
+    const hlsUrl = urlForQuality("36mbps", 120.5);
+    assert.ok(hlsUrl && hlsUrl.includes("/hls/master.m3u8?quality=36mbps&start=120.500"));
+    assert.equal(manager.isPermittedStreamUrl(hlsUrl, "movie"), true);
+    assert.equal(manager.isPermittedStreamUrl(hlsUrl, "subtitle"), false);
+    const hlsRes = await httpGet(hlsUrl);
+    assert.equal(hlsRes.status, 200);
+    assert.ok(hlsRes.body.toString("utf8").includes("movie=driveMovie1 sub=master.m3u8 query=?quality=36mbps&start=120.500"));
     assert.equal(manager.isPermittedStreamUrl(url, "movie"), true);
     assert.equal(manager.isPermittedStreamUrl(url, "subtitle"), false);
     assert.equal(subtitles.length, 1, "Only external sidecar subtitle (sc0) should be added");

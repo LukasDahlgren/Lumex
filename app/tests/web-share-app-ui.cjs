@@ -888,7 +888,7 @@ test("subtitle appearance round-trips and applies the same styles to preview and
     const { readSubtitleAppearance, renderSubtitleAppearance, saveSubtitleAppearance } =
       await load("web-share/assets/subtitle-appearance.js");
     assert.equal(readSubtitleAppearance(), null);
-    const appearance = { size: 1.5, color: "yellow", background: true };
+    const appearance = { color: "yellow", background: true };
     saveSubtitleAppearance(appearance);
     assert.deepEqual(readSubtitleAppearance(), appearance);
     const properties = new Map();
@@ -897,10 +897,10 @@ test("subtitle appearance round-trips and applies the same styles to preview and
       style: { setProperty: (key, value) => properties.set(key, value) },
       classList: { toggle: (key, active) => active ? classes.add(key) : classes.delete(key) },
     };
-    renderSubtitleAppearance(target, readSubtitleAppearance());
+    renderSubtitleAppearance(target, { ...readSubtitleAppearance(), size: 1.5 });
     assert.equal(properties.get("--sub-scale"), "1.5");
     assert.deepEqual([...classes], ["sub-yellow", "sub-background"]);
-    saveSubtitleAppearance({ size: 1, color: "white", background: false });
+    saveSubtitleAppearance({ color: "white", background: false });
     renderSubtitleAppearance(target, readSubtitleAppearance());
     assert.deepEqual([...classes], []);
   } finally {

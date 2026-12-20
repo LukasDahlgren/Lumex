@@ -194,7 +194,7 @@ export async function listenViewer(opts: Options) {
       case "session": return deny(); // Gateway owns the browser cookie and CSRF challenge.
       case "library": return json(await service.library(session));
       case "favorite":
-      case "watchlist": return json(service.setListMembership(session, r.kind, parseJson(raw)));
+      case "watchlist": return json(await service.setListMembership(session, r.kind, parseJson(raw)));
       case "movie": {
         const done = probes.tryEnter(sid);
         if (!done) return busy();

@@ -889,8 +889,6 @@ async function runAppScenario(runId, { fetchHandler, initialSearch = "", initial
     settingsClose: "button",
     subtitleSettings: "form",
     subtitlePreview: "div",
-    subtitleSize: { tag: "input", value: "100" },
-    subtitleSizeValue: "output",
     subtitleColor: { tag: "select", value: "white" },
     subtitleBackground: { tag: "input", type: "checkbox", checked: false },
     subtitleSettingsError: { tag: "p", hidden: true },
@@ -1158,7 +1156,7 @@ test("app.js viewer session: shared lists work, transfers/private calls suppress
 
     // Save subtitle settings in viewer mode -> kept in page memory, NEVER written to localStorage!
     h.byId.get("settingsBtn").click();
-    h.byId.get("subtitleSize").value = "125";
+    h.byId.get("subtitleColor").value = "yellow";
     h.byId.get("subtitleSettings").requestSubmit();
     assert.equal(h.localStorage.writes.length, 0, "viewer never writes localStorage");
 
@@ -1406,17 +1404,25 @@ async function runPlayerScenario(runId, { search = "?movieId=m1", fetchHandler, 
     subtitleWrap: { tag: "div", hidden: true },
     subtitleBtn: "button",
     subtitleMenu: { tag: "div", hidden: true },
+    subtitleTracksView: { tag: "div", hidden: false },
+    subtitleSettingsView: { tag: "div", hidden: true },
+    subSettingsBtn: "button",
+    subSettingsBack: "button",
     subtitleList: "div",
-    subBrightness: { tag: "input", value: "100" },
+    subSize: { tag: "input", value: "100", attributes: { min: "50", max: "200" } },
+    subSizeOut: "output",
+    subBrightness: { tag: "input", value: "100", attributes: { min: "20", max: "100" } },
     subBrightnessOut: "output",
-    subHeight: { tag: "input", value: "0" },
+    subHeight: { tag: "input", value: "0", attributes: { min: "-8", max: "80" } },
     subHeightOut: "output",
     qualityWrap: { tag: "div", hidden: true },
     qualityBtn: "button",
     qualityMenu: { tag: "div", hidden: true },
     qualityList: "div",
+    qualityCustomPanel: { tag: "div", hidden: true },
     qualityBitrate: { tag: "input", value: "40", attributes: { min: "4", max: "100" } },
     qualityBitrateOut: "output",
+    qualityBitrateApply: "button",
     infoBtn: "button",
     airplayBtn: { tag: "button", hidden: true },
     pipBtn: { tag: "button", hidden: true },
@@ -1548,10 +1554,33 @@ test("player.js viewer playback starts original stream without SSE, /api/state, 
     assert.equal(h.byId.get("videoEl").src, "/s/stream-tok-xyz/media/m1");
     assert.equal(h.byId.get("errorOverlay").hidden, true);
 
-    // Adjusting subtitle brightness in viewer mode stays in page memory only (no localStorage write).
+    // Opening subtitle settings switches the popup to Size/Height/Brightness and disables HUD subtitle lift.
+    h.byId.get("subtitleBtn").click();
+    h.byId.get("subSettingsBtn").click();
+    assert.equal(h.byId.get("subtitleTracksView").hidden, true);
+    assert.equal(h.byId.get("subtitleSettingsView").hidden, false);
+    assert.equal(h.byId.get("playerStage").classList.contains("sub-settings-open"), true);
+
+    // Adjusting subtitle size, height (including below 0), and brightness in viewer mode stays in page memory only.
+    h.byId.get("subSize").value = "130";
+    h.byId.get("subSize").dispatchEvent({ type: "input", bubbles: false });
+    assert.equal(h.byId.get("subSizeOut").textContent, "130%");
+    assert.equal(h.byId.get("playerStage").style.getPropertyValue("--sub-scale"), "1.3");
+
+    h.byId.get("subHeight").value = "-8";
+    h.byId.get("subHeight").dispatchEvent({ type: "input", bubbles: false });
+    assert.equal(h.byId.get("subHeightOut").textContent, "-8%");
+    assert.equal(h.byId.get("playerStage").style.getPropertyValue("--sub-raise"), "-8");
+
     h.byId.get("subBrightness").value = "80";
     h.byId.get("subBrightness").dispatchEvent({ type: "input", bubbles: false });
     assert.equal(h.localStorage.writes.length, 0, "viewer never writes subtitle style to localStorage");
+
+    // Returning from subtitle settings restores tracks view and removes sub-settings-open.
+    h.byId.get("subSettingsBack").click();
+    assert.equal(h.byId.get("subtitleTracksView").hidden, false);
+    assert.equal(h.byId.get("subtitleSettingsView").hidden, true);
+    assert.equal(h.byId.get("playerStage").classList.contains("sub-settings-open"), false);
 
     // Stopping playback closes frame without calling POST /api/state.
     h.byId.get("stopBtn").click();
@@ -1956,7 +1985,7 @@ test("player.js releases handed-off detail preload store and stream token when m
   }
 });
 
-test("player.js custom bitrate slider updates readout on input and reloads HLS with ?quality=<N>mbps on change", async () => {
+test("player.js custom bitrate opens slider on Custom, waits for Apply, and reflects applied state", async () => {
   const h = await runPlayerScenario("viewer-custom-bitrate", {
     userAgent: "Safari",
     canPlayType: () => "probably",
@@ -1977,29 +2006,132 @@ test("player.js custom bitrate slider updates readout on input and reloads HLS w
     video.dispatchEvent({ type: "loadedmetadata" });
     video.currentTime = 120;
     const beforeSrc = video.src;
+    const qualityBtn = h.byId.get("qualityBtn");
+    const qualityMenu = h.byId.get("qualityMenu");
+    const qualityList = h.byId.get("qualityList");
+    const panel = h.byId.get("qualityCustomPanel");
     const slider = h.byId.get("qualityBitrate");
     const out = h.byId.get("qualityBitrateOut");
+    const applyBtn = h.byId.get("qualityBitrateApply");
 
-    // Dragging updates live readout without reloading mid-drag.
+    // Open Quality menu: slider panel starts hidden until Custom is pressed.
+    qualityBtn.click();
+    assert.equal(qualityMenu.hidden, false);
+    assert.equal(panel.hidden, true);
+    const customBtn = qualityList.children[qualityList.children.length - 1];
+    assert.equal(customBtn.getAttribute("aria-checked"), "false");
+    assert.equal(customBtn.children.length, 1, "unchecked Custom row should not display an unapplied bitrate note");
+
+    // Pressing Custom reveals the slider panel without closing the menu or reloading HLS.
+    customBtn.click();
+    assert.equal(qualityMenu.hidden, false);
+    assert.equal(panel.hidden, false);
+    assert.equal(applyBtn.disabled, false);
+    assert.equal(applyBtn.textContent, "Apply");
+    assert.equal(video.src, beforeSrc);
+
+    // Dragging and releasing updates the readout without applying until Apply is pressed.
     slider.value = "36";
     slider.dispatchEvent({ type: "input" });
+    slider.dispatchEvent({ type: "change" });
     await flushMicrotasks();
     assert.equal(out.textContent, "36 Mbps");
     assert.equal(video.src, beforeSrc);
+    assert.equal(applyBtn.disabled, false);
+    assert.equal(applyBtn.textContent, "Apply");
 
-    // Releasing commits custom bitrate ?quality=36mbps at the same position (and keeps AAC, not FLAC).
-    slider.dispatchEvent({ type: "change" });
+    // Pressing Apply commits custom bitrate ?quality=36mbps at the same position (and keeps AAC, not FLAC).
+    applyBtn.click();
     await flushMicrotasks();
+    assert.equal(qualityMenu.hidden, true);
+    assert.equal(panel.hidden, true);
     const url = new URL(video.src, "https://lumex.example");
     assert.equal(url.pathname, "/s/tok_cb/hls/m1/master.m3u8");
     assert.equal(url.searchParams.get("quality"), "36mbps");
     assert.equal(url.searchParams.get("start"), "120.000");
     assert.equal(url.searchParams.has("sound"), false);
 
+    // Reopening Quality shows Custom checked with the applied 36 Mbps note; pressing Custom shows "Applied" until changed.
+    qualityBtn.click();
+    const appliedCustomBtn = qualityList.children[qualityList.children.length - 1];
+    assert.equal(appliedCustomBtn.getAttribute("aria-checked"), "true");
+    assert.equal(appliedCustomBtn.children[1].textContent, "36 Mbps");
+    appliedCustomBtn.click();
+    assert.equal(panel.hidden, false);
+    assert.equal(applyBtn.disabled, true);
+    assert.equal(applyBtn.textContent, "Applied");
+
+    slider.value = "24";
+    slider.dispatchEvent({ type: "input" });
+    assert.equal(out.textContent, "24 Mbps");
+    assert.equal(appliedCustomBtn.children[1].textContent, "36 Mbps");
+    assert.equal(applyBtn.disabled, false);
+    assert.equal(applyBtn.textContent, "Apply");
+
     // Info panel displays Custom (36 Mbps).
     h.byId.get("infoBtn").click();
     const text = h.byId.get("infoRows").children.map((c) => c.textContent);
     assert.ok(text.includes("Custom (36 Mbps)"), `expected Custom (36 Mbps) in info rows: ${JSON.stringify(text)}`);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("player.js filters default audio and subtitle menus to English, Swedish, untagged, and original language with Show all tracks toggle", async () => {
+  const h = await runPlayerScenario("player-lang-filter-1", {
+    hostFrame: { lumexInitialMovie: { id: "m1", title: "Spirited Away", year: 2001, delivery: "hls", originalLanguage: "ja" } },
+    fetchHandler: (url) => {
+      if (url === "/api/session") return makeJsonResponse(200, VIEWER_SESSION);
+      if (url === "/api/movie/m1") {
+        return makeJsonResponse(200, {
+          movieId: "m1",
+          delivery: "hls",
+          audioTracks: [
+            { id: "a0", label: "Japanese · 5.1", language: "jpn", codec: "aac", delivered: "aac", default: true },
+            { id: "a1", label: "English · 5.1", language: "eng", codec: "aac", delivered: "aac" },
+            { id: "a2", label: "Swedish · Stereo", language: "swe", codec: "aac", delivered: "aac" },
+            { id: "a3", label: "French · 5.1", language: "fra", codec: "aac", delivered: "aac" },
+          ],
+          subtitleTracks: [
+            { id: "s0", label: "English", language: "eng", available: true },
+            { id: "s1", label: "Swedish", language: "swe", available: true },
+            { id: "s2", label: "Japanese", language: "jpn", available: true },
+            { id: "s3", label: "German", language: "deu", available: true },
+            { id: "s4", label: "Spanish", language: "spa", available: true },
+            { id: "s5", label: "Track 6", available: true },
+          ],
+          playback: { mode: "compatible", container: "MKV", videoCodec: "H.264" },
+        });
+      }
+      if (url === "/api/stream-token/m1") {
+        return makeJsonResponse(200, { token: "tok_lang", idleTimeoutSec: 600 });
+      }
+      return makeJsonResponse(404, { ok: false, error: "not_found" });
+    },
+  });
+
+  try {
+    const labelsOf = (list) => list.children.map((btn) => btn.children[0].textContent);
+    const subList = h.byId.get("subtitleList");
+    const audioList = h.byId.get("audioList");
+
+    // Default view shows Off, English, Swedish, Japanese (originalLanguage), untagged, and "Show all tracks".
+    assert.deepEqual(labelsOf(subList), ["Off", "English", "Swedish", "Japanese", "Track 6", "Show all tracks"]);
+    assert.deepEqual(labelsOf(audioList), ["Japanese · 5.1", "English · 5.1", "Swedish · Stereo", "Show all tracks"]);
+
+    // Clicking "Show all tracks" in Subtitles reveals German and Spanish without closing the menu.
+    h.byId.get("subtitleBtn").click();
+    assert.equal(h.byId.get("subtitleMenu").hidden, false);
+    subList.children[subList.children.length - 1].click();
+    assert.equal(h.byId.get("subtitleMenu").hidden, false);
+    assert.deepEqual(labelsOf(subList), [
+      "Off", "English", "Swedish", "Japanese", "German", "Spanish", "Track 6",
+      "Show English / Swedish / Japanese",
+    ]);
+
+    // Clicking the toggle again returns to the filtered default view.
+    subList.children[subList.children.length - 1].click();
+    assert.deepEqual(labelsOf(subList), ["Off", "English", "Swedish", "Japanese", "Track 6", "Show all tracks"]);
   } finally {
     h.cleanup();
   }

@@ -270,10 +270,13 @@ static void disableScriptOption(mpv_handle *mpv, const char *option, const char 
 @property NSTimeInterval lastFrameReportAt;
 @property BOOL windowMoving;
 @property (weak) NSWindow *observedWindow;
+@property BOOL remoteQualityEnabled;
+@property NSString *remoteQuality;
 - (NSDictionary *)currentStatsDictionary;
 - (NSInteger)pictureValue:(NSString *)property;
 - (void)setPicture:(NSString *)property value:(NSInteger)value;
 - (void)setSubtitleYellow:(BOOL)yellow background:(BOOL)background;
+- (void)selectRemoteQuality:(NSString *)quality;
 - (void)pause:(id)sender;
 - (void)fullscreen:(id)sender;
 - (void)selectSubtitle:(NSString *)trackId;
@@ -298,6 +301,7 @@ static void mpvWakeup(void *ctx);
         _subScale = 1.0;
         _subBrightness = 100.0;
         _subPos = 100.0;
+        _remoteQuality = @"original";
         _seekable = YES;
         _bufferPercent = -1;
         _trackList = @[];
@@ -1116,6 +1120,11 @@ static void mpvWakeup(void *ctx);
         self.videoCovered = YES;
         [self.hud updateVideoCover];
         [self.hud resumeDisplay];
+        // Trusted loopback HLS playlists (remote host transcodes) reference relative segment URLs;
+        // every other source keeps external references disabled.
+        BOOL isLoopbackHls = [url hasPrefix:@"http://127.0.0.1:"] && [url containsString:@"/hls/master.m3u8"];
+        setStringPropertyAsync(self.mpv, "options/access-references", isLoopbackHls ? "yes" : "no");
+        setStringPropertyAsync(self.mpv, "options/load-unsafe-playlists", isLoopbackHls ? "yes" : "no");
         // Pause before loading so no audio/video can escape the startup gate.
         int flag = 1;
         mpv_set_property_async(self.mpv, 0, "pause", MPV_FORMAT_FLAG, &flag);
@@ -1313,6 +1322,29 @@ static void mpvWakeup(void *ctx);
             return;
         }
         [self.hud setUpNextPoster:itemId imageData:imgData];
+        [self sendRpcResult:requestId result:@{ @"ok": @YES }];
+        return;
+    }
+
+    if ([method isEqualToString:@"setRemoteQuality"]) {
+        if (![params[@"enabled"] isKindOfClass:NSNumber.class]) {
+            [self sendRpcError:requestId code:-32602 message:@"Invalid remote quality"];
+            return;
+        }
+        NSString *quality = [params[@"quality"] isKindOfClass:NSString.class] ? params[@"quality"] : @"original";
+        BOOL valid = [quality isEqualToString:@"original"] || [quality isEqualToString:@"1080p"] || [quality isEqualToString:@"720p"];
+        if (!valid && [quality hasSuffix:@"mbps"] && quality.length >= 5 && quality.length <= 7) {
+            NSString *numStr = [quality substringToIndex:quality.length - 4];
+            NSInteger mbps = numStr.integerValue;
+            valid = mbps >= 2 && mbps <= 100 && [[NSString stringWithFormat:@"%ld", (long)mbps] isEqualToString:numStr];
+        }
+        if (!valid) {
+            [self sendRpcError:requestId code:-32602 message:@"Invalid remote quality"];
+            return;
+        }
+        self.remoteQualityEnabled = [params[@"enabled"] boolValue];
+        self.remoteQuality = quality;
+        [self.hud updateRemoteQuality];
         [self sendRpcResult:requestId result:@{ @"ok": @YES }];
         return;
     }
@@ -1776,6 +1808,11 @@ static void mpvWakeup(void *ctx);
 // Restored by Lumex, or chosen in the Subtitles popover's settings; status reports it so Lumex saves it.
 // Same values as applySubtitleStyle in lumex-player.cpp. sub-back-color is also sub-shadow-color:
 // the soft shadow without the box, the box itself with it.
+- (void)selectRemoteQuality:(NSString *)quality {
+    if (!quality.length) return;
+    [self sendNotification:@"event" params:@{ @"type": @"select-quality", @"quality": quality }];
+}
+
 - (void)setSubtitleYellow:(BOOL)yellow background:(BOOL)background {
     self.subYellow = yellow;
     self.subBackground = background;

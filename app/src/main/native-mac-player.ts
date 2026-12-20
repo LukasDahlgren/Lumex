@@ -29,6 +29,7 @@ import { tracePlayback } from "./playback-trace";
 import { playbackMemoryPlan } from "./playback-memory";
 import { sanitizeChapters, type ChapterEntry } from "./skip-markers";
 import type { UpNextPlayerCard } from "./up-next";
+import { isValidRemoteStreamQuality } from "./remote-host";
 import type { OverlayStats, OverlayTrack } from "../shared/types";
 
 const MAX_RPC_BUFFER_BYTES = 256 * 1024;
@@ -97,7 +98,7 @@ function resolveDarwinMetalCacheDir(): string | undefined {
 }
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const ALLOWED_EVENT_TYPES = new Set(["start-file", "file-loaded", "end-file", "quit-requested", "toggle-stats", "trace",
-  "skip", "mark", "up-next-select", "up-next-dismiss", "up-next-close"]);
+  "skip", "mark", "up-next-select", "up-next-dismiss", "up-next-close", "select-quality"]);
 const ALLOWED_SKIP_KINDS = new Set(["intro", "credits", "up-next"]);
 const ALLOWED_MARK_KINDS = new Set(["intro-end", "credits-start"]);
 const UP_NEXT_ID_RE = /^[0-9]{1,2}$/;
@@ -164,6 +165,7 @@ export type ValidatedHelperMessage =
   /** The viewer selected an item, dismissed (Esc), or clicked Close in the in-player Up Next row. */
   | { kind: "event"; type: "up-next-select"; id: string }
   | { kind: "event"; type: "up-next-dismiss" | "up-next-close" }
+  | { kind: "event"; type: "select-quality"; quality: string }
   | { kind: "status"; status: HelperStatus }
   | { kind: "window-state"; state: HelperWindowState };
 
@@ -180,6 +182,7 @@ export interface NativeObserveCallbacks {
   upNextSelect?: (id: string) => void;
   upNextDismiss?: () => void;
   upNextClose?: () => void;
+  selectQuality?: (quality: string) => void;
   progress: (position: number, duration: number | null, ended: boolean, final: boolean) => void;
   state?: (state: {
     positionSec: number;
@@ -407,6 +410,10 @@ export function validateHelperMessage(rawLine: string): ValidatedHelperMessage |
       return { kind: "event", type: "up-next-select", id: params.id };
     }
     if (type === "up-next-dismiss" || type === "up-next-close") return { kind: "event", type };
+    if (type === "select-quality") {
+      if (!isValidRemoteStreamQuality(params.quality)) return null;
+      return { kind: "event", type: "select-quality", quality: params.quality };
+    }
     return { kind: "event", type: type as "start-file" | "file-loaded" | "quit-requested" | "toggle-stats" };
   }
 
@@ -751,6 +758,8 @@ export class NativePlayerSession extends EventEmitter {
         try { this.observer?.upNextDismiss?.(); } catch { /* UI must not interrupt playback. */ }
       } else if (msg.type === "up-next-close") {
         try { this.observer?.upNextClose?.(); } catch { /* UI must not interrupt playback. */ }
+      } else if (msg.type === "select-quality") {
+        try { this.observer?.selectQuality?.(msg.quality); } catch { /* UI must not interrupt playback. */ }
       } else if (msg.type === "start-file") {
         this.setWatchIdle(false);
         this.awaitingStartFile = false;
@@ -950,6 +959,7 @@ export class NativePlayerSession extends EventEmitter {
   async load(url: string, title: string, start: number, signal?: AbortSignal, audioLanguage = "en", tracks?: InitialTracks): Promise<void> {
     this.setWatchIdle(false);
     this.openingFocusPending = true;
+    this.awaitingStartFile = true;
     this.loaded = false;
     this.ended = false;
     this.eof = false;
@@ -1097,6 +1107,12 @@ export class NativePlayerSession extends EventEmitter {
   /** Sends one bounded base64 JPEG/PNG poster thumbnail for an Up Next item. */
   async setUpNextPoster(id: string, data: string, signal?: AbortSignal): Promise<void> {
     await this.callRpc("setUpNextPoster", { id: id.slice(0, 16), data }, 3000, signal);
+  }
+
+  /** Enables or disables the in-player remote quality menu and sets the active quality value. */
+  async setRemoteQuality(enabled: boolean, quality = "original", signal?: AbortSignal): Promise<void> {
+    const safeQuality = isValidRemoteStreamQuality(quality) ? quality : "original";
+    await this.callRpc("setRemoteQuality", { enabled, quality: safeQuality }, 3000, signal);
   }
 
   async setFullscreen(fullscreen: boolean, signal?: AbortSignal): Promise<void> {

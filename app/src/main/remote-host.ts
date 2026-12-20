@@ -45,6 +45,9 @@ const LEASE_HEARTBEAT_MS = 15_000;
 const PROGRESS_MIN_INTERVAL_MS = 5_000;
 const REQUEST_TIMEOUT_MS = 20_000;
 const STREAM_HEADER_TIMEOUT_MS = 25_000;
+const HLS_HEADER_TIMEOUT_MS = 60_000;
+const CUSTOM_BITRATE_RE = /^([1-9]\d{0,2})mbps$/;
+const HLS_SUBPATH_RE = /^hls\/([A-Za-z0-9._/-]+)$/;
 const MAX_JSON_BYTES = 8 * 1024 * 1024;
 const MAX_LOGIN_HTML_BYTES = 256 * 1024;
 const MAX_ART_BYTES = 8 * 1024 * 1024;
@@ -83,8 +86,22 @@ export interface RemotePlayerStreams {
   url: string;
   filename: string;
   subtitles: RemotePlayerSubtitle[];
+  /** True when the remote host can transcode this movie over HLS (enables in-player quality menu). */
+  canSelectQuality?: boolean;
+  /** Resolve the loopback stream URL for a quality ("original" -> direct file; others -> proxied HLS). */
+  urlForQuality?: (quality: string, startSec?: number) => string | null;
   onProgress: (positionSec: number, durationSec: number | null, ended: boolean, final: boolean, paused: boolean) => void;
   release: () => void;
+}
+
+/** Valid in-player remote stream quality: "original", "1080p", "720p", or "<2..100>mbps". */
+export function isValidRemoteStreamQuality(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  if (value === "original" || value === "1080p" || value === "720p") return true;
+  const m = CUSTOM_BITRATE_RE.exec(value);
+  if (!m) return false;
+  const mbps = Number(m[1]);
+  return Number.isInteger(mbps) && mbps >= 2 && mbps <= 100;
 }
 
 interface LoopbackStreamEntry {
@@ -501,14 +518,18 @@ export class RemoteHostManager {
   isPermittedStreamUrl(url: string, kind: "movie" | "subtitle"): boolean {
     const port = this.getStreamPort();
     if (!port) return false;
+    const cleanUrl = url.split("?", 1)[0];
     const prefix = `http://127.0.0.1:${port}/stream/`;
-    if (!url.startsWith(prefix)) return false;
-    const sep = url.indexOf("/", prefix.length);
+    if (!cleanUrl.startsWith(prefix)) return false;
+    const sep = cleanUrl.indexOf("/", prefix.length);
     if (sep < 0) return false;
-    const token = url.slice(prefix.length, sep);
-    const encodedName = url.slice(sep + 1);
+    const token = cleanUrl.slice(prefix.length, sep);
+    const rest = cleanUrl.slice(sep + 1);
     const entry = this.streamTokens.get(token);
-    return Boolean(entry && !entry.session.released && entry.kind === kind && entry.encodedName === encodedName);
+    if (!entry || entry.session.released || entry.kind !== kind) return false;
+    if (entry.encodedName === rest) return true;
+    if (kind === "movie" && HLS_SUBPATH_RE.test(rest) && !rest.includes("..")) return true;
+    return false;
   }
 
   private cookieHeader(extra?: Record<string, string>): string {
@@ -1284,6 +1305,19 @@ export class RemoteHostManager {
     const ext = extensionForContainer(info?.playback.container);
     const filename = safeDownloadFilename(movie.title, movie.year, ext);
     const movieUrl = this.registerLoopbackTarget(lease, "movie", filename);
+    const movieToken = [...lease.tokens][0];
+    const canSelectQuality = (info?.delivery ?? movie.delivery) === "hls";
+    const urlForQuality = (quality: string, startSec?: number): string | null => {
+      if (lease.released || !isValidRemoteStreamQuality(quality)) return null;
+      if (quality === "original") return movieUrl;
+      if (!canSelectQuality || !movieToken || !this.proxyPort) return null;
+      const params = new URLSearchParams();
+      params.set("quality", quality);
+      if (typeof startSec === "number" && Number.isFinite(startSec) && startSec > 0) {
+        params.set("start", Math.min(86400, startSec).toFixed(3));
+      }
+      return `http://127.0.0.1:${this.proxyPort}/stream/${movieToken}/hls/master.m3u8?${params.toString()}`;
+    };
 
     // Embedded MKV/MP4 subtitles play directly from the original stream; only register external sidecar subs (id "scN").
     const subtitles: RemotePlayerSubtitle[] = [];
@@ -1357,6 +1391,8 @@ export class RemoteHostManager {
         url: movieUrl,
         filename,
         subtitles,
+        canSelectQuality,
+        urlForQuality,
         onProgress,
         release,
       },
@@ -1527,7 +1563,22 @@ export class RemoteHostManager {
       return;
     }
 
-    // 2. Playback media & subtitle routes (/stream/<token>/<encodedName>)
+    // 2. Playback HLS routes (/stream/<token>/hls/<subPath>)
+    const hlsMatch = /^\/stream\/([A-Za-z0-9_-]+)\/hls\/([A-Za-z0-9._/-]+)$/.exec(rawPath);
+    if (hlsMatch) {
+      const entry = this.streamTokens.get(hlsMatch[1]);
+      const subPath = hlsMatch[2];
+      if (!entry || entry.session.released || entry.kind !== "movie" || subPath.includes("..") || subPath.startsWith("/")) {
+        res.writeHead(404, { "Content-Type": "text/plain" }).end("Not Found");
+        return;
+      }
+      const qIdx = (req.url || "").indexOf("?");
+      const search = qIdx >= 0 ? (req.url || "").slice(qIdx) : "";
+      await this.proxyHls(entry, subPath, search, req, res);
+      return;
+    }
+
+    // 3. Playback media & subtitle routes (/stream/<token>/<encodedName>)
     const streamMatch = /^\/stream\/([A-Za-z0-9_-]+)\/([^/]+)$/.exec(rawPath);
     if (!streamMatch) {
       res.writeHead(404, { "Content-Type": "text/plain" }).end("Not Found");
@@ -1719,6 +1770,118 @@ export class RemoteHostManager {
       res.once("close", abortBeforeHeaders);
       upReq.once("response", () => res.removeListener("close", abortBeforeHeaders));
       upReq.on("timeout", () => upReq.destroy(new Error("Remote host media read timed out")));
+      upReq.on("error", () => {
+        if (!res.headersSent && !res.destroyed) {
+          res.writeHead(502, { "Content-Type": "text/plain" }).end("Bad Gateway");
+        } else if (!res.destroyed) {
+          res.destroy();
+        }
+        resolve();
+      });
+      upReq.end();
+    });
+
+    await openUpstream(true);
+  }
+
+  private async proxyHls(
+    entry: LoopbackStreamEntry,
+    subPath: string,
+    search: string,
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+  ): Promise<void> {
+    entry.responses.add(res);
+    res.once("close", () => entry.responses.delete(res));
+
+    const method = (req.method || "GET").toUpperCase() === "HEAD" ? "HEAD" : "GET";
+    const openUpstream = (allowRetry: boolean): Promise<void> => new Promise((resolve) => {
+      if (res.destroyed || entry.session.released || !this.origin) {
+        if (!res.headersSent && !res.destroyed) res.writeHead(404).end();
+        resolve();
+        return;
+      }
+      const upPath = `/s/${entry.session.remoteToken}/hls/${entry.movieId}/${subPath}${search}`;
+      const parsed = new URL(upPath, this.origin);
+      const isHttps = parsed.protocol === "https:";
+      const mod = isHttps ? https : http;
+      const headers: Record<string, string> = {
+        Cookie: this.cookieHeader(),
+        "Accept-Encoding": "identity",
+      };
+
+      const upReq = mod.request(
+        {
+          protocol: parsed.protocol,
+          hostname: parsed.hostname,
+          port: parsed.port || (isHttps ? 443 : 80),
+          method,
+          path: parsed.pathname + parsed.search,
+          agent: isHttps ? this.httpsAgent : this.httpAgent,
+          headers,
+          timeout: HLS_HEADER_TIMEOUT_MS,
+        },
+        (upRes) => {
+          upReq.setTimeout(0);
+          upRes.socket?.setTimeout(0);
+          this.absorbCookies(upRes.headers);
+
+          const status = upRes.statusCode || 502;
+          if ((status === 401 || status === 403) && allowRetry && !res.destroyed && !entry.session.released) {
+            upRes.resume();
+            void (async () => {
+              if (status === 401) await this.ensureSession();
+              const renewed = await this.renewRemoteStreamToken(entry.session);
+              if (renewed) {
+                await openUpstream(false);
+              } else if (!res.headersSent && !res.destroyed) {
+                res.writeHead(status, { "Content-Type": "text/plain" }).end("Unauthorized");
+              }
+              resolve();
+            })();
+            return;
+          }
+
+          if (res.destroyed || entry.session.released) {
+            upRes.destroy();
+            resolve();
+            return;
+          }
+
+          const outHeaders: http.OutgoingHttpHeaders = {};
+          for (const key of ["content-type", "content-length", "content-range", "accept-ranges", "cache-control", "etag", "last-modified"]) {
+            const val = upRes.headers[key];
+            if (val !== undefined) outHeaders[key] = val;
+          }
+          res.writeHead(status, outHeaders);
+          if (method === "HEAD") {
+            upRes.resume();
+            res.end();
+            resolve();
+            return;
+          }
+          const abortUpstream = () => {
+            if (!upRes.destroyed) upRes.destroy();
+            if (!upReq.destroyed) upReq.destroy();
+          };
+          res.once("close", abortUpstream);
+          upRes.on("error", () => {
+            if (!res.destroyed) res.destroy();
+            resolve();
+          });
+          res.once("finish", () => resolve());
+          res.once("close", () => resolve());
+          upRes.pipe(res);
+        },
+      );
+
+      const abortBeforeHeaders = () => {
+        if (!upReq.destroyed) upReq.destroy();
+        resolve();
+      };
+      res.once("close", abortBeforeHeaders);
+      upReq.once("response", () => res.removeListener("close", abortBeforeHeaders));
+      upReq.on("timeout", () => upReq.destroy(new Error("Remote host HLS read timed out")));
       upReq.on("error", () => {
         if (!res.headersSent && !res.destroyed) {
           res.writeHead(502, { "Content-Type": "text/plain" }).end("Bad Gateway");

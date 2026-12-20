@@ -605,7 +605,7 @@ export function isSharedMoviePlayable(movieId: string, hls = activeHls): boolean
     classifySharedEntry(movieId, entry, cachedMedia, hls).playable;
 }
 
-async function buildLibrary(): Promise<WebShareLibrary> {
+async function buildLibrary(hls = activeHls): Promise<WebShareLibrary> {
   const movies: WebShareMovie[] = [];
   const recent: Array<{ id: string; at: string }> = [];
   const cacheDir = getWebSharePosterCacheDir();
@@ -620,8 +620,8 @@ async function buildLibrary(): Promise<WebShareLibrary> {
     const meta = resolveMovieMetadata(entry);
     const hasPoster = meta.remotePosterUrl !== null && findCachedPosterFile(cacheDir, meta.remotePosterUrl) !== null;
     const cachedMedia = lookupMetaCached(`${entry.relPath}|${entry.size}|${entry.modTime ?? ""}`);
-    const cls = classifySharedEntry(id, entry, cachedMedia);
-    const durationSec = progress?.durationSec ?? (cachedMedia?.duration && cachedMedia.duration > 0 ? cachedMedia.duration : undefined);
+    const cls = classifySharedEntry(id, entry, cachedMedia, hls);
+    const durationSec = durationForEntry(entry, progress?.durationSec);
     const resumePoint = resumeSecForEntry(entry, progress, durationSec);
     const resume = resumePoint > 0 ? resumePoint : undefined;
     const { remoteArtUrls: _remoteArtUrls, ...richMeta } = resolveRichMovieMeta(entry, id);
@@ -683,10 +683,11 @@ async function buildLibrary(): Promise<WebShareLibrary> {
 }
 
 /**
- * Browser viewers share account progress. Remote-only controllers receive metadata only.
- * Neither catalog includes desktop lists or Home preferences.
+ * Browser viewers (`history = true`) share the desktop account's synced progress, favorites,
+ * watchlist, and Home shelves. Remote-only controllers (`history = false`) receive metadata only.
  */
 async function buildViewerCatalog(hls: WebShareHls | null, history = false): Promise<WebShareLibrary> {
+  if (history) return buildLibrary(hls);
   const movies: WebShareMovie[] = [];
   const cacheDir = getWebSharePosterCacheDir();
   const entries = sharedEntries(true);
@@ -1082,7 +1083,9 @@ export function setWebShareViewerEnabled(enabled: boolean): Promise<void> {
           onProgress(id, position, duration, { screenId, sessionSeq: 0, status, final: stop || status !== "playing" });
         },
         onViewerEnd(id, token) { progressSessions.delete(`browser-${token}:0:${id}`); },
-        catalog: createWebShareViewerCatalog(hls), lists: createWebShareViewerLists(),
+        catalog: createWebShareViewerCatalog(hls),
+        setFavorite,
+        setWatchlist,
         cancelClient: id => hls.cancelClient(id),
       });
       recordSourceBytes = listener.recordSourceBytes;

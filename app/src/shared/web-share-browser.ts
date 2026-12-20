@@ -1,6 +1,7 @@
 // Browser contracts for the existing Web Share. No listener, persistence or authorization runs here.
 // WebShareRole (player/remote) describes a paired device, never its browser permissions.
 import type {
+  WebShareHomeShelf,
   WebShareListToggle,
   WebShareMovie,
   WebShareMovieInfo,
@@ -72,6 +73,7 @@ export interface BrowserLibrary {
   movies: BrowserMovie[];
   continueWatching: string[];
   watchlist: string[];
+  homeShelves?: WebShareHomeShelf[];
 }
 
 export type BrowserMovieInfo = Pick<WebShareMovieInfo,
