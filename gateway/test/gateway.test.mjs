@@ -291,6 +291,21 @@ test("remember device: restores after session loss and restart, rotates, and die
   assert.equal((await h.request({ path: "/api/session", jar: again.jar })).status, 401);
 }));
 
+test("a browser that lost its session cookie keeps one session and one device", () => withHarness({}, async (h) => {
+  const { jar } = await h.login({ rememberDevice: true });
+  const [original] = h.gateway.sessions.list();
+  jar.delete("__Host-lumex_session"); // browser closed; the server session is still live
+  assert.equal((await h.request({ path: "/api/session", jar })).status, 200);
+  const sessions = h.gateway.sessions.list();
+  assert.equal(sessions.length, 1, "the unreachable earlier session ends");
+  assert.notEqual(sessions[0].sessionId, original.sessionId);
+  assert.equal(h.gateway.devices.list().length, 1);
+
+  // Idle-expired sessions never appear in the listing, even before another request sweeps them.
+  h.clock.advance(31 * MIN);
+  assert.equal(h.gateway.sessions.list().length, 0);
+}));
+
 test("backend failure fails closed with a generic 503", () => withHarness({}, async (h) => {
   const { jar } = await h.login();
   h.fakeHost.down = true;

@@ -113,10 +113,23 @@ Fixed in this round, each with a regression test:
 - Shared probe, init and subtitle work stops once every requesting client has left, including after a gateway timeout. An abandoned probe is never cached as a fallback plan. Viewer Drive reads bypass range-cache fills and prefetch. Drive meters count HLS input instead of output and exclude local files.
 - Caddy strips the real gateway context and management headers and no longer logs credential, management, proof or Referer headers. The offline validation now checks the real names. The gateway accepts an explicit `:443`. Windows scripts accept any valid management key. BOM-prefixed key files load. Browser access closes synchronously on quit and warms artwork without Start Sharing.
 
+**Windows round · 2026-12-20** — Private staging on `lumex-staging.local` (loopback, self-signed certificate), Chrome on Windows 11, `npm run dev`. Restricted Caddy and gateway services ran with the isolation checks in [platform verification](../development/platform-verification.md). The owner passed these [private release checks](#private-release-checks):
+
+- **Stream slots** — Two simultaneous streams played. A third was refused as busy.
+- **Revocation** — Turning Browser access off during playback stopped the stream and returned the page to login.
+- **Viewer lists** — Favorites and Watchlist edits persisted. The owner's own lists did not change.
+- **Lumex offline** — With Lumex closed, the site returned the generic `unavailable` response.
+- **Two high-bitrate sessions** — Two 58–61 Mbps HEVC Dolby Vision remuxes from Drive played at the same time at 3840×2160 on Auto. They measured about 123–131 Mbps connection each and dropped 2–3 of about 330 frames. A seek produced its first segment in about 1.5 s. Lumex main process memory stayed near 440 MB.
+- **Remembered device** — After Chrome restarted, the browser stayed signed in. It showed as one session and one remembered device, using the redeployed gateway.
+
+Staging also fixed the firewall address ranges, the gateway's parent-folder access, Auto quality staying on the source rung, and duplicate sessions per remembered device.
+
 Open items to finish before the controlled trial:
 
+- Remaining Windows checks: transfer isolation with a seeded desktop transfer, reboot and sign-in leaving Lumex closed, locked-screen playback, sleep and wake, and LAN, Tailscale and iPhone Safari parity.
 - Windows evidence for every private release check, including cold Drive and HDR `?video=h264` starts within the 15-second header deadline.
-- Viewer Drive reads skip range-cache prefetch, so every Drive byte passes the 300 Mbps source limiter. On Windows, check that high-bitrate Drive titles and seeks stay smooth without read-ahead. The bounded backend agent allows six sockets.
+- **Viewer Drive read-ahead (decided 2026-12-20).** Web Share serves only the owner, so viewer reads use the same RAM range cache and prefetch as desktop and TV playback. The 300 Mbps source limiter and Drive meters cover only the stream itself, not read-ahead bytes. Viewers share the desktop RAM cache. Meter the read-ahead before any wider audience.
+- **Auto quality holds the source rung (2026-12-20).** The real cap on the 4K title was hls.js ABR, not Drive. Segments are produced on demand, so the first sample includes pipeline start-up and lower-rung samples measure encoder speed. ABR therefore abandoned the source after one segment and never climbed back from the 1080p rung. When a lower rung exists, the player now holds the source rung and steps down only after two real stalls within two minutes. A 62.5 Mbps HEVC Dolby Vision remux then played at 4K in Chrome on Windows over private staging. It cannot step back up after a downshift. Add a player test for the stall rule.
 - Each viewer HLS session can buffer 160 MiB. Measure two high-bitrate sessions on Windows before lowering the cap per viewer.
 - On gateway shutdown the host stops work at lease expiry, within 30 seconds. The gateway does not wait for its revoke notice. IPv6 throttle grouping is approximate. A CLI password reset reaches a running gateway within 5 seconds.
 

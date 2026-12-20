@@ -112,6 +112,7 @@ export class SessionStore {
   }
 
   list() {
+    this.sweep();
     return [...this.byId.values()].map((s) => ({
       sessionId: s.sessionId,
       deviceId: s.deviceId,

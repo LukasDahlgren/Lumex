@@ -192,6 +192,12 @@ foreach ($dir in @($BaseDir, $caddyConfigDir, $caddyDataDir, $caddyLogDir, $gate
 # Base directory: Administrators & SYSTEM only, plus traverse/read for service accounts only where explicitly granted below.
 Set-LumexRestrictedAcl -Path $BaseDir -IsDirectory -Grants @()
 
+# Service parent folders inherit the base DACL. Grant each service Read Attributes only on its
+# own parent so path resolution works (Node's realpath stats every component and fails with
+# EPERM otherwise). This allows neither listing nor reading the parent's contents.
+Set-LumexRestrictedAcl -Path (Join-Path $BaseDir 'caddy') -IsDirectory -Grants @("${caddyAccount}:RA")
+Set-LumexRestrictedAcl -Path (Join-Path $BaseDir 'gateway') -IsDirectory -Grants @("${gatewayAccount}:RA")
+
 # Caddy directories: Caddy reads config (incl. caddy.env), writes TLS data & logs. NO access to gateway or shared-auth.
 Set-LumexRestrictedAcl -Path $caddyConfigDir -IsDirectory -Grants @("${caddyAccount}:RX")
 Set-LumexRestrictedAcl -Path $caddyDataDir   -IsDirectory -Grants @("${caddyAccount}:M")

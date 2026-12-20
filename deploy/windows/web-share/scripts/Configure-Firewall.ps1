@@ -8,10 +8,10 @@
       1. Allow rule (DISABLED by default on Prepare):
          - Inbound TCP 443 ONLY
          - Scoped to the exact caddy.exe binary path
-         - IPv4 only (-RemoteAddress 0.0.0.0/0)
+         - IPv4 only (-RemoteAddress 0.0.0.0-255.255.255.255; Windows Firewall rejects /0 prefixes)
          - Scoped to the intended network profile (default: Private)
       2. Block rule (ENABLED on Prepare):
-         - Inbound TCP 443 IPv6 (-RemoteAddress ::/0) explicitly blocked across all profiles
+         - Inbound TCP 443 IPv6 (-RemoteAddress ::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff) explicitly blocked across all profiles
 
     Safety invariants:
       - NEVER opens port 80, 47100, 47101, or 47102.
@@ -103,7 +103,7 @@ switch ($Action) {
                 -Action Allow `
                 -Protocol TCP `
                 -LocalPort $localPort `
-                -RemoteAddress '0.0.0.0/0' `
+                -RemoteAddress '0.0.0.0-255.255.255.255' `
                 -Program $resolvedCaddyExe `
                 -Profile $Profile `
                 -Enabled False | Out-Null
@@ -119,7 +119,7 @@ switch ($Action) {
                 -Action Block `
                 -Protocol TCP `
                 -LocalPort $localPort `
-                -RemoteAddress '::/0' `
+                -RemoteAddress '::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff' `
                 -Program $resolvedCaddyExe `
                 -Profile Any `
                 -Enabled True | Out-Null

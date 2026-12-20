@@ -230,11 +230,16 @@ test("PowerShell scripts enforce strict mode, ShouldProcess/WhatIf, restricted S
   const installPs = fs.readFileSync(path.join(SCRIPTS_DIR, "Install-Services.ps1"), "utf8");
   assert.match(installPs, /sidtype \$ServiceName restricted/);
   assert.match(installPs, /--envfile/);
+  // Node's realpath stats every path component, so each service needs Read Attributes on its parent folder.
+  assert.match(installPs, /Join-Path \$BaseDir 'gateway'\) -IsDirectory -Grants @\("\$\{gatewayAccount\}:RA"\)/);
+  assert.match(installPs, /Join-Path \$BaseDir 'caddy'\) -IsDirectory -Grants @\("\$\{caddyAccount\}:RA"\)/);
   assert.ok(!/"binPath=\s+\$/.test(installPs), "Install-Services.ps1 must not pack binPath= and value into one argv");
 
   const fwPs = fs.readFileSync(path.join(SCRIPTS_DIR, "Configure-Firewall.ps1"), "utf8");
   assert.match(fwPs, /-Enabled False/, "IPv4 allow rule must be created disabled by default");
-  assert.match(fwPs, /-RemoteAddress '::\/0'/, "IPv6 inbound block rule must target ::/0");
+  assert.match(fwPs, /-RemoteAddress '::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff'/, "IPv6 inbound block rule must cover every IPv6 address");
+  assert.match(fwPs, /-RemoteAddress '0\.0\.0\.0-255\.255\.255\.255'/, "IPv4 allow rule must cover every IPv4 address");
+  assert.doesNotMatch(fwPs, /-RemoteAddress '[^']*\/0'/, "Windows Firewall rejects /0 prefixes");
   assert.match(fwPs, /-Action Block/, "IPv6 rule must be an explicit Block");
   assert.ok(!/-LocalPort\s+(80|47100|47101|47102)\b/.test(fwPs), "Firewall must never open 80 or 47100-47102");
 

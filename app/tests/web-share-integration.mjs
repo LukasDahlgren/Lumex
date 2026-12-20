@@ -144,45 +144,50 @@ test("real Caddy TLS through the gateway to the browser listener", { skip: !tlsA
       LUMEX_TLS_CERT_FILE: cert, LUMEX_TLS_KEY_FILE: key, LUMEX_LOG_DIR: stateDir,
       XDG_DATA_HOME: stateDir, XDG_CONFIG_HOME: stateDir },
   });
-  t.after(async () => { if (child.exitCode === null) { child.kill(); await once(child, "exit"); } });
-  const jar = new Map();
-  const send = ({ path, method = "GET", headers = {}, json }) => new Promise((resolve, reject) => {
-    const body = json && JSON.stringify(json);
-    const req = https.request({ host: "127.0.0.1", port: tlsPort, servername: HOST, ca: fs.readFileSync(cert),
-      method, path, agent: false, headers: { host: HOST, ...headers, cookie: [...jar.values()].join("; "),
-        ...(body && { "content-type": "application/json", "content-length": Buffer.byteLength(body) }) } }, res => {
-      for (const c of res.headers["set-cookie"] || []) {
-        const name = c.split("=")[0];
-        if (c.includes("Max-Age=0")) jar.delete(name);
-        else jar.set(name, c.split(";")[0]);
-      }
-      const chunks = [];
-      res.on("data", chunk => chunks.push(chunk));
-      res.on("end", () => {
-        const text = Buffer.concat(chunks).toString();
-        resolve({ status: res.statusCode, headers: res.headers, body: text,
-          json: res.headers["content-type"]?.includes("json") ? JSON.parse(text) : null });
+  // Stop Caddy before stack() removes its state directory: hooks run in registration
+  // order, and Windows cannot delete a directory while Caddy holds its access log open.
+  try {
+    const jar = new Map();
+    const send = ({ path, method = "GET", headers = {}, json }) => new Promise((resolve, reject) => {
+      const body = json && JSON.stringify(json);
+      const req = https.request({ host: "127.0.0.1", port: tlsPort, servername: HOST, ca: fs.readFileSync(cert),
+        method, path, agent: false, headers: { host: HOST, ...headers, cookie: [...jar.values()].join("; "),
+          ...(body && { "content-type": "application/json", "content-length": Buffer.byteLength(body) }) } }, res => {
+        for (const c of res.headers["set-cookie"] || []) {
+          const name = c.split("=")[0];
+          if (c.includes("Max-Age=0")) jar.delete(name);
+          else jar.set(name, c.split(";")[0]);
+        }
+        const chunks = [];
+        res.on("data", chunk => chunks.push(chunk));
+        res.on("end", () => {
+          const text = Buffer.concat(chunks).toString();
+          resolve({ status: res.statusCode, headers: res.headers, body: text,
+            json: res.headers["content-type"]?.includes("json") ? JSON.parse(text) : null });
+        });
       });
+      req.on("error", reject);
+      req.end(body);
     });
-    req.on("error", reject);
-    req.end(body);
-  });
-  for (let i=0; i<100; i++) {
-    try { await send({ path: "/" }); break; }
-    catch (err) { if (err.code !== "ECONNREFUSED" || child.exitCode !== null || i === 99) throw err; await delay(30); }
+    for (let i=0; i<100; i++) {
+      try { await send({ path: "/" }); break; }
+      catch (err) { if (err.code !== "ECONNREFUSED" || child.exitCode !== null || i === 99) throw err; await delay(30); }
+    }
+    const headers = await login(send);
+    assert.equal((await send({path: "/"})).status, 200);
+    assert.equal((await send({path: "/assets/app-ui/app.js"})).status, 200);
+    assert.equal((await send({path: "/player?movieId=fixture"})).headers["x-frame-options"], "SAMEORIGIN");
+    assert.equal((await send({path: "/api/transfers"})).status, 404);
+    assert.equal((await send({path: "/api/watchlist", method: "POST", headers, json: { movieId: "fixture", on: true } })).status, 200);
+    const lib = (await send({path: "/api/library"})).json;
+    assert.deepEqual(lib.watchlist, ["fixture"]);
+    assert.equal(lib.movies[0].resumeSec, undefined);
+    const { token } = (await send({path: "/api/stream/fixture"})).json;
+    const stream = await send({path: "/s/" + token + "/file/fixture", headers: { range: "bytes=3-5" }});
+    assert.equal(stream.status, 206);
+    assert.equal(stream.body, "345");
+    assert.equal((await send({ path: "/api/playback", method:"POST", headers, json:{ token, stop:true } })).status, 200);
+  } finally {
+    if (child.exitCode === null) { child.kill(); await once(child, "exit"); }
   }
-  const headers = await login(send);
-  assert.equal((await send({path: "/"})).status, 200);
-  assert.equal((await send({path: "/assets/app-ui/app.js"})).status, 200);
-  assert.equal((await send({path: "/player?movieId=fixture"})).headers["x-frame-options"], "SAMEORIGIN");
-  assert.equal((await send({path: "/api/transfers"})).status, 404);
-  assert.equal((await send({path: "/api/watchlist", method: "POST", headers, json: { movieId: "fixture", on: true } })).status, 200);
-  const lib = (await send({path: "/api/library"})).json;
-  assert.deepEqual(lib.watchlist, ["fixture"]);
-  assert.equal(lib.movies[0].resumeSec, undefined);
-  const { token } = (await send({path: "/api/stream/fixture"})).json;
-  const stream = await send({path: "/s/" + token + "/file/fixture", headers: { range: "bytes=3-5" }});
-  assert.equal(stream.status, 206);
-  assert.equal(stream.body, "345");
-  assert.equal((await send({ path: "/api/playback", method:"POST", headers, json:{ token, stop:true } })).status, 200);
 });

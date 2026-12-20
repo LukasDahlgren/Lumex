@@ -339,6 +339,9 @@ export function createGateway({ config, now = () => Date.now(), logger = () => {
       // Keep the cookie: the parallel response that rotated it may still be setting the new secret.
       return sessions.latestForDevice(r.deviceId);
     }
+    // One live session per remembered device: the browser lost its session cookie (closed, or the
+    // cookie was cleared), so its earlier session is unreachable and would linger until idle expiry.
+    sessions.revokeDevice(r.deviceId, "replaced");
     const created = sessions.create({ deviceId: r.deviceId });
     if (!created) {
       log({ event: "session_limit" });

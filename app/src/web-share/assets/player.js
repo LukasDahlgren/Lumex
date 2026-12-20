@@ -1002,6 +1002,16 @@ async function attachHlsJs(movieId, url, startSec, seq) {
       redirectToPairing({ status: 401, code: httpErr.code || "unauthenticated" });
       return;
     }
+    // Two real playback stalls within two minutes on the source rung: step down to the lower rung.
+    if (data.details === Hls.ErrorDetails.BUFFER_STALLED_ERROR && hls.levels && hls.levels.length > 1
+      && hls.loadLevel === hls.levels.length - 1) {
+      const now = Date.now();
+      state.hlsStalls = (state.hlsStalls || []).filter((t) => now - t < 120_000).concat(now);
+      if (state.hlsStalls.length >= 2) {
+        state.hlsStalls = [];
+        hls.nextLevel = hls.levels.length - 2;
+      }
+    }
     // A non-fatal error (for example a busy adaptive rung) leaves hls.js on its current level.
     if (!data.fatal) return;
     if (httpErr && (httpErr.status === 429 || httpErr.status === 503 || httpErr.status === 404)) {
@@ -1051,7 +1061,18 @@ async function attachHlsJs(movieId, url, startSec, seq) {
     state.segmentRates = rates.slice(-120);
   });
   // play() before MSE is attached would be aborted by the source swap, so start once the manifest is parsed.
-  hls.on(Hls.Events.MANIFEST_PARSED, () => {
+  hls.on(Hls.Events.MANIFEST_PARSED, (_event, data) => {
+    // Auto with a lower rung: hold the top rung (the source copy; hls.js sorts levels by bandwidth)
+    // and step down only on real stalls (see the ERROR handler). hls.js's bandwidth estimate is
+    // wrong here in both directions: segments are produced on demand, so the first sample includes
+    // pipeline start-up and lower-rung samples measure encoder speed, not the connection. Left to
+    // ABR, the player abandons the source after one segment and never climbs back.
+    const levels = data && data.levels;
+    if (state.hls === hls && levels && levels.length > 1) {
+      state.hlsStalls = [];
+      hls.startLevel = levels.length - 1;
+      hls.loadLevel = levels.length - 1;
+    }
     if (state.hls === hls && seq === state.sessionSeq && state.resumePlaying) attemptPlay();
   });
   hls.on(Hls.Events.MEDIA_ATTACHED, () => {

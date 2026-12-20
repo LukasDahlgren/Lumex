@@ -111,7 +111,7 @@ foreach ($entry in @(
 
 $adminListeners = @($tcpListeners | Where-Object { $_.LocalPort -eq $adminPort })
 if ($adminListeners.Count -gt 0) {
-    Add-CheckResult -Name 'CaddyAdminDisabled' -Status 'FAIL' -Detail "Port $adminPort is listening; Caddy admin endpoint must be disabled (`admin off`)."
+    Add-CheckResult -Name 'CaddyAdminDisabled' -Status 'FAIL' -Detail "Port $adminPort is listening; Caddy admin endpoint must be disabled ('admin off')."
 } else {
     Add-CheckResult -Name 'CaddyAdminDisabled' -Status 'PASS' -Detail "Port $adminPort is closed."
 }
@@ -171,6 +171,8 @@ if (-not $allowRule -and -not $blockRule) {
     Add-CheckResult -Name 'FirewallRules' -Status 'INFO' -Detail 'No Lumex Web Share firewall rules installed (inbound TCP 443 closed).'
 } elseif ($allowRule -and $allowRule.Enabled -eq 'True' -and (-not $blockRule -or $blockRule.Enabled -ne 'True')) {
     Add-CheckResult -Name 'FirewallRules' -Status 'FAIL' -Detail 'IPv4 allow rule is enabled while IPv6 block rule is missing or disabled.'
+} elseif (-not $blockRule -or $blockRule.Enabled -ne 'True') {
+    Add-CheckResult -Name 'FirewallRules' -Status 'WARN' -Detail 'IPv6 block rule is missing or disabled; rerun Configure-Firewall.ps1 -Action Prepare before enabling ingress.'
 } else {
     $allowState = if ($allowRule) { [string]$allowRule.Enabled } else { 'Missing' }
     $blockState = if ($blockRule) { [string]$blockRule.Enabled } else { 'Missing' }

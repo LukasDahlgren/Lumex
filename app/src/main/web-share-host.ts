@@ -782,10 +782,6 @@ function openMedia(movieId: string): Promise<WebShareMediaSource | null> {
   return openSharedFile(movieId, playableType);
 }
 
-function openViewerMedia(movieId: string): Promise<WebShareMediaSource | null> {
-  return openSharedFile(movieId, playableType, { metered: true });
-}
-
 async function openOriginal(movieId: string): Promise<WebShareMediaSource | null> {
   // Over the TV Sharing cap, the TV must take the capped HLS stream; a 404 makes its player fall back to it.
   if (activeHls && await activeHls.overQualityCap(movieId).catch(() => false)) return null;
@@ -795,17 +791,12 @@ async function openOriginal(movieId: string): Promise<WebShareMediaSource | null
 const originalType = (entry: SharedEntry) => ORIGINAL_TYPES[path.extname(entry.localPath || entry.relPath).toLowerCase()] ?? null;
 
 function openViewerOriginal(movieId: string): Promise<WebShareMediaSource | null> {
-  return openSharedFile(movieId, originalType, { metered: true });
+  return openSharedFile(movieId, originalType);
 }
 
-/**
- * `metered`: browser viewer reads. Drive bytes come only from the returned stream, never from
- * range-cache fills or prefetch, so the source limiter and meters see every byte.
- */
 async function openSharedFile(
   movieId: string,
   typeFor: (entry: SharedEntry) => string | null,
-  { metered = false }: { metered?: boolean } = {},
 ): Promise<WebShareMediaSource | null> {
   const entry = sharedEntry(movieId);
   const contentType = entry && typeFor(entry);
@@ -837,15 +828,13 @@ async function openSharedFile(
     size,
     contentType,
     createStream: (start, end, signal) => {
-      if (metered) return openPlaybackRangeStream(relPath, start, end, { size, signal, readOnlyCache: true });
       allowPlaybackPrefetch(relPath);
       return openPlaybackRangeStream(relPath, start, end, { size, signal });
     },
   };
 }
 
-/** `metered`: browser viewer reads, which bypass range-cache fills and prefetch (see openSharedFile). */
-export async function openHlsSource(movieId: string, { metered = false }: { metered?: boolean } = {}): Promise<WebShareSource | null> {
+export async function openHlsSource(movieId: string): Promise<WebShareSource | null> {
   const entry = sharedEntry(movieId);
   if (!entry) return null;
 
@@ -885,7 +874,7 @@ export async function openHlsSource(movieId: string, { metered = false }: { mete
     version: `${size}|${entry.modTime ?? ""}`,
     createStream: (start, end) => {
       const bounded = end !== undefined && end < size - 1;
-      if (bounded || metered) {
+      if (bounded) {
         return openPlaybackRangeStream(relPath, start, end, { size, readOnlyCache: true });
       }
       allowPlaybackPrefetch(relPath);
@@ -929,7 +918,7 @@ export function createWebShareViewerCatalog(streaming: WebShareViewerStreaming =
     library: () => buildViewerCatalog(streaming instanceof WebShareHls ? streaming : null),
     isShared: (movieId: string) => typeof movieId === "string" && sharedEntry(movieId) !== undefined,
     isMoviePlayable: (id: string) => isSharedMoviePlayable(id, streaming instanceof WebShareHls ? streaming : null),
-    openMedia: openViewerMedia,
+    openMedia,
     openOriginal: openViewerOriginal,
     openPoster,
     openArt,
@@ -1007,7 +996,10 @@ export function setWebShareViewerEnabled(enabled: boolean): Promise<void> {
       // Probes and init segments get their own pool so a third viewer browsing never evicts a stream.
       maxConcurrentWorkers: 2, maxWorkersPerMovie: 2, maxShortWorkers: 2, listSidecarSubtitles,
       async openSource(id) {
-        const source = await openHlsSource(id, { metered: true });
+        // Viewer reads use the same RAM read-ahead as desktop and TV playback: Web Share is for the
+        // owner only, and a single sequential Drive read is too slow for high-bitrate 4K remuxes.
+        // Read-ahead bytes bypass the source limiter and meters, which count only this stream.
+        const source = await openHlsSource(id);
         if (!source || source.local) return source;
         return { ...source, async createStream(start, end) {
           return throttlePlayback(await source.createStream(start, end), {
