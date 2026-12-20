@@ -11,7 +11,7 @@
 function initPlayback(host) {
 const {
   $, lumex, ICONS, SIDEBAR_JOB_ICONS, LumexShows,
-  escapeHtml, formatDuration, isLocalMovie, isMovieMissing, safeImageUrl, showToast,
+  escapeHtml, formatDuration, isLocalMovie, isRemoteMovie = () => false, isMovieMissing, safeImageUrl, showToast,
   movieItemScope, moviePageMovie, moviePagePlayLabel, pollMeta, renderFooterStatus, renderMoviePage, renderMovies,
   scheduleRenderMovies = renderMovies,
 } = host;
@@ -35,7 +35,7 @@ let pagePrefetchPath = "";
 let hoverPrefetchTimer = 0;
 let hoverPrefetchPath = "";
 function isPrefetchableDriveMovie(movie) {
-  return Boolean(movie && movie.isVideo && !isLocalMovie(movie) && !isMovieMissing(movie) && !movie.discover);
+  return Boolean(movie && movie.isVideo && !isLocalMovie(movie) && movie.source !== "remote" && !isMovieMissing(movie) && !movie.discover);
 }
 function prewarmStreamFor(movie) {
   if (!isPrefetchableDriveMovie(movie)) return;

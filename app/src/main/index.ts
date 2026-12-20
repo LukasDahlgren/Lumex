@@ -14,11 +14,24 @@ import {
 } from "electron";
 import { getDataDir, getWindowStatePath } from "./config";
 import { isAllowedRendererUrl, registerIpcHandlers, stopSharingPowerSaveBlocker } from "./ipc";
+import type { SharingController } from "./ipc/sharing";
 import { playMovieFromUpNext } from "./ipc/playback";
+import {
+  buildQuitConfirmContent,
+  enableBrowserShareWithRetry,
+  hasBrowserShareArg,
+  stopBrowserShareForQuit,
+  type QuitConfirmRequest,
+} from "./browser-share-lifecycle";
 import { setDriveThroughputBusyCheck } from "./drive-throughput";
 import { stopDlnaServer } from "./dlna";
 import { stopWebShare } from "./web-share";
-import { closeWebShareViewerNow, notifyWebShareCloudChange, stopWebShareHostMdns } from "./web-share-host";
+import {
+  closeWebShareViewerNow,
+  isWebShareViewerEnabled,
+  notifyWebShareCloudChange,
+  stopWebShareHostMdns,
+} from "./web-share-host";
 import { flushDriveActivity, getDriveActivity } from "./drive-activity";
 import { macProfileEnabled, startMacProfile } from "./mac-profile";
 import { startWindowsProfile, windowsProfileEnabled } from "./windows-profile";
@@ -37,6 +50,7 @@ import {
   restoreActivePlayerWindows,
 } from "./player";
 import { closePlaybackProxy, getPrefetchCacheMemoryBytes, getStreamPid, getStreamPort, sampleStreamDriveReads, startStreamIdleWatchdog, stopStreamIdleWatchdog, stopStreamServer, setPlaybackStreamErrorListener, setStreamServerStartedListener, setUnindexedPlaybackListener } from "./rclone";
+import { closeRemoteHost } from "./remote-host";
 import { cancelAllSpeculativePrefetches, prefetchNextEpisode, scheduleContinueWatchingPrefetch, setPrefetchBatteryCheck } from "./playback-prefetch";
 import { invalidateWindowsHdrCache } from "./windows-hdr";
 import { invalidateMacHdrCache } from "./mac-hdr";
@@ -46,7 +60,7 @@ import { refreshCloudOnFocus, startCloudSync, stopCloudSync } from "./cloud-sync
 import { setPlaybackDiagnosticVersion } from "./playback-diagnostics";
 import { lastPlaybackRequestAt } from "./playback-trace";
 import { diagnosticLog } from "./diagnostic-log";
-import { createTray, destroyTray, refreshTrayMenu, resolveIconPath, updateTrayTooltip } from "./tray";
+import { createTray, destroyTray, refreshTrayMenu, resolveIconPath, updateTrayBrowserShare, updateTrayTooltip } from "./tray";
 import { checkForUpdates, initAutoUpdater, stopAutoUpdater } from "./updater";
 import { protectWindowsStartupPaths } from "./windows-private-paths";
 
@@ -65,9 +79,13 @@ const MIN_HEIGHT = 600;
 const DEFAULT_ZOOM_FACTOR = process.platform === "win32" ? 1.08 : 0.92;
 
 let mainWindow: BrowserWindow | null = null;
+let sharingController: SharingController | null = null;
+let browserShareAutoStartInFlight: Promise<void> | null = null;
+let browserShareTrayToggleInFlight = false;
+let windowsPlayerPrewarmed = false;
 let isQuitting = false;
 let cleanedUp = false;
-let transferClosePromptOpen = false;
+let closePromptOpen = false;
 let hiddenForPlayback = false;
 let saveBoundsTimer: NodeJS.Timeout | null = null;
 let displayHdrListenersRegistered = false;
@@ -109,6 +127,66 @@ function parseSmokeScreenshotArg(argv: string[]): string | null {
 }
 
 const SMOKE_SCREENSHOT_PATH = app.isPackaged ? null : parseSmokeScreenshotArg(process.argv);
+const START_IN_BROWSER_SHARE_MODE = !SMOKE_SCREENSHOT_PATH && hasBrowserShareArg(process.argv);
+
+function scheduleWindowsPlayerPrewarmOnce(): void {
+  if (windowsPlayerPrewarmed || SMOKE_SCREENSHOT_PATH) return;
+  windowsPlayerPrewarmed = true;
+  // Let the library finish opening before the background Windows player starts.
+  setTimeout(() => { if (!isQuitting) prewarmWindowsPlayer(); }, 5000).unref();
+}
+
+function startBrowserShareInBackground(reason: "startup" | "second-instance"): void {
+  if (!sharingController || isQuitting || isWebShareViewerEnabled() || browserShareAutoStartInFlight) return;
+  const controller = sharingController;
+  browserShareAutoStartInFlight = enableBrowserShareWithRetry(
+    {
+      isViewerEnabled: isWebShareViewerEnabled,
+      enableViewer: () => controller.setBrowserShareEnabled(true),
+      isStopped: () => isQuitting || cleanedUp,
+      log: (msg) => diagnosticLog("app", `${msg} (${reason})`),
+    },
+    { maxWaitMs: 30_000, intervalMs: 1_000 },
+  )
+    .then((result) => {
+      if (!result.ok && !result.cancelled) {
+        console.warn(`[browser-share] Could not enable browser access on ${reason}: ${result.message || "unknown error"}`);
+      }
+    })
+    .finally(() => {
+      browserShareAutoStartInFlight = null;
+    });
+}
+
+async function toggleBrowserShareFromTray(): Promise<void> {
+  if (!sharingController || browserShareTrayToggleInFlight || isQuitting) return;
+  browserShareTrayToggleInFlight = true;
+  try {
+    const nextEnabled = !isWebShareViewerEnabled();
+    const result = await sharingController.setBrowserShareEnabled(nextEnabled);
+    if (!result.ok) {
+      const detail = result.message || (nextEnabled ? "Could not start browser access." : "Could not stop browser access.");
+      diagnosticLog("app", `[BrowserShare] Tray toggle failed: ${detail}`);
+      if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
+        void dialog.showMessageBox(mainWindow, {
+          type: "warning",
+          title: "Browser access",
+          message: detail,
+          buttons: ["OK"],
+        });
+      } else {
+        void dialog.showMessageBox({
+          type: "warning",
+          title: "Browser access",
+          message: detail,
+          buttons: ["OK"],
+        });
+      }
+    }
+  } finally {
+    browserShareTrayToggleInFlight = false;
+  }
+}
 
 function loadWindowState(): WindowState {
   const fallback = getDefaultCenteredState();
@@ -349,7 +427,7 @@ function isRendererReadyForPrompt(win: BrowserWindow | null): win is BrowserWind
 }
 
 /** Asks with Lumex's own in-app dialog; resolves "keep" if the window goes away first. */
-function askQuitInRenderer(win: BrowserWindow, canBackground: boolean): Promise<QuitChoice> {
+function askQuitInRenderer(win: BrowserWindow, request: QuitConfirmRequest): Promise<QuitChoice> {
   return new Promise((resolve) => {
     const settle = (choice: QuitChoice) => {
       if (resolveQuitPrompt !== settle) return;
@@ -367,19 +445,20 @@ function askQuitInRenderer(win: BrowserWindow, canBackground: boolean): Promise<
     win.once("closed", onGone);
     win.webContents.once("render-process-gone", onGone);
     win.webContents.on("did-start-navigation", onNavigate);
-    win.webContents.send("lumex:confirm-quit", { canBackground });
+    win.webContents.send("lumex:confirm-quit", request);
   });
 }
 
-async function askQuitNatively(parent: BrowserWindow | null, canBackground: boolean): Promise<QuitChoice> {
+async function askQuitNatively(parent: BrowserWindow | null, request: QuitConfirmRequest): Promise<QuitChoice> {
+  const copy = buildQuitConfirmContent(request);
   const options: Electron.MessageBoxOptions = {
     type: "warning",
-    title: "Lumex transfers in progress",
-    message: "Lumex has active downloads or uploads.",
-    detail: "Quitting will cancel active and queued transfers managed by Lumex.",
-    buttons: canBackground
-      ? ["Keep Open", "Quit and Cancel Transfers", "Run in Background"]
-      : ["Keep Running", "Quit and Cancel Transfers"],
+    title: copy.title,
+    message: copy.message,
+    detail: request.canBackground ? copy.backgroundHint : undefined,
+    buttons: request.canBackground
+      ? [copy.keepLabel, copy.quitLabel, copy.backgroundLabel]
+      : [copy.keepLabel, copy.quitLabel],
     defaultId: 0,
     cancelId: 0,
     noLink: true,
@@ -387,37 +466,60 @@ async function askQuitNatively(parent: BrowserWindow | null, canBackground: bool
   const { response } = parent && !parent.isDestroyed() && parent.isVisible()
     ? await dialog.showMessageBox(parent, options)
     : await dialog.showMessageBox(options);
-  return response === 1 ? "quit" : response === 2 && canBackground ? "background" : "keep";
+  return response === 1 ? "quit" : response === 2 && request.canBackground ? "background" : "keep";
 }
 
-async function confirmCloseDuringTransfers(windowToClose?: BrowserWindow): Promise<void> {
-  if (transferClosePromptOpen) {
+async function confirmCloseOrQuit(windowToClose?: BrowserWindow): Promise<void> {
+  if (closePromptOpen) {
     // A second close/quit while the in-app prompt is up just brings it forward.
     if (resolveQuitPrompt && mainWindow && !mainWindow.isDestroyed()) showMainWindow();
     return;
   }
-  transferClosePromptOpen = true;
-  try {
-    const canBackground = Boolean(windowToClose);
-    const parent = windowToClose ?? mainWindow;
-    let choice: QuitChoice;
-    if (isRendererReadyForPrompt(mainWindow) && (!windowToClose || windowToClose === mainWindow)) {
-      showMainWindow();
-      choice = await askQuitInRenderer(mainWindow, canBackground);
-    } else {
-      choice = await askQuitNatively(parent, canBackground);
-    }
-    if (choice === "quit") {
+  const hasTransfers = hasActiveJobs();
+  const hasBrowserShare = isWebShareViewerEnabled();
+  if (!hasTransfers && !hasBrowserShare) {
+    if (!windowToClose) {
       isQuitting = true;
       requestQuit();
-    } else if (choice === "background" && windowToClose && !windowToClose.isDestroyed()) {
-      windowToClose.hide();
+    }
+    return;
+  }
+  closePromptOpen = true;
+  try {
+    const visibleMain = mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() ? mainWindow : null;
+    const backgroundTarget = windowToClose ?? (hasBrowserShare ? visibleMain : null);
+    const canBackground = Boolean(backgroundTarget);
+    const request: QuitConfirmRequest = { canBackground, hasTransfers, hasBrowserShare };
+    const parent = windowToClose ?? visibleMain;
+    let choice: QuitChoice;
+    if (
+      isRendererReadyForPrompt(mainWindow) &&
+      (!windowToClose || windowToClose === mainWindow) &&
+      (Boolean(windowToClose) || mainWindow.isVisible())
+    ) {
+      showMainWindow();
+      choice = await askQuitInRenderer(mainWindow, request);
+    } else {
+      choice = await askQuitNatively(parent, request);
+    }
+    if (choice === "quit") {
+      if (isWebShareViewerEnabled()) {
+        await stopBrowserShareForQuit({
+          closeViewerNow: closeWebShareViewerNow,
+          revokeAllSessions: () => sharingController?.revokeAllBrowserSessions() ?? Promise.resolve(false),
+        });
+        updateTrayBrowserShare(false);
+      }
+      isQuitting = true;
+      requestQuit();
+    } else if (choice === "background" && backgroundTarget && !backgroundTarget.isDestroyed()) {
+      backgroundTarget.hide();
       refreshTrayMenu();
     }
   } catch (err) {
-    console.error("[transfers] Could not show the close confirmation:", err);
+    console.error("[lifecycle] Could not show the close confirmation:", err);
   } finally {
-    transferClosePromptOpen = false;
+    closePromptOpen = false;
   }
 }
 
@@ -476,6 +578,7 @@ function cleanupBeforeQuit(): void {
     void stopWebShareHostMdns();
     stopStreamServer();
     closePlaybackProxy();
+    closeRemoteHost();
   } catch {
     // Ignore cleanup errors
   }
@@ -853,9 +956,9 @@ function createMainWindow(initialHtml?: string): BrowserWindow {
       return;
     }
 
-    if (transferClosePromptOpen || hasActiveJobs()) {
+    if (closePromptOpen || hasActiveJobs() || (process.platform !== "darwin" && isWebShareViewerEnabled())) {
       event.preventDefault();
-      void confirmCloseDuringTransfers(win);
+      void confirmCloseOrQuit(win);
       return;
     }
 
@@ -931,6 +1034,7 @@ function createMainWindow(initialHtml?: string): BrowserWindow {
     win.maximize();
   }
   win.show();
+  scheduleWindowsPlayerPrewarmOnce();
   void win.loadFile(initialHtml ?? rendererHtml).catch((err) => {
     // Electron aborts this navigation if the window closes or the page is reloaded.
     if (win.isDestroyed() || isAbortedNavigation(err)) return;
@@ -958,15 +1062,27 @@ if (!gotSingleInstanceLock) {
   }
 
   let starting = true;
-  app.on("second-instance", () => {
-    if (app.isReady() && !starting) showMainWindow();
+  let pendingShowMainWindow = false;
+  let pendingBrowserShareStart = false;
+  app.on("second-instance", (_event, commandLine) => {
+    const wantsBrowserShareOnly = hasBrowserShareArg(commandLine);
+    if (!app.isReady() || starting) {
+      if (wantsBrowserShareOnly) pendingBrowserShareStart = true;
+      else pendingShowMainWindow = true;
+      return;
+    }
+    if (wantsBrowserShareOnly) {
+      startBrowserShareInBackground("second-instance");
+      return;
+    }
+    showMainWindow();
   });
 
   app.whenReady().then(async () => {
     const rendererHtml = path.join(__dirname, "..", "renderer", "index.html");
     const startupHtml = path.join(__dirname, "..", "renderer", "startup.html");
     nativeTheme.themeSource = "dark";
-    if (!SMOKE_SCREENSHOT_PATH) {
+    if (!SMOKE_SCREENSHOT_PATH && !START_IN_BROWSER_SHARE_MODE) {
       createMainWindow(startupHtml);
     }
     let startupSucceeded = false;
@@ -989,9 +1105,8 @@ if (!gotSingleInstanceLock) {
           void dialog.showMessageBox(mainWindow, { type: "error", title: "Playback unavailable", message, buttons: ["OK"] });
         }
       });
-      if (!SMOKE_SCREENSHOT_PATH) {
-        // Let the library finish opening before the background Windows player starts.
-        setTimeout(() => { if (!isQuitting) prewarmWindowsPlayer(); }, 5000).unref();
+      if (!SMOKE_SCREENSHOT_PATH && !START_IN_BROWSER_SHARE_MODE) {
+        scheduleWindowsPlayerPrewarmOnce();
       }
       setUnindexedPlaybackListener((relPath) => {
         diagnosticLog("app", `[playback] ${new Date().toISOString()} no seek index: ${relPath}`);
@@ -1066,7 +1181,15 @@ if (!gotSingleInstanceLock) {
         },
       });
       setDriveThroughputBusyCheck(hasRunningTransfers);
-      registerIpcHandlers(() => mainWindow, (choice) => resolveQuitPrompt?.(choice));
+      ({ sharing: sharingController } = registerIpcHandlers(
+        () => mainWindow,
+        (choice) => resolveQuitPrompt?.(choice),
+        {
+          onBrowserShareChanged: (enabled) => {
+            updateTrayBrowserShare(enabled);
+          },
+        },
+      ));
       if (SMOKE_SCREENSHOT_PATH) {
         showMainWindow();
       }
@@ -1089,7 +1212,12 @@ if (!gotSingleInstanceLock) {
           onToggleWindow: toggleMainWindow,
           onMenuAction: sendMenuAction,
           onQuit: requestQuit,
+          isBrowserShareEnabled: isWebShareViewerEnabled,
+          onToggleBrowserShare: () => {
+            void toggleBrowserShareFromTray();
+          },
         });
+        updateTrayBrowserShare(isWebShareViewerEnabled());
         initAutoUpdater({
           getMainWindow: () => mainWindow,
           canInstall: async () => {
@@ -1121,6 +1249,16 @@ if (!gotSingleInstanceLock) {
           });
         });
       }
+      if (startupSucceeded && !SMOKE_SCREENSHOT_PATH) {
+        if (START_IN_BROWSER_SHARE_MODE || pendingBrowserShareStart) {
+          pendingBrowserShareStart = false;
+          startBrowserShareInBackground("startup");
+        }
+        if (pendingShowMainWindow) {
+          pendingShowMainWindow = false;
+          showMainWindow();
+        }
+      }
     }
   }).catch((err) => {
     const detail = err instanceof Error ? err.message : String(err);
@@ -1145,15 +1283,15 @@ if (!gotSingleInstanceLock) {
   });
 
   app.on("window-all-closed", () => {
-    if (process.platform !== "darwin") {
+    if (process.platform !== "darwin" && !isWebShareViewerEnabled() && !hasActiveJobs()) {
       app.quit();
     }
   });
 
   app.on("before-quit", (event) => {
-    if (!isQuitting && !SMOKE_SCREENSHOT_PATH && (transferClosePromptOpen || hasActiveJobs())) {
+    if (!isQuitting && !SMOKE_SCREENSHOT_PATH && (closePromptOpen || hasActiveJobs() || isWebShareViewerEnabled())) {
       event.preventDefault();
-      void confirmCloseDuringTransfers();
+      void confirmCloseOrQuit();
       return;
     }
     isQuitting = true;

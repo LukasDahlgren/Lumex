@@ -829,15 +829,125 @@ function renderHome() {
 /** Shows one sidebar list (or Home), leaving any search and movie page. */
 function setView(id) {
   const next = id === "all" || VIEW_TITLES[id] ? id : "all";
-  if (state.detailId) {
-    if (history.state?.movieId) history.replaceState(null, "");
-    closeDetail(false);
-  }
-  state.view = next;
   setSidebarOpen(false);
-  if (state.query) setQuery("");
-  else renderHome();
-  window.scrollTo(0, 0);
+  const route = { view: next, query: "", movie: "", player: false };
+  if (sameRoute(route, currentRoute())) {
+    window.scrollTo(0, 0);
+    return;
+  }
+  navigate(route);
+}
+
+// ---------- Address bar routes ----------
+// Each screen has its own address and history entry, so browser Back/Forward, reload and links work:
+//   /                Home              /#/favorites   a sidebar list
+//   /#/search/<q>    search results    /#/movie/<id>  a movie page
+// Routes live in the fragment: the host serves app.html only at "/" (its viewer policy refuses query
+// strings there), and a fragment never reaches the server. #pair= / #connect= QR links are separate
+// (takeLinkSecret). Playing adds an entry with the same address, so Back closes the player first.
+
+/** True once the library is loaded and routes can be shown (a movie route needs its movie). */
+let routesReady = false;
+
+function routeFromHash(hash = window.location.hash) {
+  const route = { view: "all", query: "", movie: "", player: false };
+  const path = String(hash || "").replace(/^#\/?/, "");
+  if (!path || path.includes("=")) return route;
+  const slash = path.indexOf("/");
+  const head = slash < 0 ? path : path.slice(0, slash);
+  let arg = "";
+  try { arg = slash < 0 ? "" : decodeURIComponent(path.slice(slash + 1)); } catch { arg = ""; }
+  if (head === "movie" && arg) route.movie = arg;
+  else if (head === "search" && arg) route.query = arg;
+  else if (VIEW_TITLES[head]) route.view = head;
+  return route;
+}
+
+function routeFromHistory() {
+  const saved = history.state?.lumexRoute;
+  if (!saved || typeof saved !== "object") return routeFromHash();
+  return {
+    view: VIEW_TITLES[saved.view] ? saved.view : "all",
+    query: typeof saved.query === "string" ? saved.query : "",
+    movie: typeof saved.movie === "string" ? saved.movie : "",
+    player: saved.player === true,
+  };
+}
+
+function urlForRoute(route) {
+  let hash = "";
+  if (route.movie) hash = `#/movie/${encodeURIComponent(route.movie)}`;
+  else if (route.query) hash = `#/search/${encodeURIComponent(route.query)}`;
+  else if (route.view !== "all") hash = `#/${route.view}`;
+  return window.location.pathname + window.location.search + hash;
+}
+
+function currentRoute() {
+  return { view: state.view, query: state.query, movie: state.detailId, player: Boolean($("playerFrame")) };
+}
+
+function sameRoute(a, b) {
+  return a.view === b.view && a.query === b.query && a.movie === b.movie && a.player === b.player;
+}
+
+/** Writes a route to the address bar. `idx` counts entries this tab pushed, so we know when Back stays in the app. */
+function writeRoute(route, { push = false, search = false } = {}) {
+  const idx = Number(history.state?.idx) || 0;
+  const entry = { lumexRoute: { ...route }, idx: push ? idx + 1 : idx };
+  if (search || (!push && history.state?.search)) entry.search = true;
+  try {
+    if (push) history.pushState(entry, "", urlForRoute(route));
+    else history.replaceState(entry, "", urlForRoute(route));
+  } catch {
+    // History is unavailable (sandboxed frame): the screens still work, just without Back.
+  }
+}
+
+/** Opens a new screen: remembers the list's scroll position, adds a history entry and shows it. */
+function navigate(route, { search = false } = {}) {
+  if (!state.detailId && history.state?.lumexRoute) {
+    try { history.replaceState({ ...history.state, scrollY: window.scrollY || 0 }, ""); } catch { /* not needed */ }
+  }
+  writeRoute(route, { push: true, search });
+  applyRoute(route);
+}
+
+/** Makes the page match a route (from a click, Back/Forward or a reload) without touching history. */
+function applyRoute(route) {
+  if (!route.player && $("playerFrame")) requestPlayerClose();
+  // A player entry can't restart playback by itself (Forward, reload): show the screen under it.
+  if (route.player && !$("playerFrame")) {
+    route = { ...route, player: false };
+    writeRoute(route);
+  }
+  const item = route.movie ? byId().get(route.movie) : null;
+  if (route.movie && !item) {
+    // The movie is gone (unshared, or a stale link): show the list it was opened from.
+    route = { ...route, movie: "" };
+    writeRoute(route);
+  }
+  const baseChanged = route.view !== state.view || route.query !== state.query;
+  if (!item && state.detailId) closeDetail(!baseChanged);
+  if (baseChanged) {
+    state.view = route.view;
+    state.query = route.query;
+    if ($("searchInput").value !== route.query) $("searchInput").value = route.query;
+    $("searchClear").classList.toggle("visible", Boolean(route.query));
+    renderHome();
+    if (!item) window.scrollTo(0, Number(history.state?.scrollY) || 0);
+  }
+  if (item && state.detailId !== item.id) openDetail(item);
+  setSidebarOpen(false);
+}
+
+/** Shows the route in the address bar once the library is loaded (first load, reload, deep link). */
+function startRoutes() {
+  const first = !routesReady;
+  routesReady = true;
+  if (!first) return;
+  const route = { ...routeFromHistory(), player: false };
+  writeRoute(route);
+  applyRoute(route);
 }
 
 /** Arrows show only when a shelf overflows, and disable at either end. */
@@ -907,7 +1017,11 @@ function shuffledBackdrops(item) {
 function renderDetail() {
   if (!state.detailId) return;
   const item = byId().get(state.detailId);
-  if (!item) return closeDetail(false);
+  if (!item) {
+    closeDetail(false);
+    if (routesReady) writeRoute(currentRoute());
+    return;
+  }
   const page = state.page;
   // A library refresh can add or drop backdrops; keep the shuffled order while it still matches.
   const backdrops = view.movieBackdrops(item);
@@ -995,8 +1109,14 @@ function loadMovieInfo(item) {
   });
 }
 
-/** Opens the desktop movie page in the pane, in place of the library. */
-function openDetail(item, { push = true } = {}) {
+/** A click on a movie: its page gets its own address and history entry. */
+function showMovie(item) {
+  if (!item || state.detailId === item.id) return;
+  navigate({ view: state.view, query: state.query, movie: item.id, player: false });
+}
+
+/** Opens the desktop movie page in the pane, in place of the library (routing goes through showMovie). */
+function openDetail(item) {
   if (!item) return;
   if (!state.detailId) {
     state.lastFocus = document.activeElement;
@@ -1015,7 +1135,6 @@ function openDetail(item, { push = true } = {}) {
   loadMovieInfo(item);
   prefetcher.detailOpened(item, () => state.detailId === item.id && !$("playerFrame"));
   detailPreloader.detailOpened(item, () => state.detailId === item.id && !$("playerFrame"));
-  if (push) history.pushState({ movieId: item.id }, "");
   $("moviePageTitle")?.focus({ preventScroll: true });
 }
 
@@ -1044,18 +1163,20 @@ function closeDetail(restoreFocus = true) {
 /** UI close: unwind the history entry the page pushed, so browser Back and our Back agree. */
 function navigateBack() {
   if (!state.detailId) return;
-  if (history.state?.movieId) history.back();
-  else closeDetail();
+  // Opened from a list in this tab: step back to it. Opened from a link or reload: replace with its list.
+  if (history.state?.lumexRoute?.movie && Number(history.state.idx) > 0) {
+    history.back();
+    return;
+  }
+  const route = { ...currentRoute(), movie: "", player: false };
+  writeRoute(route);
+  applyRoute(route);
 }
 
-/** A cast name on the movie page searches the library for it, like the desktop. */
+/** A cast name on the movie page searches the library for it, like the desktop; Back returns to the movie. */
 function searchPerson(name) {
   if (!name) return;
-  if (state.detailId) {
-    if (history.state?.movieId) history.replaceState(null, "");
-    closeDetail(false);
-  }
-  setQuery(name);
+  navigate({ view: state.view, query: name, movie: "", player: false }, { search: true });
 }
 
 // ---------- Favorites & Watchlist ----------
@@ -1117,6 +1238,7 @@ function openEmbeddedPlayer(item, startSec) {
   const preload = detailPreloader.claimForPlay(movie.id, startSec);
   if (startStandbyPlayer(movie, startSec)) {
     preload?.releaseOrClear?.();
+    pushPlayerEntry();
     return;
   }
   closeEmbeddedPlayer();
@@ -1160,6 +1282,40 @@ function openEmbeddedPlayer(item, startSec) {
     // No element fullscreen (iPhone): the frame still covers the viewport.
   }
   frame.focus();
+  pushPlayerEntry();
+}
+
+/** The open player gets a history entry with the same address, so browser Back closes it. */
+function pushPlayerEntry() {
+  if (!routesReady || history.state?.lumexRoute?.player) return;
+  writeRoute({ ...currentRoute(), player: true }, { push: true });
+}
+
+/** Back while playing: stop the way the player's own Stop does (it saves the resume point, then reports closed). */
+function requestPlayerClose() {
+  const frame = $("playerFrame");
+  if (!frame || frame.lumexClosing) return;
+  frame.lumexClosing = true;
+  let stop = null;
+  try { stop = frame.contentWindow?.lumexStopFromHost; } catch { /* not loaded */ }
+  if (typeof stop === "function") {
+    try { stop(); } catch { stop = null; }
+  }
+  // Not loaded, or it never answers: close the frame ourselves.
+  const force = () => {
+    if ($("playerFrame") !== frame) return;
+    closeEmbeddedPlayer();
+    afterPlayerClosed();
+  };
+  if (typeof stop === "function") window.setTimeout(force, 4000);
+  else force();
+}
+
+function afterPlayerClosed() {
+  scheduleBackdropRotation();
+  if (state.session && state.capabilities.useEvents && !state.events) startEvents(state.session);
+  loadLibrary(); // resume points or catalog may have changed while it played
+  prepareStandbyPlayer();
 }
 
 /**
@@ -1242,11 +1398,11 @@ window.addEventListener("message", (e) => {
   if (!fromPlayer && !fromStandby) return;
   const type = e.data?.type;
   if (type === "lumex-player-closed" && fromPlayer) {
+    const closedByBack = Boolean($("playerFrame")?.lumexClosing);
     closeEmbeddedPlayer();
-    scheduleBackdropRotation();
-    if (state.session && state.capabilities.useEvents && !state.events) startEvents(state.session);
-    loadLibrary(); // resume points or catalog may have changed while it played
-    prepareStandbyPlayer();
+    afterPlayerClosed();
+    // Closed from the player's own Stop: drop its history entry so Back doesn't land on it again.
+    if (!closedByBack && history.state?.lumexRoute?.player) history.back();
   } else if (type === "lumex-player-fullscreen" && fromPlayer) {
     setPlayerFramePseudoFullscreen(e.data?.active === true);
   } else if (type === "lumex-player-expired") {
@@ -1280,7 +1436,7 @@ async function play(item, fromStart) {
 
   const screen = currentScreen();
   if (!screen) {
-    if (!state.detailId) openDetail(item);
+    if (!state.detailId) showMovie(item);
     openScreenDialog();
     return;
   }
@@ -1330,13 +1486,20 @@ function openScreenDialog() {
 
 // ---------- Search, menu ----------
 
+/** Typing a search: the first letter adds a history entry, later edits update it, clearing steps back. */
 function setQuery(value) {
-  state.query = value;
-  if ($("searchInput").value !== value) $("searchInput").value = value;
-  $("searchClear").classList.toggle("visible", Boolean(value));
-  if (state.detailId && value) navigateBack();
-  renderHome();
-  window.scrollTo(0, 0);
+  if (value === state.query && !state.detailId) return;
+  const route = { view: state.view, query: value, movie: "", player: false };
+  if (!value && history.state?.search && Number(history.state.idx) > 0) {
+    history.back();
+    return;
+  }
+  if (value && !state.query) navigate(route, { search: true });
+  else {
+    writeRoute(route);
+    applyRoute(route);
+    window.scrollTo(0, 0);
+  }
 }
 
 /** "/" and a collapsed sidebar: open the overlay first, then focus the field. */
@@ -1417,7 +1580,7 @@ function bindEvents() {
     const item = state.rendered[Number(card.dataset.idx)];
     // Continue Watching cards resume right away, like the desktop.
     if (card.dataset.resume === "true" && view.resumePosition(item?.progress) > 0) play(item, false);
-    else openDetail(item);
+    else showMovie(item);
   });
   window.addEventListener("resize", syncRowArrows);
 
@@ -1440,10 +1603,12 @@ function bindEvents() {
       renderDetail();
     }
   });
-  window.addEventListener("popstate", (e) => {
-    const item = e.state?.movieId && byId().get(e.state.movieId);
-    if (item) openDetail(item, { push: false });
-    else closeDetail();
+  // Back/Forward, and an address edited by hand (which arrives without our state: stamp it).
+  window.addEventListener("popstate", () => {
+    if (!routesReady) return;
+    const route = routeFromHistory();
+    if (!history.state?.lumexRoute) writeRoute(route);
+    applyRoute(route);
   });
 
   // Sidebar: lists, Library section, brand (Home), Back, and the overlay on narrow windows.
@@ -1608,6 +1773,7 @@ async function loadLibrary() {
     state.homeShelves = Array.isArray(data.homeShelves) ? data.homeShelves : [];
     renderHome();
     renderDetail();
+    startRoutes(); // first successful load: show the address's screen
   } catch (err) {
     if (err?.status === 401) return handleAuthLost(err);
     const info = classifyPlaybackError(err, "Could not load the shared library", "Check that Lumex is still running on the host.");

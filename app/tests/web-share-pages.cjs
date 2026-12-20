@@ -220,7 +220,7 @@ describe("Web Sharing browser pages", () => {
     const player = readText(path.join(assetsDir, "player.js"));
     const html = readText(path.join(webShareDir, "player.html"));
     const css = readText(path.join(assetsDir, "player.css"));
-    for (const id of ["qualityWrap", "qualityBtn", "qualityMenu", "qualityList"]) {
+    for (const id of ["qualityWrap", "qualityBtn", "qualityMenu", "qualityList", "qualityBitrate", "qualityBitrateOut"]) {
       assert.ok(html.includes(`id="${id}"`), `player.html should define #${id}`);
     }
     for (const value of ['"auto"', '"original"', '"1080p"', '"720p"']) {

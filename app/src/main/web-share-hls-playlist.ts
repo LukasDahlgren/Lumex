@@ -156,10 +156,24 @@ export function variantName(v: VariantKey): string {
   return v.mode === "none" ? "noaudio" : `a${v.audioOrdinal}-${v.mode}`;
 }
 
+export const CUSTOM_BITRATE_MIN_MBPS = 2;
+export const CUSTOM_BITRATE_MAX_MBPS = 100;
+const CUSTOM_BITRATE_RE = /^([1-9]\d{0,2})mbps$/;
+
+/** Parse a custom `?quality=<N>mbps` ceiling (integer 2..100 Mbps), or null if not one. */
+export function parseCustomBitrateMbps(value: string | null | undefined): number | null {
+  if (typeof value !== "string") return null;
+  const m = CUSTOM_BITRATE_RE.exec(value);
+  if (!m) return null;
+  const mbps = Number(m[1]);
+  return Number.isInteger(mbps) && mbps >= CUSTOM_BITRATE_MIN_MBPS && mbps <= CUSTOM_BITRATE_MAX_MBPS ? mbps : null;
+}
+
 /** `?quality=` value; missing or empty means "auto". Unknown values are rejected (null). */
 export function parseQuality(value: string | null): WebShareQuality | null {
   if (value === null || value === "" || value === "auto") return "auto";
-  return value === "original" || value === "1080p" || value === "720p" ? value : null;
+  if (value === "original" || value === "1080p" || value === "720p") return value;
+  return parseCustomBitrateMbps(value) !== null ? value as WebShareQuality : null;
 }
 
 /** Quality, video and audio format the browser asked for in the master URL. */

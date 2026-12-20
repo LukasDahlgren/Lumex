@@ -165,10 +165,18 @@ const ASSET_EXTENSIONS = new Set([
 
 type QueryRule = (value: string) => boolean;
 const QUALITY = new Set(["auto", "original", "1080p", "720p"]);
+const CUSTOM_QUALITY_RE = /^([1-9]\d{0,2})mbps$/;
+function isValidQuality(v: string): boolean {
+  if (QUALITY.has(v)) return true;
+  const m = CUSTOM_QUALITY_RE.exec(v);
+  if (!m) return false;
+  const mbps = Number(m[1]);
+  return mbps >= 2 && mbps <= 100;
+}
 const VIDEO = new Set(["auto", "h264"]);
 const SOUND = new Set(["auto", "flac"]);
 const HLS_CHOICE_RULES: Record<string, QueryRule> = {
-  quality: (v) => QUALITY.has(v),
+  quality: isValidQuality,
   video: (v) => VIDEO.has(v),
   sound: (v) => SOUND.has(v),
 };

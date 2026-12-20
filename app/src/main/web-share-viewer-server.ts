@@ -11,6 +11,7 @@ import { WebSharePlaybackAdmission, type PlaybackRange } from "./web-share-playb
 import { deliverPlaybackRange, PlaybackWorkLimiter } from "./web-share-playback-stream";
 import type { PlaybackLimiters } from "./web-share-playback-bandwidth";
 import { isWebShareProfiling, profileEvent } from "./web-share-profile";
+import { parseCustomBitrateMbps } from "./web-share-hls-playlist";
 import { holdDownloadsForPlayback } from "./playback-bandwidth";
 
 type ViewerProgressStatus = "playing" | "paused" | "ended";
@@ -267,7 +268,7 @@ export async function listenViewer(opts: Options) {
       const quality = r.query.get("quality");
       const video = r.query.get("video");
       const audio = r.query.get("audio");
-      const transcode = video === "h264" || quality === "720p" || quality === "1080p";
+      const transcode = video === "h264" || quality === "720p" || quality === "1080p" || parseCustomBitrateMbps(quality) !== null;
       // Among HLS requests only the master playlist may give the transcode slot back.
       // Variant and segment requests only upgrade, so adaptive switching cannot thrash the slot.
       if (transcode || r.hlsPath === "master.m3u8") {

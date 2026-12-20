@@ -306,7 +306,30 @@ export interface LibraryCacheFile {
   files: LibraryRawItem[];
 }
 
-export type LibrarySource = "drive" | "local";
+export type LibrarySource = "drive" | "local" | "remote";
+
+export interface RemoteHostState {
+  configured: boolean;
+  enabled: boolean;
+  connected: boolean;
+  url: string;
+  hostLabel: string;
+  needsAuth: boolean;
+  movieCount: number;
+  lastSyncedAt: string | null;
+  error: string | null;
+}
+
+export interface RemoteHostConnectRequest {
+  url: string;
+  password: string;
+}
+
+export interface RemoteHostActionResponse {
+  ok: boolean;
+  state: RemoteHostState;
+  error?: string;
+}
 
 export interface LocalLibraryItem {
   path: string;
@@ -390,6 +413,7 @@ export interface LibraryResponse {
   seededFromMeta: boolean;
   space: SpaceInfo | null;
   files: LibraryFilePayload[];
+  remoteHost?: RemoteHostState;
 }
 
 export interface MetaResponse {
@@ -1016,6 +1040,7 @@ export interface LumexBridge {
   onWebShareState: (cb: (state: WebShareState) => void) => () => void;
   getWebShareManagementState: () => Promise<WebShareManagementState>;
   setWebShareViewerEnabled: (enabled: boolean) => Promise<WebShareManagementActionResult>;
+  onWebShareViewerChanged: (cb: (enabled: boolean) => void) => () => void;
   setWebSharePassword: (password: string) => Promise<WebShareManagementActionResult>;
   revokeWebShareSession: (sessionId: string) => Promise<WebShareManagementActionResult>;
   revokeWebShareRememberedDevice: (deviceId: string) => Promise<WebShareManagementActionResult>;
@@ -1044,6 +1069,10 @@ export interface LumexBridge {
   onCloudState: (cb: (change: { reload: boolean; progress?: Record<string, MovieProgress | null>; watchlistChanged?: boolean }) => void) => () => void;
   getAppInfo: () => Promise<AppInfo>;
   onTitlebarHover: (cb: (hovered: boolean) => void) => () => void;
+  getRemoteHostState: () => Promise<RemoteHostState>;
+  connectRemoteHost: (req: RemoteHostConnectRequest) => Promise<RemoteHostActionResponse>;
+  disconnectRemoteHost: () => Promise<RemoteHostActionResponse>;
+  testRemoteHost: () => Promise<RemoteHostActionResponse>;
   getLibrary: () => Promise<LibraryResponse>;
   syncDrive: () => Promise<LibraryResponse>;
   getMeta: () => Promise<MetaResponse>;
@@ -1064,7 +1093,7 @@ export interface LumexBridge {
   removeFromWatchlist: (id: string) => Promise<WatchlistResponse>;
   reorderWatchlist: (orderedIds: string[]) => Promise<WatchlistResponse>;
   /** browseOnly: a movie the user does not own; its description is never saved to disk or the shared cache. */
-  getMovieDescription: (title: string, year: string, posterUrl?: string, browseOnly?: boolean) => Promise<MovieDescription | null>;
+  getMovieDescription: (title: string, year: string, posterUrl?: string, browseOnly?: boolean, moviePath?: string) => Promise<MovieDescription | null>;
   /** TMDB TV description and art for a show page; null when unknown or without a TMDB key. */
   getShowDescription: (show: string, year?: string) => Promise<MovieDescription | null>;
   /** Sets or clears the manual movie/episode classification for up to 2000 files at once. */
@@ -1127,7 +1156,7 @@ export interface LumexBridge {
   setupFinish: (outcome: "skipped" | "local" | "cloud") => Promise<{ ok: boolean; error?: string }>;
   openDataDir: () => Promise<{ ok: boolean }>;
   answerQuitPrompt: (choice: "keep" | "quit" | "background") => Promise<void>;
-  onConfirmQuit: (cb: (request: { canBackground: boolean }) => void) => () => void;
+  onConfirmQuit: (cb: (request: { canBackground: boolean; hasTransfers: boolean; hasBrowserShare: boolean }) => void) => () => void;
   getUpdateState: () => Promise<UpdateState>;
   checkForUpdates: () => Promise<UpdateState>;
   downloadUpdate: () => Promise<{ ok: boolean; error?: string }>;

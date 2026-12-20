@@ -22,6 +22,7 @@ import {
   type WebShareMovieInfo,
   type WebSharePlayerState,
   type WebShareProgressUpdate,
+  type WebShareQuality,
   type WebShareRole,
   type WebShareScreen,
   type WebShareSession,
@@ -31,6 +32,7 @@ import {
 } from "../shared/web-share-protocol";
 import { isRfc1918Ipv4, normalizeClientIp, selectPrivateLanAddress } from "./lan-network";
 import { qrSvgFor } from "./qr-code";
+import { parseQuality } from "./web-share-hls-playlist";
 import { sharingActivity, type SharingStreamHandle } from "./sharing-activity";
 import {
   WebSharePairing,
@@ -187,7 +189,7 @@ export interface HlsPrewarmParams {
   /** `?audio=` track id; omitted = the default track. */
   audio?: string;
   /** `?quality=`; omitted = "auto". */
-  quality?: "auto" | "original" | "1080p" | "720p";
+  quality?: WebShareQuality;
   /** `?video=`; omitted = "auto". */
   video?: "auto" | "h264";
   /** `?sound=`; omitted = "auto". */
@@ -2018,8 +2020,10 @@ function parseHlsPrewarm(value: unknown): Omit<HlsPrewarmParams, "preferAac"> | 
     out.audio = h.audio;
   }
   if (h.quality !== undefined) {
-    if (h.quality !== "auto" && h.quality !== "original" && h.quality !== "1080p" && h.quality !== "720p") return null;
-    out.quality = h.quality;
+    if (typeof h.quality !== "string" || !h.quality) return null;
+    const parsedQuality = parseQuality(h.quality);
+    if (!parsedQuality) return null;
+    out.quality = parsedQuality;
   }
   if (h.video !== undefined) {
     if (h.video !== "auto" && h.video !== "h264") return null;

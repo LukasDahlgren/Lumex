@@ -7,6 +7,7 @@ import { assertVideoHeader, HEADER_BYTES } from "./media-safety";
 import { isPlaybackTraceEnabled, tracePlayback } from "./playback-trace";
 import { matroskaCuesOffset } from "./matroska";
 import { getLiveStreamPort, isPermittedPlaybackStreamUrl } from "./rclone";
+import { getRemoteStreamPort, isPermittedRemoteStreamUrl } from "./remote-host";
 
 export { matroskaCuesOffset };
 
@@ -15,13 +16,19 @@ export type WindowsStreamKind = "movie" | "subtitle";
 export interface WindowsStreamAuthorization {
   /** Returns the currently listening Lumex loopback proxy port (> 0), or 0 when inactive. */
   getProxyPort: () => number;
+  /** Optional extra authorized loopback ports (for example, the Remote Host proxy). */
+  getAdditionalProxyPorts?: () => number[];
   /** Returns true only if `url` targets an actively permitted Lumex stream for `kind`. */
   isPermittedStream: (url: string, kind: WindowsStreamKind) => boolean;
 }
 
 const defaultWindowsStreamAuthorization: WindowsStreamAuthorization = {
   getProxyPort: getLiveStreamPort,
-  isPermittedStream: isPermittedPlaybackStreamUrl,
+  getAdditionalProxyPorts: () => {
+    const remotePort = getRemoteStreamPort();
+    return remotePort > 0 ? [remotePort] : [];
+  },
+  isPermittedStream: (url, kind) => isPermittedPlaybackStreamUrl(url, kind) || isPermittedRemoteStreamUrl(url, kind),
 };
 
 interface AuthorizedRemoteTarget {
@@ -411,14 +418,15 @@ export class WindowsMediaBroker {
     } catch {
       throw new Error(errorMessage);
     }
-    const livePort = this.streamAuth.getProxyPort();
+    const allowedPorts = [
+      this.streamAuth.getProxyPort(),
+      ...(this.streamAuth.getAdditionalProxyPorts?.() ?? []),
+    ].filter((port) => Number.isSafeInteger(port) && port >= 1 && port <= 65535);
+    const parsedPort = parsed.port ? Number(parsed.port) : 0;
     if (
-      !Number.isSafeInteger(livePort) ||
-      livePort < 1 ||
-      livePort > 65535 ||
+      !allowedPorts.includes(parsedPort) ||
       parsed.protocol !== "http:" ||
       parsed.hostname !== "127.0.0.1" ||
-      parsed.port !== String(livePort) ||
       parsed.username ||
       parsed.password ||
       parsed.search ||
@@ -426,6 +434,7 @@ export class WindowsMediaBroker {
     ) {
       throw new Error(errorMessage);
     }
+    const livePort = parsedPort;
     const match = /^\/stream\/([A-Za-z0-9_-]+)\/([^/]+)$/.exec(parsed.pathname);
     if (!match) throw new Error(errorMessage);
     if (!this.streamAuth.isPermittedStream(url, kind)) {

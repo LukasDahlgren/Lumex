@@ -134,6 +134,7 @@ const ORIGINAL_TYPES: Record<string, string> = {
   ".ts": "video/mp2t",
   ".m2ts": "video/mp2t",
   ".avi": "video/x-msvideo",
+  ".wmv": "video/x-ms-wmv",
 };
 const MAX_OVERVIEW_CHARS = 2000;
 const POSTER_WARM_CONCURRENCY = 4;

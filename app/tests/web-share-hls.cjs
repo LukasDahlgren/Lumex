@@ -332,8 +332,10 @@ describe("sidecar subtitles and quality query", () => {
   test("?quality= parsing and propagation into media playlist URIs", () => {
     assert.equal(hls.parseQuality(null), "auto");
     assert.equal(hls.parseQuality(""), "auto");
-    for (const q of ["auto", "original", "1080p", "720p"]) assert.equal(hls.parseQuality(q), q);
-    assert.equal(hls.parseQuality("4k"), null);
+    for (const q of ["auto", "original", "1080p", "720p", "2mbps", "40mbps", "100mbps"]) assert.equal(hls.parseQuality(q), q);
+    for (const bad of ["4k", "0mbps", "1mbps", "101mbps", "04mbps", "40.5mbps", "40m"]) assert.equal(hls.parseQuality(bad), null, bad);
+    assert.equal(hls.parseCustomBitrateMbps("40mbps"), 40);
+    assert.equal(hls.parseCustomBitrateMbps("1080p"), null);
     const segs = [{ index: 0, duration: 5 }, { index: 1, duration: 4 }];
     const plain = hls.buildMediaPlaylist(segs);
     assert.match(plain, /URI="init\.mp4"/);
@@ -342,6 +344,28 @@ describe("sidecar subtitles and quality query", () => {
     assert.match(capped, /URI="init\.mp4\?quality=720p"/);
     assert.match(capped, /^0\.m4s\?quality=720p$/m);
     assert.match(capped, /^1\.m4s\?quality=720p$/m);
+    const custom = hls.buildMediaPlaylist(segs, hls.streamQuery({ quality: "40mbps", video: "auto" }));
+    assert.match(custom, /URI="init\.mp4\?quality=40mbps"/);
+    assert.match(custom, /^0\.m4s\?quality=40mbps$/m);
+
+    // Custom bitrate keeps source resolution (scale=false) and only transcodes sources above the ceiling.
+    const host = new hls.WebShareHls({ openSource: async () => null });
+    try {
+      const highPlan = { video: { height: 2160 }, bitrateKbps: 84_000 };
+      const lowPlan = { video: { height: 2160 }, bitrateKbps: 25_000 };
+      const cap = host.activeCapDecision(highPlan, "40mbps");
+      assert.deepEqual(cap, {
+        maxBitrateMbps: 40,
+        configuredBitrateMbps: 40,
+        overBitrate: true,
+        maxResolution: 0,
+        scale: false,
+        capKey: "tc-40-0",
+      });
+      assert.equal(host.activeCapDecision(lowPlan, "40mbps"), null);
+    } finally {
+      host.close();
+    }
   });
 });
 

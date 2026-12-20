@@ -12,7 +12,7 @@ function initMovieActions(host) {
 const {
   $, lumex, ICONS, LumexShows, mainPane, lastOpeningBackdropByPath,
   escapeHtml, formatResumeClock, resumePosition,
-  currentMovie, isContinueWatchingItem, markImageLoaded, navigateBack, openCleanConfirmModal, openFolderPicker,
+  currentMovie, isContinueWatchingItem, isRemoteMovie = () => false, markImageLoaded, navigateBack, openCleanConfirmModal, openFolderPicker,
   playEnter, pollMeta, removeFromCache, renderBadges, renderMovies, scrollRowStrip, searchLibraryFor,
   showToast, showUndoToast, toggleArchiveMovie, validateLibrarySelection,
 } = host;
@@ -28,6 +28,11 @@ function listToggles(movie) {
   const isWatched = Boolean(movie.progress?.watched);
   const isFavorite = Boolean(movie.favorite);
   const inWatchlist = Boolean(dw?.SVG && dw.isMovieInWatchlist(movie));
+  if (isRemoteMovie(movie)) {
+    return [
+      { action: "favorite", icon: ICONS.star, label: isFavorite ? "Remove from Favorites" : "Add to Favorites", short: isFavorite ? "− Favorite" : "+ Favorite", on: isFavorite, cls: "is-favorite" },
+    ];
+  }
   return [
     { action: "watched", icon: ICONS.eye, label: isWatched ? "Mark as not watched" : "Mark as watched", short: isWatched ? "− Watched" : "+ Watched", on: isWatched, cls: "is-watched" },
     { action: "favorite", icon: ICONS.star, label: isFavorite ? "Remove from Favorites" : "Add to Favorites", short: isFavorite ? "− Favorite" : "+ Favorite", on: isFavorite, cls: "is-favorite" },
@@ -336,6 +341,7 @@ function openMovieContextMenu(item, x, y) {
   const liveSession = host.playback.activePlayback.slice().reverse().find((entry) => entry.path === moviePath);
   // Watched / Favorite / Watchlist: one row of icon toggles instead of three text rows.
   const toggles = listToggles(movie);
+  const remote = isRemoteMovie(movie);
   // Each inner array is one group; groups are split by a divider.
   const groups = [
     liveSession
@@ -343,12 +349,12 @@ function openMovieContextMenu(item, x, y) {
       : resume
       ? [
         { action: "resume", icon: ICONS.play, label: "Resume", hint: formatResumeClock(resume), cls: "primary", aria: `Resume from ${formatResumeClock(resume)}` },
-        { action: "play-start", icon: ICONS.reset, label: "Play from start" },
+        ...(!remote ? [{ action: "play-start", icon: ICONS.reset, label: "Play from start" }] : []),
       ]
       : [{ action: "play", icon: ICONS.play, label: "Play", cls: "primary" }],
     [{ action: "open-page", icon: ICONS.info, label: "Movie page" }],
   ];
-  if (resume && !liveSession && isContinueWatchingItem(item)) {
+  if (resume && !remote && !liveSession && isContinueWatchingItem(item)) {
     groups.push([{ action: "remove-continue", icon: ICONS.closeSm, label: "Remove from Continue Watching", cls: "subtle" }]);
   }
   const menu = document.createElement("div");

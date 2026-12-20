@@ -58,6 +58,7 @@ Neither restricted service account has access to `%USERPROFILE%`, `%APPDATA%\rcl
 - `scripts/Check-Health.ps1` — Host-only loopback check for service state, restricted SIDs, loopback-only binds (`47101`, `47102`), Caddy admin disabled (`2019`), authenticated gateway `/health` on port 47103, TLS certificate expiry warning, and firewall state.
 - `scripts/Emergency-Shutdown.ps1` — Independent cutoff (`-Mode InternetOnly` disables TCP 443 firewall rule while keeping LAN/Tailscale; `-Mode Full` disables firewall, calls loopback session revocation if reachable, and stops Caddy + Gateway without touching Lumex Desktop).
 - `scripts/Rollback-Remove.ps1` — Staged rollback (`-Mode TrialRollback` removes only trial firewall rules + optional `-RollbackDns`, keeping local LAN/Tailscale services; `-Mode FullRemove` deletes services + firewall rules + optional `-PurgeData`).
+- `scripts/Configure-AutoHost.ps1` — Optional opt-in for unattended power-button-only hosting (`-Action Enable | Disable | Status`, `-WhatIf`). Sets `LumexWebShareCaddy` and `LumexWebShareGateway` to `Automatic` and registers an `AtLogOn` task that locks the screen (`rundll32.exe user32.dll,LockWorkStation`) and starts `Lumex.exe --browser-share` silently in the tray. Pair with Microsoft Sysinternals Autologon if you want boot-to-locked-desktop without manual sign-in.
 - `validation/mock-gateway.mjs`, `validation/mock-host-backend.mjs`, `validation/validate-offline.mjs` — Offline validation suite using real Caddy (when installed) and loopback mocks.
 
 ## Credential recovery

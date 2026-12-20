@@ -30,6 +30,12 @@ export interface SharingIpcDependencies {
   management?: WebShareManagementClient;
   isViewerEnabled?: () => boolean;
   setViewerEnabled?: (enabled: boolean) => Promise<void>;
+  onBrowserShareChanged?: (enabled: boolean) => void;
+}
+
+export interface SharingController {
+  setBrowserShareEnabled: (enabled: boolean) => Promise<WebShareManagementActionResult>;
+  revokeAllBrowserSessions: () => Promise<boolean>;
 }
 
 function unavailableState(viewerEnabled: boolean, message: string): WebShareManagementState {
@@ -48,10 +54,19 @@ function unavailableState(viewerEnabled: boolean, message: string): WebShareMana
   };
 }
 
-export function registerSharingIpcHandlers(ctx: IpcContext, deps: SharingIpcDependencies = {}): void {
+export function registerSharingIpcHandlers(
+  ctx: IpcContext,
+  deps: SharingIpcDependencies = {},
+): SharingController {
   const { handleTrusted, getMainWindow, syncSharingPowerSaveBlocker, choosePlaybackStart } = ctx;
   const isViewerEnabled = deps.isViewerEnabled ?? isWebShareViewerEnabled;
   const setViewerEnabled = deps.setViewerEnabled ?? setWebShareViewerEnabled;
+  const notifyBrowserShareChanged = () => {
+    const enabled = isViewerEnabled();
+    deps.onBrowserShareChanged?.(enabled);
+    const win = getMainWindow();
+    if (win && !win.isDestroyed()) win.webContents.send("lumex:web-share-viewer-changed", enabled);
+  };
 
   const managementClient = (): WebShareManagementClient | null => {
     if (deps.management) return deps.management;
@@ -123,6 +138,42 @@ export function registerSharingIpcHandlers(ctx: IpcContext, deps: SharingIpcDepe
     typeof deviceId === "string" ? withActiveMdnsUrl(revokeWebShareDevice(deviceId)) : getWebShareHostState(),
   );
 
+  const setBrowserShareEnabled = async (enabled: boolean): Promise<WebShareManagementActionResult> => {
+    try {
+      if (enabled) {
+        const { gateway } = await loadManagementState();
+        if (!gateway.reachable || !gateway.passwordConfigured) {
+          throw new Error("Connect the gateway and set a password before enabling browser access.");
+        }
+        if (!await flushPendingRevoke(managementClient())) {
+          throw new Error("Could not sign out earlier browser sessions. Try again when the gateway responds.");
+        }
+      }
+      await setViewerEnabled(enabled);
+      syncSharingPowerSaveBlocker();
+      notifyBrowserShareChanged();
+      if (!enabled) {
+        pendingRevokeAll = true;
+        if (!await flushPendingRevoke(managementClient())) {
+          return {
+            ok: false,
+            error: "unavailable",
+            message: "Browser access stopped. Browser sessions will be signed out when the gateway reconnects.",
+            state: await loadManagementState(),
+          };
+        }
+      }
+    } catch (err) {
+      return {
+        ok: false,
+        error: "unavailable",
+        message: errorMessage(err) || "Could not update browser access.",
+        state: await loadManagementState(),
+      };
+    }
+    return { ok: true, state: await loadManagementState() };
+  };
+
   handleTrusted("lumex:getWebShareManagementState", async (): Promise<WebShareManagementState> => loadManagementState());
 
   handleTrusted(
@@ -131,33 +182,7 @@ export function registerSharingIpcHandlers(ctx: IpcContext, deps: SharingIpcDepe
       if (typeof enabled !== "boolean") {
         return { ok: false, error: "bad_request", message: "Invalid browser access value." };
       }
-      try {
-        if (enabled) {
-          const { gateway } = await loadManagementState();
-          if (!gateway.reachable || !gateway.passwordConfigured) {
-            throw new Error("Connect the gateway and set a password before enabling browser access.");
-          }
-          if (!await flushPendingRevoke(managementClient())) {
-            throw new Error("Could not sign out earlier browser sessions. Try again when the gateway responds.");
-          }
-        }
-        await setViewerEnabled(enabled);
-        syncSharingPowerSaveBlocker();
-        if (!enabled) {
-          pendingRevokeAll = true;
-          if (!await flushPendingRevoke(managementClient())) return { ok: false, error: "unavailable",
-            message: "Browser access stopped. Browser sessions will be signed out when the gateway reconnects.",
-            state: await loadManagementState() };
-        }
-      } catch (err) {
-        return {
-          ok: false,
-          error: "unavailable",
-          message: errorMessage(err) || "Could not update browser access.",
-          state: await loadManagementState(),
-        };
-      }
-      return { ok: true, state: await loadManagementState() };
+      return setBrowserShareEnabled(enabled);
     },
   );
 
@@ -242,4 +267,12 @@ export function registerSharingIpcHandlers(ctx: IpcContext, deps: SharingIpcDepe
   handleTrusted("lumex:respondDlnaDevice", (_event, ip: string, decision: DlnaDeviceDecision, label?: string) =>
     respondDlnaDevice(ip, decision, label, publishDlnaState),
   );
+
+  return {
+    setBrowserShareEnabled,
+    revokeAllBrowserSessions: async () => {
+      pendingRevokeAll = true;
+      return flushPendingRevoke(managementClient());
+    },
+  };
 }

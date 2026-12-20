@@ -11,6 +11,7 @@ import type {
   LumexBridge,
   MovieProgress,
   HdrPrompt,
+  RemoteHostConnectRequest,
   RenameRequest,
   UpdateState,
   UploadFilesRequest,
@@ -47,6 +48,17 @@ const api: LumexBridge = {
   },
   getWebShareManagementState: () => ipcRenderer.invoke("lumex:getWebShareManagementState"),
   setWebShareViewerEnabled: (enabled: boolean) => ipcRenderer.invoke("lumex:setWebShareViewerEnabled", enabled),
+  onWebShareViewerChanged: (cb: (enabled: boolean) => void) => {
+    const handler = (_event: IpcRendererEvent, enabled: unknown) => {
+      try {
+        cb(Boolean(enabled));
+      } catch {
+        // Ignore renderer callback errors
+      }
+    };
+    ipcRenderer.on("lumex:web-share-viewer-changed", handler);
+    return () => ipcRenderer.removeListener("lumex:web-share-viewer-changed", handler);
+  },
   setWebSharePassword: (password: string) => ipcRenderer.invoke("lumex:setWebSharePassword", password),
   revokeWebShareSession: (sessionId: string) => ipcRenderer.invoke("lumex:revokeWebShareSession", sessionId),
   revokeWebShareRememberedDevice: (deviceId: string) => ipcRenderer.invoke("lumex:revokeWebShareRememberedDevice", deviceId),
@@ -92,6 +104,10 @@ const api: LumexBridge = {
     ipcRenderer.on("lumex:titlebar-hover", handler);
     return () => ipcRenderer.removeListener("lumex:titlebar-hover", handler);
   },
+  getRemoteHostState: () => ipcRenderer.invoke("lumex:getRemoteHostState"),
+  connectRemoteHost: (req: RemoteHostConnectRequest) => ipcRenderer.invoke("lumex:connectRemoteHost", req),
+  disconnectRemoteHost: () => ipcRenderer.invoke("lumex:disconnectRemoteHost"),
+  testRemoteHost: () => ipcRenderer.invoke("lumex:testRemoteHost"),
   getLibrary: () => ipcRenderer.invoke("lumex:getLibrary"),
   syncDrive: () => ipcRenderer.invoke("lumex:syncDrive"),
   getMeta: () => ipcRenderer.invoke("lumex:getMeta"),
@@ -116,8 +132,8 @@ const api: LumexBridge = {
   addToWatchlist: (req: WatchlistAddRequest) => ipcRenderer.invoke("lumex:addToWatchlist", req),
   removeFromWatchlist: (id: string) => ipcRenderer.invoke("lumex:removeFromWatchlist", id),
   reorderWatchlist: (orderedIds: string[]) => ipcRenderer.invoke("lumex:reorderWatchlist", orderedIds),
-  getMovieDescription: (title, year, poster, browseOnly) =>
-    ipcRenderer.invoke("lumex:getMovieDescription", title, year, poster, browseOnly === true),
+  getMovieDescription: (title, year, poster, browseOnly, moviePath) =>
+    ipcRenderer.invoke("lumex:getMovieDescription", title, year, poster, browseOnly === true, typeof moviePath === "string" ? moviePath : undefined),
   getShowDescription: (show, year) => ipcRenderer.invoke("lumex:getShowDescription", show, year),
   setMediaClassification: (entries) => ipcRenderer.invoke("lumex:setMediaClassification", entries),
   getImdbRating: (titleId, browseOnly) => ipcRenderer.invoke("lumex:getImdbRating", titleId, browseOnly === true),
@@ -190,10 +206,17 @@ const api: LumexBridge = {
   copyText: (text: string) => ipcRenderer.invoke("lumex:copyText", text),
   openDataDir: () => ipcRenderer.invoke("lumex:openDataDir"),
   answerQuitPrompt: (choice: "keep" | "quit" | "background") => ipcRenderer.invoke("lumex:answerQuitPrompt", choice),
-  onConfirmQuit: (cb: (request: { canBackground: boolean }) => void) => {
-    const handler = (_event: IpcRendererEvent, request: { canBackground?: unknown }) => {
+  onConfirmQuit: (cb: (request: { canBackground: boolean; hasTransfers: boolean; hasBrowserShare: boolean }) => void) => {
+    const handler = (
+      _event: IpcRendererEvent,
+      request: { canBackground?: unknown; hasTransfers?: unknown; hasBrowserShare?: unknown },
+    ) => {
       try {
-        cb({ canBackground: Boolean(request?.canBackground) });
+        cb({
+          canBackground: Boolean(request?.canBackground),
+          hasTransfers: Boolean(request?.hasTransfers),
+          hasBrowserShare: Boolean(request?.hasBrowserShare),
+        });
       } catch {
         // Ignore renderer callback errors
       }

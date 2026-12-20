@@ -988,7 +988,39 @@ async function runAppScenario(runId, { fetchHandler, initialSearch = "", initial
   globalThis.fetch = mockFetch;
   globalThis.localStorage = localStorage;
   globalThis.sessionStorage = sessionStorage;
-  globalThis.history = { state: null, pushState() {}, replaceState() {}, back() {} };
+  // A session history like the browser's: entries with state + URL, popstate on back/forward (async).
+  const historyEntries = [{ state: null, url: `/${initialSearch}${initialHash}` }];
+  const historyNav = { index: 0, leftApp: 0 };
+  const showUrl = (url) => {
+    const at = url.indexOf("#");
+    fakeWin.location.hash = at < 0 ? "" : url.slice(at);
+    fakeWin.location.href = `https://lumex.example${url}`;
+  };
+  const fakeHistory = {
+    get state() { return historyEntries[historyNav.index].state; },
+    get length() { return historyEntries.length; },
+    pushState(state, _title, url) {
+      historyEntries.splice(historyNav.index + 1);
+      historyEntries.push({ state: structuredClone(state), url: url ?? historyEntries[historyNav.index].url });
+      historyNav.index += 1;
+      showUrl(historyEntries[historyNav.index].url);
+    },
+    replaceState(state, _title, url) {
+      historyEntries[historyNav.index] = { state: structuredClone(state), url: url ?? historyEntries[historyNav.index].url };
+      showUrl(historyEntries[historyNav.index].url);
+    },
+    go(delta) {
+      const next = historyNav.index + delta;
+      if (next < 0) { historyNav.leftApp += 1; return; }
+      if (next >= historyEntries.length) return;
+      historyNav.index = next;
+      showUrl(historyEntries[next].url);
+      setImmediate(() => fakeWin.dispatchEvent({ type: "popstate", state: historyEntries[next].state }));
+    },
+    back() { this.go(-1); },
+    forward() { this.go(1); },
+  };
+  globalThis.history = fakeHistory;
   globalThis.EventSource = class FakeEventSource {
     constructor(url) { sseUrls.push(url); }
     addEventListener() {}
@@ -1008,6 +1040,9 @@ async function runAppScenario(runId, { fetchHandler, initialSearch = "", initial
     navigated,
     sseUrls,
     fakeWin,
+    history: fakeHistory,
+    historyEntries,
+    historyNav,
     cleanup() {
       for (const id of timers) origClearTimeout(id);
       globalThis.setTimeout = saved.setTimeout;
@@ -1161,6 +1196,132 @@ test("app.js viewer session: shared lists work, transfers/private calls suppress
   }
 });
 
+test("app.js gives each screen an address: Back/Forward, reload and deep links work", async () => {
+  const library = () => makeJsonResponse(200, {
+    movies: [
+      { id: "m1", title: "Arrival", year: 2016, playable: true, delivery: "original", favorite: true },
+      { id: "m2", title: "Blade Runner", year: 1982, playable: true, delivery: "original" },
+    ],
+    watchlist: [],
+  });
+  const fetchHandler = (url) => {
+    if (url === "/api/session") return makeJsonResponse(200, VIEWER_SESSION);
+    if (url === "/api/library") return library();
+    return makeJsonResponse(404, { ok: false, error: "not_found" });
+  };
+  const moviePageOpen = (h) => h.byId.get("moviePage").hidden === false;
+  const settle = () => flushMicrotasks();
+
+  const h = await runAppScenario("app-routes-1", { fetchHandler });
+  try {
+    assert.equal(h.fakeWin.location.hash, "", "Home has the bare address");
+    assert.equal(h.history.state?.lumexRoute?.view, "all");
+
+    // A sidebar list gets its own entry; Back returns Home.
+    h.byId.get("sidebarNav").querySelector('[data-sidebar-filter="favorites"]').click();
+    await settle();
+    assert.equal(h.fakeWin.location.hash, "#/favorites");
+    assert.equal(h.byId.get("pageTitle").textContent, "Favorites");
+
+    // A movie from that list: Back closes it to the list, Back again to Home, Forward reopens.
+    h.byId.get("home").querySelector(".movie-card").click();
+    await settle();
+    assert.equal(h.fakeWin.location.hash, "#/movie/m1");
+    assert.equal(moviePageOpen(h), true);
+    h.history.back();
+    await settle();
+    assert.equal(moviePageOpen(h), false);
+    assert.equal(h.fakeWin.location.hash, "#/favorites");
+    assert.equal(h.byId.get("pageTitle").textContent, "Favorites");
+    h.history.back();
+    await settle();
+    assert.equal(h.fakeWin.location.hash, "");
+    assert.equal(h.byId.get("pageTitle").textContent, "");
+    h.history.forward();
+    await settle();
+    h.history.forward();
+    await settle();
+    assert.equal(moviePageOpen(h), true, "Forward reopens the movie");
+
+    // The page's own close button steps back like browser Back.
+    h.byId.get("sidebarBackBtn").click();
+    await settle();
+    assert.equal(moviePageOpen(h), false);
+    assert.equal(h.fakeWin.location.hash, "#/favorites");
+
+    // Search: one entry for the whole query; clearing steps back to the list.
+    const input = h.byId.get("searchInput");
+    for (const value of ["b", "bl", "bla"]) {
+      input.value = value;
+      input.dispatchEvent({ type: "input", target: input, bubbles: false });
+    }
+    await settle();
+    assert.equal(h.fakeWin.location.hash, "#/search/bla");
+    const depth = h.historyNav.index;
+    input.value = "";
+    input.dispatchEvent({ type: "input", target: input, bubbles: false });
+    await settle();
+    assert.equal(h.historyNav.index, depth - 1, "clearing the search unwinds its entry");
+    assert.equal(h.fakeWin.location.hash, "#/favorites");
+    assert.equal(input.value, "");
+    assert.equal(h.historyNav.leftApp, 0, "Back never left the app");
+
+    // Playing adds an entry at the same address: Back asks the player to stop (it saves the resume point).
+    h.byId.get("home").querySelector(".movie-card").click();
+    await settle();
+    h.byId.get("moviePageContent").querySelector('[data-action="play"]').click();
+    const frame = h.doc.getElementById("playerFrame");
+    assert.ok(frame, "player opened");
+    assert.equal(h.history.state?.lumexRoute?.player, true);
+    assert.equal(h.fakeWin.location.hash, "#/movie/m1");
+    let stops = 0;
+    frame.contentWindow = { lumexStopFromHost: () => { stops += 1; } };
+    h.history.back();
+    await settle();
+    assert.equal(stops, 1, "Back stops through the player");
+    assert.equal(moviePageOpen(h), true, "the movie page stays under the player");
+    // The player reports closed after saving: the frame goes and history stays put.
+    const index = h.historyNav.index;
+    h.fakeWin.dispatchEvent({ type: "message", origin: "https://lumex.example", source: frame.contentWindow, data: { type: "lumex-player-closed" } });
+    await settle();
+    assert.equal(h.doc.getElementById("playerFrame"), null);
+    assert.equal(h.historyNav.index, index);
+
+    // The player's own Stop drops its entry, so the next Back closes the movie page.
+    h.byId.get("moviePageContent").querySelector('[data-action="play"]').click();
+    const frame2 = h.doc.getElementById("playerFrame");
+    frame2.contentWindow = {};
+    h.fakeWin.dispatchEvent({ type: "message", origin: "https://lumex.example", source: frame2.contentWindow, data: { type: "lumex-player-closed" } });
+    await settle();
+    assert.equal(h.history.state?.lumexRoute?.player, false);
+    assert.equal(h.fakeWin.location.hash, "#/movie/m1");
+  } finally {
+    h.cleanup();
+  }
+
+  // A deep link (or reload) opens the movie; closing it shows Home without leaving the site.
+  const deep = await runAppScenario("app-routes-2", { fetchHandler, initialHash: "#/movie/m2" });
+  try {
+    assert.equal(moviePageOpen(deep), true, "deep link opens the movie page");
+    deep.byId.get("sidebarBackBtn").click();
+    await settle();
+    assert.equal(moviePageOpen(deep), false);
+    assert.equal(deep.fakeWin.location.hash, "");
+    assert.equal(deep.historyNav.leftApp, 0);
+  } finally {
+    deep.cleanup();
+  }
+
+  // A stale link to a movie that is gone falls back to Home.
+  const stale = await runAppScenario("app-routes-3", { fetchHandler, initialHash: "#/movie/gone" });
+  try {
+    assert.equal(moviePageOpen(stale), false);
+    assert.equal(stale.fakeWin.location.hash, "");
+  } finally {
+    stale.cleanup();
+  }
+});
+
 test("app.js redirects to /login and clears view when GET /api/session returns 401 unauthenticated", async () => {
   const h = await runAppScenario("app-expired-1", {
     fetchHandler: (url) => {
@@ -1254,6 +1415,8 @@ async function runPlayerScenario(runId, { search = "?movieId=m1", fetchHandler, 
     qualityBtn: "button",
     qualityMenu: { tag: "div", hidden: true },
     qualityList: "div",
+    qualityBitrate: { tag: "input", value: "40", attributes: { min: "4", max: "100" } },
+    qualityBitrateOut: "output",
     infoBtn: "button",
     airplayBtn: { tag: "button", hidden: true },
     pipBtn: { tag: "button", hidden: true },
@@ -1788,6 +1951,55 @@ test("player.js releases handed-off detail preload store and stream token when m
     const stops = h.mockFetch.calls.filter((c) => c.url === "/api/playback");
     assert.equal(stops.length, 1);
     assert.deepEqual(JSON.parse(stops[0].init.body), { token: "tok_handed_early", stop: true });
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("player.js custom bitrate slider updates readout on input and reloads HLS with ?quality=<N>mbps on change", async () => {
+  const h = await runPlayerScenario("viewer-custom-bitrate", {
+    userAgent: "Safari",
+    canPlayType: () => "probably",
+    hostFrame: { lumexInitialMovie: { id: "m1", title: "Movie", delivery: "hls" } },
+    fetchHandler(url) {
+      if (url === "/api/session") return makeJsonResponse(200, VIEWER_SESSION);
+      if (url === "/api/stream/m1") return makeJsonResponse(200, { token: "tok_cb" });
+      if (url === "/api/movie/m1") return makeJsonResponse(200, {
+        movieId: "m1", delivery: "hls", sourceVideo: { codec: "hevc", is10Bit: true, range: "PQ" },
+        audioTracks: [{ id: "a0", label: "English · 7.1 · DTS-HD MA", codec: "DTS-HD MA", channels: 8, delivered: "aac", lossless: true }],
+        subtitleTracks: [], playback: { mode: "compatible", container: "MKV", videoCodec: "HEVC Main 10", bitrateKbps: 84_000 },
+      });
+      return makeJsonResponse(404, {});
+    },
+  });
+  try {
+    const video = h.byId.get("videoEl");
+    video.dispatchEvent({ type: "loadedmetadata" });
+    video.currentTime = 120;
+    const beforeSrc = video.src;
+    const slider = h.byId.get("qualityBitrate");
+    const out = h.byId.get("qualityBitrateOut");
+
+    // Dragging updates live readout without reloading mid-drag.
+    slider.value = "36";
+    slider.dispatchEvent({ type: "input" });
+    await flushMicrotasks();
+    assert.equal(out.textContent, "36 Mbps");
+    assert.equal(video.src, beforeSrc);
+
+    // Releasing commits custom bitrate ?quality=36mbps at the same position (and keeps AAC, not FLAC).
+    slider.dispatchEvent({ type: "change" });
+    await flushMicrotasks();
+    const url = new URL(video.src, "https://lumex.example");
+    assert.equal(url.pathname, "/s/tok_cb/hls/m1/master.m3u8");
+    assert.equal(url.searchParams.get("quality"), "36mbps");
+    assert.equal(url.searchParams.get("start"), "120.000");
+    assert.equal(url.searchParams.has("sound"), false);
+
+    // Info panel displays Custom (36 Mbps).
+    h.byId.get("infoBtn").click();
+    const text = h.byId.get("infoRows").children.map((c) => c.textContent);
+    assert.ok(text.includes("Custom (36 Mbps)"), `expected Custom (36 Mbps) in info rows: ${JSON.stringify(text)}`);
   } finally {
     h.cleanup();
   }

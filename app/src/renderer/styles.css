@@ -7240,6 +7240,12 @@ body.keyboard-nav .episode-row:focus-visible { background: var(--surface-hover);
 
 /* First-run setup assistant (setup-wizard.js). */
 .setup-settings-row { flex-direction: row; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.remote-host-status { display: flex; align-items: flex-start; gap: 10px; min-width: 0; flex: 1; }
+.remote-host-dot { width: 8px; height: 8px; border-radius: 50%; margin-top: 5px; flex: 0 0 auto; background: var(--muted); }
+.remote-host-dot.is-ok { background: var(--green); }
+.remote-host-dot.is-warn { background: var(--yellow); }
+.remote-host-actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+.remote-host-connect-row { display: flex; align-items: center; gap: 8px; margin-top: 2px; }
 .setup-dialog { width: min(600px, calc(100vw - 24px)); max-height: calc(100vh - 24px); display: none; flex-direction: column; overflow: hidden; }
 .setup-dialog[open] { display: flex; }
 .setup-head-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }

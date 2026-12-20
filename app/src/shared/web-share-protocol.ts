@@ -225,7 +225,12 @@ export interface WebShareEpisode {
 }
 
 export type WebShareDelivery = "original" | "hls";
-export type WebShareQuality = "auto" | "original" | "1080p" | "720p";
+/**
+ * HLS `?quality=`: "auto" follows the host's TV Sharing cap (if any), "original" skips any cap
+ * (video copied), "1080p" (15 Mbps) / "720p" (8 Mbps) cap resolution and bitrate, and "<N>mbps"
+ * (integer 2-100) caps bitrate while keeping the source resolution (e.g. 4K at 40 Mbps).
+ */
+export type WebShareQuality = "auto" | "original" | "1080p" | "720p" | `${number}mbps`;
 /**
  * HLS `?video=`: "auto" keeps the source codec (HEVC is usually copied); "h264" asks for an 8-bit
  * H.264 transcode (at most 1080p), tone-mapped to SDR when the source is HDR. The player picks

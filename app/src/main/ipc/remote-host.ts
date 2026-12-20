@@ -1,0 +1,44 @@
+import type { RemoteHostActionResponse, RemoteHostConnectRequest, RemoteHostState } from "../../shared/types";
+import { connectRemoteHost, disconnectRemoteHost, getRemoteHostState, testRemoteHost } from "../remote-host";
+import { errorMessage, type IpcContext } from "./shared";
+
+export function registerRemoteHostIpcHandlers(ctx: IpcContext): void {
+  const { handleTrusted } = ctx;
+
+  handleTrusted("lumex:getRemoteHostState", (): RemoteHostState => getRemoteHostState());
+
+  handleTrusted(
+    "lumex:connectRemoteHost",
+    async (_event, req: RemoteHostConnectRequest): Promise<RemoteHostActionResponse> => {
+      try {
+        const url = typeof req?.url === "string" ? req.url : "";
+        const password = typeof req?.password === "string" ? req.password : "";
+        return await connectRemoteHost(url, password);
+      } catch (err) {
+        return { ok: false, state: getRemoteHostState(), error: errorMessage(err) };
+      }
+    },
+  );
+
+  handleTrusted(
+    "lumex:disconnectRemoteHost",
+    async (): Promise<RemoteHostActionResponse> => {
+      try {
+        return await disconnectRemoteHost();
+      } catch (err) {
+        return { ok: false, state: getRemoteHostState(), error: errorMessage(err) };
+      }
+    },
+  );
+
+  handleTrusted(
+    "lumex:testRemoteHost",
+    async (): Promise<RemoteHostActionResponse> => {
+      try {
+        return await testRemoteHost();
+      } catch (err) {
+        return { ok: false, state: getRemoteHostState(), error: errorMessage(err) };
+      }
+    },
+  );
+}

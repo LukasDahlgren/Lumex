@@ -12,7 +12,7 @@ function initMoviePage(host) {
 const {
   $, lumex, ICONS, LumexShows, mainPane, lastOpeningBackdropByPath,
   escapeHtml, formatDate, formatDuration, getMetaAudio, getMetaVideoCodec, hasResumeTimestamp, humanSize,
-  imageLoadedClass, isDv, isImax, isLocalMovie, isMovieCleaned, isMovieMissing, movieLocation, movieResolutionLabel,
+  imageLoadedClass, isDv, isImax, isLocalMovie, isRemoteMovie = () => false, isMovieCleaned, isMovieMissing, movieLocation, movieResolutionLabel,
   playbackLabel, safeImageUrl,
   animateMoviePageExit, closeSharingPage, currentMovie, playEnter, renderMovies, syncHomeRowScrollButtons,
 } = host;
@@ -96,7 +96,7 @@ function openMoviePage(movie, returnIdx = -1, transfer = null, discover = null, 
   renderMoviePage();
   if (!discover && !transfer) {
     host.schedulePagePrefetch(movie);
-    if (!isLocalMovie(movie)) {
+    if (!isLocalMovie(movie) && !isRemoteMovie(movie)) {
       // The page prefetch itself usually produces a fresh sample a few seconds later.
       refreshDriveThroughput();
       const page = host.moviePage;
@@ -154,7 +154,7 @@ function refreshDriveThroughput() {
 }
 
 function shouldShowBandwidthWarning(page, movie) {
-  return Boolean(movie && !isLocalMovie(movie) && !isMovieMissing(movie) && !movie.transfer && !page.discover && movie.isVideo);
+  return Boolean(movie && !isLocalMovie(movie) && !isRemoteMovie(movie) && !isMovieMissing(movie) && !movie.transfer && !page.discover && movie.isVideo);
 }
 
 function movieAverageBitrate(movie) {
@@ -312,14 +312,15 @@ function renderSimilarMovies(items) {
 function renderMovieFileDetails(movie, expanded, action) {
   const meta = movie.meta?.error ? {} : (movie.meta || {});
   const local = isLocalMovie(movie);
+  const remote = isRemoteMovie(movie);
   const transfer = movie.transfer;
   const fps = Number(meta.fps);
   const resolution = [meta.resolution, meta.width && meta.height ? `${meta.width} × ${meta.height}` : ""]
     .filter(Boolean).join(" · ");
   const size = movie.size > 0 ? humanSize(movie.size) : "";
   const copyButton = `<button class="btn btn-icon movie-spec-copy" type="button" data-page-action="copy" aria-label="${local ? "Copy local file path" : "Copy stream URL"}" title="${local ? "Copy local file path" : "Copy stream URL"}">${ICONS.copy}</button>`;
-  const streamUrl = !local && !transfer && host.streamBase ? movieLocation(movie) : "";
-  const summary = [meta.resolution, meta.hdr, getMetaVideoCodec(meta), getMetaAudio(meta), size, transfer ? transfer.type.label : local ? "Local" : "Cloud"]
+  const streamUrl = !local && !remote && !transfer && host.streamBase ? movieLocation(movie) : "";
+  const summary = [meta.resolution, meta.hdr, getMetaVideoCodec(meta), getMetaAudio(meta), size, transfer ? transfer.type.label : local ? "Local" : remote ? "Remote host" : "Cloud"]
     .filter(Boolean);
   const groups = [
     ["Video", [
@@ -337,12 +338,14 @@ function renderMovieFileDetails(movie, expanded, action) {
       ["Subtitle tracks", meta.subtitleTracks],
       ["TV compatibility", isMovieCleaned(movie) ? (movie.meta.sanitized.mode === "reencode" ? "Deep Cleaned" : "Cleaned") : ""],
     ]],
-    ["Skip markers", transfer || !window.LumexSkipMarkers ? []
+    ["Skip markers", transfer || remote || !window.LumexSkipMarkers ? []
       : window.LumexSkipMarkers.summaryRows(movie, host.playback.activePlayback.slice().reverse().find((entry) => entry.path === movie.path))],
     ["File", [
       ...(transfer ? [
         ["Source", { text: transfer.job.localPath || transfer.job.url || movie.name, mono: true }],
         ["Destination", { text: transfer.job.dest || "", mono: true }],
+      ] : remote ? [
+        ["Storage", "Remote host"],
       ] : [
         ["Location", { text: movie.localPath || movie.path, mono: true, extra: local ? copyButton : "" }],
         ["Storage", local ? "On this computer" : "Cloud storage"],
@@ -375,7 +378,7 @@ function renderMovieFileDetails(movie, expanded, action) {
     </h2>
     <div id="moviePageFileSpecs" class="movie-page-file-body"${expanded ? "" : " hidden"}>
       <div class="movie-spec-grid">${specs}</div>
-      ${transfer ? "" : `<div class="movie-page-file-footer">${action("edit", "Edit movie", ICONS.edit)}${movie.isVideo && window.LumexSkipMarkers ? action("skip-markers", "Skip markers", ICONS.clock) : ""}</div>`}
+      ${transfer || remote ? "" : `<div class="movie-page-file-footer">${action("edit", "Edit movie", ICONS.edit)}${movie.isVideo && window.LumexSkipMarkers ? action("skip-markers", "Skip markers", ICONS.clock) : ""}</div>`}
     </div>
   </section>`;
 }
@@ -539,7 +542,7 @@ function renderMoviePage() {
     // An episode page describes its show; episode titles never go to the movie lookup.
     const descriptionRequest = LumexShows.isEpisode(movie)
       ? lumex.getShowDescription?.(movie.episode.show, movie.episode.showYear)
-      : lumex.getMovieDescription?.(title, year, poster, Boolean(page.discover));
+      : lumex.getMovieDescription?.(title, year, poster, Boolean(page.discover), movie.path);
     page.descriptionPending = Boolean(descriptionRequest);
     descriptionRequest?.catch(() => null).then((description) => {
       if (host.moviePage !== page || page.metadataKey !== metadataKey) return;
@@ -613,23 +616,26 @@ function renderMoviePage() {
   const inWatchlist = Boolean(window.LumexDiscoverWatchlist?.isMovieInWatchlist?.(movie));
   const dwSvg = window.LumexDiscoverWatchlist?.SVG;
   const local = isLocalMovie(movie);
+  const remote = isRemoteMovie(movie);
   const missing = isMovieMissing(movie);
   const action = (name, label, icon, variant = "", pressed) =>
     `<button class="btn ${variant}" type="button" data-page-action="${name}"${pressed === undefined ? "" : ` aria-pressed="${pressed}"`}>${icon}<span>${escapeHtml(label)}</span></button>`;
   // A divider goes before each of these: organize / info / progress / destructive.
   const PAGE_OPTION_GROUP_STARTS = new Set(["details", hasResumeTimestamp(movie) ? "reset-progress" : "archive", "delete"]);
-  const options = [
-    ["folders", "Manage folders", ICONS.folder],
-    ["edit", "Edit movie", ICONS.edit],
-    ...(movie.isVideo !== false ? [["classify", LumexShows.isEpisode(movie) ? "Edit episode info…" : "Movie or TV episode…", LumexShows.TV_ICON]] : []),
-    ["details", "File details", ICONS.info],
-    ["copy", local ? "Copy local file path" : "Copy stream URL", ICONS.copy],
-    ...(!local && !missing ? [["download", "Download", ICONS.download]] : []),
-    ...(hasResumeTimestamp(movie) ? [["reset-progress", "Reset timestamp", ICONS.reset]] : []),
-    ["archive", movie.archived ? "Restore from archive" : "Archive", movie.archived ? ICONS.unarchive : ICONS.archive],
-    ["delete", local ? "Remove local movie" : "Delete from cloud storage", ICONS.trash],
-    ...(missing ? [["remove-cache", "Remove missing entry", ICONS.trash]] : []),
-  ];
+  const options = remote
+    ? [["details", "File details", ICONS.info]]
+    : [
+      ["folders", "Manage folders", ICONS.folder],
+      ["edit", "Edit movie", ICONS.edit],
+      ...(movie.isVideo !== false ? [["classify", LumexShows.isEpisode(movie) ? "Edit episode info…" : "Movie or TV episode…", LumexShows.TV_ICON]] : []),
+      ["details", "File details", ICONS.info],
+      ["copy", local ? "Copy local file path" : "Copy stream URL", ICONS.copy],
+      ...(!local && !missing ? [["download", "Download", ICONS.download]] : []),
+      ...(hasResumeTimestamp(movie) ? [["reset-progress", "Reset timestamp", ICONS.reset]] : []),
+      ["archive", movie.archived ? "Restore from archive" : "Archive", movie.archived ? ICONS.unarchive : ICONS.archive],
+      ["delete", local ? "Remove local movie" : "Delete from cloud storage", ICONS.trash],
+      ...(missing ? [["remove-cache", "Remove missing entry", ICONS.trash]] : []),
+    ];
   const fileDetailsHtml = page.discover ? "" : renderMovieFileDetails(movie, page.fileDetailsExpanded, action);
   const bandwidthHtml = shouldShowBandwidthWarning(page, movie) ? renderBandwidthWarning(movie) : "";
   const similarHtml = renderSimilarMovies(page.similar);
@@ -698,10 +704,10 @@ function renderMoviePage() {
             <div class="movie-page-actions movie-page-hero-actions">
               ${movie.isVideo && !missing ? action("play", moviePagePlayLabel(movie), ICONS.play, "btn-primary") : ""}
               ${page.discover ? action("find-index", "Find on index", ICONS.external, "btn-primary") + action("add-link", "Add link…", ICONS.link) : ""}
-              ${transfer || page.discover ? "" : `<button class="btn movie-page-favorite movie-page-watched" type="button" data-page-action="watched" aria-label="Watched" aria-pressed="${played}" title="${played ? "Mark as not watched" : "Mark as watched"}">${ICONS.eye}</button>`}
+              ${transfer || page.discover || remote ? "" : `<button class="btn movie-page-favorite movie-page-watched" type="button" data-page-action="watched" aria-label="Watched" aria-pressed="${played}" title="${played ? "Mark as not watched" : "Mark as watched"}">${ICONS.eye}</button>`}
               ${transfer || page.discover ? "" : `<button class="btn movie-page-favorite" type="button" data-page-action="favorite" aria-label="Favorite" aria-pressed="${favorite}" title="${favorite ? "Remove from Favorites" : "Add to Favorites"}">${ICONS.star}</button>`}
-              ${!transfer && dwSvg ? `<button class="btn movie-page-favorite" type="button" data-page-action="${page.discover ? "discover-watchlist" : "watchlist"}" aria-label="${inWatchlist ? "Remove from Watchlist" : "Add to Watchlist"}" aria-pressed="${inWatchlist}" title="${inWatchlist ? "Remove from Watchlist" : "Add to Watchlist"}">${inWatchlist ? dwSvg.bookmarkFill : dwSvg.bookmark}</button>` : ""}
-              ${!local && !missing && !transfer && !page.discover ? `<button class="btn movie-page-icon-button" type="button" data-page-action="share-tv" aria-label="Share to TV" title="Share to TV">${ICONS.tv}</button>` : ""}
+              ${!transfer && !remote && dwSvg ? `<button class="btn movie-page-favorite" type="button" data-page-action="${page.discover ? "discover-watchlist" : "watchlist"}" aria-label="${inWatchlist ? "Remove from Watchlist" : "Add to Watchlist"}" aria-pressed="${inWatchlist}" title="${inWatchlist ? "Remove from Watchlist" : "Add to Watchlist"}">${inWatchlist ? dwSvg.bookmarkFill : dwSvg.bookmark}</button>` : ""}
+              ${!local && !remote && !missing && !transfer && !page.discover ? `<button class="btn movie-page-icon-button" type="button" data-page-action="share-tv" aria-label="Share to TV" title="Share to TV">${ICONS.tv}</button>` : ""}
               ${description?.imdbUrl ? `<a class="btn" href="${escapeHtml(description.imdbUrl)}" target="_blank" rel="noopener noreferrer">View on IMDb</a>` : ""}
               ${transfer || page.discover ? "" : `<button id="moviePageOptionsButton" class="btn movie-page-icon-button movie-page-options-button" type="button" popovertarget="moviePageOptions" aria-label="More movie actions" title="More movie actions">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>

@@ -95,6 +95,7 @@ import {
   buildMasterPlaylist,
   buildMediaPlaylist,
   parseAudioFormat,
+  parseCustomBitrateMbps,
   parseHlsPath,
   parseQuality,
   parseVideoFormat,
@@ -140,6 +141,7 @@ export {
   isValidHlsSubPath,
   isValidTrackId,
   parseAudioFormat,
+  parseCustomBitrateMbps,
   parseHlsPath,
   parseQuality,
   parseVideoFormat,
@@ -1781,7 +1783,12 @@ export class WebShareHls implements WebShareStreaming {
     quality: WebShareQuality,
   ): { maxBitrateMbps: number; configuredBitrateMbps: number; overBitrate: boolean; maxResolution: number; scale: boolean; capKey: string } | null {
     if (quality === "original") return null;
-    const raw: WebShareQualityCap | undefined = quality === "auto" ? this.opts.getQualityCap?.() : QUALITY_PRESETS[quality];
+    const customMbps = parseCustomBitrateMbps(quality);
+    const raw: WebShareQualityCap | undefined = quality === "auto"
+      ? this.opts.getQualityCap?.()
+      : customMbps !== null
+        ? { maxBitrateMbps: customMbps, maxResolution: 0 }
+        : QUALITY_PRESETS[quality as "1080p" | "720p"];
     if (!raw) return null;
     const configuredBitrateMbps = typeof raw.maxBitrateMbps === "number" && Number.isFinite(raw.maxBitrateMbps) && raw.maxBitrateMbps > 0
       ? raw.maxBitrateMbps

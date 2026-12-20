@@ -10,7 +10,8 @@ import { registerCloudIpcHandlers } from "./ipc/cloud";
 import { registerDiscoverIpcHandlers } from "./ipc/discover";
 import { registerLibraryIpcHandlers } from "./ipc/library";
 import { choosePlaybackStart, registerPlaybackIpcHandlers } from "./ipc/playback";
-import { registerSharingIpcHandlers } from "./ipc/sharing";
+import { registerRemoteHostIpcHandlers } from "./ipc/remote-host";
+import { registerSharingIpcHandlers, type SharingController } from "./ipc/sharing";
 import { registerTransfersIpcHandlers } from "./ipc/transfers";
 
 export function isAllowedRendererUrl(
@@ -59,10 +60,15 @@ export function stopSharingPowerSaveBlocker(): void {
   syncSharingPowerSaveBlocker(false);
 }
 
+export interface RegisterIpcOptions {
+  onBrowserShareChanged?: (enabled: boolean) => void;
+}
+
 export function registerIpcHandlers(
   getMainWindow: () => BrowserWindow | null,
   answerQuitPrompt: (choice: "keep" | "quit" | "background") => void = () => {},
-): void {
+  options: RegisterIpcOptions = {},
+): { sharing: SharingController } {
   const isTrustedSender = (event: Electron.IpcMainInvokeEvent | null | undefined): boolean => {
     const win = getMainWindow();
     if (!win || (typeof win.isDestroyed === "function" && win.isDestroyed())) {
@@ -110,10 +116,14 @@ export function registerIpcHandlers(
   };
 
   registerAppIpcHandlers(ctx);
-  registerSharingIpcHandlers(ctx);
+  const sharing = registerSharingIpcHandlers(ctx, {
+    onBrowserShareChanged: options.onBrowserShareChanged,
+  });
   registerCloudIpcHandlers(ctx);
+  registerRemoteHostIpcHandlers(ctx);
   registerLibraryIpcHandlers(ctx);
   registerDiscoverIpcHandlers(ctx);
   registerPlaybackIpcHandlers(ctx);
   registerTransfersIpcHandlers(ctx);
+  return { sharing };
 }

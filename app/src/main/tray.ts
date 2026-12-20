@@ -8,11 +8,14 @@ export interface TrayCallbacks {
   onToggleWindow: () => void;
   onMenuAction: (action: string) => void;
   onQuit: () => void;
+  isBrowserShareEnabled?: () => boolean;
+  onToggleBrowserShare?: () => void;
 }
 
 let trayInstance: Tray | null = null;
 let trayCallbacks: TrayCallbacks | null = null;
 let lastActiveJobCount = 0;
+let lastBrowserShareEnabled = false;
 
 export function resolveIconPath(preferIco: boolean, macAppIcon = false): string | null {
   const names = macAppIcon ? ["icon-mac.png", "icon.png"] : preferIco ? ["icon.ico", "icon.png"] : ["icon.png", "icon.ico"];
@@ -80,6 +83,7 @@ function buildContextMenu(): Menu {
   const cbs = trayCallbacks;
   const win = cbs?.getMainWindow() ?? null;
   const isVisible = Boolean(win && !win.isDestroyed() && win.isVisible() && !win.isMinimized());
+  const browserShareOn = Boolean(cbs?.isBrowserShareEnabled?.() ?? lastBrowserShareEnabled);
 
   return Menu.buildFromTemplate([
     {
@@ -88,6 +92,17 @@ function buildContextMenu(): Menu {
         cbs?.onToggleWindow();
       },
     },
+    ...(cbs?.onToggleBrowserShare
+      ? [
+          { type: "separator" as const },
+          {
+            label: browserShareOn ? "Stop Browser Access" : "Start Browser Access",
+            click: () => {
+              cbs.onToggleBrowserShare?.();
+            },
+          },
+        ]
+      : []),
     { type: "separator" },
     {
       label: "Sync Library from Cloud",
@@ -129,15 +144,28 @@ export function refreshTrayMenu(): void {
   trayInstance.setContextMenu(buildContextMenu());
 }
 
-export function updateTrayTooltip(activeJobCount: number): void {
-  lastActiveJobCount = Math.max(0, Math.floor(activeJobCount || 0));
+function renderTrayTooltip(): void {
   if (!trayInstance || trayInstance.isDestroyed()) return;
+  const parts: string[] = [];
   if (lastActiveJobCount > 0) {
     const noun = lastActiveJobCount === 1 ? "active transfer" : "active transfers";
-    trayInstance.setToolTip(`Lumex — ${lastActiveJobCount} ${noun}`);
-  } else {
-    trayInstance.setToolTip("Lumex");
+    parts.push(`${lastActiveJobCount} ${noun}`);
   }
+  if (lastBrowserShareEnabled) {
+    parts.push("Browser access on");
+  }
+  trayInstance.setToolTip(parts.length ? `Lumex — ${parts.join(" · ")}` : "Lumex");
+}
+
+export function updateTrayTooltip(activeJobCount: number): void {
+  lastActiveJobCount = Math.max(0, Math.floor(activeJobCount || 0));
+  renderTrayTooltip();
+}
+
+export function updateTrayBrowserShare(enabled: boolean): void {
+  lastBrowserShareEnabled = Boolean(enabled);
+  renderTrayTooltip();
+  refreshTrayMenu();
 }
 
 export function createTray(callbacks: TrayCallbacks): Tray | null {

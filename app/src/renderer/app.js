@@ -636,6 +636,7 @@ function renderFolders(now) {
   setHtmlIfChanged($("folderNav"), topHtml + sharingHtml + libraryHtml + foldersHtml);
   syncSharingNav();
   sharingCtl?.refreshNav();
+window.LumexRemoteHostSettings?.init({ $, lumex, showToast, loadLibrary });
   const moreWrap = $("sidebarMore");
   const moreItems = $("sidebarMoreItems");
   const moreFilters = $("sidebarMoreFilters");
@@ -1011,6 +1012,10 @@ function isLocalMovie(movie) {
   return movie.source === "local";
 }
 
+function isRemoteMovie(movie) {
+  return movie?.source === "remote";
+}
+
 function isMovieMissing(movie) {
   return isLocalMovie(movie) ? movie.missingOnDisk : movie.missingOnDrive;
 }
@@ -1115,7 +1120,7 @@ const moviePageUi = window.LumexMoviePage.init({
   set moviePageTrail(value) { moviePageTrail = value; },
   $, lumex, ICONS, LumexShows, mainPane, lastOpeningBackdropByPath,
   escapeHtml, formatDate, formatDuration, getMetaAudio, getMetaVideoCodec, hasResumeTimestamp, humanSize,
-  imageLoadedClass, isDv, isImax, isLocalMovie, isMovieCleaned, isMovieMissing, movieLocation, movieResolutionLabel,
+  imageLoadedClass, isDv, isImax, isLocalMovie, isRemoteMovie, isMovieCleaned, isMovieMissing, movieLocation, movieResolutionLabel,
   playbackLabel, safeImageUrl,
   animateMoviePageExit, closeSharingPage, currentMovie, playEnter, renderMovies, syncHomeRowScrollButtons,
   get moviePage() { return moviePage; },
@@ -1294,7 +1299,7 @@ document.addEventListener("wheel", (event) => {
 const movieActions = window.LumexMovieActions.init({
   $, lumex, ICONS, LumexShows, mainPane, lastOpeningBackdropByPath,
   escapeHtml, formatResumeClock, resumePosition,
-  currentMovie, isContinueWatchingItem, markImageLoaded, navigateBack, openCleanConfirmModal, openFolderPicker,
+  currentMovie, isContinueWatchingItem, isRemoteMovie, markImageLoaded, navigateBack, openCleanConfirmModal, openFolderPicker,
   playEnter, pollMeta, removeFromCache, renderBadges, renderMovies, scrollRowStrip, searchLibraryFor,
   showToast, showUndoToast, toggleArchiveMovie, validateLibrarySelection,
   get allMovies() { return allMovies; },
@@ -1983,11 +1988,14 @@ async function loadLibrary(refresh = false, opts = {}) {
     }
 
     remoteName = data.remote || remoteName || "movies-crypt:";
+    const remoteHost = data.remoteHost || null;
 
     const syncNote = lastSyncedAt
       ? `Last synced: ${formatDate(lastSyncedAt)}`
       : (seededFromMeta ? "Seeded from local cache — click Sync to refresh" : "Not synced yet");
-    refreshBtn.title = `Sync library from cloud storage • ${syncNote}`;
+    refreshBtn.title = remoteHost?.enabled
+      ? `Refresh library from ${remoteHost.hostLabel} • ${syncNote}`
+      : `Sync library from cloud storage • ${syncNote}`;
     renderFooterStatus();
 
     validateLibrarySelection();
@@ -1995,7 +2003,7 @@ async function loadLibrary(refresh = false, opts = {}) {
     window.LumexDiscoverWatchlist?.onLibraryOrCloudChanged({ reload: true });
     void migrateLegacyFavorites();
 
-    if (!driveSpace) {
+    if (!driveSpace && !remoteHost?.enabled) {
       refreshCachedSpace(false);
     }
     if (data.pendingProbes > 0) {
@@ -2004,10 +2012,19 @@ async function loadLibrary(refresh = false, opts = {}) {
     if (data.pendingPosters > 0) {
       window._posterPollTimer = setTimeout(pollPosters, 900);
     }
-    lumex.prefetchContinueWatching?.().catch(() => {});
-    if (refresh) {
-      const driveCount = allMovies.filter((m) => !isLocalMovie(m)).length;
-      showToast(`Synced ${driveCount} ${driveCount === 1 ? "file" : "files"} from cloud storage`, "ok");
+    if (!remoteHost?.enabled) {
+      lumex.prefetchContinueWatching?.().catch(() => {});
+    }
+    if (remoteHost?.enabled && remoteHost.needsAuth) {
+      showToast(`Remote host session expired — sign in again in Settings → Remote host`, "warn");
+    } else if (refresh) {
+      if (remoteHost?.enabled) {
+        const remoteCount = allMovies.filter((m) => isRemoteMovie(m)).length;
+        showToast(`Synced ${remoteCount} ${remoteCount === 1 ? "movie" : "movies"} from ${remoteHost.hostLabel}`, "ok");
+      } else {
+        const driveCount = allMovies.filter((m) => !isLocalMovie(m)).length;
+        showToast(`Synced ${driveCount} ${driveCount === 1 ? "file" : "files"} from cloud storage`, "ok");
+      }
     }
   } catch (err) {
     libraryCommit = null;
@@ -2159,7 +2176,7 @@ const { openStoragePage, closeStoragePage, storageNavigateBack, setStorageDir } 
 /* Playback (app/playback.js) */
 const playback = window.LumexPlayback.init({
   $, lumex, ICONS, SIDEBAR_JOB_ICONS, LumexShows,
-  escapeHtml, formatDuration, isLocalMovie, isMovieMissing, safeImageUrl, showToast,
+  escapeHtml, formatDuration, isLocalMovie, isRemoteMovie, isMovieMissing, safeImageUrl, showToast,
   movieItemScope, moviePagePlayLabel, pollMeta, renderFooterStatus, renderMoviePage, renderMovies, scheduleRenderMovies,
   // transfers.js is initialized further down, so resolve moviePageMovie when playback calls it.
   moviePageMovie: (page) => moviePageMovie(page),
@@ -2774,6 +2791,7 @@ sharingCtl = window.LumexSharingPage?.init({
   },
 }) || null;
 sharingCtl?.refreshNav();
+window.LumexRemoteHostSettings?.init({ $, lumex, showToast, loadLibrary });
 $("settingsOpenSharingBtn")?.addEventListener("click", () => {
   $("settingsDialog")?.close();
   openSharingPage();

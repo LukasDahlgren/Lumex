@@ -1,6 +1,6 @@
 import * as fs from "fs";
 import type { BrowserWindow } from "electron";
-import type { PlaybackAction, PlayMovieOptions, PlayResponse, StreamEnsureResponse } from "../../shared/types";
+import type { MediaMeta, MovieProgress, PlaybackAction, PlayMovieOptions, PlayResponse, StreamEnsureResponse } from "../../shared/types";
 import { getProgress } from "../cloud-sync";
 import { getResolvedBins } from "../config";
 import { traceDrivePlayConfirmed } from "../drive-request-trace";
@@ -38,6 +38,13 @@ import {
   ensureStreamServer,
   isStreamServerRunning,
 } from "../rclone";
+import {
+  createRemotePlayerStreams,
+  fetchRemoteMovieInfo,
+  getCachedRemoteMovie,
+  getRemoteLibraryFiles,
+  parseRemoteMovieId,
+} from "../remote-host";
 import { getResumePoint, getResumeStart } from "../resume-position";
 import { findSidecarSubtitles } from "../sidecar-subtitles";
 import { getLibrarySnapshot, getLocalLibraryEntry, upsertLocalLibraryItem } from "../store";
@@ -57,8 +64,9 @@ export async function choosePlaybackStart(
   relPath: string,
   title: string,
   resumeDirectly = false,
+  progressOverride?: MovieProgress | null,
 ): Promise<number | null> {
-  const progress = getProgress(relPath);
+  const progress = progressOverride !== undefined ? progressOverride : getProgress(relPath);
   const point = getResumePoint(progress);
   if (!point) return 0;
   const resume = getResumeStart(progress);
@@ -99,6 +107,81 @@ async function playMovieCore(
       return { ok: false, error: "Lumex plays movies on Windows and macOS only." };
     }
     const bins = getResolvedBins();
+
+    const remoteMovieId = parseRemoteMovieId?.(cleanPath);
+    if (remoteMovieId) {
+      let cached = getCachedRemoteMovie?.(remoteMovieId) ?? null;
+      if (!cached) {
+        await getRemoteLibraryFiles?.(true);
+        cached = getCachedRemoteMovie?.(remoteMovieId) ?? null;
+      }
+      if (!cached) {
+        return { ok: false, error: "Movie is no longer available on the remote host.", path: cleanPath };
+      }
+      const info = await fetchRemoteMovieInfo?.(remoteMovieId).catch(() => null);
+      const title = cached.title;
+      const year = cached.year !== undefined ? String(cached.year) : "";
+      const remoteProgress: MovieProgress | null = (cached.resumeSec && cached.resumeSec > 0) || cached.watched
+        ? {
+          positionSec: cached.resumeSec || 0,
+          durationSec: cached.durationSec ?? null,
+          watched: Boolean(cached.watched),
+          playCount: 1,
+        }
+        : null;
+      const start = await choosePlaybackStart(getMainWindow(), cleanPath, title, resumeDirectly || skipPrompts, remoteProgress);
+      if (start === null) return { ok: false, cancelled: true };
+      timing("resume choice (including any prompt)");
+
+      const hdrFromInfo = info?.playback?.hdr ?? cached.badges?.find((b) => /^(Dolby Vision|HDR10\+|HDR10|HLG)$/i.test(b)) ?? null;
+      const remoteMeta: MediaMeta | null = hdrFromInfo ? { hdr: hdrFromInfo } : null;
+      const probeName = `${title}${year ? ` (${year})` : ""}.${(info?.playback?.container || "mkv").toLowerCase()}`;
+      if (!skipPrompts) {
+        const ready = await prepareHdrPlayback(probeName, remoteMeta, getMainWindow(), "hdr-capable");
+        timing("HDR preparation (including any user prompt)");
+        if (!ready) return { ok: false, cancelled: true };
+      }
+
+      cancelAllSpeculativePrefetches?.(true);
+      notifyOpening?.(cleanPath);
+      const audioLanguage = await getPlaybackAudioLanguage(cleanPath, title, year, undefined);
+      const remoteStreamsRes = await createRemotePlayerStreams(remoteMovieId, info);
+      if (!remoteStreamsRes.ok) {
+        return { ok: false, error: remoteStreamsRes.error || "Could not open stream on remote host." };
+      }
+      const remoteStreams = remoteStreamsRes.streams;
+      let releasePendingRemote: (() => void) | undefined = remoteStreams.release;
+      try {
+        let sourceCheck: Promise<void> | undefined;
+        if (usesWindowsPlayerSandbox()) {
+          assertVideoFilename(remoteStreams.filename);
+        } else {
+          sourceCheck = assertMediaSource(remoteStreams.url, remoteStreams.filename);
+          sourceCheck.catch(() => {});
+        }
+        const launched = await launchPlayer(
+          remoteStreams.url,
+          cleanPath,
+          title,
+          undefined,
+          start,
+          audioLanguage,
+          remoteStreams.subtitles,
+          sourceCheck,
+          remoteStreams.release,
+          undefined,
+          remoteStreams.onProgress,
+        );
+        if (launched.ok) releasePendingRemote = undefined;
+        timing("remote player launch");
+        if (!launched.ok) {
+          return { ok: false, error: launched.error || "Failed to launch media player" };
+        }
+        return { ok: true, probing: false };
+      } finally {
+        releasePendingRemote?.();
+      }
+    }
 
     const localEntry = getLocalLibraryEntry(cleanPath);
     if (localEntry) {

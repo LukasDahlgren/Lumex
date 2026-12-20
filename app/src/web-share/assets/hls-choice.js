@@ -11,6 +11,30 @@ import { chooseVideoFormat } from "./video-format.js";
 
 export const QUALITY_KEY = "lumex.webShare.quality";
 export const QUALITY_VALUES = Object.freeze(["auto", "original", "1080p", "720p"]);
+export const CUSTOM_BITRATE_MIN_MBPS = 2;
+export const CUSTOM_BITRATE_MAX_MBPS = 100;
+export const DEFAULT_CUSTOM_BITRATE_MBPS = 40;
+const CUSTOM_BITRATE_RE = /^([1-9]\d{0,2})mbps$/;
+
+/** Parse a custom `?quality=<N>mbps` ceiling (integer 2..100 Mbps), or null if not one. */
+export function parseCustomBitrateMbps(value) {
+  if (typeof value !== "string") return null;
+  const m = CUSTOM_BITRATE_RE.exec(value);
+  if (!m) return null;
+  const mbps = Number(m[1]);
+  return Number.isInteger(mbps) && mbps >= CUSTOM_BITRATE_MIN_MBPS && mbps <= CUSTOM_BITRATE_MAX_MBPS ? mbps : null;
+}
+
+/** Format an integer Mbps value (clamped 2..100) as a `?quality=` value. */
+export function formatCustomQuality(mbps) {
+  const clamped = Math.max(CUSTOM_BITRATE_MIN_MBPS, Math.min(CUSTOM_BITRATE_MAX_MBPS, Math.round(Number(mbps) || DEFAULT_CUSTOM_BITRATE_MBPS)));
+  return `${clamped}mbps`;
+}
+
+/** True for fixed presets ("auto", "original", "1080p", "720p") or valid custom bitrates ("<N>mbps"). */
+export function isValidQuality(value) {
+  return QUALITY_VALUES.includes(value) || parseCustomBitrateMbps(value) !== null;
+}
 
 /** The player's saved quality choice (per browser), "auto" when unset or unknown. */
 export function loadQuality(storage = globalThis.localStorage) {
@@ -20,7 +44,7 @@ export function loadQuality(storage = globalThis.localStorage) {
   } catch {
     stored = null;
   }
-  return QUALITY_VALUES.includes(stored) ? stored : "auto";
+  return isValidQuality(stored) ? stored : "auto";
 }
 
 /** The audio track a player starts with: the host's default, else the first. */

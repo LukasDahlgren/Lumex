@@ -1142,7 +1142,13 @@ function initSharingPage(host) {
     }
   };
 
-  if (hasMgmtApi) void refreshMgmt();
+  if (hasMgmtApi) {
+    void refreshMgmt();
+    lumex.onWebShareViewerChanged?.(() => {
+      void refreshMgmt();
+      if (shown) void poll();
+    });
+  }
 
   lumex.onDlnaState?.((state) => {
     dlnaState = state;

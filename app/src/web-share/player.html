@@ -202,6 +202,12 @@
               <div class="hud-menu" id="qualityMenu" role="menu" aria-label="Quality" hidden>
                 <div class="menu-head"><h2>Quality</h2></div>
                 <div class="menu-list" id="qualityList"></div>
+                <div class="menu-sep"></div>
+                <label class="menu-slider menu-bitrate-slider">
+                  <span>Max bitrate</span>
+                  <input class="volume-range" id="qualityBitrate" type="range" min="4" max="100" step="2" value="40" aria-label="Custom max bitrate" />
+                  <output id="qualityBitrateOut">40 Mbps</output>
+                </label>
               </div>
             </div>
 

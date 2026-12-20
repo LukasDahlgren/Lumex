@@ -764,6 +764,16 @@ body.keyboard-nav .menu-option:focus-visible .menu-option-note {
   color: var(--text-2);
 }
 
+.menu-bitrate-slider {
+  grid-template-columns: 74px 1fr 56px;
+}
+
+.menu-bitrate-slider output {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
 .menu-slider .volume-range {
   width: 100%;
   min-width: 0;

@@ -103,6 +103,10 @@ test("gateway, management and host enforce viewer ownership and revoke active pl
   assert.equal((await playlist(b)).status, 429);
   // Switching back to the original stream frees the single transcode slot; switching up again needs it.
   assert.equal((await send({ path: "/s/" + a + "/hls/fixture/master.m3u8?quality=original" })).status, 200);
+  // Custom bitrate ceilings (e.g. 4K capped at 40 Mbps) also claim the single transcode slot.
+  assert.equal((await send({ path: "/s/" + b + "/hls/fixture/master.m3u8?quality=40mbps" })).status, 200);
+  assert.equal((await playlist(a)).status, 429);
+  assert.equal((await send({ path: "/s/" + b + "/hls/fixture/master.m3u8?quality=original" })).status, 200);
   assert.equal((await playlist(b)).status, 200);
   assert.equal((await playlist(a)).status, 429);
   assert.equal((await send({ path: "/s/" + b + "/hls/fixture/master.m3u8?quality=auto" })).status, 200);

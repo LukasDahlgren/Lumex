@@ -39,7 +39,17 @@ import {
 } from "/assets/keep-awake.js";
 import { chooseVideoFormat, h264DeliveryLabel, h264ReasonText } from "/assets/video-format.js";
 import { chooseAudioFormat, canCopyDolby, canPlayOriginalFile, dolbyCodec } from "/assets/audio-format.js";
-import { QUALITY_KEY, effectiveHlsQuality, loadQuality, mediaEnv, pickDefaultAudio } from "/assets/hls-choice.js";
+import {
+  DEFAULT_CUSTOM_BITRATE_MBPS,
+  QUALITY_KEY,
+  effectiveHlsQuality,
+  formatCustomQuality,
+  isValidQuality,
+  loadQuality,
+  mediaEnv,
+  parseCustomBitrateMbps,
+  pickDefaultAudio,
+} from "/assets/hls-choice.js";
 import {
   STARTUP_HOLD_TIMEOUT_MS,
   computeHlsBufferConfig,
@@ -136,6 +146,7 @@ const state = {
   audioTrackId: null,
   subtitleTrackId: null,
   quality: loadQuality(),
+  customBitrateMbps: parseCustomBitrateMbps(loadQuality()) ?? DEFAULT_CUSTOM_BITRATE_MBPS,
   // WebShareVideoFormat for HLS: "h264" when this browser can't decode the source or show its HDR.
   videoFormat: "auto",
   videoFormatReason: null, // "codec" | "hdr" | "error" while videoFormat is "h264"
@@ -1572,7 +1583,9 @@ async function switchAudio(trackId) {
 
 /** Quality switch: reload the HLS master with ?quality=<value> (keeping ?audio=), remember the choice. */
 async function switchQuality(quality) {
-  if (!QUALITY_OPTIONS.some((o) => o.value === quality) || quality === state.quality) return;
+  if (!isValidQuality(quality) || quality === state.quality) return;
+  const customMbps = parseCustomBitrateMbps(quality);
+  if (customMbps !== null) state.customBitrateMbps = customMbps;
   if (canPersistLocalPrefs()) {
     try {
       localStorage.setItem(QUALITY_KEY, quality);
@@ -1588,7 +1601,7 @@ async function switchQuality(quality) {
   // "Original" keeps HDR on an SDR display, so the video format can change with the quality.
   const movieId = state.movieId;
   await decideVideoFormat(quality);
-  // "Original" (and uncapped "Auto") send lossless tracks as FLAC; 1080p and 720p keep AAC.
+  // "Original" (and uncapped "Auto") send lossless tracks as FLAC; 1080p, 720p and custom bitrate caps keep AAC.
   const audioFormat = await decideAudioFormat(state.audioTrackId, quality);
   if (state.movieId !== movieId) return;
   await reloadHls(() => {
@@ -1621,6 +1634,16 @@ async function reloadHls(apply, recovering = false) {
   if (state.resumePlaying && !state.hls && !state.error) {
     beginStartupHold(seq, state.pendingStartSec || 0);
   }
+}
+
+/** The home page's browser Back stops like the Stop button: final resume point first, then "closed". */
+if (hostFrame) {
+  let stopRequested = false;
+  window.lumexStopFromHost = () => {
+    if (stopRequested) return;
+    stopRequested = true;
+    void stopPlayback();
+  };
 }
 
 async function stopPlayback() {
@@ -2936,6 +2959,8 @@ function renderTrackMenus() {
   const qualityList = $("qualityList");
   qualityList.replaceChildren();
   if (canPickQuality) {
+    const activeCustomMbps = parseCustomBitrateMbps(state.quality);
+    if (activeCustomMbps !== null) state.customBitrateMbps = activeCustomMbps;
     for (const option of QUALITY_OPTIONS) {
       appendOption(qualityList, {
         label: option.label,
@@ -2944,6 +2969,13 @@ function renderTrackMenus() {
         onSelect: () => switchQuality(option.value),
       });
     }
+    appendOption(qualityList, {
+      label: "Custom",
+      note: `${state.customBitrateMbps} Mbps`,
+      checked: activeCustomMbps !== null,
+      onSelect: () => switchQuality(formatCustomQuality(state.customBitrateMbps)),
+    });
+    syncQualityBitrateSlider();
   }
 
   const subs = subtitleTracks();
@@ -3069,8 +3101,13 @@ function renderInfoPanel() {
     movie: state.moviesById.get(state.movieId),
   });
   if (state.delivery === "hls") {
-    const option = QUALITY_OPTIONS.find((o) => o.value === state.quality);
-    if (option) rows.push(["Quality", option.value === "auto" ? `${option.label} (${option.note})` : option.label]);
+    const customMbps = parseCustomBitrateMbps(state.quality);
+    if (customMbps !== null) {
+      rows.push(["Quality", `Custom (${customMbps} Mbps)`]);
+    } else {
+      const option = QUALITY_OPTIONS.find((o) => o.value === state.quality);
+      if (option) rows.push(["Quality", option.value === "auto" ? `${option.label} (${option.note})` : option.label]);
+    }
   }
   rows.push(...liveInfoRows());
   const dl = $("infoRows");
@@ -3107,6 +3144,15 @@ async function copyStreamLog() {
   window.setTimeout(() => { button.textContent = "Copy stream log"; }, 1600);
 }
 
+function syncQualityBitrateSlider() {
+  const input = $("qualityBitrate");
+  const out = $("qualityBitrateOut");
+  if (!input) return;
+  input.value = String(state.customBitrateMbps);
+  if (out) out.textContent = `${state.customBitrateMbps} Mbps`;
+  setRangeFill(input);
+}
+
 function bindTrackControls() {
   $("audioBtn").addEventListener("click", () => toggleMenu("audio"));
   $("qualityBtn").addEventListener("click", () => toggleMenu("quality"));
@@ -3129,6 +3175,25 @@ function bindTrackControls() {
   $("subHeight").addEventListener("input", () => {
     applySubtitlePosition(100 - Number($("subHeight").value), true);
   });
+  const qualityBitrate = $("qualityBitrate");
+  if (qualityBitrate) {
+    qualityBitrate.addEventListener("input", () => {
+      const mbps = parseCustomBitrateMbps(formatCustomQuality(qualityBitrate.value)) ?? DEFAULT_CUSTOM_BITRATE_MBPS;
+      state.customBitrateMbps = mbps;
+      const out = $("qualityBitrateOut");
+      if (out) out.textContent = `${mbps} Mbps`;
+      setRangeFill(qualityBitrate);
+      const customNote = $("qualityList")?.lastElementChild?.querySelector?.(".menu-option-note");
+      if (customNote) customNote.textContent = `${mbps} Mbps`;
+      keepHudVisible();
+    });
+    qualityBitrate.addEventListener("change", () => {
+      const mbps = parseCustomBitrateMbps(formatCustomQuality(qualityBitrate.value)) ?? DEFAULT_CUSTOM_BITRATE_MBPS;
+      state.customBitrateMbps = mbps;
+      closeMenus();
+      void switchQuality(formatCustomQuality(mbps));
+    });
+  }
 }
 
 async function init() {
