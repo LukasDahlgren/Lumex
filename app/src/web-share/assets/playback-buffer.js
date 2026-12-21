@@ -104,6 +104,44 @@ export function computeHlsBufferConfig(profile = DESKTOP_BUFFER_PROFILE, { bitra
   };
 }
 
+// A QuotaExceeded with less than this share of the byte budget buffered is not about capacity.
+// Chrome can refuse an append into a nearly empty muxed SourceBuffer (see append-slicer.js), and
+// shrinking the budget then only cuts the buffer for the rest of the session.
+export const QUOTA_CAPACITY_SHARE = 0.5;
+// After this long without a QuotaExceeded, restore the full byte budget and buffer lengths.
+export const QUOTA_RESTORE_AFTER_MS = 30_000;
+
+/**
+ * Bytes buffered in `ranges` ([[start, end], ...] seconds), estimated from per-fragment rates
+ * ([{ start, end, kbps }]). Returns null when no fragment overlaps, i.e. the size is unknown.
+ */
+export function estimateBufferedBytes(rates, ranges) {
+  if (!Array.isArray(rates) || !Array.isArray(ranges) || !rates.length || !ranges.length) return null;
+  let bytes = 0;
+  let known = false;
+  for (const r of rates) {
+    if (!(r && r.end > r.start && r.kbps > 0)) continue;
+    for (const [start, end] of ranges) {
+      const overlap = Math.min(end, r.end) - Math.max(start, r.start);
+      if (overlap > 0) {
+        bytes += (overlap * r.kbps * 1000) / 8;
+        known = true;
+      }
+    }
+  }
+  return known ? Math.round(bytes) : null;
+}
+
+/**
+ * True when a QuotaExceeded likely means the buffer really is full: the estimated buffered bytes
+ * plus the refused fragment reach QUOTA_CAPACITY_SHARE of the budget. Unknown sizes count as full.
+ */
+export function isCapacityQuotaError({ bufferedBytes = null, fragBytes = 0, budgetBytes } = {}) {
+  if (!Number.isFinite(bufferedBytes) || !(budgetBytes > 0)) return true;
+  const frag = Number.isFinite(fragBytes) && fragBytes > 0 ? fragBytes : 0;
+  return bufferedBytes + frag >= budgetBytes * QUOTA_CAPACITY_SHARE;
+}
+
 /** Step down the active MSE byte budget after a browser QuotaExceeded (bufferFullError) signal. */
 export function shrinkBudgetOnQuotaError(currentBudgetBytes, profile = DESKTOP_BUFFER_PROFILE) {
   const base = Number.isFinite(currentBudgetBytes) && currentBudgetBytes > 0 ? currentBudgetBytes : profile.budgetBytes;

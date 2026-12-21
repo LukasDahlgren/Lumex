@@ -30,6 +30,7 @@ import {
 import { canPlayHlsNatively, codecErrorMessage, isNativeHlsPreferred, loadHls } from "/assets/hls-loader.js";
 import { buildPlaybackInfoRows, formatBitrate } from "/assets/playback-info.js";
 import { bufferAheadOf, createStreamStats } from "/assets/stream-stats.js";
+import { installAppendSlicer } from "/assets/append-slicer.js";
 import {
   createKeepAwake,
   createMediaMetadataSetter,
@@ -51,10 +52,13 @@ import {
   pickDefaultAudio,
 } from "/assets/hls-choice.js";
 import {
+  QUOTA_RESTORE_AFTER_MS,
   STARTUP_HOLD_TIMEOUT_MS,
   computeHlsBufferConfig,
   detectBufferProfile,
+  estimateBufferedBytes,
   evaluateStartupReadiness,
+  isCapacityQuotaError,
   shrinkBudgetOnQuotaError,
 } from "/assets/playback-buffer.js";
 import { createSegmentPrefetchController } from "/assets/segment-prefetch.js";
@@ -138,6 +142,7 @@ const state = {
   hlsBufferProfile: detectBufferProfile(),
   hlsBudgetBytes: null,
   hlsLastQuotaBackoffAt: 0,
+  hlsLastQuotaAt: 0,
   startupHold: null, // { seq, expectedStartSec, timer } while holding play() for first frame + 3 s buffered
   segmentRates: [], // [{ start, end, kbps }] per loaded main fragment, for the live bitrate row
   infoTimer: null,
@@ -1157,18 +1162,58 @@ function fitHlsBuffer(hls, level) {
   hls.config.backBufferLength = cfg.backBufferLength;
 }
 
-function handleHlsBufferFull(hls) {
+function currentHlsLevel(hls) {
+  const levels = hls && hls.levels;
+  const idx = hls && Number.isInteger(hls.currentLevel) && hls.currentLevel >= 0 ? hls.currentLevel : (levels ? levels.length - 1 : -1);
+  return levels && idx >= 0 ? levels[idx] : null;
+}
+
+function bufferedRanges() {
+  const out = [];
+  const ranges = video.buffered;
+  for (let i = 0; i < (ranges ? ranges.length : 0); i += 1) out.push([ranges.start(i), ranges.end(i)]);
+  return out;
+}
+
+function handleHlsBufferFull(hls, data) {
   const now = performance.now();
-  if (now - state.hlsLastQuotaBackoffAt < HLS_QUOTA_BACKOFF_COOLDOWN_MS) return;
-  state.hlsLastQuotaBackoffAt = now;
+  state.hlsLastQuotaAt = now;
   const profile = state.hlsBufferProfile || detectBufferProfile();
   const current = state.hlsBudgetBytes ?? profile.budgetBytes;
+  // Only shrink when the buffer is really near its budget; a refusal with little buffered says
+  // nothing about capacity (see append-slicer.js), and shrinking would starve the rest of the session.
+  const frag = data && data.frag;
+  const fragBytes = frag && frag.stats && frag.stats.loaded;
+  if (!isCapacityQuotaError({
+    bufferedBytes: estimateBufferedBytes(state.segmentRates, bufferedRanges()),
+    fragBytes,
+    budgetBytes: current,
+  })) return;
+  if (now - state.hlsLastQuotaBackoffAt < HLS_QUOTA_BACKOFF_COOLDOWN_MS) return;
+  state.hlsLastQuotaBackoffAt = now;
   const next = shrinkBudgetOnQuotaError(current, profile);
   if (next >= current) return;
   state.hlsBudgetBytes = next;
-  const levels = hls && hls.levels;
-  const idx = hls && Number.isInteger(hls.currentLevel) && hls.currentLevel >= 0 ? hls.currentLevel : (levels ? levels.length - 1 : -1);
-  fitHlsBuffer(hls, levels && idx >= 0 ? levels[idx] : null);
+  fitHlsBuffer(hls, currentHlsLevel(hls));
+}
+
+/**
+ * After QUOTA_RESTORE_AFTER_MS without a QuotaExceeded, refit the buffer lengths: hls.js lowers
+ * maxMaxBufferLength on each bufferFullError and never raises it. A budget shrunk for a real
+ * capacity error steps back up one notch per quiet period, not straight to full, so it does not
+ * cycle through the same refusal.
+ */
+function maybeRestoreHlsBuffer(hls) {
+  if (!state.hlsLastQuotaAt) return;
+  const now = performance.now();
+  if (now - state.hlsLastQuotaAt < QUOTA_RESTORE_AFTER_MS) return;
+  const profile = state.hlsBufferProfile || detectBufferProfile();
+  const current = state.hlsBudgetBytes ?? profile.budgetBytes;
+  const next = Math.min(profile.budgetBytes, Math.ceil(current / 0.75));
+  state.hlsBudgetBytes = next;
+  // Keep checking until the budget is back to full.
+  state.hlsLastQuotaAt = next < profile.budgetBytes ? now : 0;
+  fitHlsBuffer(hls, currentHlsLevel(hls));
 }
 
 function cancelStartupHold() {
@@ -1257,7 +1302,10 @@ async function attachHlsJs(movieId, url, startSec, seq) {
   state.hlsBufferProfile = detectBufferProfile();
   state.hlsBudgetBytes = state.hlsBufferProfile.budgetBytes;
   state.hlsLastQuotaBackoffAt = 0;
+  state.hlsLastQuotaAt = 0;
   state.segmentRates = [];
+  // Before hls.js creates its SourceBuffers: slice large appends (Chrome muxed-buffer quota trap).
+  installAppendSlicer(window);
   const initialBuffer = computeHlsBufferConfig(state.hlsBufferProfile, {
     bitrateBps: fallbackBitrateBps(),
     budgetBytes: state.hlsBudgetBytes,
@@ -1312,7 +1360,7 @@ async function attachHlsJs(movieId, url, startSec, seq) {
     // 720p stay available in the quality menu.
     // A non-fatal error (for example a busy adaptive rung) leaves hls.js on its current level.
     if (!data.fatal) {
-      if (data.details === "bufferFullError") handleHlsBufferFull(hls);
+      if (data.details === "bufferFullError") handleHlsBufferFull(hls, data);
       return;
     }
     if (httpErr && (httpErr.status === 429 || httpErr.status === 503 || httpErr.status === 404)) {
@@ -1377,7 +1425,9 @@ async function attachHlsJs(movieId, url, startSec, seq) {
     }
   });
   hls.on(Hls.Events.FRAG_BUFFERED, () => {
-    if (state.hls === hls) checkStartupHold();
+    if (state.hls !== hls) return;
+    checkStartupHold();
+    maybeRestoreHlsBuffer(hls);
   });
   hls.on(Hls.Events.LEVEL_SWITCHED, (_event, data) => {
     if (state.hls === hls && data && hls.levels) fitHlsBuffer(hls, hls.levels[data.level]);
@@ -2294,6 +2344,12 @@ function bindControls() {
           event.preventDefault();
           closeMenus();
           setInfoPanelOpen(false);
+        } else if (isFullscreenActive()) {
+          // Browsers usually leave element fullscreen on Escape themselves; this also covers
+          // pseudo-fullscreen and browsers that hand the key to the page.
+          event.preventDefault();
+          void exitFullscreen().then(updateFullscreenButton);
+          bumpHud();
         }
         break;
       case "i":

@@ -532,6 +532,43 @@ describe("Web Sharing #6: bounded forward buffering (quota & mobile)", () => {
       await desk.cleanup();
     }
 
+    // A QuotaExceeded with little buffered (Chrome's muxed-buffer estimate) keeps the budget, and the
+    // full buffer comes back after 30 s without errors.
+    const chrome = await runPlayerHarness("buf-hls-spurious-quota", { delivery: "hls", bitrateKbps: 15000, withHls: true });
+    try {
+      const hls = chrome.hlsInstances[0];
+      hls.levels = [{ bitrate: 20_000_000 }];
+      hls.currentLevel = 0;
+      hls.emit("hlsLevelSwitched", { level: 0 });
+      assert.equal(hls.config.maxBufferLength, 42);
+      // Four quiet 2 s segments (~0.6 MB each) buffered at 52-60 s.
+      for (let i = 0; i < 4; i += 1) {
+        hls.emit("hlsFragLoaded", { frag: { type: "main", start: 52 + i * 2, duration: 2, stats: { loaded: 600_000 } } });
+      }
+      chrome.video.buffered = makeTimeRanges([[52, 60]]);
+      // hls.js lowers maxMaxBufferLength itself before reporting the error.
+      hls.config.maxMaxBufferLength = 3;
+      hls.emit("hlsError", { fatal: false, details: "bufferFullError", frag: { stats: { loaded: 22_700_000 } } });
+      assert.equal(hls.config.maxBufferSize, 120_000_000);
+      chrome.clock.advance(31_000);
+      hls.emit("hlsFragBuffered", { frag: { type: "main" } });
+      assert.equal(hls.config.maxMaxBufferLength, 42);
+      assert.equal(hls.config.maxBufferSize, 120_000_000);
+
+      // A refusal with the buffer near its budget still shrinks it, and the restore undoes that later.
+      chrome.video.buffered = makeTimeRanges([[0, 60]]);
+      for (let i = 0; i < 30; i += 1) {
+        hls.emit("hlsFragLoaded", { frag: { type: "main", start: i * 2, duration: 2, stats: { loaded: 4_000_000 } } });
+      }
+      hls.emit("hlsError", { fatal: false, details: "bufferFullError", frag: { stats: { loaded: 5_000_000 } } });
+      assert.equal(hls.config.maxBufferSize, 90_000_000);
+      chrome.clock.advance(31_000);
+      hls.emit("hlsFragBuffered", { frag: { type: "main" } });
+      assert.equal(hls.config.maxBufferSize, 120_000_000);
+    } finally {
+      await chrome.cleanup();
+    }
+
     const mob = await runPlayerHarness("buf-hls-mobile", {
       delivery: "hls",
       bitrateKbps: 8000,

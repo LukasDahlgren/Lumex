@@ -107,6 +107,7 @@ export type ViewerRouteDecision =
  */
 export const VIEWER_STATIC_ASSETS: readonly string[] = Object.freeze([
   "api.js",
+  "append-slicer.js",
   "app-ui/app.css",
   "app-ui/app.js",
   "app-ui/bridge.js",

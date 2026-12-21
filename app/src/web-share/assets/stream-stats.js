@@ -13,6 +13,8 @@
  * which line up with the host's diagnostics/web-share-profile.log (`--profile-web-share`).
  */
 
+import { getAppendSliceStats } from "./append-slicer.js";
+
 const MAX_RECORDS = 6000;
 const SAMPLE_MS = 1000;
 const GRAPH_WINDOW_SEC = 120;
@@ -63,6 +65,11 @@ function browserInfo() {
     mse: managed ? "managed" : (typeof self !== "undefined" && typeof self.MediaSource === "function" ? "mse" : "none"),
     deviceMemory: nav && Number.isFinite(nav.deviceMemory) ? nav.deviceMemory : undefined,
   };
+}
+
+function sliceFields() {
+  const s = getAppendSliceStats();
+  return s.sliced > 0 ? { sliced: s.sliced, sliceErr: s.continuationErrors || undefined } : {};
 }
 
 export function createStreamStats(video) {
@@ -123,6 +130,7 @@ export function createStreamStats(video) {
       pfCoal: pf && pf.enabled ? pf.coalesced : undefined,
       pfMiss: pf && pf.enabled ? pf.misses : undefined,
       pfErr: pf && pf.enabled && pf.errors > 0 ? pf.errors : undefined,
+      ...sliceFields(),
     });
     samples.push(rec);
     const cutoff = rec.at - GRAPH_WINDOW_SEC * 1000;
