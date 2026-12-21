@@ -122,7 +122,7 @@ function parse(html) {
 }
 
 function commitFixture() {
-  const source = fs.readFileSync(path.join(rendererDir, "app.js"), "utf8");
+  const source = fs.readFileSync(path.join(rendererDir, "app.js"), "utf8").replace(/\r\n/g, "\n");
   const list = {
     children: [], querySelectorAll: () => [],
     set innerHTML(html) {
