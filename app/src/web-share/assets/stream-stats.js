@@ -36,6 +36,35 @@ export function bufferAheadOf(video) {
   return 0;
 }
 
+/** Seconds buffered behind the playhead in the range that contains it. */
+export function bufferBehindOf(video) {
+  const t = video.currentTime;
+  const ranges = video.buffered;
+  for (let i = 0; i < ranges.length; i += 1) {
+    if (t >= ranges.start(i) - 0.25 && t <= ranges.end(i)) return Math.max(0, t - ranges.start(i));
+  }
+  return 0;
+}
+
+/** Every buffered range as [start, end] pairs, for diagnosing gaps and quota errors. */
+export function bufferedRangesOf(video) {
+  const out = [];
+  const ranges = video.buffered;
+  for (let i = 0; i < ranges.length; i += 1) out.push([r1(ranges.start(i)), r1(ranges.end(i))]);
+  return out;
+}
+
+function browserInfo() {
+  const nav = typeof navigator !== "undefined" ? navigator : null;
+  const managed = typeof self !== "undefined" && typeof self.ManagedMediaSource === "function";
+  return {
+    ua: nav ? String(nav.userAgent || "") : undefined,
+    // hls.js prefers ManagedMediaSource (Safari 17+) when it exists; its quota and eviction differ from MediaSource.
+    mse: managed ? "managed" : (typeof self !== "undefined" && typeof self.MediaSource === "function" ? "mse" : "none"),
+    deviceMemory: nav && Number.isFinite(nav.deviceMemory) ? nav.deviceMemory : undefined,
+  };
+}
+
 export function createStreamStats(video) {
   let records = [];
   let frags = [];
@@ -77,6 +106,8 @@ export function createStreamStats(video) {
       ev: "sample",
       pos: r1(video.currentTime),
       buf: r1(bufferAheadOf(video)),
+      back: r1(bufferBehindOf(video)),
+      ranges: video.buffered.length,
       paused: video.paused,
       rs: video.readyState,
       dropped: q && prev ? Math.max(0, q.dropped - prev.dropped) : undefined,
@@ -149,7 +180,7 @@ export function createStreamStats(video) {
     seeking = false;
     lastQuality = quality();
     meta = { active: true };
-    push({ ev: "start", ...info });
+    push({ ev: "start", ...info, ...browserInfo() });
     timer = window.setInterval(sample, SAMPLE_MS);
   }
 
@@ -210,13 +241,51 @@ export function createStreamStats(video) {
     };
     const onError = (_e, data) => {
       if (!data) return;
-      push({ ev: "hls-error", details: String(data.details || ""), fatal: Boolean(data.fatal), buf: r1(bufferAheadOf(video)) });
+      const err = data.error || data.err;
+      const frag = data.frag;
+      const cfg = hls.config || {};
+      const bufferError = /^buffer/i.test(String(data.details || ""));
+      push({
+        ev: "hls-error",
+        details: String(data.details || ""),
+        fatal: Boolean(data.fatal),
+        buf: r1(bufferAheadOf(video)),
+        sn: frag && frag.sn !== undefined ? frag.sn : undefined,
+        sb: data.sourceBufferName || undefined,
+        errName: err && err.name ? String(err.name) : undefined,
+        errMsg: err && err.message ? String(err.message).slice(0, 300) : undefined,
+        errCode: err && Number.isFinite(err.code) ? err.code : undefined,
+        ...(bufferError ? {
+          pos: r2(video.currentTime),
+          ranges: bufferedRangesOf(video),
+          fragMib: frag && frag.stats && frag.stats.loaded ? r2(frag.stats.loaded / 1048576) : undefined,
+          // Buffer limits in force when the error fired (player.js shrinks them after each bufferFullError).
+          maxBufLen: cfg.maxBufferLength,
+          maxMaxBufLen: cfg.maxMaxBufferLength,
+          maxBufMb: Number.isFinite(cfg.maxBufferSize) ? r1(cfg.maxBufferSize / 1e6) : undefined,
+          backBufLen: cfg.backBufferLength,
+        } : {}),
+      });
+    };
+    const onFlushing = (_e, data) => {
+      if (!data) return;
+      const end = data.endOffset;
+      push({
+        ev: "flush",
+        type: data.type || "all",
+        from: r1(data.startOffset),
+        to: Number.isFinite(end) ? r1(end) : "end",
+        pos: r1(video.currentTime),
+        ranges: bufferedRangesOf(video),
+      });
     };
     const onLevel = (_e, data) => push({ ev: "level", level: data && data.level });
     hls.on(Hls.Events.FRAG_BUFFERED, onBuffered);
     hls.on(Hls.Events.ERROR, onError);
     hls.on(Hls.Events.LEVEL_SWITCHED, onLevel);
+    hls.on(Hls.Events.BUFFER_FLUSHING, onFlushing);
     detachHls = () => {
+      hls.off(Hls.Events.BUFFER_FLUSHING, onFlushing);
       hls.off(Hls.Events.FRAG_BUFFERED, onBuffered);
       hls.off(Hls.Events.ERROR, onError);
       hls.off(Hls.Events.LEVEL_SWITCHED, onLevel);
