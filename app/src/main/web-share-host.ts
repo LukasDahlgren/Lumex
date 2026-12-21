@@ -7,6 +7,7 @@ import { listenViewer } from "./web-share-viewer-server";
 import { createPlaybackLimiters, PLAYBACK_CHUNK_BYTES, throttlePlayback } from "./web-share-playback-bandwidth";
 import fs from "node:fs";
 import path from "node:path";
+import type { Readable } from "node:stream";
 import type { BrowserViewerActivity, BrowserViewerStream, DlnaSettings, LibraryFacets, MediaMeta, MovieProgress, TransferJob } from "../shared/types";
 import { WEB_SHARE_BROWSER_DEFAULTS } from "../shared/web-share-browser";
 import {
@@ -40,10 +41,11 @@ import {
   cancelSpeculativeMoviePrefetch,
   cancelTvEpisodePrefetch,
   noteMoviePlayed,
+  isOnBattery,
   requestMoviePrefetch,
   scheduleContinueWatchingPrefetch,
 } from "./playback-prefetch";
-import { allowPlaybackPrefetch, ensureStreamServer, openPlaybackRangeStream } from "./rclone";
+import { allowPlaybackPrefetch, ensureStreamServer, isPlaybackBackedOff, openPlaybackRangeStream } from "./rclone";
 import { matchWatchlistWithLibrary, type OwnedMovieIdentity } from "./recommendations";
 import { findSidecarSubtitles, MAX_SIDECAR_SUBTITLE_BYTES, SIDECAR_SUBTITLE_EXTS } from "./sidecar-subtitles";
 import {
@@ -92,6 +94,12 @@ import type { WebShareTrustData, WebShareTrustStore } from "./web-share-pairing"
 import { WebShareViewerLists, type ViewerListsData } from "./web-share-viewer-lists";
 import type { WebShareViewerCatalog, WebShareViewerStreaming } from "./web-share-viewer";
 import { profileSourceBytes } from "./web-share-profile";
+import { hasActivePlayers } from "./player";
+import { sharingActivity } from "./sharing-activity";
+import { openCachedRange } from "./web-share-host-cache";
+import type { HostCacheMovie } from "./web-share-host-cache-fill";
+import { activeHostCache, startHostCache } from "./web-share-host-cache-service";
+import { HEADER_BYTES } from "./media-safety";
 import {
   ensureVerifiedHeader,
   inFlightHeaderChecks,
@@ -273,11 +281,11 @@ function sharedEntries(forceRefresh = false): Map<string, SharedEntry> {
 
   const candidates: SharedEntry[] = [];
   for (const file of getLibrarySnapshot().files) {
-    if (!isVideoItem(file.Path, file.Size, file.MimeType) || getOverride(file.Path)?.archived) continue;
+    if (!isVideoItem(file.Path) || getOverride(file.Path)?.archived) continue;
     candidates.push({ relPath: file.Path, title: file.Name, size: file.Size, modTime: file.ModTime || "" });
   }
   for (const item of getLocalLibraryItemsWithStatus()) {
-    if (!isVideoItem(item.path, item.size, item.mimeType)) continue;
+    if (!isVideoItem(item.path)) continue;
     candidates.push({
       relPath: item.path,
       title: item.name,
@@ -587,11 +595,11 @@ export function isSharedMoviePlayable(movieId: string, hls = activeHls): boolean
   let entry: SharedEntry;
   if (candidate.localPath) {
     const current = getLocalLibraryEntry(candidate.relPath);
-    if (!current || !isVideoItem(current.path, current.size, current.mimeType)) return false;
+    if (!current || !isVideoItem(current.path)) return false;
     entry = { relPath: current.path, title: current.name, size: current.size, modTime: current.modTime, localPath: current.localPath };
   } else {
     const current = getDriveLibraryEntry(candidate.relPath);
-    if (!current || getOverride(current.Path)?.archived || !isVideoItem(current.Path, current.Size, current.MimeType)) return false;
+    if (!current || getOverride(current.Path)?.archived || !isVideoItem(current.Path)) return false;
     entry = { relPath: current.Path, title: current.Name, size: current.Size, modTime: current.ModTime };
   }
 
@@ -816,7 +824,7 @@ async function openSharedFile(
     const stat = await fs.promises.stat(entry.localPath).catch(() => null);
     if (!stat?.isFile()) return null;
     const localPath = entry.localPath;
-    const sizedEntry: SharedEntry = { ...entry, size: stat.size };
+    const sizedEntry: SharedEntry = { ...entry, size: stat.size, modTime: String(stat.mtimeMs) };
     const safe = await ensureVerifiedHeader(movieId, sizedEntry, () =>
       verifyLocalVideoHeader(localPath, path.basename(localPath)),
     ).catch(() => false);
@@ -826,26 +834,119 @@ async function openSharedFile(
   }
 
   if (!(entry.size > 0)) return null;
-  // Empty path: keep the shared server alive without registering a long-lived token per request.
-  const serve = await ensureStreamServer("", 300);
-  if (!serve.ok) throw new Error(serve.error || "Stream server unavailable");
   const { relPath, size } = entry;
-  const safe = await ensureVerifiedHeader(movieId, entry, () =>
-    verifyStreamVideoHeader(() => readPlaybackPrefix(relPath, size), path.posix.basename(relPath)),
-  ).catch(() => false);
-  if (!safe) return null;
+  if (!(await driveMovieReady(movieId, entry))) return null;
 
   return {
     size,
     contentType,
-    createStream: (start, end, signal) => {
+    createStream: (start, end, signal) => openThroughHostCache(entry, start, end, signal, (from, to, upstreamSignal) => {
       allowPlaybackPrefetch(relPath);
-      return openPlaybackRangeStream(relPath, start, end, { size, signal });
+      return openPlaybackRangeStream(relPath, from, to, { size, signal: upstreamSignal });
+    }),
+  };
+}
+
+/** Starts the Drive backend and checks the movie's header. A cached header needs no wait for either. */
+async function driveMovieReady(movieId: string, entry: SharedEntry): Promise<boolean> {
+  const { relPath, size } = entry;
+  const header = await cachedHeader(entry);
+  // Empty path: keep the shared server alive without registering a long-lived token per request.
+  const serving = ensureStreamServer("", 300);
+  if (header) serving.catch(() => {});
+  else {
+    const serve = await serving;
+    if (!serve.ok) throw new Error(serve.error || "Stream server unavailable");
+  }
+  return ensureVerifiedHeader(movieId, entry, () =>
+    verifyStreamVideoHeader(async () => header ?? readPlaybackPrefix(relPath, size), path.posix.basename(relPath)),
+  ).catch(() => false);
+}
+
+/** The movie's key in the host cache; undefined when the cache is off or cannot tell versions apart. */
+function hostCacheVersion(entry: SharedEntry): string | undefined {
+  return entry.modTime ? activeHostCache()?.versionOf(entry.relPath, entry.size, entry.modTime) : undefined;
+}
+
+/** Where the HLS pipeline keeps a Drive movie's inspection and init segments between runs. */
+function derivedResults(entry: SharedEntry): Pick<WebShareSource, "derived"> {
+  const cache = activeHostCache();
+  const version = hostCacheVersion(entry);
+  if (!cache || !version) return {};
+  return {
+    derived: {
+      read: (name) => cache.readDerived(version, name).catch(() => undefined),
+      write: (name, data) => { void cache.writeDerived(version, name, data).catch(() => {}); },
     },
   };
 }
 
-export async function openHlsSource(movieId: string): Promise<WebShareSource | null> {
+async function cachedHeader(entry: SharedEntry): Promise<Buffer | undefined> {
+  const cache = activeHostCache();
+  const version = hostCacheVersion(entry);
+  if (!cache || !version) return undefined;
+  const length = Math.min(HEADER_BYTES, entry.size);
+  const parts: Buffer[] = [];
+  for await (const chunk of cache.read(version, 0, length)) parts.push(chunk);
+  const header = Buffer.concat(parts);
+  return header.length === length ? header : undefined;
+}
+
+type DriveRangeOpener = (start: number, end: number | undefined, signal?: AbortSignal) => Readable | Promise<Readable>;
+
+/** A Drive range that begins with whatever the host cache holds of it. `end` is inclusive. */
+function openThroughHostCache(
+  entry: SharedEntry, start: number, end: number | undefined, signal: AbortSignal | undefined, openDrive: DriveRangeOpener,
+): Readable | Promise<Readable> {
+  const cache = activeHostCache();
+  const version = hostCacheVersion(entry);
+  const cached = cache && version
+    ? openCachedRange(cache, version, start, end === undefined ? entry.size : end + 1, async (from, to, upstreamSignal) => {
+      // driveMovieReady does not wait for the backend when the header was cached.
+      const serve = await ensureStreamServer("", 300);
+      if (!serve.ok) throw new Error(serve.error || "Stream server unavailable");
+      return openDrive(from, end === undefined ? undefined : to - 1, upstreamSignal);
+    }, signal)
+    : null;
+  return cached ?? openDrive(start, end, signal);
+}
+
+/**
+ * Fill the host cache: favorites' openings first, then the newest movies. It runs with sharing off
+ * too, because this computer's own player reads the cache and moves the resume points. Sharing
+ * restrictions still apply, so nothing unshared is stored.
+ */
+export function startHostCacheFilling(): void {
+  startHostCache({
+    movies() {
+      const cache = activeHostCache();
+      if (!cache) return [];
+      return [...sharedEntries().values()]
+        .filter((entry) => !entry.localPath && entry.size > 0 && entry.modTime)
+        .map((entry) => ({ entry, favorite: getOverride(entry.relPath)?.favorite === true }))
+        .sort((a, b) => Number(b.favorite) - Number(a.favorite) || b.entry.modTime!.localeCompare(a.entry.modTime!))
+        .map(({ entry }): HostCacheMovie => ({
+          version: cache.versionOf(entry.relPath, entry.size, entry.modTime!),
+          name: path.posix.basename(entry.relPath),
+          size: entry.size,
+          // Browsers and the TV app start on the whole second of the library's resume point.
+          resumeSec: Math.floor(getResumePoint(getProgress(entry.relPath))),
+          async open(start, end, signal) {
+            const serve = await ensureStreamServer("", 300);
+            if (!serve.ok) throw new Error("Stream server unavailable");
+            return openPlaybackRangeStream(entry.relPath, start, end - 1, { size: entry.size, signal, readOnlyCache: true });
+          },
+        }));
+    },
+    blocked: () => isOnBattery() || isPlaybackBackedOff() || hasActivePlayers()
+      || sharingActivity.hasActiveStreams() || (viewer?.getActivity().streams.length ?? 0) > 0,
+  });
+}
+
+/** `meter` wraps Drive reads only: bytes from the host cache use no source bandwidth. */
+export async function openHlsSource(
+  movieId: string, meter: (stream: Readable, signal?: AbortSignal) => Readable = (stream) => stream,
+): Promise<WebShareSource | null> {
   const entry = sharedEntry(movieId);
   if (!entry) return null;
 
@@ -854,7 +955,7 @@ export async function openHlsSource(movieId: string): Promise<WebShareSource | n
     if (!stat?.isFile()) return null;
     const localPath = entry.localPath;
     const name = path.basename(localPath);
-    const sizedEntry: SharedEntry = { ...entry, size: stat.size };
+    const sizedEntry: SharedEntry = { ...entry, size: stat.size, modTime: String(stat.mtimeMs) };
     const safe = await ensureVerifiedHeader(movieId, sizedEntry, () =>
       verifyLocalVideoHeader(localPath, name),
     ).catch(() => false);
@@ -870,29 +971,24 @@ export async function openHlsSource(movieId: string): Promise<WebShareSource | n
   }
 
   if (!(entry.size > 0)) return null;
-  const serve = await ensureStreamServer("", 300);
-  if (!serve.ok) throw new Error(serve.error || "Stream server unavailable");
   const { relPath, size } = entry;
-  const name = path.posix.basename(relPath);
-  const safe = await ensureVerifiedHeader(movieId, entry, () =>
-    verifyStreamVideoHeader(() => readPlaybackPrefix(relPath, size), name),
-  ).catch(() => false);
-  if (!safe) return null;
+  if (!(await driveMovieReady(movieId, entry))) return null;
 
   return {
     size,
-    name,
+    name: path.posix.basename(relPath),
     local: false,
     version: `${size}|${entry.modTime ?? ""}`,
-    createStream: (start, end, signal) => {
+    ...derivedResults(entry),
+    createStream: (first, last, abort) => openThroughHostCache(entry, first, last, abort, async (start, end, signal) => {
       const bounded = end !== undefined && end < size - 1;
       const options = signal ? { size, signal } : { size };
       if (bounded) {
-        return openPlaybackRangeStream(relPath, start, end, { ...options, readOnlyCache: true });
+        return meter(await openPlaybackRangeStream(relPath, start, end, { ...options, readOnlyCache: true }), signal);
       }
       allowPlaybackPrefetch(relPath);
-      return openPlaybackRangeStream(relPath, start, undefined, options);
-    },
+      return meter(await openPlaybackRangeStream(relPath, start, undefined, options), signal);
+    }),
   };
 }
 
@@ -1062,15 +1158,11 @@ export function setWebShareViewerEnabled(enabled: boolean): Promise<void> {
         // Viewer reads use the same RAM read-ahead as desktop and TV playback: Web Share is for the
         // owner only, and a single sequential Drive read is too slow for high-bitrate 4K remuxes.
         // Read-ahead bytes bypass the source limiter and meters, which count only this stream.
-        const source = await openHlsSource(id);
-        if (!source || source.local) return source;
-        return { ...source, async createStream(start, end, signal) {
-          return throttlePlayback(await source.createStream(start, end, signal), {
-            limiters: { source: limiters.source },
-            signal,
-            onSourceBytes: (n) => { recordSourceBytes(n); profileSourceBytes(n); },
-          });
-        } };
+        return openHlsSource(id, (stream, signal) => throttlePlayback(stream, {
+          limiters: { source: limiters.source },
+          signal,
+          onSourceBytes: (n) => { recordSourceBytes(n); profileSourceBytes(n); },
+        }));
       },
     });
     try {
@@ -1118,6 +1210,7 @@ export function setWebShareViewerEnabled(enabled: boolean): Promise<void> {
               movieId: p.movieId,
               ...(relPath ? { relPath } : {}),
               ...(meta?.title ? { title: meta.title } : {}),
+              ...(p.playerStarted ? {} : { preloading: true }),
               delivery: p.delivery,
               ...(p.quality ? { quality: p.quality } : {}),
               ...(videoCodec ? { videoCodec } : {}),
@@ -1160,6 +1253,7 @@ export function setWebShareViewerEnabled(enabled: boolean): Promise<void> {
         return;
       }
       viewer = instance;
+      startHostCacheFilling();
       // Browser access can run without Start Sharing, so warm artwork for this lifecycle too.
       const alive = () => viewer === instance;
       const entries = Array.from(sharedEntries().values());
@@ -1544,6 +1638,7 @@ export function initWebShareTrust(): void {
   configureWebShareTrust(trustStore);
 }
 
+/** Also holds `hostCacheGb` (web-share-host-cache-service.ts). */
 interface WebShareHostSettings {
   customDomain?: string;
   /** Cloudflare API token file (Zone.DNS edit). When set, sharing points the domain's A record here. */
@@ -1626,6 +1721,7 @@ export async function startWebShareHost(
     },
   });
   activeHls = hls;
+  startHostCacheFilling();
 
   const state = await startWebShare({
     browserGatewayEnabled: () => true,

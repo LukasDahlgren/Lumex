@@ -657,6 +657,9 @@ test("playback admission snapshot tracks live throughput, delivery metadata, and
   const session = { sessionId: "aaaa1111bbbb2222cccc3333dddd4444", profileId: "viewer", role: "viewer", expiresAtMs: now + 60_000 };
   const acquired = admission.tryAcquire(session, "movie-1", false);
   assert.equal(acquired.ok, true);
+  assert.equal(admission.snapshot().playbacks[0].playerStarted, false, "a new playback is a preload until a player takes it");
+  admission.markPlayerStarted(acquired.playbackId);
+  assert.equal(admission.snapshot().playbacks[0].playerStarted, true);
   admission.recordDelivery(acquired.playbackId, {
     delivery: "remux",
     quality: "original",
@@ -885,6 +888,35 @@ test("renderer sharing-page renders browser dashboard stats, live streams, and s
   assert.match(streamRow._parts.secondary.textContent, /Session aaaa1111/);
   assert.match(streamRow._parts.secondary.textContent, /10:00 \/ 1:56:00/);
   assert.equal(streamRow._parts.progress.hidden, false);
+
+  // A preload is listed after real streams, marked, and left out of the streaming count.
+  const playingStream = activity.browser.streams[0];
+  const preload = {
+    ...playingStream, playbackId: "pb_preload", sessionId: "bbbb1111bbbb2222cccc3333dddd4444", title: "Dune",
+    preloading: true, startedAt: now - 8_000, status: undefined,
+  };
+  const poll = async () => {
+    ctl.hide();
+    ctl.show();
+    await new Promise((r) => setImmediate(r));
+  };
+  activity.browser.streams = [preload, playingStream];
+  await poll();
+  assert.equal(nodes.get("webShareStreamsHeading").textContent, "Streaming now · 1");
+  assert.match(nodes.get("webShareStreamsMeta").textContent, /^1 preloading/);
+  assert.equal(streamRow._parts.preload.hidden, true);
+  const preloadRow = nodes.get("webShareStreamsList").children.find((r) => r._stream?.playbackId === "pb_preload");
+  assert.equal(preloadRow._parts.preload.hidden, false);
+  assert.equal(preloadRow._parts.progress.hidden, true);
+  assert.equal(preloadRow.classList.contains("is-streaming"), false);
+  assert.match(preloadRow._parts.secondary.textContent, /Not playing yet/);
+
+  // Play takes over the preload's token: the same row becomes a stream.
+  activity.browser.streams = [{ ...preload, preloading: undefined, status: "playing" }, playingStream];
+  await poll();
+  assert.equal(nodes.get("webShareStreamsHeading").textContent, "Streaming now · 2");
+  assert.equal(preloadRow._parts.preload.hidden, true);
+  assert.equal(preloadRow.classList.contains("is-streaming"), true);
 
   // Stop stream button triggers IPC
   await streamRow._parts.action.trigger("click");

@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { windowsPowerShell } from "./windows-tools";
 
 /** Activate only the player that this Play action opened. Never move the pointer. */
 export function focusPlayerWindow(pid: number | undefined): void {
@@ -27,7 +28,7 @@ for ($attempt = 0; $attempt -lt 20; $attempt++) {
   Start-Sleep -Milliseconds 100
 }
 `;
-  execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
+  execFile(windowsPowerShell(), ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
     { windowsHide: true, timeout: 5000 }, (error) => {
       if (error) console.info("[playback] Windows player focus handoff unavailable:", error.message);
     });

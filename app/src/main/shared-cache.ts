@@ -9,9 +9,9 @@ type Kind = "index" | "start" | "resume" | "subtitle" | "tmdb";
 type Connection = { url: string; token: string };
 // v2 objects: a random salt, then 1 MiB AES-GCM records that are each authenticated on arrival,
 // so playback can start on the first record instead of waiting for a whole 60 MiB window.
-const SALT = 16;
-const TAG = 16;
-const RECORD = 1024 * 1024;
+export const SALT = 16;
+export const TAG = 16;
+export const RECORD = 1024 * 1024;
 const MAX_BYTES = 80 * 1024 ** 2;
 // The sync server accepts objects up to 80 MiB + 28 bytes. Media windows above this are stored
 // truncated; the reader treats the rest as a cache miss and continues from the provider.
@@ -104,11 +104,11 @@ function bucketUrl(raw: string): URL {
   return url;
 }
 
-function recordCount(plain: number): number {
+export function recordCount(plain: number): number {
   return Math.max(1, Math.ceil(plain / RECORD));
 }
 
-function encryptedBytes(plain: number): number {
+export function encryptedBytes(plain: number): number {
   return SALT + plain + TAG * recordCount(plain);
 }
 
@@ -119,7 +119,7 @@ export function plainBytes(bytes: number): number | undefined {
   return plain > 0 && recordCount(plain) === count ? plain : undefined;
 }
 
-function recordKey(key: Buffer, salt: Buffer): Buffer {
+export function recordKey(key: Buffer, salt: Buffer): Buffer {
   return createHmac("sha256", key).update("record").update(salt).digest();
 }
 
@@ -139,6 +139,21 @@ function nonce(index: number): Buffer {
   return iv;
 }
 
+/** Ciphertext and tag of record `index` of an object of `plain` bytes, under its `recordKey`. */
+export function sealRecord(subkey: Buffer, plain: number, index: number, data: Buffer): Buffer {
+  const cipher = createCipheriv("aes-256-gcm", subkey, nonce(index));
+  cipher.setAAD(recordAad(plain, index, index === recordCount(plain) - 1));
+  return Buffer.concat([cipher.update(data), cipher.final(), cipher.getAuthTag()]);
+}
+
+/** Plaintext of one sealed record. Throws unless its tag verifies for this position and length. */
+export function openRecord(subkey: Buffer, plain: number, index: number, record: Buffer): Buffer {
+  const cipher = createDecipheriv("aes-256-gcm", subkey, nonce(index));
+  cipher.setAAD(recordAad(plain, index, index === recordCount(plain) - 1));
+  cipher.setAuthTag(record.subarray(record.length - TAG));
+  return Buffer.concat([cipher.update(record.subarray(0, record.length - TAG)), cipher.final()]);
+}
+
 // Encrypt one record at a time so a slow network cannot queue full extra copies of a movie window.
 async function* encrypt(key: Buffer, data: Buffer) {
   const salt = randomBytes(SALT);
@@ -146,9 +161,7 @@ async function* encrypt(key: Buffer, data: Buffer) {
   yield salt;
   const count = recordCount(data.length);
   for (let i = 0; i < count; i++) {
-    const cipher = createCipheriv("aes-256-gcm", subkey, nonce(i));
-    cipher.setAAD(recordAad(data.length, i, i === count - 1));
-    yield Buffer.concat([cipher.update(data.subarray(i * RECORD, (i + 1) * RECORD)), cipher.final(), cipher.getAuthTag()]);
+    yield sealRecord(subkey, data.length, i, data.subarray(i * RECORD, (i + 1) * RECORD));
   }
 }
 
@@ -174,11 +187,7 @@ async function* decrypt(key: Buffer, reader: ReadableStreamDefaultReader<Uint8Ar
     const count = recordCount(plain);
     for (let i = 0; i < count; i++) {
       const size = Math.min(RECORD, plain - i * RECORD);
-      const record = await need(size + TAG);
-      const cipher = createDecipheriv("aes-256-gcm", subkey, nonce(i));
-      cipher.setAAD(recordAad(plain, i, i === count - 1));
-      cipher.setAuthTag(record.subarray(size));
-      const body = Buffer.concat([cipher.update(record.subarray(0, size)), cipher.final()]);
+      const body = openRecord(subkey, plain, i, await need(size + TAG));
       if (i === count - 1) {
         if (pending.length || !(await reader.read()).done) throw new Error("Oversized object");
         finished = true;

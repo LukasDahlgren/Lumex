@@ -156,7 +156,7 @@ function buildLibrarySignals(): {
   const posterByPath = new Map<string, string>();
 
   for (const item of rawEntries) {
-    if (!isVideoItem(item.path, item.size, item.mimeType)) continue;
+    if (!isVideoItem(item.path)) continue;
     const { title, year, poster: ovPoster } = resolveDisplay(item.path, item.name);
     const posterKey = makePosterKey(title, year);
     const posterEntry = getPosterEntry(posterKey);

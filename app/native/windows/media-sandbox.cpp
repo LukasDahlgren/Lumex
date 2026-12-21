@@ -309,6 +309,100 @@ bool protectPath(const std::wstring& target, const SecurityIdentity& identity,
     SetLastError(error);
     return error == ERROR_SUCCESS;
 }
+
+// A window station and desktop the user never sees, for GPU workers that need win32k system calls.
+// On the user's desktop, GetDC(NULL) lets even an LPAC worker copy the whole screen. A worker on
+// this desktop has no user windows or screen to read, and its token cannot open WinSta0 to go back.
+struct PrivateDesktop {
+    HWINSTA station = nullptr;
+    HDESK desktop = nullptr;
+    std::wstring path;
+
+    ~PrivateDesktop() {
+        if (desktop) CloseDesktop(desktop);
+        if (station) CloseWindowStation(station);
+    }
+
+    bool create(const SecurityIdentity& identity, const std::wstring& container, const std::wstring& name) {
+        // Only administrators may name a station. Unnamed, Windows returns the one non-interactive
+        // station of this logon session, which other launches (or programs) may already have made.
+        station = CreateWindowStationW(nullptr, 0,
+            READ_CONTROL | WRITE_DAC | WINSTA_CREATEDESKTOP | WINSTA_READATTRIBUTES, nullptr);
+        if (!station || !allowLpacStation()) return false;
+        wchar_t stationName[256]{};
+        DWORD needed = 0;
+        USEROBJECTFLAGS flags{};
+        if (!GetUserObjectInformationW(station, UOI_NAME, stationName, sizeof(stationName), &needed) ||
+            !GetUserObjectInformationW(station, UOI_FLAGS, &flags, sizeof(flags), &needed)) return false;
+        if (flags.dwFlags & WSF_VISIBLE) {
+            SetLastError(ERROR_INVALID_PARAMETER);
+            return false;
+        }
+        // The desktop is this launch's own: only the user, SYSTEM and this container can open it.
+        const std::wstring sddl = L"D:P(A;;GA;;;SY)(A;;GA;;;" + identity.user + L")(A;;" + desktopRights +
+            L";;;" + container + L")S:(ML;;NW;;;LW)";
+        SECURITY_ATTRIBUTES security{sizeof(SECURITY_ATTRIBUTES), nullptr, FALSE};
+        if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1,
+                &security.lpSecurityDescriptor, nullptr)) return false;
+        const HWINSTA original = GetProcessWindowStation();
+        DWORD error = ERROR_SUCCESS;
+        if (!SetProcessWindowStation(station)) {
+            error = GetLastError();
+        } else {
+            desktop = CreateDesktopW(name.c_str(), nullptr, nullptr, 0, GENERIC_ALL, &security);
+            if (!desktop) error = GetLastError();
+            if (!SetProcessWindowStation(original) && error == ERROR_SUCCESS) error = GetLastError();
+        }
+        LocalFree(security.lpSecurityDescriptor);
+        path = std::wstring(stationName) + L"\\" + name;
+        SetLastError(error);
+        return error == ERROR_SUCCESS;
+    }
+
+private:
+    // DESKTOP_READOBJECTS | DESKTOP_CREATEWINDOW | DESKTOP_WRITEOBJECTS: enough for driver DLLs that
+    // use user32. No hooks, journaling, desktop enumeration or switching.
+    static constexpr wchar_t desktopRights[] = L"0x00000083";
+
+    // The station is shared, so grant it to ALL RESTRICTED APPLICATION PACKAGES (every LPAC) rather
+    // than adding one entry per launch. The right only lets a process attach to and name the station;
+    // it cannot create or list desktops, or use the clipboard.
+    bool allowLpacStation() {
+        constexpr DWORD rights = WINSTA_READATTRIBUTES;
+        PSID lpac = nullptr;
+        if (!ConvertStringSidToSidW(L"S-1-15-2-2", &lpac)) return false;
+        PACL current = nullptr;
+        PACL updated = nullptr;
+        PSECURITY_DESCRIPTOR descriptor = nullptr;
+        DWORD error = GetSecurityInfo(station, SE_WINDOW_OBJECT, DACL_SECURITY_INFORMATION,
+            nullptr, nullptr, &current, nullptr, &descriptor);
+        bool granted = false;
+        for (DWORD i = 0; error == ERROR_SUCCESS && current && i < current->AceCount; ++i) {
+            void* entry = nullptr;
+            if (!GetAce(current, i, &entry)) continue;
+            auto* ace = static_cast<ACCESS_ALLOWED_ACE*>(entry);
+            granted = granted || (ace->Header.AceType == ACCESS_ALLOWED_ACE_TYPE &&
+                !(ace->Header.AceFlags & INHERIT_ONLY_ACE) && (ace->Mask & rights) == rights &&
+                EqualSid(&ace->SidStart, lpac));
+        }
+        if (error == ERROR_SUCCESS && !granted) {
+            EXPLICIT_ACCESSW access{};
+            access.grfAccessPermissions = rights;
+            access.grfAccessMode = GRANT_ACCESS;
+            access.grfInheritance = NO_INHERITANCE;
+            access.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+            access.Trustee.ptstrName = static_cast<LPWSTR>(lpac);
+            error = SetEntriesInAclW(1, &access, current, &updated);
+            if (error == ERROR_SUCCESS) error = SetSecurityInfo(station, SE_WINDOW_OBJECT,
+                DACL_SECURITY_INFORMATION, nullptr, nullptr, updated, nullptr);
+        }
+        LocalFree(updated);
+        LocalFree(descriptor);
+        LocalFree(lpac);
+        SetLastError(error);
+        return error == ERROR_SUCCESS;
+    }
+};
 }
 
 // Lumex raises the player cap on machines with more RAM so the larger in-memory playback buffers
@@ -481,6 +575,12 @@ int wmain(int argc, wchar_t** argv) {
     if (!SetInformationJobObject(job, JobObjectBasicUIRestrictions, &ui, sizeof(ui)))
         return failure(L"set job UI restrictions");
 
+    // GPU workers cannot run under the win32k lockdown, so take the user's desktop away instead.
+    // The player needs the visible desktop for its window; strict workers have no win32k at all.
+    PrivateDesktop privateDesktop;
+    if ((rawEncoder || nvdec) && !privateDesktop.create(identity, container, profile))
+        return failure(L"create private desktop");
+
     // The media child only inherits stdio and, for mpv, its connected control channel.
     HANDLE handles[5]{};
     const DWORD stdHandles[] = {STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE};
@@ -510,6 +610,7 @@ int wmain(int argc, wchar_t** argv) {
     startup.StartupInfo.hStdInput = handles[0];
     startup.StartupInfo.hStdOutput = handles[1];
     startup.StartupInfo.hStdError = handles[2];
+    if (privateDesktop.desktop) startup.StartupInfo.lpDesktop = privateDesktop.path.data();
     // Forward libuv's extra pipe as CRT descriptor 3 in the FFmpeg child.
     // Only the explicit remux-pipe mode can inherit this fourth handle.
     std::vector<BYTE> crtHandles;

@@ -1760,7 +1760,7 @@ async function switchQuality(quality) {
     renderTrackMenus();
     return;
   }
-  // "Original" keeps HDR on an SDR display, so the video format can change with the quality.
+  // 1080p and 720p convert HDR for an SDR display, so the video format can change with the quality.
   const movieId = state.movieId;
   await decideVideoFormat(quality);
   // Re-evaluate lossless audio too. iPhone Auto uses AAC even when video stays original.

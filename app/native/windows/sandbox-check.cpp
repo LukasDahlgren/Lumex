@@ -332,6 +332,51 @@ bool cudaDriverInstalled() {
     return GetFileAttributesW((std::wstring(systemDir) + L"\\nvcuda.dll").c_str()) != INVALID_FILE_ATTRIBUTES;
 }
 
+// GPU workers need win32k, so they must not share the user's desktop. user32 and gdi32 are loaded
+// at run time: strict workers run this program too and cannot load them.
+bool userDesktopIsolated() {
+    const HMODULE user32 = LoadLibraryExW(L"user32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    const HMODULE gdi32 = LoadLibraryExW(L"gdi32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!user32 || !gdi32) return false;
+    const auto resolve = [](HMODULE library, auto& fn, const char* name) {
+        const auto address = GetProcAddress(library, name);
+        if (address) std::memcpy(&fn, &address, sizeof(fn));
+        return address != nullptr;
+    };
+    decltype(&GetProcessWindowStation) getStation = nullptr;
+    decltype(&GetUserObjectInformationW) getInformation = nullptr;
+    decltype(&OpenWindowStationW) openStation = nullptr;
+    decltype(&OpenDesktopW) openDesktop = nullptr;
+    decltype(&OpenInputDesktop) openInput = nullptr;
+    decltype(&GetDC) getDc = nullptr;
+    decltype(&CreateCompatibleDC) createDc = nullptr;
+    decltype(&CreateCompatibleBitmap) createBitmap = nullptr;
+    decltype(&SelectObject) selectObject = nullptr;
+    decltype(&BitBlt) bitBlt = nullptr;
+    if (!resolve(user32, getStation, "GetProcessWindowStation") ||
+        !resolve(user32, getInformation, "GetUserObjectInformationW") ||
+        !resolve(user32, openStation, "OpenWindowStationW") || !resolve(user32, openDesktop, "OpenDesktopW") ||
+        !resolve(user32, openInput, "OpenInputDesktop") || !resolve(user32, getDc, "GetDC") ||
+        !resolve(gdi32, createDc, "CreateCompatibleDC") || !resolve(gdi32, createBitmap, "CreateCompatibleBitmap") ||
+        !resolve(gdi32, selectObject, "SelectObject") || !resolve(gdi32, bitBlt, "BitBlt")) return false;
+    USEROBJECTFLAGS flags{};
+    DWORD needed = 0;
+    const bool hidden = getInformation(getStation(), UOI_FLAGS, &flags, sizeof(flags), &needed) &&
+        !(flags.dwFlags & WSF_VISIBLE);
+    // No way back to the user's desktop.
+    const bool trapped = !openStation(L"WinSta0", FALSE, WINSTA_READATTRIBUTES) &&
+        !openDesktop(L"Default", 0, FALSE, DESKTOP_READOBJECTS) && !openInput(0, FALSE, DESKTOP_READOBJECTS);
+    // Copying one screen pixel must fail; the pixel itself is never looked at.
+    const HDC screen = getDc(nullptr);
+    const HDC memory = screen ? createDc(screen) : nullptr;
+    const HBITMAP pixel = screen ? createBitmap(screen, 1, 1) : nullptr;
+    if (memory && pixel) selectObject(memory, pixel);
+    const bool unreadable = !(memory && pixel && bitBlt(memory, 0, 0, 1, 1, screen, 0, 0, SRCCOPY));
+    if (!hidden || !trapped || !unreadable)
+        fprintf(stderr, "Desktop isolation: hidden=%u trapped=%u unreadable=%u\n", hidden, trapped, unreadable);
+    return hidden && trapped && unreadable;
+}
+
 bool mitigationsApplied(Mitigations level) {
     const bool strictNoGui = level == Mitigations::strict;
     PROCESS_MITIGATION_CHILD_PROCESS_POLICY child{};
@@ -504,6 +549,7 @@ int wmain(int argc, wchar_t** argv) {
         checks.push_back(nvdec ? Check{"CUDA driver load", !cudaDriverInstalled() || cudaDriverLoads()}
                                : Check{"CUDA driver blocked", !cudaDriverLoads()});
     }
+    if (gpuEncoder || nvdec) checks.push_back({"user desktop isolation", userDesktopIsolated()});
     if (player) {
         checks.push_back({"LPAC media/display registry",
             regKeyReadable(L"SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}") &&

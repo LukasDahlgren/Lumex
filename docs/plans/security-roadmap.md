@@ -2,7 +2,7 @@
 
 Open hardening work only. The threat model is a malicious movie file: downloaded, uploaded to the cloud, then probed, cleaned, played, or shared to a TV. For what is already in place, see [media-safety.md](../reference/media-safety.md); for how it was verified, see [platform-verification.md](../development/platform-verification.md) and git history.
 
-Status as of 2026-12-14.
+Status as of 2026-12-21.
 
 ## Windows
 
@@ -17,7 +17,7 @@ Status as of 2026-12-14.
 
 ### 3. NVDEC worker (`--nvdec`)
 
-The strict capability-free worker cannot load `nvcuda.dll`, so NVDEC decoding has its own sandbox mode (`--nvdec` in `app/native/windows/media-sandbox.cpp`, `launchNvdecTool` in `app/src/main/remux-input.ts`). It is the strict worker plus only the LPAC `registryRead` capability. Job limits (2 GiB, 50% CPU), no network, no child processes, a read-only temp directory, stdio-only media, ACG and strict CET shadow-stack mode stay on. With driver 621.47 on the RTX 3070, `nvcuda.dll` has neither `GUARD_CF` nor `CETCOMPAT`: strict CFG and non-CET binary blocking stop it from loading, and the win32k lockdown makes `cuInit` fail. This mode therefore drops only those three: it runs with non-strict CFG, no non-CET binary blocking and no win32k lockdown. Custom downloads, TV Sharing and Web Sharing keep movie parsing strict: a strict demuxer copies only the video stream into Matroska for the `--nvdec` decoder and writes the audio/subtitle sidecar itself, and the parent still validates raw frames before NVENC. Open items:
+The strict capability-free worker cannot load `nvcuda.dll`, so NVDEC decoding has its own sandbox mode (`--nvdec` in `app/native/windows/media-sandbox.cpp`, `launchNvdecTool` in `app/src/main/remux-input.ts`). It is the strict worker plus only the LPAC `registryRead` capability. Job limits (2 GiB, 50% CPU), no network, no child processes, a read-only temp directory, stdio-only media, ACG and strict CET shadow-stack mode stay on. With driver 621.47 on the RTX 3070, `nvcuda.dll` has neither `GUARD_CF` nor `CETCOMPAT`: strict CFG and non-CET binary blocking stop it from loading, and the win32k lockdown makes `cuInit` fail. This mode therefore drops only those three: it runs with non-strict CFG, no non-CET binary blocking and no win32k lockdown. Custom downloads, TV Sharing and Web Sharing keep movie parsing strict: a strict demuxer copies only the video stream into Matroska for the `--nvdec` decoder and writes the audio/subtitle sidecar itself, and the parent still validates raw frames before NVENC, except in zero-copy Sharing, where one `--nvdec` worker decodes and encodes. Open items:
 
 - **Driver updates:** recheck whether a newer NVIDIA driver ships `nvcuda.dll` with CFG/CETCOMPAT or runs `cuInit` without win32k calls. If it does, restore that mitigation for `--nvdec` (one switch in `media-sandbox.cpp`; `tests/process-isolation.cjs` checks the current set).
 - **Main-process raw-frame relay:** TV and Web Sharing on Windows now use the same split as downloads (see [media-safety.md](../reference/media-safety.md)): encoder detection probes NVENC only in the raw-frame worker, and the movie container and audio are parsed only in strict workers. Raw frames pass through the Electron main process (about 600 MB/s per direction for 4K 10-bit), which limits uncapped 4K 10-bit to about 24–28 fps and keeps the main event loop busy while a 4K stream runs. A broker helper process (or a shared-memory ring validated by the parent) would take that load off the main process.
@@ -27,6 +27,10 @@ The strict capability-free worker cannot load `nvcuda.dll`, so NVDEC decoding ha
 
 - **CET-capable CPU:** everything else was verified on a non-CET CPU. Confirm `EnableUserShadowStack=1` and `EnableUserShadowStackStrictMode=1` on an 11th-gen+ Intel or AMD Zen 3+ machine.
 - **Background Deep Clean queue:** run a real Drive movie through it, quit mid-run and relaunch, and check "Only start when nothing is playing" with a movie playing.
+
+### 5. Player access to the desktop
+
+A compromised player could copy the screen, because its window needs the user's desktop (see [media-safety.md](../reference/media-safety.md#windows-workers-with-win32k-access)). It has no network access. Closing this means moving window ownership to the parent process and decoding in a worker on a private desktop, as the GPU workers now do.
 
 ## macOS
 

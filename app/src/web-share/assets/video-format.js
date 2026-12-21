@@ -4,7 +4,8 @@
  * "auto" keeps the source codec (HEVC is copied when no quality cap applies). "h264" asks the host
  * for an 8-bit H.264 transcode, tone-mapped to SDR when the source is HDR. It is requested when:
  *   - the browser cannot decode the source codec (Firefox, Chrome/Edge without HEVC hardware), or
- *   - the source is HDR, the display is not, and the viewer did not pick "Original" quality.
+ *   - the source is HDR, the display is not, and the viewer picked 1080p or 720p. The H.264 stream is
+ *     at most 1080p, so every other quality keeps the source resolution and lets the browser convert HDR.
  * Pure apart from the browser APIs passed in `env`, so it can be tested without a DOM.
  */
 
@@ -107,7 +108,8 @@ export async function chooseVideoFormat(source, quality, env) {
   if (!source) return { format: "auto", reason: null };
   const codec = probeCodecString(source);
   if (codec && !(await canDecode(codec, source, env))) return { format: "h264", reason: "codec" };
-  if (isHdr(source) && quality !== "original" && !displaySupportsHdr(env)) return { format: "h264", reason: "hdr" };
+  const reduced = quality === "1080p" || quality === "720p";
+  if (isHdr(source) && reduced && !displaySupportsHdr(env)) return { format: "h264", reason: "hdr" };
   return { format: "auto", reason: null };
 }
 

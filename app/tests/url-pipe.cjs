@@ -536,3 +536,22 @@ test("openUrlForRamPipe blocks redirects to loopback, metadata, mixed DNS, plain
     `only publicPort (${publicPort}) sockets may open; saw ${JSON.stringify(connectTargets)}`,
   );
 });
+
+test("a server that never sends headers is dropped after 30 seconds", async (t) => {
+  publicDownload(t);
+  let received;
+  const reached = new Promise((resolve) => { received = resolve; });
+  const server = http.createServer(() => received());
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let settled = false;
+  const opening = openUrlForRamPipe("https://downloads.example:" + server.address().port + "/movie", "", "", new AbortController().signal);
+  void opening.finally(() => { settled = true; });
+  await reached;
+  t.mock.timers.tick(29_000);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(settled, false);
+  t.mock.timers.tick(1_000);
+  assert.equal(await opening, null);
+});

@@ -2124,6 +2124,14 @@ int warmShaders(Mpv& mpv, const std::wstring& folder, int argc, wchar_t** argv) 
     }
     int drawn = 0;
     for (const auto& clip : clips) {
+        // A new video output per clip: every movie gets a fresh player, and the shaders of its first frames
+        // differ from those drawn once the renderer has measured a previous clip's brightness.
+        if (&clip != clips.data()) {
+            const char* close[] = {"set", "vo", "null", nullptr};
+            const char* open[] = {"set", "vo", "gpu-next", nullptr};
+            mpv.command(handle, 0, close);
+            mpv.command(handle, 0, open);
+        }
         const char* load[] = {"loadfile", clip.c_str(), "replace", nullptr};
         if (mpv.command(handle, 0, load) < 0) continue;
         const ULONGLONG deadline = GetTickCount64() + 10000;

@@ -313,6 +313,10 @@ describe("Web Sharing browser pages", () => {
           firefoxH264: await m.chooseVideoFormat(h264, "auto", firefox),
           hdrScreen: await m.chooseVideoFormat(hevcHdr, "auto", chromeHevcHdr),
           sdrScreen: await m.chooseVideoFormat(hevcHdr, "auto", chromeHevcSdr),
+          sdrScreen1080: await m.chooseVideoFormat(hevcHdr, "1080p", chromeHevcSdr),
+          sdrScreen720: await m.chooseVideoFormat(hevcHdr, "720p", chromeHevcSdr),
+          hdrScreen1080: await m.chooseVideoFormat(hevcHdr, "1080p", chromeHevcHdr),
+          sdrScreenCustom: await m.chooseVideoFormat(hevcHdr, "40mbps", chromeHevcSdr),
           sdrScreenOriginal: await m.chooseVideoFormat(hevcHdr, "original", chromeHevcSdr),
           sdrSource: await m.chooseVideoFormat(hevcSdr, "auto", chromeHevcSdr),
           mseOnly: await m.chooseVideoFormat(hevcSdr, "auto", mseOnlySaysNo),
@@ -332,7 +336,12 @@ describe("Web Sharing browser pages", () => {
     assert.deepEqual(out.firefoxHdr, h264, "Firefox has no HEVC");
     assert.deepEqual(out.firefoxH264, auto, "8-bit H.264 sources are already playable");
     assert.deepEqual(out.hdrScreen, auto, "HEVC HDR on an HDR screen stays the copy");
-    assert.deepEqual(out.sdrScreen, { format: "h264", reason: "hdr" }, "HDR on an SDR screen is tone-mapped");
+    assert.deepEqual(out.sdrScreen, auto, "Auto keeps 4K HDR on an SDR screen instead of the 1080p H.264 stream");
+    assert.deepEqual(out.sdrScreenCustom, auto, "a custom bitrate keeps the source resolution");
+    const toneMapped = { format: "h264", reason: "hdr" };
+    assert.deepEqual(out.sdrScreen1080, toneMapped, "1080p HDR on an SDR screen is tone-mapped");
+    assert.deepEqual(out.sdrScreen720, toneMapped);
+    assert.deepEqual(out.hdrScreen1080, auto);
     assert.deepEqual(out.sdrScreenOriginal, auto, "Original quality keeps the HDR copy");
     assert.deepEqual(out.sdrSource, auto);
     assert.deepEqual(out.mseOnly, h264, "MSE rejection alone is enough");

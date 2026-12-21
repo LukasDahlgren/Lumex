@@ -104,7 +104,7 @@ export async function inspectVideoStream(
   });
 }
 
-/** Recheck on each open, including existing Drive files; never trust a cached result. */
+/** Checks on every call, including existing Drive files. Web Sharing caches its own check by path, size and modified time. */
 export async function assertMediaSource(source: string, filename: string): Promise<void> {
   assertVideoFilename(filename);
   if (/^https?:\/\//i.test(source)) {

@@ -1,4 +1,4 @@
-import { assertVideoFilename } from "./media-safety";
+import { assertMediaSource, assertVideoFilename } from "./media-safety";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -49,6 +49,7 @@ import { setTransferProcessPaused } from "./transfer-process";
 import { recordDriveCounter } from "./drive-activity";
 import { dismissRemoteSyncedJob, getRemoteSyncedJobs, notifyLocalTransfersChanged, registerTransferSyncSource } from "./transfer-sync";
 import { createEphemeralRcAuth } from "./rclone/rc-stats";
+import { system32 } from "./windows-tools";
 import { type CleanSwap } from "./clean-swap";
 import {
   parseRcloneTransfer,
@@ -341,7 +342,7 @@ function terminateChildProcess(proc: ChildProcess, suspended = false): void {
     if (proc.exitCode !== null || proc.signalCode !== null) return;
     try {
       if (process.platform === "win32" && pid) {
-        execFile("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true }, () => {
+        execFile(system32("taskkill.exe"), ["/PID", String(pid), "/T", "/F"], { windowsHide: true }, () => {
           // Best-effort kill
         });
       } else {
@@ -397,7 +398,9 @@ export function enqueueDownloadJob(relPath: string, localPath: string, sourceByt
   const target = String(localPath || "");
   if (!cleanPath || cleanPath.includes("\0") || cleanPath.split("/").includes("..")) throw new Error("Invalid movie path.");
   if (!target || target.includes("\0") || !path.isAbsolute(target)) throw new Error("Choose a full file path to save to.");
-  const previousFile = quality ? fs.lstatSync(target, { throwIfNoEntry: false }) : undefined;
+  assertVideoFilename(path.posix.basename(cleanPath));
+  assertVideoFilename(path.basename(target));
+  const previousFile = fs.lstatSync(target, { throwIfNoEntry: false });
   if (previousFile && !previousFile.isFile()) throw new Error("Choose a regular file for this download.");
   const jobId = crypto.randomBytes(4).toString("hex");
   jobs.set(jobId, {
@@ -953,7 +956,7 @@ async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise
 async function saveConvertedMovie(
   item: Extract<QueueItem, { kind: "download" }>, job: TransferJob, quality: DownloadQuality, signal: AbortSignal,
 ): Promise<void> {
-  const { relPath, localPath, previousFile } = item;
+  const { relPath, localPath } = item;
   const { ffprobe: ffprobeBin } = getResolvedBins();
   const ffmpegBin = findFfmpeg();
   if (!ffmpegBin || !ffprobeBin) throw new Error("Custom downloads require FFmpeg and ffprobe.");
@@ -981,8 +984,23 @@ async function saveConvertedMovie(
     if (!body.locked) await body.cancel().catch(() => {});
   }
   // The encoder removes failed stages. Once successful, publish only the completed file.
+  await publishDownload(stage, item, job, signal);
+}
+
+/** Marks a file as coming from the internet, so Windows warns before running anything disguised as a movie. */
+async function markFromInternet(file: string): Promise<void> {
+  if (process.platform !== "win32") return;
+  // FAT and some network drives have no alternate data streams.
+  await fs.promises.writeFile(`${file}:Zone.Identifier`, "[ZoneTransfer]\r\nZoneId=3\r\n").catch(() => {});
+}
+
+/** Moves a finished stage to the chosen filename, or removes it. */
+async function publishDownload(
+  stage: string, { localPath, previousFile }: Extract<QueueItem, { kind: "download" }>, job: TransferJob, signal: AbortSignal,
+): Promise<void> {
   try {
     const { size } = await fs.promises.stat(stage);
+    await markFromInternet(stage);
     signal.throwIfAborted();
     if (previousFile ? !isSameLocalFile(localPath, previousFile) : fs.existsSync(localPath)) {
       throw new Error("The destination changed during download. Choose another filename.");
@@ -1001,6 +1019,7 @@ async function runDownloadJob(item: Extract<QueueItem, { kind: "download" }>): P
   if (!job || job.status !== "queued") return;
   const { rclone: rcloneBin } = getResolvedBins();
   const controller = new AbortController();
+  let stage: string | undefined;
   jobAborts.set(jobId, () => controller.abort());
   try {
     if (!rcloneBin) throw new Error("rclone was not found. Install rclone and configure movies-crypt:.");
@@ -1011,12 +1030,19 @@ async function runDownloadJob(item: Extract<QueueItem, { kind: "download" }>): P
     if (item.quality) {
       await saveConvertedMovie(item, job, item.quality, controller.signal);
     } else {
+      const sourceName = path.posix.basename(relPath);
+      // Refuse a disguised or misnamed file before downloading all of it.
+      const stream = await ensureStreamServer(relPath);
+      if (!stream.ok || !stream.url) throw new Error(stream.error || "Could not start local cloud stream.");
+      await assertMediaSource(stream.url, sourceName);
       const rcAddr = `127.0.0.1:${await findFreePort(0)}`;
       controller.signal.throwIfAborted();
+      stage = path.join(path.dirname(localPath), `.lumex-${crypto.randomUUID()}.partial${path.posix.extname(sourceName)}`);
       const { rcUser, rcPass, rcAuthHeader } = createEphemeralRcAuth();
-      // The crypt remote decrypts on read; the bytes go straight to the chosen file with no staging copy.
+      // The crypt remote decrypts on read. The bytes go to a hidden file beside the chosen one, which is
+      // checked and renamed at the end; --inplace keeps rclone from adding a second temporary file.
       const proc = spawn(rcloneBin, [
-        "copyto", REMOTE + relPath, localPath,
+        "copyto", REMOTE + relPath, stage, "--inplace",
         "--use-json-log", "--stats", "2s", "--rc", "--rc-addr", rcAddr, "-v",
       ], {
         stdio: ["ignore", "pipe", "pipe"],
@@ -1036,6 +1062,9 @@ async function runDownloadJob(item: Extract<QueueItem, { kind: "download" }>): P
       if (code !== 0) {
         throw new Error(String(job.log || "").trim().split("\n").pop() || `Download failed (rclone exit ${String(code)}).`);
       }
+      // The cloud copy can change after the first check, so check the bytes that were saved.
+      await assertMediaSource(stage, sourceName);
+      await publishDownload(stage, item, job, controller.signal);
     }
     job.status = "done";
     job.exitCode = 0;
@@ -1049,6 +1078,7 @@ async function runDownloadJob(item: Extract<QueueItem, { kind: "download" }>): P
     }
   } finally {
     controller.abort();
+    if (stage) await fs.promises.rm(stage, { force: true }).catch(() => {});
     jobAborts.delete(jobId);
     jobProcs.delete(jobId);
     jobRcAddrs.delete(jobId);

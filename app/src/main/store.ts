@@ -103,14 +103,9 @@ export function normalizeLibraryItem(item: unknown): LibraryRawItem | null {
   };
 }
 
-export function isVideoItem(relPath: string, size: number, mime: string): boolean {
-  const ext = path.extname(relPath).toLowerCase();
-  const mimeLower = (mime || "").toLowerCase();
-  return (
-    VIDEO_EXTS.has(ext) ||
-    mimeLower.startsWith("video/") ||
-    (size >= 50 * 1024 * 1024 && (mimeLower === "" || mimeLower === "application/octet-stream"))
-  );
+/** Only the extension counts: a large `Movie.mkv.scr` must not be listed as a movie. */
+export function isVideoItem(relPath: string): boolean {
+  return VIDEO_EXTS.has(path.extname(relPath).toLowerCase());
 }
 
 function saveLibraryCache(): void {

@@ -1,7 +1,9 @@
 import * as http from "http";
+import type { Readable } from "stream";
 import { tracePlayback } from "../playback-trace";
 import { mediaCache, sharedCacheUsage, sharedUploadsSettled } from "../shared-cache";
-import { HEAD_CACHE_BYTES, MAX_CUES_CACHE_BYTES, PlaybackRangeCache } from "../playback-range-cache";
+import { HEAD_CACHE_BYTES, MAX_CUES_CACHE_BYTES, PlaybackRangeCache, type RangeResponse } from "../playback-range-cache";
+import { type HostCache, openCachedRange } from "../web-share-host-cache";
 import { prefetchMemoryPlan } from "../playback-memory";
 import { validRange } from "../playback-resume";
 import { traceDrive, isDriveTraceEnabled } from "../drive-trace";
@@ -72,6 +74,77 @@ export function dropParkedRangeContinuations(relPath: string): void {
 
 export function getCachedSidecar(relPath: string): { data: Buffer; contentType: string; movieRelPath: string } | undefined {
   return sidecarCache.get(relPath);
+}
+
+let playbackDiskCache: () => HostCache | null = () => null;
+
+/** Lets playback on this device read the Web Share host cache (web-share-host-cache.ts). Read-only. */
+export function setPlaybackDiskCache(active: () => HostCache | null): void {
+  playbackDiskCache = active;
+}
+
+/** The movie in the host cache, by the library's version of it. */
+function onDisk(relPath: string): { cache: HostCache; version: string; item: LibraryRawItem } | undefined {
+  const cache = playbackDiskCache();
+  const item = libraryVersions.get(relPath);
+  if (!cache || !item?.ModTime || !Number.isSafeInteger(item.Size) || item.Size <= 0) return undefined;
+  return { cache, item, version: cache.versionOf(relPath, item.Size, item.ModTime) };
+}
+
+/** Bytes of each movie read from the host cache instead of Drive since they were last taken. */
+const diskServed = new Map<string, number>();
+
+/** So a preload that came from this device's disk does not use up the speculative Drive allowance. */
+export function takeDiskServedBytes(relPath: string): number {
+  const bytes = diskServed.get(relPath) ?? 0;
+  diskServed.delete(relPath);
+  return bytes;
+}
+
+/** A movie range that begins with whatever the host cache holds of it and continues from Drive. */
+export async function openMovieRange(
+  relPath: string,
+  start: number,
+  end?: number,
+  options?: { signal?: AbortSignal; timeoutMs?: number },
+): Promise<RangeResponse> {
+  const drive = () => openBackendRange(relPath, start, end, options);
+  const disk = onDisk(relPath);
+  if (!disk || options?.signal?.aborted || playbackBackoffError()) return drive();
+  const { cache, version, item } = disk;
+  const stop = Math.min(end === undefined ? item.Size : end + 1, item.Size);
+  const body = openCachedRange(cache, version, start, stop, async (from, _to, signal) => {
+    const response = await openBackendRange(relPath, from, end, { signal, timeoutMs: options?.timeoutMs });
+    signal.addEventListener("abort", () => response.destroy(), { once: true });
+    if (validRange(response, from, item.Size) !== undefined) return response;
+    response.on("error", () => {});
+    response.destroy();
+    if (validRange(response, from, undefined) !== undefined) {
+      // Drive has a different file than the library lists: drop the old one so the next Play works.
+      void cache.forget(version);
+      setImmediate(() => disposeRangeCache(relPath));
+    }
+    throw new Error(`Range not usable (HTTP ${response.statusCode})`);
+  });
+  if (!body) return drive();
+  if (end !== undefined) {
+    diskServed.set(relPath, (diskServed.get(relPath) ?? 0) + Math.min(stop, cache.coveredTo(version, start)) - start);
+  }
+  tracePlayback(`host cache: serving bytes=${start}-${end ?? ""} from disk`);
+  return asRangeResponse(body, start, stop, item);
+}
+
+function asRangeResponse(body: Readable, start: number, stop: number, item: LibraryRawItem): RangeResponse {
+  return Object.assign(body, {
+    fromDisk: true,
+    statusCode: 206,
+    headers: {
+      "accept-ranges": "bytes",
+      "content-range": `bytes ${start}-${stop - 1}/${item.Size}`,
+      "content-length": String(stop - start),
+      ...(item.MimeType ? { "content-type": item.MimeType } : {}),
+    },
+  }) as unknown as RangeResponse;
 }
 
 /** A range request the proxy makes itself, ahead of the player or to resume a dropped response. */
@@ -287,7 +360,7 @@ export function rangeCacheFor(target: PlaybackTarget): PlaybackRangeCache {
   } else {
     const relPath = target.relPath;
     cache = new PlaybackRangeCache(
-      (start, end, options) => openBackendRange(relPath, start, end, options),
+      (start, end, options) => openMovieRange(relPath, start, end, options),
       relPath,
       () => streamState.unindexedPlaybackListener?.(relPath),
       () => enforceRangeCacheBudget(relPath),
@@ -448,9 +521,10 @@ export async function prefetchPlaybackTarget(relPath: string, options: PrefetchT
     streamState.activePrefetchCounts.set(p, (streamState.activePrefetchCounts.get(p) ?? 0) + 1);
   }
   try {
-    // Let a complete shared hit warm RAM without even starting the Drive backend.
+    // Let a complete shared or disk hit warm RAM without even starting the Drive backend.
     const shared = options.memoryOnly ? undefined : mediaCache(libraryVersions.get(clean));
-    if (!shared || isStreamServerRunning()) {
+    const disk = onDisk(clean);
+    if ((!shared && !(disk && disk.cache.coveredTo(disk.version, 0) > 0)) || isStreamServerRunning()) {
       const ensured = await streamState.ensureStreamServer("", 180);
       if (!ensured.ok || options.signal?.aborted) return false;
     }
@@ -459,6 +533,7 @@ export async function prefetchPlaybackTarget(relPath: string, options: PrefetchT
       startSec,
       windowBytes,
       shared,
+      ...(disk ? { diskCoveredTo: (position: number) => disk.cache.coveredTo(disk.version, position) } : {}),
       signal: options.signal,
     });
     if (ok && cleanSidecars.length && !options.signal?.aborted) {

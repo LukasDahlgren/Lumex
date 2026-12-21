@@ -60,7 +60,7 @@ async function resolveGithubToken(forceRefresh = false): Promise<string | null> 
   const ghCandidates =
     process.platform === "win32"
       ? [
-          "gh",
+          // Never bare "gh": Windows would run a copy from the working folder first.
           "C:\\Program Files\\GitHub CLI\\gh.exe",
           path.join(process.env.LOCALAPPDATA || "", "Microsoft", "WinGet", "Links", "gh.exe"),
         ]

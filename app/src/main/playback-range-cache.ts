@@ -55,17 +55,20 @@ const SEEKHEAD_SCAN_BYTES = 256 * 1024;
 const TAIL_BYTES = 16 * 1024;
 const TAIL_TIMEOUT_MS = 15_000;
 /** Include extra preroll before startSec so mpv's 4 s subtitle preroll lands inside the RAM window. */
-const RESUME_PREROLL_SEC = 5;
+export const RESUME_PREROLL_SEC = 5;
 const CUES_ID = 0x1c53bb6b;
 /** If trailing bytes after Cues (e.g. Tags/Chapters/SeekHead) fit within this margin, keep them too. */
 const CUES_TRAILING_MARGIN_BYTES = 2 * 1024 * 1024;
 const FORWARDED_HEADERS = ["content-type", "last-modified", "etag", "accept-ranges", "cache-control", "content-disposition"];
 
+/** An upstream range. `fromDisk` ones begin with bytes of this device's host cache. */
+export type RangeResponse = IncomingMessage & { fromDisk?: boolean };
+
 export type OpenUpstreamRange = (
   start: number,
   end?: number,
   options?: { signal?: AbortSignal; timeoutMs?: number },
-) => Promise<IncomingMessage>;
+) => Promise<RangeResponse>;
 
 /** A paused upstream range response, held until a player request reaches its offset. */
 interface HeldStream {
@@ -114,6 +117,8 @@ interface CachedWindow {
 
 export interface PrefetchOptions {
   shared?: MediaCache;
+  /** End of the bytes that `open` reads from this device's disk without a gap from a position. */
+  diskCoveredTo?: (position: number) => number;
   /** Expected playback start position in seconds (0 for beginning). */
   startSec: number;
   /** Maximum media window size in bytes (bounded). */
@@ -976,11 +981,12 @@ export class PlaybackRangeCache {
     const previousLength = win.length;
     const from = start + previousLength;
     let firstByteAt = 0;
+    let fromDisk = false;
     // A bounded prefetch fill is one unthrottled stream: a free sample of Drive speed. Unbounded
     // fills feed a live player, whose paced reads would understate it. Partial fills count too,
     // so a link too slow to finish the window in time is still measured.
     const sampleThroughput = () => {
-      if (bounded && firstByteAt && win.length > previousLength) {
+      if (bounded && !fromDisk && firstByteAt && win.length > previousLength) {
         recordDriveThroughputSample(win.length - previousLength, performance.now() - firstByteAt);
       }
     };
@@ -1024,6 +1030,7 @@ export class PlaybackRangeCache {
         return false;
       }
       fill.response = response;
+      fromDisk = response.fromDisk === true;
       if (!win.data || win.data.length < clampedCapacity) {
         const expanded = Buffer.allocUnsafe(clampedCapacity);
         win.data?.copy(expanded, 0, 0, previousLength);
@@ -1227,7 +1234,7 @@ export class PlaybackRangeCache {
    * Proactively fetches the header, Matroska Cues, and a bounded start or resume media window into
    * RAM. Every upstream request is bounded and stops cleanly at `windowBytes` or on `signal` abort.
    */
-  async prefetch({ startSec, windowBytes, signal, shared }: PrefetchOptions): Promise<boolean> {
+  async prefetch({ startSec, windowBytes, signal, shared, diskCoveredTo }: PrefetchOptions): Promise<boolean> {
     if (this.disposed || signal?.aborted) return false;
     const onAbort = () => this.cancelSpeculativePrefetch();
     signal?.addEventListener("abort", onAbort, { once: true });
@@ -1248,7 +1255,17 @@ export class PlaybackRangeCache {
           : wholeObject(shared.read("start", earlyStart, max, both));
         early = { start: earlyStart, max, opened: opened.catch(() => undefined) };
       };
-      if (shared && !this.head && !this.fill && !this.activeReaders) {
+      // This device's own disk answers sooner than the shared cache. What it held is still
+      // published there when missing, for the other devices.
+      const onDisk = (start: number, bytes: number) => diskCoveredTo !== undefined && diskCoveredTo(start) - start >= bytes;
+      const publish = async (kind: "index" | "start" | "resume", offset: number, write: () => void) => {
+        const stored = await shared?.has?.(kind, offset, signal).catch(() => true);
+        if (stored === false && !this.disposed && !signal?.aborted && generation === this.generation) write();
+      };
+      let diskIndex = false;
+      if (shared && !this.head && !this.fill && !this.activeReaders && onDisk(0, Math.min(shared.size, this.headCapacity))) {
+        diskIndex = true;
+      } else if (shared && !this.head && !this.fill && !this.activeReaders) {
         const max = this.headCapacity + MAX_CUES_CACHE_BYTES + 4100;
         const index = this.readShared(0, max, signal, (combined) => shared.read("index", 0, max, combined));
         lookUpStartEarly(shared);
@@ -1273,6 +1290,7 @@ export class PlaybackRangeCache {
       }
 
       if (shared && saveIndex) this.saveIndex(shared);
+      const indexPublished = shared && diskIndex ? publish("index", 0, () => this.saveIndex(shared)) : undefined;
 
       // 3. Bounded start or resume media window.
       const size = this.size;
@@ -1318,7 +1336,8 @@ export class PlaybackRangeCache {
       // A stored window shorter than this one (written by an older build with a smaller window
       // size) is topped up from Drive once and then re-stored at full size, so later hits are whole.
       let sharedShort = false;
-      if (shared && size === shared.size) {
+      const diskWindow = onDisk(winStart, Math.floor(needed * 0.75));
+      if (shared && size === shared.size && !diskWindow) {
         const max = Math.min(size - winStart, 80 * 1024 ** 2);
         const abort = new AbortController();
         // Play only waits for the lookup here; the window then fills record by record.
@@ -1361,7 +1380,10 @@ export class PlaybackRangeCache {
         // After an interrupted shared hit, Drive only tops the window up; don't re-upload it.
         // A short stored object is replaced once by the full-size window.
         if ((!sharedHit || sharedShort) && !this.disposed && !signal?.aborted && win.complete && win.data && win.length === needed && shared?.size === size) {
-          shared.write(winKind, winStart, win.data);
+          const { data } = win;
+          await indexPublished;
+          if (diskWindow) await publish(winKind, winStart, () => shared.write(winKind, winStart, data));
+          else shared.write(winKind, winStart, data);
         }
         return !this.disposed && !signal?.aborted && win.complete;
       } finally {

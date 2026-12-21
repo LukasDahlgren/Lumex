@@ -1,4 +1,3 @@
-import { attachCudaJitCache } from "./cuda-jit-cache";
 import { subtitleBurnInFilterGraph } from "./subtitle-burn";
 import { DOWNLOAD_PROGRESS_ARGS, watchDownloadProgress, type ConversionListener } from "./download-progress";
 import type { DownloadQuality, TransferJob } from "../shared/types";
@@ -29,8 +28,8 @@ const DECODER_THREADS = "0";
 export type DownloadDecoder = NonNullable<TransferJob["downloadDecoder"]>;
 
 function launchRawEncoder(bin: string, args: string[]) {
-  // The zero-copy worker (NVDEC + scale_cuda + NVENC) runs in this role and needs the warm JIT cache.
-  const launch = attachCudaJitCache(prepareWindowsMediaSandbox(bin, args), bin);
+  // Raw frames only. A worker that also decodes the movie (zero-copy) uses launchNvdecTool, which has ACG.
+  const launch = prepareWindowsMediaSandbox(bin, args);
   return { ...launch, args: ["--encode-raw", ...launch.args] };
 }
 
@@ -289,7 +288,7 @@ export async function pipeValidatedRawFrames(
   }
 }
 
-/** Worker roles of a GPU pipeline. Only "NVDEC decoder" loads CUDA, only "GPU encoder" loads NVENC. */
+/** Worker roles of a GPU pipeline. Only "GPU encoder" loads NVENC; in zero-copy mode it also decodes, in the `--nvdec` sandbox. */
 export type GpuRole = "Strict decoder" | "Strict demuxer" | "NVDEC decoder" | "GPU encoder" | "Strict muxer";
 export type GpuDecoder = "cpu" | "nvdec";
 
@@ -303,7 +302,7 @@ export type GpuDecoder = "cpu" | "nvdec";
  * The movie container, audio and subtitles are parsed only by the strict source worker. With NVDEC
  * it copies just the video stream (`sourceArgs` from videoDemuxArgs) for the `--nvdec` worker;
  * otherwise it decodes on the CPU itself (rawDecodeArgs). The parent validates every raw frame
- * before the NVENC worker sees it.
+ * before the NVENC worker sees it. With `zeroCopyGpu` one `--nvdec` worker decodes and encodes.
  */
 export interface GpuPipelineSpec {
   bin: string;
@@ -316,7 +315,7 @@ export interface GpuPipelineSpec {
   /** NVDEC worker arguments (raw frames on pipe:1); required when `decoder` is "nvdec" and not `zeroCopyGpu`. */
   nvdecArgs?: string[];
   /**
-   * Combined zero-copy NVDEC+NVENC inside the single GPU worker (`encoderArgs` reads the strict
+   * Combined zero-copy NVDEC+NVENC inside a single `--nvdec` worker (`encoderArgs` reads the strict
    * demuxer's video-only Matroska on pipe:0 and writes encoded HEVC Matroska on pipe:1, keeping
    * frames on the GPU with zero raw frames in Node).
    */
@@ -387,10 +386,10 @@ export function startGpuPipeline(spec: GpuPipelineSpec): GpuPipeline {
     for (const launch of launches) launch.cleanup();
   };
   const start = (role: GpuRole, args: string[], extraPipe = false, mode: "strict" | "nvdec" | "gpu" = "strict", local = false) => {
-    const gpu = mode === "gpu";
+    const gpu = role === "GPU encoder";
     const report = gpu ? spec.report : undefined;
     if (report) args.unshift(...DOWNLOAD_PROGRESS_ARGS);
-    const launch = gpu ? launchRawEncoder(spec.bin, args) : mode === "nvdec" ? launchNvdecTool(spec.bin, args)
+    const launch = mode === "gpu" ? launchRawEncoder(spec.bin, args) : mode === "nvdec" ? launchNvdecTool(spec.bin, args)
       : launchRemuxTool(spec.bin, args);
     if (extraPipe) launch.args[0] = "--remux-pipe";
     launches.push(launch);
@@ -425,7 +424,8 @@ export function startGpuPipeline(spec: GpuPipelineSpec): GpuPipeline {
     const decoder = nvdec && !zeroCopy ? start("NVDEC decoder", [...spec.nvdecArgs!], false, "nvdec") : source;
     // In zero-copy live mode this worker receives only the strict demuxer's video-only Matroska;
     // otherwise it receives fixed-size validated raw pixels, never source containers/audio/subtitles.
-    const encoder = start("GPU encoder", [...spec.encoderArgs], false, "gpu");
+    // It decodes movie data in zero-copy mode, so it then runs in the `--nvdec` sandbox (ACG, strict CET).
+    const encoder = start("GPU encoder", [...spec.encoderArgs], false, zeroCopy ? "nvdec" : "gpu");
     const muxer = start("Strict muxer", [...spec.muxerArgs], sidecar);
     operations.push(source.exited, encoder.exited, muxer.exited,
       protect(pipeline(muxer.proc.stdout!, muxOutput, { signal })),

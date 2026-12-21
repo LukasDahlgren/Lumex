@@ -140,6 +140,9 @@ test("local library lifecycle never uses Drive or upload jobs", async (t) => {
     });
 
     await t.test("renames on disk and keeps display overrides through reload", async () => {
+      const unsafe = await invoke("renameMovie", { path: movie.path, newName: "Renamed.exe" });
+      assert.equal(unsafe.ok, false);
+      assert.ok(fs.existsSync(moviePath), "a movie cannot become a program");
       const renamed = await invoke("renameMovie", { path: movie.path, newName: "Renamed.mp4", displayTitle: "Custom title" });
       assert.equal(renamed.ok, true);
       assert.equal(renamed.localPath, path.join(movieDir, "Renamed.mp4"));

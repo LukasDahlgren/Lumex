@@ -44,7 +44,7 @@ export function forgetDeletedDriveMovie(relPath: string): void {
 
 /** Like forgetDeletedDriveMovie, for any deleted file; only videos can carry that state. */
 export function forgetDeletedDriveFile(relPath: string): void {
-  if (isVideoItem(relPath, 0, "")) forgetDeletedDriveMovie(relPath);
+  if (isVideoItem(relPath)) forgetDeletedDriveMovie(relPath);
 }
 
 /** True while an upload, download, clean or Deep Clean could own a Lumex working file. */

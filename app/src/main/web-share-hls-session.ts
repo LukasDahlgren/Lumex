@@ -20,6 +20,8 @@ const SESSION_MAX_AHEAD_SEGMENTS = 2;
 const SESSION_PREBUFFER_SEGMENTS = 4;
 /** Keep at most this many completed segments behind the client while within the RAM cap. */
 const SESSION_RETAIN_BEHIND = 1;
+/** A released session that requested more segments than this was real playback, not a preload. */
+export const HANDOFF_MAX_SEGMENTS = 12;
 /**
  * Read-ahead held in RAM past the client's latest request: the desktop player's mpv demuxer cache
  * (playback-memory.ts: 30 s / 192 MiB, or 35 s / 256 MiB from 16 GB). Browsers cap MSE buffers near
@@ -684,8 +686,11 @@ export class ContinuousHlsSession {
   }
 
   private evictIfNeeded(): void {
-    // 1. Always drop completed segments older than the retained behind window.
-    const minRetain = this.highestRequested - SESSION_RETAIN_BEHIND * this.windowScale;
+    // 1. Always drop completed segments older than the retained behind window. A preload-sized session
+    //    keeps its first ones too: a viewer who left the movie page and came back starts there again.
+    const minRetain = this.requestedSegments <= HANDOFF_MAX_SEGMENTS
+      ? this.startIndex
+      : this.highestRequested - SESSION_RETAIN_BEHIND * this.windowScale;
     for (const [idx, seg] of this.segments) {
       if (idx < minRetain && seg.complete && !this.hasWaiterFor(idx)) {
         this.totalBufferedBytes -= seg.bufferedBytes;

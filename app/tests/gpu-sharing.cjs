@@ -1,7 +1,7 @@
 /**
  * Windows NVIDIA check for live TV Sharing (DLNA) and Web Sharing (HLS) transcodes through the split
  * GPU worker set: strict demux → `--nvdec` → raw-frame gate → `--encode-raw` NVENC → strict mux, or
- * zero-copy strict demux → `--encode-raw` (NVDEC + scale_cuda + NVENC) → strict mux.
+ * zero-copy strict demux → `--nvdec` (NVDEC + scale_cuda + NVENC) → strict mux.
  * Runs on Windows; without NVENC it skips unless LUMEX_REQUIRE_GPU=1. Reports time to first byte
  * against the single-process libx265 path (which cannot run 4K inside the 2 GiB worker budget, so
  * the comparison uses the 1080p cap).
@@ -95,8 +95,8 @@ function spySpawns(t) {
 }
 
 /**
- * NVENC runs only in the `--encode-raw` worker: fed raw frames by the `--nvdec` worker (split set),
- * or decoding the strict demuxer's one-stream Matroska itself with NVDEC (zero-copy).
+ * NVENC runs in the `--encode-raw` worker, which only ever reads raw frames (split set), or in the
+ * `--nvdec` worker that also decodes the strict demuxer's one-stream Matroska (zero-copy).
  */
 function assertGpuWorkers(calls) {
   const hevcNvenc = (args) => args.includes("hevc_nvenc");
@@ -105,12 +105,13 @@ function assertGpuWorkers(calls) {
   const strictMatroska = (args) => input(args) === "matroska" && args[args.indexOf("-max_streams") + 1] === "1";
   const live = calls.filter((args) => !args.includes("-frames:v"));
   const encoders = live.filter(hevcNvenc);
-  assert.ok(encoders.length > 0 && encoders.every((args) => mode(args) === "--encode-raw"), "NVENC runs only in the encoder worker");
   const zeroCopy = encoders.filter((args) => input(args) !== "rawvideo");
+  assert.ok(encoders.length > 0 && encoders.every((args) => mode(args) === (zeroCopy.includes(args) ? "--nvdec" : "--encode-raw")),
+    "movie data is decoded only in the --nvdec sandbox; --encode-raw reads raw frames");
   assert.ok(zeroCopy.every((args) => strictMatroska(args) && args.includes("cuda")),
-    "the encoder worker reads raw frames, or the strict demuxer's one-stream Matroska decoded by NVDEC");
+    "the zero-copy worker reads the strict demuxer's one-stream Matroska, decoded by NVDEC");
   const decoders = live.filter((args) => mode(args) === "--nvdec");
-  assert.ok(decoders.length + zeroCopy.length > 0, "NVDEC decoded the movie");
+  assert.ok(decoders.length > 0, "NVDEC decoded the movie");
   assert.ok(decoders.every(strictMatroska), "the --nvdec worker only reads the strict demuxer's one-stream Matroska");
   for (const args of calls.filter((a) => mode(a) === "--remux" || mode(a) === "--remux-pipe")) {
     assert.ok(!hevcNvenc(args) && !args.includes("cuda"), "strict workers never load the NVIDIA driver");
@@ -233,7 +234,7 @@ test("Windows TV Sharing transcodes 4K HDR10 with NVDEC + NVENC in GPU workers, 
       `seek timestamps match libx265 (${JSON.stringify(ttfb)})`);
     // The split workers match libx265, which keeps the Cues pre-roll frames before the target. Zero-copy
     // (scale_cuda, used once the CUDA JIT cache is warm) trims to the target like the 4K seek above.
-    const zeroCopyScaled = calls.slice(scaledFrom).some((args) => args[0] === "--encode-raw" && args.some((a) => a.startsWith("scale_cuda=")));
+    const zeroCopyScaled = calls.slice(scaledFrom).some((args) => args[0] === "--nvdec" && args.some((a) => a.startsWith("scale_cuda=")));
     const expectedFrames = zeroCopyScaled ? seekFrames : ttfb.libx265.frames;
     assert.ok(Math.abs(ttfb.GPU.frames - expectedFrames) <= 1,
       `${zeroCopyScaled ? "zero-copy" : "split"} seek frame count (${ttfb.GPU.frames}, expected ${expectedFrames}; libx265 ${ttfb.libx265.frames})`);

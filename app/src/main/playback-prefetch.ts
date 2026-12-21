@@ -7,7 +7,7 @@ import { prefetchMemoryPlan } from "./playback-memory";
 import { HEAD_CACHE_BYTES, MAX_CUES_CACHE_BYTES } from "./playback-range-cache";
 import { tracePlayback } from "./playback-trace";
 import { hasActivePlayers } from "./player";
-import { clearPendingPlayStart, hasCachedPrefetchTarget, isPlaybackBackedOff, notePlayPrefetchStart, prefetchPlaybackTarget, seedPlaybackTarget, updatePrefetchPriorities } from "./rclone";
+import { clearPendingPlayStart, hasCachedPrefetchTarget, isPlaybackBackedOff, notePlayPrefetchStart, prefetchPlaybackTarget, seedPlaybackTarget, takeDiskServedBytes, updatePrefetchPriorities } from "./rclone";
 import { isSharedCacheEnabled } from "./shared-cache";
 import { sharingActivity } from "./sharing-activity";
 import { getResumePoint, getResumeStart } from "./resume-position";
@@ -78,7 +78,7 @@ export function setPrefetchBatteryCheck(checker?: () => boolean): void {
   batteryChecker = checker ?? (() => false);
 }
 
-function isOnBattery(): boolean {
+export function isOnBattery(): boolean {
   try { return batteryChecker(); } catch { return false; }
 }
 
@@ -184,6 +184,13 @@ function recordSpeculativePrefetch(relPath: string | undefined, estimatedBytes: 
   return entry;
 }
 
+/** The allowance guards Drive, so give back what the host cache on this disk served. */
+function refundDiskReads(entry: { at: number; bytes: number }, servedBytes: number, fullBytes: number): void {
+  entry.bytes = Math.max(0, entry.bytes - servedBytes);
+  const at = speculativeHistory.indexOf(entry);
+  if (servedBytes >= fullBytes && at >= 0) speculativeHistory.splice(at, 1);
+}
+
 function isVideoName(name: string): boolean {
   const dot = name.lastIndexOf(".");
   return dot >= 0 && VIDEO_EXTS.has(name.slice(dot).toLowerCase());
@@ -284,6 +291,7 @@ function runPrefetch(relPath: string, startSec: number, priority: PrefetchPriori
   const job: ActiveJob = { relPath, startSec, origin: priority, priority, compact: !windowBytes, abort };
   activeJob = job;
   tracePlayback(`prefetch (${priority}): starting ${relPath} at ${Math.round(startSec)}s (window ${windowBytes / 1024 / 1024} MiB)`);
+  if (historyEntry) takeDiskServedBytes?.(relPath); // Forget what earlier reads left.
   const run = priority === "seed"
     ? seedPlaybackTarget(relPath, { windowBytes, signal: abort.signal }).then((result) => {
       tracePlayback(`prefetch (seed): ${result} ${relPath}`);
@@ -300,6 +308,8 @@ function runPrefetch(relPath: string, startSec: number, priority: PrefetchPriori
       if (historyEntry) historyEntry.bytes = Math.min(historyEntry.bytes, 16 * 1024 * 1024);
       return false;
     }
+    const served = historyEntry ? takeDiskServedBytes?.(relPath) ?? 0 : 0;
+    if (historyEntry && served > 0) refundDiskReads(historyEntry, served, windowBytes || HEAD_CACHE_BYTES);
     if (activeJob !== job) return false;
     activeJob = null;
     if (job.upgrade) {

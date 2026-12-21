@@ -597,6 +597,12 @@ describe("Web Sharing #6: bounded forward buffering (quota & mobile)", () => {
 });
 
 describe("Web Sharing #8: startup hold (first frame + 3 s buffered)", () => {
+  // The harness screen is SDR: only a 1080p/720p choice converts HDR there.
+  const pick1080p = async (h) => {
+    h.byId.get("qualityList").children[2].click();
+    await flushMicrotasks(24);
+  };
+  const reportedReason = () => window.lumexStreamStats.records.filter((r) => r.videoReason).at(-1)?.videoReason;
   for (const reason of ["canplaytype", "hdr"]) {
     test("iPhone reports the native HLS video selection reason " + reason, async () => {
       const h = await runPlayerHarness("probe-" + reason, {
@@ -604,23 +610,37 @@ describe("Web Sharing #8: startup hold (first frame + 3 s buffered)", () => {
         sourceVideo: { codec: "hevc", range: "PQ", height: 2160, is10Bit: true },
       });
       try {
+        if (reason === "hdr") await pick1080p(h);
         const query = new URL(h.video.src, "https://example.test").searchParams;
         assert.equal(query.get("video"), "h264");
         assert.equal(query.get("videoReason"), reason);
-        assert.equal(window.lumexStreamStats.records[0].videoReason, reason);
+        assert.equal(reportedReason(), reason);
       } finally { await h.cleanup(); }
     });
   }
+  test("Auto keeps the 4K HDR source on an SDR screen", async () => {
+    const h = await runPlayerHarness("auto-hdr-on-sdr", {
+      userAgent: "iPhone Safari/604.1", delivery: "hls", nativeHls: true, supportsVideoReason: true,
+      sourceVideo: { codec: "hevc", range: "PQ", height: 2160, is10Bit: true },
+    });
+    try {
+      const query = new URL(h.video.src, "https://example.test").searchParams;
+      assert.equal(query.has("video"), false);
+      assert.equal(query.get("quality"), "original");
+    } finally { await h.cleanup(); }
+  });
   test("legacy gateways receive a playable master URL while the phone retains its fallback reason", async () => {
     const h = await runPlayerHarness("legacy-video-reason", {
       userAgent: "iPhone Safari/604.1", delivery: "hls", nativeHls: true,
       sourceVideo: { codec: "hevc", range: "PQ", height: 2160, is10Bit: true },
     });
     try {
+      await pick1080p(h);
       const query = new URL(h.video.src, "https://example.test").searchParams;
+      assert.equal(query.get("quality"), "1080p");
       assert.equal(query.get("video"), "h264");
       assert.equal(query.has("videoReason"), false);
-      assert.equal(window.lumexStreamStats.records[0].videoReason, "hdr");
+      assert.equal(reportedReason(), "hdr");
     } finally { await h.cleanup(); }
   });
 

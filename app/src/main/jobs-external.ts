@@ -6,6 +6,7 @@ import type { TransferJob } from "../shared/types";
 import { REMOTE } from "./config";
 import { fetchRcStats } from "./rclone";
 import { isLumexTempPath } from "./store";
+import { system32, windowsPowerShell } from "./windows-tools";
 
 const execFileAsync = promisify(execFile);
 
@@ -262,7 +263,7 @@ function parseCsvLine(line: string): string[] {
 
 async function scanWindowsRclone(ownPids: Set<number>): Promise<Record<string, ExternalRawJob>> {
   const { stdout } = await execFileAsync(
-    "tasklist",
+    system32("tasklist.exe"),
     ["/FI", "IMAGENAME eq rclone.exe", "/NH", "/FO", "CSV"],
     { timeout: 5000, windowsHide: true },
   );
@@ -293,7 +294,7 @@ async function scanWindowsRclone(ownPids: Set<number>): Promise<Record<string, E
       "| Select-Object ProcessId, CommandLine, CreationDate) | ConvertTo-Json -Compress";
     try {
       const psRes = await execFileAsync(
-        "powershell",
+        windowsPowerShell(),
         ["-NoProfile", "-NonInteractive", "-Command", psCmd],
         { timeout: 8000, windowsHide: true },
       );
@@ -459,7 +460,7 @@ export async function stopExternalTransfer(
   }
   try {
     if (process.platform === "win32") {
-      await execFileAsync("taskkill", ["/PID", String(pid), "/T", "/F"], {
+      await execFileAsync(system32("taskkill.exe"), ["/PID", String(pid), "/T", "/F"], {
         timeout: 5000,
         windowsHide: true,
       });

@@ -1,6 +1,7 @@
 import zlib from "node:zlib";
 import { matroskaAppendedCues, matroskaIndexLayout } from "./matroska";
 import { decodePgsBlocks, type PgsRawBlock, type PgsSubtitlePage } from "./pgs-decoder";
+import { assDialogueLines, trimTrailingNuls } from "./subtitle-text";
 
 /**
  * Embedded text subtitles from a Matroska file without reading the whole movie.
@@ -108,6 +109,12 @@ const PGS_WINDOW_MARGIN_SEC = 15;
 const MERGE_GAP_BYTES = 128 * 1024;
 const MAX_MERGED_READ_BYTES = 1024 * 1024;
 const MAX_SUBTITLE_CUES = 50_000;
+/**
+ * Raw and decompressed block bytes held for one request. A film's text track is well under 1 MiB
+ * and a PGS page a few MiB; a crafted index can point thousands of cues at large blocks.
+ */
+const MAX_TEXT_TRACK_BYTES = 16 * 1024 * 1024;
+const MAX_PGS_PAGE_BYTES = 32 * 1024 * 1024;
 const READ_CONCURRENCY = 4;
 const DEFAULT_BLOCK_CACHE_ENTRIES = 2000;
 const DEFAULT_BLOCK_CACHE_BYTES = 16 * 1024 * 1024;
@@ -172,7 +179,7 @@ function* children(buf: Buffer, start: number, end: number): Generator<Element> 
 }
 
 function text(buf: Buffer, el: Element): string {
-  return buf.subarray(el.data, el.end).toString("utf8").replace(/\0+$/, "");
+  return trimTrailingNuls(buf.subarray(el.data, el.end).toString("utf8"));
 }
 
 // ---------- header ----------
@@ -264,7 +271,7 @@ export function parseSubtitleCues(cues: Buffer, segmentData: number, tracks: Set
           else if (sub.id === ID.CueRelativePosition) rel = uint(cues, sub.data, sub.end!);
           else if (sub.id === ID.CueDuration) duration = uint(cues, sub.data, sub.end!);
         }
-        if (track === undefined || cluster === undefined || rel === undefined || !tracks.has(track)) continue;
+        if (track === undefined || cluster === undefined || rel === undefined || !tracks.has(track) || positions.length >= MAX_SUBTITLE_CUES) continue;
         positions.push({ track, clusterOffset: segmentData + cluster, relativePosition: rel, ...(duration !== undefined ? { duration } : {}) });
       }
     }
@@ -427,17 +434,27 @@ export function findCueBlock(buf: Buffer, base: number, cue: MatroskaSubtitleCue
 function decompressPayload(payload: Buffer, track: MatroskaSubtitleTrack): Buffer | undefined {
   let data = payload;
   if (track.compression) {
-    if (track.compression.algo === 3) data = Buffer.concat([track.compression.settings ?? Buffer.alloc(0), data]);
-    else if (track.compression.algo === 0) {
+    if (track.compression.algo === 3) {
+      const prefix = track.compression.settings ?? Buffer.alloc(0);
+      if (prefix.length + data.length > MAX_BLOCK_BYTES) return undefined;
+      data = Buffer.concat([prefix, data]);
+    } else if (track.compression.algo === 0) {
       try { data = zlib.inflateSync(data, { maxOutputLength: MAX_BLOCK_BYTES }); } catch { return undefined; }
     } else return undefined;
   }
   return data;
 }
 
-function decodePayload(payload: Buffer, track: MatroskaSubtitleTrack): string | undefined {
-  const data = decompressPayload(payload, track);
-  return data?.toString("utf8").replace(/\0+$/, "");
+/** Decompresses blocks one at a time and stops with an error once they exceed `maxBytes` in total. */
+function* decodeBlocks(blocks: ReadTrackBlock[], track: MatroskaSubtitleTrack, maxBytes: number): Generator<{ block: ReadTrackBlock; data?: Buffer }> {
+  let total = 0;
+  for (const block of blocks) {
+    const data = decompressPayload(block.payload, track);
+    // A failed inflate may have done the full amount of work first.
+    total += data ? data.length : MAX_BLOCK_BYTES;
+    if (total > maxBytes) throw new Error("Subtitle track is too large");
+    yield { block, data };
+  }
 }
 
 /** The dialogue text of an ASS/SSA block (`ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text`). */
@@ -446,28 +463,7 @@ export function assBlockText(raw: string): string | undefined {
   let i = 0;
   for (; i < raw.length && commas < 8; i += 1) if (raw[i] === ",") commas += 1;
   if (commas < 8) return undefined;
-  const dialogue = raw.slice(i);
-  // Vector drawings (\p1 and up) are shapes, not text.
-  if (/\{[^}]*\\p[1-9]/.test(dialogue)) return undefined;
-  let open = { i: false, b: false, u: false };
-  const out = dialogue.replace(/\{([^}]*)\}/g, (_m, tags: string) => {
-    let html = "";
-    for (const m of tags.matchAll(/\\([ibu])(\d)/g)) {
-      const tag = m[1] as "i" | "b" | "u";
-      const on = m[2] !== "0";
-      if (on && !open[tag]) html += `<${tag}>`;
-      if (!on && open[tag]) html += `</${tag}>`;
-      open = { ...open, [tag]: on };
-    }
-    if (/\\r(?![a-z])/.test(tags)) {
-      for (const tag of ["u", "b", "i"] as const) if (open[tag]) html += `</${tag}>`;
-      open = { i: false, b: false, u: false };
-    }
-    return html;
-  }).replace(/\\N|\\n/g, "\n").replace(/\\h/g, " ");
-  const closing = (["u", "b", "i"] as const).filter((t) => open[t]).map((t) => `</${t}>`).join("");
-  const result = (out + closing).split("\n").map((l) => l.trim()).filter(Boolean).join("\n");
-  return result || undefined;
+  return assDialogueLines(raw.slice(i)).join("\n") || undefined;
 }
 
 function lineText(raw: string, track: MatroskaSubtitleTrack): string | undefined {
@@ -563,6 +559,15 @@ function blockCacheKey(cue: MatroskaSubtitleCue): string {
   return `${cue.clusterOffset}:${cue.relativePosition}:${cue.track}`;
 }
 
+/** Keeps the first cue for each block: a crafted index can list one block thousands of times. */
+function distinctBlockCues(cues: MatroskaSubtitleCue[]): MatroskaSubtitleCue[] {
+  const seen = new Set<number>();
+  return cues.filter((cue) => {
+    const position = cue.clusterOffset + cue.relativePosition;
+    return !seen.has(position) && Boolean(seen.add(position));
+  });
+}
+
 interface ReadTrackBlock {
   cue: MatroskaSubtitleCue;
   payload: Buffer;
@@ -573,16 +578,23 @@ async function readTrackBlocks(
   read: RangeReader,
   cues: MatroskaSubtitleCue[],
   blockWindowBytes: number,
+  maxBytes: number,
   signal?: AbortSignal,
   blockCache?: MatroskaSubtitleBlockCache,
 ): Promise<{ blocks: ReadTrackBlock[]; failed: number }> {
   const blocks: ReadTrackBlock[] = [];
   const uncached: MatroskaSubtitleCue[] = [];
+  let total = 0;
+  const add = (cue: MatroskaSubtitleCue, block: CachedSubtitleBlock) => {
+    total += block.payload.length;
+    if (total > maxBytes) throw new Error("Subtitle track is too large");
+    blocks.push({ cue, payload: block.payload, ...(block.duration !== undefined ? { duration: block.duration } : {}) });
+  };
   if (blockCache) {
     for (const cue of cues) {
       const hit = blockCache.get(blockCacheKey(cue));
       if (hit) {
-        blocks.push({ cue, payload: hit.payload, ...(hit.duration !== undefined ? { duration: hit.duration } : {}) });
+        add(cue, hit);
       } else {
         uncached.push(cue);
       }
@@ -632,7 +644,7 @@ async function readTrackBlocks(
         if (!block?.complete) { failed += 1; continue; }
         const cached: CachedSubtitleBlock = { payload: block.payload, ...(block.duration !== undefined ? { duration: block.duration } : {}) };
         blockCache?.set(blockCacheKey(cue), cached);
-        blocks.push({ cue, ...cached });
+        add(cue, cached);
       }
     }
   };
@@ -663,13 +675,13 @@ export async function extractMatroskaSubtitle(
       cue.time * scale + (cue.duration ? Math.min(MAX_LINE_SEC, cue.duration * scale) : MAX_LINE_SEC) > window.start);
     if (!cues.length) return "";
   }
-  const { blocks, failed: readFailed } = await readTrackBlocks(read, cues, BLOCK_WINDOW_BYTES, signal, blockCache);
+  cues = distinctBlockCues(cues);
+  const { blocks, failed: readFailed } = await readTrackBlocks(read, cues, BLOCK_WINDOW_BYTES, MAX_TEXT_TRACK_BYTES, signal, blockCache);
   const lines: SubtitleLine[] = [];
   let failed = readFailed;
-  for (const b of blocks) {
-    const raw = decodePayload(b.payload, track);
-    const t = raw === undefined ? undefined : lineText(raw, track);
-    if (raw === undefined) { failed += 1; continue; }
+  for (const { block: b, data } of decodeBlocks(blocks, track, MAX_TEXT_TRACK_BYTES)) {
+    if (!data) { failed += 1; continue; }
+    const t = lineText(trimTrailingNuls(data.toString("utf8")), track);
     if (!t) continue;
     const start = b.cue.time * scale;
     const ticks = b.duration ?? b.cue.duration;
@@ -699,16 +711,15 @@ export async function extractMatroskaPgsSubtitle(
   const scale = index.timestampScale / 1e9;
   const readStart = Math.max(0, window.start - PGS_WINDOW_MARGIN_SEC);
   const readEnd = window.end + PGS_WINDOW_MARGIN_SEC;
-  const cues = allCues.filter((cue) => {
+  const cues = distinctBlockCues(allCues.filter((cue) => {
     const t = cue.time * scale;
     return t >= readStart && t < readEnd;
-  });
+  }));
   if (!cues.length) return { cues: [] };
-  const { blocks, failed: readFailed } = await readTrackBlocks(read, cues, PGS_BLOCK_WINDOW_BYTES, signal, blockCache);
+  const { blocks, failed: readFailed } = await readTrackBlocks(read, cues, PGS_BLOCK_WINDOW_BYTES, MAX_PGS_PAGE_BYTES, signal, blockCache);
   const rawBlocks: PgsRawBlock[] = [];
   let failed = readFailed;
-  for (const b of blocks) {
-    const data = decompressPayload(b.payload, track);
+  for (const { block: b, data } of decodeBlocks(blocks, track, MAX_PGS_PAGE_BYTES)) {
     if (!data) { failed += 1; continue; }
     rawBlocks.push({ timeSec: b.cue.time * scale, payload: data });
   }

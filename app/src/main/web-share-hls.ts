@@ -20,6 +20,9 @@
  * web-share-hls-fmp4.ts (fMP4 parsing), web-share-hls-ffmpeg-args.ts, web-share-hls-workers.ts (sandboxed workers) and
  * web-share-hls-session.ts (one continuous playback session); this module re-exports their public API.
  */
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import type { WebShareMovieInfo, WebShareQuality } from "../shared/web-share-protocol";
 import { findFfmpeg, findFfprobe, isDevPlayback } from "./config";
@@ -103,7 +106,7 @@ import {
   streamQuery,
   variantName,
 } from "./web-share-hls-playlist";
-import { ContinuousHlsSession, SEGMENT_FIRST_BYTE_TIMEOUT_MS } from "./web-share-hls-session";
+import { ContinuousHlsSession, HANDOFF_MAX_SEGMENTS, SEGMENT_FIRST_BYTE_TIMEOUT_MS } from "./web-share-hls-session";
 import { HlsSourceCache } from "./web-share-hls-source-cache";
 import { isWebShareProfiling, profileEvent, registerProfileSessions } from "./web-share-profile";
 import {
@@ -182,6 +185,8 @@ export interface WebShareSource {
   /** Changes when the file changes (e.g. `${size}|${modTime}`); invalidates cached probes and indexes. */
   version?: string;
   createStream(start: number, end: number, signal?: AbortSignal): Readable | Promise<Readable>;
+  /** Small results computed from this movie version, kept between runs. Names must cover every input. */
+  derived?: { read(name: string): Promise<Buffer | undefined>; write(name: string, data: Buffer): void };
 }
 
 export interface WebShareQualityCap {
@@ -258,8 +263,7 @@ const PREWARM_LIVE_BUFFER_BYTES = 4 * 1024 * 1024;
 const PREWARM_LIVE_TTL_MS = 25_000;
 /** How long a detail-page preload's handed-off pipeline waits for the same viewer's Play. */
 export const HANDOFF_IDLE_MS = 60_000;
-/** A released session that requested more segments than this was real playback, not a preload. */
-export const HANDOFF_MAX_SEGMENTS = 12;
+export { HANDOFF_MAX_SEGMENTS };
 /** An unclaimed browser HLS prewarm buffers its start segment plus this many more, then backpressures. */
 const PREWARM_HLS_SEGMENTS = 1;
 /** Prewarmed browser HLS pipelines across all clients (each client also keeps at most one). */
@@ -277,7 +281,7 @@ const QUALITY_PRESETS: Record<"1080p" | "720p", { maxResolution: 720 | 1080; max
   "720p": { maxResolution: 720, maxBitrateMbps: 8 },
 };
 /**
- * `?video=h264` (browsers without HEVC, or HDR sources on SDR displays): 8-bit
+ * `?video=h264` (browsers without HEVC, or 1080p/720p of HDR on SDR displays): 8-bit
  * SDR, at most 1080p and this bitrate unless the quality choice asks for less. libx264 is in both
  * bundled FFmpeg builds. Windows can also encode validated raw frames with NVENC.
  */
@@ -474,7 +478,12 @@ export class WebShareHls implements WebShareStreaming {
   constructor(private readonly opts: WebShareHlsOptions) {
     this.global = new Semaphore(opts.maxConcurrentWorkers ?? DEFAULT_MAX_WORKERS);
     this.short = opts.maxShortWorkers ? new Semaphore(opts.maxShortWorkers) : null;
-    if (!opts.detectEncoder && this.gpuWorkers()) prewarmLiveGpu(opts.ffmpegPath ?? findFfmpeg());
+    if (!opts.detectEncoder && this.gpuWorkers()) {
+      const bin = opts.ffmpegPath ?? findFfmpeg();
+      prewarmLiveGpu(bin);
+      // Checked once per run: do it now instead of during the first Play.
+      if (bin) void Promise.allSettled([canEncodeRawNvenc(bin, false, "h264_nvenc"), detectToneMapSupport(bin), detectFlacSupport(bin)]);
+    }
     if (isWebShareProfiling()) registerProfileSessions(() => [...this.sessions].map((s) => s.profileSnapshot()));
   }
 
@@ -917,6 +926,12 @@ export class WebShareHls implements WebShareStreaming {
     const modes = await this.variantModes(track, choice);
     const variant = firstVariant(track, modes);
     const seg = layout.segments.reduce((prev, next) => next.start <= start ? next : prev);
+    // With its init stored, the master need not wait for this pipeline's own.
+    const initKey = `${variantName(variant)}|${tc.capKey}`;
+    if (!entry.inits.has(initKey) && !entry.pendingInits.has(initKey)) {
+      const init = await this.storedInit(source, this.storedInitName(source, plan, layout, variant, tc.options));
+      if (init && !entry.inits.has(initKey)) entry.inits.set(initKey, Promise.resolve(init));
+    }
     signal.throwIfAborted();
     if (this.prewarmedHls.get(client) !== pw) return;
     if (fromMaster) {
@@ -1036,7 +1051,11 @@ export class WebShareHls implements WebShareStreaming {
       launch: (bin, a, k, nvdec) => this.launch(bin, a, k, nvdec),
       acquireSlots: (mId, signal) => this.acquireSessionSlots(mId, signal),
       onInit: inits.has(initKey) ? undefined : (init) => {
-        if (!inits.has(initKey)) inits.set(initKey, Promise.resolve(init));
+        if (!inits.has(initKey)) {
+          inits.set(initKey, Promise.resolve(init));
+          const name = this.storedInitName(o.source, plan, o.layout, variant, tc?.options);
+          if (name && extractInitSegment(init)?.length === init.length) o.source.derived!.write(name, init);
+        }
         finishInit?.();
       },
       onDispose: (s, reason) => {
@@ -1802,6 +1821,10 @@ export class WebShareHls implements WebShareStreaming {
   private async runProbe(source: WebShareSource, profiles: Map<number, string>, read?: InspectionRead, signal?: AbortSignal): Promise<MoviePlan> {
     const bin = this.opts.ffprobePath ?? findFfprobe();
     if (!bin) throw new Error("FFprobe is not available");
+    const storedName = source.derived && `probe|${toolIdentity(bin)}|${buildProbeArgs().join(" ")}`;
+    const stored = storedName && await source.derived!.read(storedName);
+    signal?.throwIfAborted();
+    if (stored) return this.planFromProbe(JSON.parse(stored.toString("utf8")) as ProbeOutput, source, profiles);
     const prefixEnd = Math.min(source.size, PROBE_PREFIX_BYTES) - 1;
     const prefix = await (read ? read(0, prefixEnd) : readRange(source, 0, prefixEnd, signal));
     signal?.throwIfAborted();
@@ -1827,19 +1850,45 @@ export class WebShareHls implements WebShareStreaming {
       clearTimeout(timer);
       signal?.throwIfAborted();
       if (code !== 0 || length > MAX_PROBE_OUTPUT) throw new Error("Could not inspect the movie's streams");
-      const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as ProbeOutput;
-      let ordinal = 0;
-      for (const s of parsed.streams ?? []) {
-        if (s.codec_type === "audio") {
-          if (typeof s.profile === "string") profiles.set(ordinal, s.profile);
-          ordinal += 1;
-        }
-      }
-      return buildMoviePlan(parsed, { name: source.name, size: source.size, local: source.local });
+      const output = Buffer.concat(chunks);
+      const plan = this.planFromProbe(JSON.parse(output.toString("utf8")) as ProbeOutput, source, profiles);
+      if (storedName) source.derived!.write(storedName, output);
+      return plan;
     } finally {
       signal?.removeEventListener("abort", stop);
       release();
     }
+  }
+
+  private planFromProbe(parsed: ProbeOutput, source: WebShareSource, profiles: Map<number, string>): MoviePlan {
+    let ordinal = 0;
+    for (const s of parsed.streams ?? []) {
+      if (s.codec_type === "audio") {
+        if (typeof s.profile === "string") profiles.set(ordinal, s.profile);
+        ordinal += 1;
+      }
+    }
+    return buildMoviePlan(parsed, { name: source.name, size: source.size, local: source.local });
+  }
+
+  /**
+   * Name of a stored init segment: everything that decides its bytes, down to the FFmpeg build, the
+   * exact worker arguments and, for NVENC, the driver that writes the parameter sets. Undefined when
+   * it is not stored; VideoToolbox decoding also uses making the init as its trial.
+   */
+  private storedInitName(source: WebShareSource, plan: MoviePlan, layout: MatroskaLayout, variant: VariantKey, tc?: SegmentTranscodeOptions): string | undefined {
+    if (!source.derived || tc?.hardwareDecode) return undefined;
+    const bin = this.ffmpeg();
+    const inputs = tc?.gpu
+      ? [hlsGpuTranscodeOptions(this.gpuTranscode(plan, layout, variant, tc, layout.segments[0])), nvencDriverIdentity()]
+      : this.segmentArgs(plan, variant, tc);
+    const hash = createHash("sha256").update(JSON.stringify([inputs, toolIdentity(bin)])).digest("hex");
+    return `init|${variantName(variant)}|${hash}`;
+  }
+
+  private async storedInit(source: WebShareSource, name: string | undefined): Promise<Buffer | undefined> {
+    const init = name ? await source.derived?.read(name) : undefined;
+    return init && extractInitSegment(init)?.length === init.length ? init : undefined;
   }
 
   private layout(entry: MovieEntry, source: WebShareSource, plan: MoviePlan, signal?: AbortSignal, movieId?: string, read?: InspectionRead): Promise<MatroskaLayout> {
@@ -1985,10 +2034,14 @@ export class WebShareHls implements WebShareStreaming {
 
   /** Windows NVENC: one split GPU transcode from `startSeg` (see gpu-live.ts). */
   private startGpuWorker(plan: MoviePlan, layout: MatroskaLayout, variant: VariantKey, transcode: SegmentTranscodeOptions, startSeg: HlsSegment): Worker {
+    return gpuWorker(startHlsGpuTranscode(this.gpuTranscode(plan, layout, variant, transcode, startSeg)));
+  }
+
+  private gpuTranscode(plan: MoviePlan, layout: MatroskaLayout, variant: VariantKey, transcode: SegmentTranscodeOptions, startSeg: HlsSegment): Parameters<typeof hlsGpuTranscodeOptions>[0] {
     const track = variant.mode === "none" ? undefined : plan.audio.find((a) => a.ordinal === variant.audioOrdinal);
     const gpu = transcode.gpu;
     if (!gpu || !plan.video) throw new Error("GPU transcode without a GPU plan");
-    return gpuWorker(startHlsGpuTranscode({
+    return {
       bin: this.ffmpeg(),
       video: liveVideoFromPlan(plan.video),
       transcode: { ...transcode, gpu },
@@ -1996,7 +2049,7 @@ export class WebShareHls implements WebShareStreaming {
       startSec: startSeg.start,
       durationSec: plan.durationSec,
       boundaries: layout.segments.map((s) => s.start),
-    }));
+    };
   }
 
   private async masterPlaylist(entry: MovieEntry, source: WebShareSource, plan: MoviePlan, track: AudioPlan | undefined, choice: StreamChoice, signal?: AbortSignal, movieId?: string, start?: number, adaptive = true): Promise<string> {
@@ -2191,6 +2244,9 @@ export class WebShareHls implements WebShareStreaming {
   }
 
   private async makeInit(entry: MovieEntry, source: WebShareSource, plan: MoviePlan, layout: MatroskaLayout, variant: VariantKey, transcode?: SegmentTranscodeOptions, signal?: AbortSignal): Promise<Buffer> {
+    const storedName = this.storedInitName(source, plan, layout, variant, transcode);
+    const stored = await this.storedInit(source, storedName);
+    if (stored) return stored;
     const seg = layout.segments[0];
     const end = Math.min(seg.byteEnd, seg.byteStart + INIT_INPUT_BYTES) - 1;
     const release = await this.acquireShort(signal);
@@ -2228,6 +2284,7 @@ export class WebShareHls implements WebShareStreaming {
         if (stderr) err.stderr = stderr;
         throw err;
       }
+      if (storedName) source.derived!.write(storedName, init);
       return init;
     } finally {
       signal?.removeEventListener("abort", cancel);
@@ -2492,6 +2549,20 @@ function nvdecSourceFor(plan: MoviePlan): NvdecSource | undefined {
     width: v.width,
     height: v.height,
   };
+}
+
+/** Changes when an update replaces the tool, so results of the old one are not reused. */
+function toolIdentity(file: string): string {
+  try {
+    const stat = fs.statSync(file);
+    return `${stat.size}:${Math.round(stat.mtimeMs)}`;
+  } catch {
+    return "none";
+  }
+}
+
+function nvencDriverIdentity(): string {
+  return toolIdentity(path.join(process.env.SystemRoot || "C:\\Windows", "System32", "nvEncodeAPI64.dll"));
 }
 
 /** How a segment request was served (diagnostics). */

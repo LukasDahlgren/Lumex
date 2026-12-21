@@ -12,7 +12,7 @@ export const verifiedHeaders = new Map<string, boolean>();
 export const inFlightHeaderChecks = new Map<string, Promise<boolean>>();
 
 function headerCacheKey(movieId: string, entry: SharedEntry): string {
-  return `${movieId}|${entry.size}|${entry.localPath ?? entry.relPath}`;
+  return `${movieId}|${entry.size}|${entry.modTime ?? ""}|${entry.localPath ?? entry.relPath}`;
 }
 
 /** Validate the first `HEADER_BYTES` of a local video file via `assertVideoHeader`. */

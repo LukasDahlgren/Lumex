@@ -311,6 +311,8 @@ test("Windows media AppContainers block private files, child processes, and netw
       "outside write", "cmd child", "PowerShell child", "loopback TCP", "outbound TCP",
       // Strict workers cannot load the CUDA driver; only --nvdec can.
       ...(mode === "probe" || mode === "remux" ? ["CUDA driver blocked"] : mode === "nvdec" ? ["CUDA driver load"] : []),
+      // GPU workers have win32k, so they run on a private desktop and cannot read the screen.
+      ...(mode === "raw-encoder" || mode === "nvdec" ? ["user desktop isolation"] : []),
       ...(mode === "player" ? [
         "LPAC media/display registry", "LPAC WASAPI audio", "LPAC DirectWrite and fonts",
         "LPAC inherited player pipes",

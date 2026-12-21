@@ -68,6 +68,22 @@ function cleanPowerShellEnv(extra = {}) {
   return env;
 }
 
+const AUTO_HOST_TASK_NAME = "Lumex Web Share Auto-Host";
+
+function isAutoHostTaskEnabled() {
+  const res = spawnSync(
+    "powershell.exe",
+    [
+      "-NoProfile",
+      "-Command",
+      "$t = Get-ScheduledTask -TaskName '" + AUTO_HOST_TASK_NAME + "' -ErrorAction SilentlyContinue; " +
+        "if ($t -and $t.Settings.Enabled) { 'enabled' }",
+    ],
+    { encoding: "utf8", windowsHide: true, env: cleanPowerShellEnv() },
+  );
+  return res.status === 0 && (res.stdout || "").trim() === "enabled";
+}
+
 function isBrowserShareRunning() {
   const res = spawnSync(
     "powershell.exe",
@@ -261,6 +277,10 @@ updateGatewayIfInstalled();
 
 if (!noLaunch) {
   if (existsSync(installedExe)) {
+    if (!resumeBrowserShare && isAutoHostTaskEnabled()) {
+      resumeBrowserShare = true;
+      console.log("[update:win] Auto-host is enabled; relaunching with window and Browser access.");
+    }
     const launchArgs = resumeBrowserShare ? [BROWSER_SHARE_ARG, SHOW_WINDOW_ARG] : [];
     console.log(
       resumeBrowserShare

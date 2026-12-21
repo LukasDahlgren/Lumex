@@ -386,7 +386,7 @@ test("Windows TV Sharing unscaled NVDEC GPU transcode uses 3-worker zero-copy CU
   const video = live.liveGpuVideoPlan(live.liveVideoFromDlnaProbe(HDR_PROBE), 0, "lanczos");
   const workers = captureLiveWorkers(t, () => live.startDlnaGpuTranscode({
     bin: "ffmpeg", probe: HDR_PROBE, video, decoder: "nvdec", maxBitrateMbps: 66, pacedCeiling: true, startSec: 2.5, outputTsOffsetSec: 602.5 }));
-  assert.deepEqual(workers.map((w) => [w.mode, w.stdio]), [["--remux-pipe", 4], ["--encode-raw", 3], ["--remux-pipe", 4]]);
+  assert.deepEqual(workers.map((w) => [w.mode, w.stdio]), [["--remux-pipe", 4], ["--nvdec", 3], ["--remux-pipe", 4]]);
   const [demux, gpu, muxer] = workers.map((w) => w.args);
   assert.equal(demux[demux.indexOf("-format_whitelist") + 1], "matroska,webm,mov,avi,asf,mpegts");
   assert.ok(!demux.includes("cuda"));
@@ -436,7 +436,7 @@ test("Windows Web Sharing HLS: unscaled NVDEC transcode is zero-copy CUDA->NVENC
   const workers = captureLiveWorkers(t, () => hls.startHlsGpuTranscode({ bin: "ffmpeg", video: source, transcode,
     audio: { ordinal: 0, mode: "aac", aacChannels: 6 }, startSec: 48.048, durationSec: 600, boundaries: [0, 42.042, 48.048, 53.887, 60.06] }));
   // Strict demuxer -> one zero-copy GPU worker -> strict muxer: no NVDEC raw-frame worker, no frames through Node.
-  assert.deepEqual(workers.map((w) => [w.mode, w.stdio]), [["--remux-pipe", 4], ["--encode-raw", 3], ["--remux-pipe", 4]]);
+  assert.deepEqual(workers.map((w) => [w.mode, w.stdio]), [["--remux-pipe", 4], ["--nvdec", 3], ["--remux-pipe", 4]]);
   const [demux, gpuArgs, muxer] = workers.map((w) => w.args);
   assert.ok(demux.includes("-copyts") && !demux.includes("cuda"), "the demuxer keeps source timestamps and never touches CUDA");
   assert.deepEqual(gpuArgs.slice(gpuArgs.indexOf("-copyts"), gpuArgs.indexOf("-i") + 2), ["-copyts", "-protocol_whitelist", "pipe",

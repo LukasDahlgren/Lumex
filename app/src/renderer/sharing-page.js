@@ -501,6 +501,10 @@ function initSharingPage(host) {
 
   const browserStreamStatusLine = (s, now) => {
     const parts = [`Session ${shortId(s.sessionId)}`];
+    if (s.preloading) {
+      parts.push(s.startedAt ? `Not playing yet · ${formatDuration(now - s.startedAt)}` : "Not playing yet");
+      return parts.join(" · ");
+    }
     const label = s.status ? (PLAYER_STATUS[s.status] || s.status) : (s.openRanges > 0 ? "Streaming" : "Active");
     if (typeof s.positionSec === "number" && Number.isFinite(s.positionSec)) {
       const pos = formatClock(s.positionSec);
@@ -522,9 +526,11 @@ function initSharingPage(host) {
     const main = el("div", "sharing-client-main");
     const head = el("div", "sharing-client-head");
     const primary = el("strong", "sharing-client-name");
+    const preload = el("span", "sharing-tag", "Preloading");
+    preload.title = "Loaded ahead so Play starts quickly. Nobody is watching this yet.";
     const mode = el("span", "sharing-tag");
     const spec = el("span", "sharing-tag");
-    head.append(primary, mode, spec);
+    head.append(primary, preload, mode, spec);
     const secondary = el("div", "sharing-client-status");
     const progress = el("div", "sharing-client-progress");
     const progressFill = el("i");
@@ -540,7 +546,6 @@ function initSharingPage(host) {
     const actions = el("div", "sharing-head-actions");
     const action = el("button", "btn btn-ghost sharing-row-action is-danger", "Stop");
     action.type = "button";
-    action.title = "Stop this browser stream immediately";
     action.addEventListener("click", async () => {
       const stream = row._stream;
       if (!stream || typeof lumex.stopWebShareBrowserStream !== "function") return;
@@ -561,7 +566,7 @@ function initSharingPage(host) {
     });
     actions.append(action);
     row.append(art, main, metrics, actions);
-    row._parts = { art, primary, mode, spec, secondary, progress, progressFill, rate, sent, action };
+    row._parts = { art, primary, preload, mode, spec, secondary, progress, progressFill, rate, sent, action };
     return row;
   };
 
@@ -571,12 +576,13 @@ function initSharingPage(host) {
     const movie = movieFor(s.relPath);
     const title = s.title || titleFor(s.relPath, movie) || "Browser stream";
     const poster = movie && typeof posterUrl === "function" ? posterUrl(movie) : "";
-    const isPlaying = s.status !== "paused" && s.status !== "ended" && (s.openRanges > 0 || s.bitsPerSecond > 0 || s.status === "playing");
+    const isPlaying = !s.preloading && s.status !== "paused" && s.status !== "ended" && (s.openRanges > 0 || s.bitsPerSecond > 0 || s.status === "playing");
     row.classList.toggle("is-streaming", isPlaying);
     setArt(p.art, poster, "screen");
 
     p.primary.textContent = title;
     p.primary.title = title;
+    p.preload.hidden = !s.preloading;
 
     const delivery = s.delivery || "direct";
     p.mode.hidden = false;
@@ -599,7 +605,7 @@ function initSharingPage(host) {
 
     const dur = Number(s.durationSec) || 0;
     const hasPos = typeof s.positionSec === "number" && Number.isFinite(s.positionSec);
-    p.progress.hidden = !(dur > 0 && hasPos);
+    p.progress.hidden = Boolean(s.preloading) || !(dur > 0 && hasPos);
     if (!p.progress.hidden) {
       p.progressFill.style.width = `${Math.min(100, Math.max(0, (s.positionSec / dur) * 100))}%`;
     }
@@ -613,7 +619,8 @@ function initSharingPage(host) {
     ].filter(Boolean).join(" · ");
 
     p.action.hidden = typeof lumex.stopWebShareBrowserStream !== "function";
-    p.action.setAttribute("aria-label", `Stop ${title}`);
+    p.action.title = s.preloading ? "Stop this preload" : "Stop this browser stream immediately";
+    p.action.setAttribute("aria-label", s.preloading ? `Stop preloading ${title}` : `Stop ${title}`);
   };
 
   const renderBrowserStats = (browser, state) => {
@@ -630,6 +637,8 @@ function initSharingPage(host) {
       rejectedBusy: 0,
     };
     const limits = browser?.limits || { maxStreams: 2, maxTranscodes: 1 };
+    // Preloads hold a stream slot too, so the slot count includes them.
+    const preloads = (browser?.streams || []).filter((s) => s.preloading).length;
     const sessions = Array.isArray(state?.sessions) ? state.sessions : [];
     const devices = Array.isArray(state?.devices) ? state.devices : [];
     const gwReachable = Boolean(state?.gateway?.reachable);
@@ -653,6 +662,9 @@ function initSharingPage(host) {
       } else if (totals.activeTranscodes > 0) {
         statStreamsSub.textContent = `${totals.activeTranscodes} / ${limits.maxTranscodes} transcoding`;
         statStreamsSub.dataset.state = "warn";
+      } else if (preloads > 0 && preloads >= totals.activeStreams) {
+        statStreamsSub.textContent = `${preloads} preloading`;
+        statStreamsSub.dataset.state = "";
       } else if (totals.activeStreams > 0) {
         statStreamsSub.textContent = `${totals.openRanges || totals.activeStreams} active range${(totals.openRanges || totals.activeStreams) === 1 ? "" : "s"}`;
         statStreamsSub.dataset.state = "";
@@ -696,19 +708,23 @@ function initSharingPage(host) {
     lastBrowserActivity = browser || null;
     renderBrowserStats(browser, mgmtState);
 
-    const streams = Array.isArray(browser?.streams) ? browser.streams : [];
-    const nextActiveSessions = new Set(streams.map((s) => s.sessionId));
+    const allStreams = Array.isArray(browser?.streams) ? browser.streams : [];
+    const playing = allStreams.filter((s) => !s.preloading);
+    const preloads = allStreams.filter((s) => s.preloading);
+    const streams = [...playing, ...preloads];
+    const nextActiveSessions = new Set(playing.map((s) => s.sessionId));
     const sessionsChanged = nextActiveSessions.size !== activeBrowserSessionIds.size ||
       [...nextActiveSessions].some((id) => !activeBrowserSessionIds.has(id));
     activeBrowserSessionIds = nextActiveSessions;
 
     const heading = $("webShareStreamsHeading");
     if (heading) {
-      heading.textContent = streams.length ? `Streaming now · ${streams.length}` : "Streaming now";
+      heading.textContent = playing.length ? `Streaming now · ${playing.length}` : "Streaming now";
     }
     const metaEl = $("webShareStreamsMeta");
     if (metaEl) {
       const metaParts = [];
+      if (preloads.length) metaParts.push(`${preloads.length} preloading`);
       const totalBuf = streams.reduce((sum, s) => sum + (Number(s.bufferedBytes) || 0), 0);
       if (totalBuf > 0) metaParts.push(`${formatBytes(totalBuf)} RAM buffer`);
       if (browser?.totals?.rejectedBusy > 0) metaParts.push(`${browser.totals.rejectedBusy} busy`);
@@ -988,12 +1004,67 @@ function initSharingPage(host) {
     }
   };
 
+  // ----- Host cache -----
+  const hasCacheApi = typeof lumex.getWebShareHostCache === "function";
+  let cacheBusy = false;
+  const hostCacheLine = (cache) => {
+    if (cache.error) return cache.error;
+    if (!cache.sizeGb) return "";
+    if (!cache.active) return "Starts filling when sharing is on";
+    const parts = [`${formatBytes(cache.usedBytes)} of ${cache.sizeGb} GB`];
+    if (cache.totalMovies) parts.push(`${cache.readyMovies} of ${cache.totalMovies} movies ready`);
+    if (cache.filling) parts.push("Filling");
+    return parts.join(" · ");
+  };
+  const renderHostCache = (cache) => {
+    const block = $("webShareCacheBlock");
+    const select = $("webShareCacheSize");
+    const status = $("webShareCacheStatus");
+    if (!block || !select || !status || !cache) return;
+    block.hidden = false;
+    // Never change the select while its menu may be open.
+    if (document.activeElement !== select || cacheBusy) select.value = String(cache.sizeGb);
+    status.textContent = hostCacheLine(cache);
+    status.hidden = !status.textContent;
+  };
+  const refreshHostCache = async () => {
+    if (!hasCacheApi || cacheBusy) return;
+    try {
+      const cache = await lumex.getWebShareHostCache();
+      if (!cacheBusy) renderHostCache(cache);
+    } catch {
+      // The next poll tries again.
+    }
+  };
+  $("webShareCacheSize")?.addEventListener("change", async () => {
+    const select = $("webShareCacheSize");
+    if (cacheBusy || !hasCacheApi) return;
+    cacheBusy = true;
+    select.disabled = true;
+    let cache = null;
+    try {
+      cache = await lumex.setWebShareHostCache(Number(select.value));
+      showToast(cache.sizeGb ? `Host cache set to ${cache.sizeGb} GB` : "Host cache turned off and deleted", "ok");
+    } catch (err) {
+      showToast(err?.message || "Could not change the host cache", "err");
+      cache = await lumex.getWebShareHostCache().catch(() => null);
+    }
+    if (cache) renderHostCache(cache);
+    cacheBusy = false;
+    select.disabled = false;
+  });
+
+  const refreshCards = () => {
+    void refreshMgmt();
+    void refreshHostCache();
+  };
+
   const syncMgmtTimer = () => {
     if (!hasMgmtApi) return;
     const live = shown && !document.hidden;
     if (live && !mgmtTimer) {
-      mgmtTimer = setInterval(refreshMgmt, 5000);
-      void refreshMgmt();
+      mgmtTimer = setInterval(refreshCards, 5000);
+      refreshCards();
     } else if (!live && mgmtTimer) {
       clearInterval(mgmtTimer);
       mgmtTimer = null;

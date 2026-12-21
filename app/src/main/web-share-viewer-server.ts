@@ -237,6 +237,8 @@ export async function listenViewer(opts: Options) {
             !Number.isFinite(durationSec) || durationSec < 0 || durationSec > 604800)) return fail(400, "bad_request");
         const lease = admission.renew(session, body.token);
         if (!lease.ok) return deny();
+        // Only the player keeps a lease alive; a movie page or Home preload just releases its token.
+        if (!body.stop) admission.markPlayerStarted(lease.playbackId);
         try {
           if (status === undefined) return json({ ok: true });
           if (!catalog.isShared(lease.movieId)) {
@@ -343,6 +345,7 @@ export async function listenViewer(opts: Options) {
           admission.setTranscode(session, token, false);
         }
         admission.recordDelivery(token, { delivery: "direct", quality: "original" });
+        admission.markPlayerStarted(token); // Preloads are HLS only.
         open = async (signal) => {
           const stream = await source.createStream(start, end, signal);
           if (!res.destroyed) {

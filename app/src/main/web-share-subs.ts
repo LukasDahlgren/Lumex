@@ -3,6 +3,7 @@
  * build-windows-ffmpeg.sh) have no WebVTT muxer, so FFmpeg writes SRT and this module converts it.
  */
 import { REMUX_ALLOCATION_ARGS } from "./remux-input";
+import { assDialogueLines, replaceSpans } from "./subtitle-text";
 
 /** Largest WebVTT kept per track; a feature film is typically 50-150 KiB. */
 export const MAX_SUBTITLE_BYTES = 4 * 1024 * 1024;
@@ -42,28 +43,7 @@ function assTimeToVtt(raw: string): string | null {
 }
 
 function assDialogueToLines(dialogue: string): string[] {
-  if (/\{[^}]*\\p[1-9]/.test(dialogue)) return [];
-  let open = { i: false, b: false, u: false };
-  const styled = dialogue.replace(/\{([^}]*)\}/g, (_m, tags: string) => {
-    let html = "";
-    for (const m of tags.matchAll(/\\([ibu])(\d)/g)) {
-      const tag = m[1] as "i" | "b" | "u";
-      const on = m[2] !== "0";
-      if (on && !open[tag]) html += `<${tag}>`;
-      if (!on && open[tag]) html += `</${tag}>`;
-      open = { ...open, [tag]: on };
-    }
-    if (/\\r(?![a-z])/.test(tags)) {
-      for (const tag of ["u", "b", "i"] as const) if (open[tag]) html += `</${tag}>`;
-      open = { i: false, b: false, u: false };
-    }
-    return html;
-  }).replace(/\\N|\\n/g, "\n").replace(/\\h/g, " ");
-  const closing = (["u", "b", "i"] as const).filter((t) => open[t]).map((t) => `</${t}>`).join("");
-  return (styled + closing)
-    .split("\n")
-    .map((l) => sanitizeCueText(l.trim()))
-    .filter((l) => l.length > 0);
+  return assDialogueLines(dialogue).map((l) => sanitizeCueText(l)).filter((l) => l.length > 0);
 }
 
 /** ASS/SSA script to sanitized WebVTT. */
@@ -112,7 +92,7 @@ export function assToVtt(ass: string): string {
 /** Convert SRT, WebVTT, or ASS/SSA text to sanitized WebVTT. */
 export function subtitleToVtt(raw: string): string {
   const trimmed = raw.replace(/^\uFEFF/, "");
-  if (!trimmed.includes("-->") && /(?:^|\r?\n)\s*(?:\[Events\]|Dialogue:)/i.test(trimmed)) {
+  if (!trimmed.includes("-->") && /(?:^|[\r\n])[^\S\r\n]*(?:\[Events\]|Dialogue:)/i.test(trimmed)) {
     return assToVtt(trimmed);
   }
   return srtToVtt(trimmed);
@@ -120,10 +100,10 @@ export function subtitleToVtt(raw: string): string {
 
 function sanitizeCueText(line: string): string {
   // "-->" inside cue text would end the cue early; tags other than b/i/u are removed.
-  return line
+  const marked = line
     .replace(/-->/g, "->")
-    .replace(/<(\/?)(b|i|u)>/gi, "\u0000$1$2\u0001")
-    .replace(/<[^>]*>/g, "")
+    .replace(/<(\/?)(b|i|u)>/gi, "\u0000$1$2\u0001");
+  return replaceSpans(marked, ">", /<[^>]*>/g, () => "")
     .replace(/&(?!amp;|lt;|gt;|nbsp;|lrm;|rlm;)/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")

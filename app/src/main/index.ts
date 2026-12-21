@@ -29,6 +29,7 @@ import { setDriveThroughputBusyCheck } from "./drive-throughput";
 import { stopDlnaServer } from "./dlna";
 import { stopWebShare } from "./web-share";
 import {
+  startHostCacheFilling,
   closeWebShareViewerNow,
   isWebShareViewerEnabled,
   notifyWebShareCloudChange,
@@ -54,6 +55,7 @@ import {
 } from "./player";
 import { closePlaybackProxy, getPrefetchCacheMemoryBytes, getStreamPid, getStreamPort, sampleStreamDriveReads, startStreamIdleWatchdog, stopStreamIdleWatchdog, stopStreamServer, setPlaybackStreamErrorListener, setStreamServerStartedListener, setUnindexedPlaybackListener } from "./rclone";
 import { closeRemoteHost } from "./remote-host";
+import { openHostCache } from "./web-share-host-cache-service";
 import { cancelAllSpeculativePrefetches, prefetchNextEpisode, scheduleContinueWatchingPrefetch, setPrefetchBatteryCheck } from "./playback-prefetch";
 import { invalidateWindowsHdrCache } from "./windows-hdr";
 import { invalidateMacHdrCache } from "./mac-hdr";
@@ -1160,6 +1162,9 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv)) {
       });
       startStreamIdleWatchdog(hasActivePlayers);
       setPrefetchBatteryCheck(() => powerMonitor.isOnBatteryPower());
+      openHostCache();
+      // Leave the first seconds to the library, the hidden player and a quick first Play.
+      setTimeout(() => { if (!isQuitting) startHostCacheFilling(); }, 15_000).unref();
       powerMonitor.on("on-ac", () => {
         if (!isQuitting && !hasActivePlayers()) scheduleContinueWatchingPrefetch();
       });

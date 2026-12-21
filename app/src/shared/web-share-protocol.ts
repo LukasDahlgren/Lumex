@@ -236,7 +236,7 @@ export type WebShareQuality = "auto" | "original" | "1080p" | "720p" | `${number
 /**
  * HLS `?video=`: "auto" keeps the source codec (HEVC is usually copied); "h264" asks for an 8-bit
  * H.264 transcode (at most 1080p), tone-mapped to SDR when the source is HDR. The player picks
- * "h264" when the browser cannot decode the source or cannot show HDR.
+ * "h264" when the browser cannot decode the source, or for 1080p/720p of HDR on an SDR display.
  */
 export type WebShareVideoFormat = "auto" | "h264";
 /**

@@ -9,7 +9,7 @@ function fixture(platform) {
   const exports = {};
   vm.runInNewContext(fs.readFileSync(path.join(dist, 'main/player-focus.js'), 'utf8'), {
     exports, process: { platform }, Buffer, console,
-    require: () => ({ execFile: (...args) => calls.push(args) }),
+    require: (id) => id === './windows-tools' ? require(path.join(dist, 'main/windows-tools.js')) : { execFile: (...args) => calls.push(args) },
   });
   return { calls, focus: exports.focusPlayerWindow };
 }
@@ -25,5 +25,12 @@ test('Windows keeps its existing PowerShell focus path; invalid PIDs do nothing'
   for (const pid of [undefined, NaN, 1.5]) f.focus(pid);
   assert.equal(f.calls.length, 0);
   f.focus(456);
-  assert.equal(f.calls[0][0], 'powershell.exe');
+  assert.match(f.calls[0][0], /^[A-Z]:\\.+\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe$/i);
+});
+test('system programs are never started by bare name', () => {
+  const files = fs.readdirSync(path.join(dist, 'main'), { recursive: true }).filter((name) => name.endsWith('.js'));
+  for (const name of files) {
+    assert.doesNotMatch(fs.readFileSync(path.join(dist, 'main', name), 'utf8'),
+      /["'](?:tasklist|taskkill|powershell|pwsh|cmd|reg|icacls|arp|wmic)(?:\.exe)?["']\s*,\s*\[/i, name);
+  }
 });

@@ -57,6 +57,8 @@ export interface PlaybackSnapshotItem {
   startedAt: number;
   lastActivityAt: number;
   transcode: boolean;
+  /** True once a player has taken this playback; until then it is only preloading. */
+  playerStarted: boolean;
   delivery: "direct" | "remux" | "transcode";
   quality?: string;
   videoCodec?: string;
@@ -146,6 +148,7 @@ interface PlaybackRecord {
   readonly startedAt: number;
   lastActivityAt: number;
   transcode: boolean;
+  playerStarted: boolean;
   delivery: "direct" | "remux" | "transcode";
   quality?: string;
   videoCodec?: string;
@@ -306,6 +309,7 @@ export class WebSharePlaybackAdmission implements BrowserPlaybackAdmission {
       startedAt: now,
       lastActivityAt: now,
       transcode,
+      playerStarted: false,
       delivery: transcode ? "transcode" : "direct",
       abort: new AbortController(),
       leaseExpiresAt: now + this.leaseMs,
@@ -449,6 +453,12 @@ export class WebSharePlaybackAdmission implements BrowserPlaybackAdmission {
     playback.lastActivityAt = this.now();
   }
 
+  /** A player is using this playback, so it is no longer just a preload. Never reverts. */
+  markPlayerStarted(playbackId: string): void {
+    const playback = this.playbacks.get(playbackId);
+    if (playback) playback.playerStarted = true;
+  }
+
   /** Stop one active playback by id (host dashboard Stop action). */
   stopPlayback(playbackId: string): boolean {
     if (!validId(playbackId)) return false;
@@ -493,6 +503,7 @@ export class WebSharePlaybackAdmission implements BrowserPlaybackAdmission {
         startedAt: p.startedAt,
         lastActivityAt: p.lastActivityAt,
         transcode: p.transcode,
+        playerStarted: p.playerStarted,
         delivery: p.transcode ? "transcode" : p.delivery,
         ...(p.quality ? { quality: p.quality } : {}),
         ...(p.videoCodec ? { videoCodec: p.videoCodec } : {}),

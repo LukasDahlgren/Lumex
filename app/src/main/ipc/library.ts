@@ -39,6 +39,7 @@ import {
   searchPosters,
   searchTmdbMovies,
 } from "../media";
+import { assertVideoFilename } from "../media-safety";
 import { scheduleContinueWatchingPrefetch } from "../playback-prefetch";
 import { refreshPlaybackMarkers, renameActivePlayback } from "../player";
 import {
@@ -626,6 +627,7 @@ export function registerLibraryIpcHandlers(ctx: IpcContext): void {
           if (!isValidFilename(newName)) {
             return { ok: false, error: "Invalid filename" };
           }
+          assertVideoFilename(newName);
           if (localEntry) {
             if (!fs.existsSync(localEntry.localPath)) {
               return { ok: false, error: "Local file no longer exists on disk" };

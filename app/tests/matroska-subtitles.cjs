@@ -327,3 +327,62 @@ test("MatroskaSubtitleBlockCache avoids re-reading overlapping PGS windows and e
   const overlapMaxEnd = Math.max(...page0Reads.map(([, e]) => e));
   assert.ok(page1Reads[0][0] > overlapMaxEnd, "page 1 never re-reads byte ranges from the [15, 45] overlap");
 });
+
+test("unclosed tags, override blocks, NULs and blank lines convert in linear time", () => {
+  const { srtToVtt, subtitleToVtt } = require(path.join(dist, "main/web-share-subs.js"));
+  const n = 1_000_000;
+  const cue = (text) => "1\n00:00:01,000 --> 00:00:02,000\n" + text + "\n";
+  const event = (text) => "[Events]\nDialogue: 0,0:00:01.00,0:00:02.00,D,,0,0,0,," + text;
+  const started = performance.now();
+  srtToVtt(cue("<".repeat(n)));
+  subtitleToVtt(event("{".repeat(n)));
+  subtitleToVtt(event("{\\p".repeat(n)));
+  subtitleToVtt("\n".repeat(n) + "x");
+  subs.assBlockText("0,0,D,,0,0,0,," + "{".repeat(n));
+  subs.assBlockText("0,0,D,,0,0,0,," + "{\\p0".repeat(n));
+  assert.ok(performance.now() - started < 5000, "quadratic scans take minutes at this size");
+
+  assert.match(srtToVtt(cue("a <x>b</x> <i>c</i> < d")), /\na b <i>c<\/i> &lt; d\n/);
+  assert.match(subtitleToVtt(event("{\\i1}a{\\r}b {open")), /\n<i>a<\/i>b \{open\n/);
+  assert.equal(subs.assBlockText("0,0,D,,0,0,0,,{\\an8\\p1}m 0 0"), undefined);
+  assert.equal(subs.assBlockText("0,0,D,,0,0,0,,{x}\\p1"), "\\p1", "only an override block starts a drawing");
+});
+
+test("many cues for one compressed block decode it once; oversized tracks are refused", async () => {
+  const compression = { algo: 0 };
+  const tracks = [{ number: 2, codec: "S_TEXT/UTF8", default: true, compression }];
+  const big = zlib.deflateSync(Buffer.alloc(500 * 1024, 0x41));
+  const mkv = buildMkv({ tracks, lines: [{ track: 2, time: 100, duration: 500, payload: big }] });
+  const index = await subs.readMatroskaSubtitleIndex(reader(mkv), mkv.length);
+  const [cue] = index.cues.get(2);
+  index.cues.set(2, Array.from({ length: 50_000 }, (_, i) => ({ ...cue, time: i })));
+  const srt = await subs.extractMatroskaSubtitle(reader(mkv), index, 0);
+  assert.equal(srt.match(/-->/g).length, 1);
+
+  const many = buildMkv({ tracks, lines: Array.from({ length: 60 }, (_, i) => ({ track: 2, time: i * 10, duration: 5, payload: big })) });
+  const manyIndex = await subs.readMatroskaSubtitleIndex(reader(many), many.length);
+  await assert.rejects(subs.extractMatroskaSubtitle(reader(many), manyIndex, 0), /too large/);
+});
+
+test("PGS decoding is bounded for tiny payloads that describe huge bitmaps", () => {
+  const { decodePgsBlocks } = require(path.join(dist, "main/pgs-decoder.js"));
+  const palette = [[1, 235, 128, 128, 255]];
+  const huge = (id) => ({ id, x: 0, y: 0, w: 4096, h: 2160, rle: Buffer.alloc(0) });
+  const many = buildPgsDisplaySet({ palette, objects: Array.from({ length: 100 }, () => huge(1)) });
+  const next = buildPgsDisplaySet({ objects: Array.from({ length: 2 }, () => huge(1)), epochStart: false });
+  const blocks = [{ timeSec: 1, payload: Buffer.concat([many, ...Array(3000).fill(next)]) }];
+  const alloc = Uint8Array;
+  let bytes = 0;
+  globalThis.Uint8Array = new Proxy(alloc, { construct(target, args) { if (typeof args[0] === "number") bytes += args[0]; return new target(...args); } });
+  try {
+    decodePgsBlocks(blocks, { start: 0, end: 30 });
+    assert.ok(bytes > 0 && bytes <= 260 * 1024 * 1024, String(bytes));
+    bytes = 0;
+    decodePgsBlocks(blocks, { start: 100, end: 130 });
+    assert.ok(bytes < 1024 * 1024, "nothing outside the page is decoded: " + bytes);
+  } finally { globalThis.Uint8Array = alloc; }
+
+  const dot = Buffer.from([0x01]);
+  const three = buildPgsDisplaySet({ palette, objects: [1, 2, 3].map((id) => ({ id, x: id, y: 0, w: 1, h: 1, rle: dot })) });
+  assert.deepEqual(decodePgsBlocks([{ timeSec: 1, payload: three }]).cues[0].items.map((i) => i.x), [1, 2]);
+});

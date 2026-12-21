@@ -23,7 +23,8 @@ import { REMUX_ALLOCATION_ARGS, REMUX_FORMATS } from "./remux-input";
  * They use the same split as GPU downloads (startGpuPipeline): the strict capability-free source
  * worker parses the movie container and audio, the `--nvdec` worker (NVDEC) only ever sees a
  * one-stream video Matroska written by that strict worker, the `--encode-raw` NVENC worker only sees
- * raw frames the parent validated, and a strict worker muxes the output. Unlike downloads, live
+ * raw frames the parent validated, and a strict worker muxes the output. In zero-copy mode one
+ * `--nvdec` worker both decodes and encodes, and `--encode-raw` is not used. Unlike downloads, live
  * transcodes do not queue behind other GPU jobs and have no stall watchdog (a paused TV or browser
  * backpressures the whole chain); the caller stops them.
  *

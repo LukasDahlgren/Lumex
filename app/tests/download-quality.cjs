@@ -407,3 +407,51 @@ test("Sandboxed VideoToolbox keeps 10-bit HEVC and reuses the same stream when t
       [1920, 1080, "yuv420p10le", "bt2020", "smpte2084", "bt2020nc"]);
   }
 });
+
+test("Original downloads are checked, marked as from the internet and never replace a file with a bad one", {
+  timeout: 60000, skip: !config.findRclone() && "rclone is not installed",
+}, async t => {
+  const root = tempFolder(t);
+  const encrypted = path.join(root, "encrypted"), out = path.join(root, "out");
+  fs.mkdirSync(encrypted);
+  fs.mkdirSync(out);
+  const conf = path.join(root, "rclone.conf");
+  const rcloneBin = config.findRclone();
+  const run = args => execFileSync(rcloneBin, args, { windowsHide: true, timeout: 30000 });
+  const password = run(["obscure", "local-test-only"]).toString().trim();
+  fs.writeFileSync(conf, "[movies-crypt]\ntype = crypt\nremote = " + encrypted.replace(/\\/g, "/") + "\npassword = " + password + "\n");
+  const scoped = { ...config, getDataDir: () => root, REMOTE: "movies-crypt:",
+    createRcloneEnv: extra => config.createRcloneEnv({ ...extra, RCLONE_CONFIG: conf }) };
+  const rclone = isolated("rclone", { "./config": scoped, "./store": { getPlaybackCacheLimitGiB: () => 0 } });
+  t.after(() => rclone.stopStreamServer());
+  const jobs = isolated("jobs", { "./config": scoped, "./rclone": rclone, "./tray": {},
+    electron: { Notification: { isSupported: () => false } } });
+  const good = Buffer.concat([Buffer.from("1a45dfa38b4282886d6174726f736b61", "hex"), Buffer.alloc(100_000, 7)]);
+  const bad = Buffer.concat([Buffer.from("MZ"), Buffer.alloc(100_000, 7)]);
+  for (const [name, data] of [["good.mkv", good], ["bad.mkv", bad]]) {
+    const local = path.join(root, name);
+    fs.writeFileSync(local, data);
+    run(["--config", conf, "copyto", local, "movies-crypt:" + name]);
+  }
+  const download = async (name, target, size) => {
+    const id = jobs.enqueueDownloadJob(name, target, size);
+    await new Promise(resolve => jobs.setJobsChangeListener(active => { if (!active) resolve(); }));
+    jobs.setJobsChangeListener(null);
+    return (await jobs.getMergedJobs())[id];
+  };
+  const target = path.join(out, "movie.mkv");
+  fs.writeFileSync(target, "previous file");
+  const blocked = await download("bad.mkv", target, bad.length);
+  assert.equal(blocked.status, "error");
+  assert.match(blocked.log, /File blocked/);
+  assert.equal(fs.readFileSync(target, "utf8"), "previous file");
+
+  const saved = await download("good.mkv", target, good.length);
+  assert.equal(saved.status, "done", saved.log);
+  assert.deepEqual(fs.readFileSync(target), good);
+  if (process.platform === "win32") assert.match(fs.readFileSync(target + ":Zone.Identifier", "utf8"), /ZoneId=3/);
+  assert.deepEqual(fs.readdirSync(out), ["movie.mkv"], "no partial files remain");
+
+  assert.throws(() => jobs.enqueueDownloadJob("movie.mkv.exe", path.join(out, "a.mkv")), /File blocked/);
+  assert.throws(() => jobs.enqueueDownloadJob("good.mkv", path.join(out, "good.mkv.scr")), /File blocked/);
+});

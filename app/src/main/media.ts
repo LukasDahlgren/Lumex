@@ -253,9 +253,8 @@ export function buildLibraryFilePayload(
   const name = item.Name || (relPath.includes("/") ? relPath.slice(relPath.lastIndexOf("/") + 1) : relPath);
   const size = Math.max(0, Math.trunc(Number(item.Size || 0)));
   const modTime = item.ModTime || "";
-  const mime = item.MimeType || "";
 
-  const isVideo = isVideoItem(relPath, size, mime);
+  const isVideo = isVideoItem(relPath);
   const cacheKey = `${relPath}|${size}|${modTime}`;
   const meta = lookupMetaCached(cacheKey, relPath, size);
   const override = getOverride(relPath);

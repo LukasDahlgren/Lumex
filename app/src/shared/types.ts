@@ -880,6 +880,8 @@ export interface BrowserViewerStream {
   movieId: string;
   relPath?: string;
   title?: string;
+  /** Loaded ahead by a movie page or Home; nobody has pressed Play. It still holds a stream slot. */
+  preloading?: boolean;
   delivery: SharingDelivery;
   quality?: string;
   videoCodec?: string;
@@ -923,6 +925,22 @@ export interface SharingActivity {
   totals: { activeStreams: number; bitsPerSecond: number; bytesSent: number; clientsOnline: number };
   clients: SharingActivityClient[];
   browser?: BrowserViewerActivity;
+}
+
+/** Disk budgets offered for the Web Share host cache; 0 (off) is the default. */
+export const HOST_CACHE_SIZES_GB = [10, 25, 50, 100] as const;
+
+export interface HostCacheStatus {
+  /** Configured budget in GiB; 0 when off. */
+  sizeGb: number;
+  usedBytes: number;
+  /** Shared Drive movies whose seek index and opening are on disk. */
+  readyMovies: number;
+  totalMovies: number;
+  /** False until sharing has opened the cache. */
+  active: boolean;
+  filling: boolean;
+  error?: string;
 }
 
 export type WebShareManagementErrorCode =
@@ -1045,6 +1063,8 @@ export interface LumexBridge {
   revokeWebShareSession: (sessionId: string) => Promise<WebShareManagementActionResult>;
   revokeWebShareRememberedDevice: (deviceId: string) => Promise<WebShareManagementActionResult>;
   revokeAllWebShareSessions: () => Promise<WebShareManagementActionResult>;
+  getWebShareHostCache: () => Promise<HostCacheStatus>;
+  setWebShareHostCache: (sizeGb: number) => Promise<HostCacheStatus>;
   stopWebShareBrowserStream: (playbackId: string) => Promise<{ ok: boolean; stopped?: boolean; error?: string; message?: string }>;
   getSharingActivity: () => Promise<SharingActivity>;
   getDlnaSettings: () => Promise<DlnaSettings>;

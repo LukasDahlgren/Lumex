@@ -35,6 +35,7 @@ function fixture(t, opts = {}) {
       updatePrefetchPriorities: (continuing, favorites) => Object.assign(state, { continuing, favorites }),
       hasCachedPrefetchTarget: (p, start, bytes) => warm.has(p + ":" + bytes),
       notePlayPrefetchStart: (p, startSec) => { state.playStarts.push([p, startSec]); },
+      takeDiskServedBytes: () => state.diskServed ?? 0,
       clearPendingPlayStart: () => { state.playStartsCleared += 1; },
       seedPlaybackTarget: (p, options) => new Promise((resolve) => {
         calls.push({ path: p, seed: true, ...options, finish(result = "stored") { resolve(result); } });
@@ -464,4 +465,27 @@ test("TV episode readiness follows only its own RAM job", async (t) => {
   f.cancelTvEpisodePrefetch("C.mkv");
   assert.equal(await cancelled, false);
   assert.equal(f.calls[2].signal.aborted, true);
+});
+
+test("preloads served by this device's disk do not use up the speculative Drive allowance", async (t) => {
+  const started = async (diskServed) => {
+    const f = fixture(t);
+    f.state.diskServed = diskServed;
+    let count = 0;
+    for (let i = 0; i < 20; i += 1) {
+      f.requestMoviePrefetch("Page.mkv", "page");
+      const call = f.calls.at(-1);
+      if (f.calls.length > count && call.windowBytes > 0) count += 1;
+      call?.finish();
+      await tick();
+      f.warm.clear();
+      f.calls.length = count;
+      f.advance(30_001);
+    }
+    f.resetPrefetchCoordinator();
+    t.mock.timers.reset();
+    return count;
+  };
+  assert.ok(await started(0) < 12, "Drive reads stop at the allowance");
+  assert.equal(await started(48 * 1024 * 1024), 20);
 });

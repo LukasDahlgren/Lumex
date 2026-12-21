@@ -6,6 +6,7 @@ import { request } from "node:https";
 import type { SourceTransferStats } from "../shared/types";
 
 export const DEFAULT_RAM_BUFFER_BYTES = 256 * 1024 * 1024; // 256 MiB read-ahead
+const RESPONSE_HEADER_TIMEOUT_MS = 30_000; // Connect, TLS and response headers, per redirect hop
 const WRITE_BATCH_BYTES = 1024 * 1024; // Coalesce queued chunks up to 1 MiB per pipe write
 
 export interface OpenedUrlStream {
@@ -121,6 +122,7 @@ async function openPinnedResponse(url: URL, headers: Record<string, string>, sig
         else callback(null, pinned.address, pinned.family);
       },
     }, (res) => {
+      clearTimeout(headerTimer);
       const responseHeaders = new Headers();
       for (let i = 0; i < res.rawHeaders.length; i += 2) {
         responseHeaders.append(res.rawHeaders[i], res.rawHeaders[i + 1]);
@@ -133,7 +135,9 @@ async function openPinnedResponse(url: URL, headers: Record<string, string>, sig
         }) as ReadableStream<Uint8Array>,
       });
     });
-    req.on("error", reject);
+    // A silent server would otherwise hold a transfer slot until the user cancels.
+    const headerTimer = setTimeout(() => req.destroy(new Error("The server did not respond in time.")), RESPONSE_HEADER_TIMEOUT_MS);
+    req.on("error", (error) => { clearTimeout(headerTimer); reject(error); });
     req.end();
   });
 }

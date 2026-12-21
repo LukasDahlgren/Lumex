@@ -186,8 +186,12 @@ test("viewer buffering gates downloads per token and only playing marks a movie 
   const { token: a } = await acquire();
   const { token: b } = await acquire();
   assert.equal(await isDownloadHeld(), false);
+  const started = token => host.snapshot().playbacks.find(p => p.playbackId === token).playerStarted;
+  assert.equal(started(a), false, "a token nobody has played is a preload");
   assert.deepEqual(played, []);
   await report(a, { status: "buffering" });
+  assert.equal(started(a), true, "the first player report turns it into a stream");
+  assert.equal(started(b), false);
   await report(b, { status: "buffering", reportSeq: 1 });
   assert.equal(await isDownloadHeld(), true);
   assert.deepEqual(played, []);

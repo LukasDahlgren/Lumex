@@ -50,6 +50,12 @@ const MAX_OBJECT_PIXELS = 4096 * 2160;
 const MAX_OBJECT_RLE_BYTES = 1024 * 1024;
 const MAX_CUES_PER_PAGE = 200;
 const MAX_PAGE_DATA_BYTES = 4 * 1024 * 1024;
+/** The PGS format shows at most two objects at once. */
+const MAX_COMPOSITION_OBJECTS = 2;
+/** Display sets kept per page; an animated fade is about 24 per second. */
+const MAX_DISPLAY_SETS = 10_000;
+/** Bitmap work per page in pixels plus RLE bytes, about 120 full 1080p frames. A few KiB of RLE can describe far more. */
+const MAX_PAGE_DECODE_UNITS = 256 * 1024 * 1024;
 const DEFAULT_CUE_DURATION_SEC = 6;
 const MAX_CUE_DURATION_SEC = 15;
 
@@ -285,14 +291,9 @@ export function decodePgsBlocks(blocks: PgsRawBlock[], window?: { start: number;
     timeSec: number;
     cw: number;
     ch: number;
-    rendered: Array<{
-      x: number;
-      y: number;
-      w: number;
-      h: number;
-      pixels: Uint8Array;
-      palette: PaletteRgba;
-    }>;
+    palette?: PaletteRgba;
+    /** Bitmaps stay compressed until the cue is known to be on the page. */
+    parts: Array<{ placement: CompositionObject; object: PgsObjectBuffer; chunkCount: number }>;
   }
 
   const events: DisplayEvent[] = [];
@@ -302,35 +303,30 @@ export function decodePgsBlocks(blocks: PgsRawBlock[], window?: { start: number;
     const comp = pending;
     pending = null;
     const palette = palettes.get(comp.paletteId);
-    const rendered: DisplayEvent["rendered"] = [];
-    if (palette && comp.objects.length > 0) {
-      // Snapshot palette so subsequent PDS updates don't mutate earlier events.
-      const palCopy = new Uint8Array(palette);
-      for (const co of comp.objects) {
-        const obj = objects.get(co.objectId);
-        if (!obj || obj.width <= 0 || obj.height <= 0) continue;
-        if (obj.width * obj.height > MAX_OBJECT_PIXELS) continue;
-        const rle = obj.chunks.length === 1 ? obj.chunks[0] : Buffer.concat(obj.chunks);
-        let decoded = decodePgsRle(rle, obj.width, obj.height);
-        let w = obj.width;
-        let h = obj.height;
-        if (co.cropped) {
-          const cropped = cropIndexed(decoded, w, h, co.cropX, co.cropY, co.cropW, co.cropH);
-          if (!cropped) continue;
-          decoded = cropped.pixels;
-          w = cropped.w;
-          h = cropped.h;
-        }
-        rendered.push({ x: co.x, y: co.y, w, h, pixels: decoded, palette: palCopy });
+    const parts: DisplayEvent["parts"] = [];
+    if (palette) {
+      for (const placement of comp.objects) {
+        const object = objects.get(placement.objectId);
+        if (!object || object.width * object.height > MAX_OBJECT_PIXELS) continue;
+        // Later segments may append to this object; keep only what it has now.
+        parts.push({ placement, object, chunkCount: object.chunks.length });
       }
     }
-    events.push({ timeSec: comp.timeSec, cw: comp.canvasWidth, ch: comp.canvasHeight, rendered });
+    events.push({
+      timeSec: comp.timeSec,
+      cw: comp.canvasWidth,
+      ch: comp.canvasHeight,
+      // Snapshot palette so subsequent PDS updates don't mutate earlier events.
+      ...(palette && parts.length ? { palette: new Uint8Array(palette) } : {}),
+      parts,
+    });
   };
 
   for (const block of sorted) {
+    if (events.length >= MAX_DISPLAY_SETS) break;
     const buf = block.payload;
     let pos = 0;
-    while (pos + 3 <= buf.length) {
+    while (pos + 3 <= buf.length && events.length < MAX_DISPLAY_SETS) {
       // Tolerate optional standalone `.sup` 10-byte `PG`+PTS+DTS prefix if ever present.
       if (buf[pos] === 0x50 && buf[pos + 1] === 0x47 && pos + 13 <= buf.length) {
         pos += 10;
@@ -359,7 +355,7 @@ export function decodePgsBlocks(blocks: PgsRawBlock[], window?: { start: number;
         }
         const compObjects: CompositionObject[] = [];
         let o = 11;
-        for (let k = 0; k < objectCount && o + 8 <= seg.length; k += 1) {
+        for (let k = 0; k < Math.min(objectCount, MAX_COMPOSITION_OBJECTS) && o + 8 <= seg.length; k += 1) {
           const objectId = seg.readUInt16BE(o);
           const cropped = (seg[o + 3] & 0x40) !== 0;
           const x = seg.readUInt16BE(o + 4);
@@ -410,6 +406,7 @@ export function decodePgsBlocks(blocks: PgsRawBlock[], window?: { start: number;
         } else {
           const existing = objects.get(objectId);
           if (!existing) continue;
+          if (seg.length === 4) continue;
           const data = Buffer.from(seg.subarray(4));
           if (existing.totalBytes + data.length > MAX_OBJECT_RLE_BYTES) continue;
           existing.chunks.push(data);
@@ -426,10 +423,11 @@ export function decodePgsBlocks(blocks: PgsRawBlock[], window?: { start: number;
 
   const cues: PgsSubtitleCue[] = [];
   let totalBytes = 0;
+  let decodeUnits = 0;
 
   for (let i = 0; i < events.length; i += 1) {
     const ev = events[i];
-    if (!ev.rendered.length) continue; // Clear-screen event only ends the previous cue.
+    if (!ev.palette) continue; // Clear-screen event only ends the previous cue.
     const start = ev.timeSec;
     const nextTime = i + 1 < events.length ? events[i + 1].timeSec : undefined;
     const rawEnd = nextTime !== undefined && nextTime > start
@@ -439,23 +437,30 @@ export function decodePgsBlocks(blocks: PgsRawBlock[], window?: { start: number;
     if (window && (rawEnd <= window.start || start >= window.end)) continue;
 
     const items: PgsOverlayImage[] = [];
-    for (const part of ev.rendered) {
-      const png = encodeIndexedPng(part.pixels, part.w, part.h, part.palette);
+    for (const { placement, object, chunkCount } of ev.parts) {
+      const chunks = object.chunks.slice(0, chunkCount);
+      decodeUnits += object.width * object.height + chunks.reduce((n, c) => n + c.length, 0);
+      if (decodeUnits > MAX_PAGE_DECODE_UNITS) break;
+      const pixels = decodePgsRle(chunks.length === 1 ? chunks[0] : Buffer.concat(chunks), object.width, object.height);
+      const image = placement.cropped
+        ? cropIndexed(pixels, object.width, object.height, placement.cropX, placement.cropY, placement.cropW, placement.cropH)
+        : { pixels, w: object.width, h: object.height };
+      if (!image) continue;
+      const png = encodeIndexedPng(image.pixels, image.w, image.h, ev.palette);
       if (!png) continue;
       const src = `data:image/png;base64,${png.toString("base64")}`;
       totalBytes += src.length;
       if (totalBytes > MAX_PAGE_DATA_BYTES) break;
-      items.push({ x: part.x, y: part.y, w: part.w, h: part.h, src });
+      items.push({ x: placement.x, y: placement.y, w: image.w, h: image.h, src });
     }
-    if (!items.length) continue;
-    cues.push({
+    if (items.length) cues.push({
       start: Math.round(start * 1000) / 1000,
       end: Math.round(rawEnd * 1000) / 1000,
       cw: ev.cw,
       ch: ev.ch,
       items,
     });
-    if (cues.length >= MAX_CUES_PER_PAGE || totalBytes > MAX_PAGE_DATA_BYTES) break;
+    if (cues.length >= MAX_CUES_PER_PAGE || totalBytes > MAX_PAGE_DATA_BYTES || decodeUnits > MAX_PAGE_DECODE_UNITS) break;
   }
 
   return { cues };
