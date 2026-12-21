@@ -550,7 +550,7 @@ test("iPhone fullscreen fills the screen in our HUD; element fullscreen is uncha
   assert.doesNotMatch(iosControls, /requestPictureInPicture\(\)/);
   assert.doesNotMatch(iosControls, /webkitSetPresentationMode\(/);
   const html = read("web-share/player.html");
-  for (const id of ["airplayBtn", "videoFillBtn", "rotateBtn"]) {
+  for (const id of ["airplayBtn", "rotateBtn"]) {
     assert.match(html, new RegExp(`<button class="hud-btn" id="${id}" type="button" aria-label="[^"]+"[^>]* hidden>`), id);
   }
   assert.doesNotMatch(html, /nativePlayerBtn/);

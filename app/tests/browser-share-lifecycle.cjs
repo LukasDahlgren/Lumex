@@ -6,9 +6,16 @@ const {
   buildQuitConfirmContent,
   enableBrowserShareWithRetry,
   hasBrowserShareArg,
+  hasQuitArg,
   stopBrowserShareForQuit,
 } = require("../dist/main/browser-share-lifecycle");
 const { registerSharingIpcHandlers } = require("../dist/main/ipc/sharing");
+
+test("hasQuitArg detects --quit only when present", () => {
+  assert.equal(hasQuitArg(["Lumex.exe", "--quit"]), true);
+  assert.equal(hasQuitArg(["Lumex.exe", "--browser-share"]), false);
+  assert.equal(hasQuitArg(null), false);
+});
 
 test("hasBrowserShareArg detects --browser-share only when present", () => {
   assert.equal(hasBrowserShareArg(["Lumex.exe", BROWSER_SHARE_ARG]), true);

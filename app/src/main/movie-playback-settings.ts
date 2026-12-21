@@ -99,13 +99,32 @@ export function initialTracks(settings: MoviePlaybackSettings, version?: string)
   return { aid: id(settings.audio), sid: id(settings.subtitle) };
 }
 
+/** "eng", "en" and "en-US" (or "swe" and "sv") are one language. */
+function primaryLanguage(tag: string | undefined): string {
+  const t = (tag ?? "").trim();
+  if (!t) return "";
+  try {
+    return new Intl.Locale(Intl.getCanonicalLocales(t)[0]).language;
+  } catch {
+    return t.toLowerCase();
+  }
+}
+
+/**
+ * Whether two track language tags name the same language. mpv reports a Matroska file's IETF tag
+ * ("en-US", "sv") where FFmpeg (Web Sharing) reports its ISO 639-2 code ("eng", "swe").
+ */
+export function sameLanguage(a: string | undefined, b: string | undefined): boolean {
+  return a === b || primaryLanguage(a) === primaryLanguage(b);
+}
+
 /** Describes the selected track `id` from mpv's track list, so it can be found again on a later play. */
 export function describeTrack(tracks: readonly KnownTrack[], type: OverlayTrack["type"], id: string): TrackChoice | undefined {
   if (id === "no") return { off: true };
   const numeric = Number(id);
   const track = tracks.find((t) => t.type === type && t.id === numeric);
   if (!track) return undefined;
-  const sameLanguage = tracks.filter((t) => t.type === type && !t.external && (t.lang ?? "") === (track.lang ?? ""));
+  const sameLanguageTracks = tracks.filter((t) => t.type === type && !t.external && sameLanguage(t.lang, track.lang));
   const choice: TrackChoice = { id: track.id };
   if (track.lang) choice.lang = track.lang;
   if (track.title) choice.title = track.title;
@@ -114,7 +133,7 @@ export function describeTrack(tracks: readonly KnownTrack[], type: OverlayTrack[
   if (track.forced !== undefined) choice.forced = track.forced;
   if (track.external && !track.externalName) return undefined; // Not one of Lumex's sidecars.
   if (track.externalName) choice.external = track.externalName;
-  else choice.ordinal = Math.max(0, sameLanguage.indexOf(track));
+  else choice.ordinal = Math.max(0, sameLanguageTracks.indexOf(track));
   return validTrackChoice(choice);
 }
 
@@ -129,7 +148,7 @@ export function resolveTrackChoice(tracks: readonly KnownTrack[], type: OverlayT
   if (choice.external) {
     return ofType.find((t) => t.externalName?.toLowerCase() === choice.external!.toLowerCase())?.id.toString();
   }
-  let candidates = ofType.filter((t) => !t.external && (t.lang ?? "") === (choice.lang ?? ""));
+  let candidates = ofType.filter((t) => !t.external && sameLanguage(t.lang, choice.lang));
   if (choice.forced !== undefined) {
     const sameForced = candidates.filter((t) => Boolean(t.forced) === choice.forced);
     if (sameForced.length) candidates = sameForced;
@@ -144,8 +163,8 @@ export function resolveTrackChoice(tracks: readonly KnownTrack[], type: OverlayT
     else if (key === "title") return undefined; // A differently titled track is a different track (e.g. commentary).
   }
   if (candidates.length === 1) return String(candidates[0].id);
-  const sameLanguage = ofType.filter((t) => !t.external && (t.lang ?? "") === (choice.lang ?? ""));
-  const byOrdinal = choice.ordinal !== undefined ? sameLanguage[choice.ordinal] : undefined;
+  const sameLanguageTracks = ofType.filter((t) => !t.external && sameLanguage(t.lang, choice.lang));
+  const byOrdinal = choice.ordinal !== undefined ? sameLanguageTracks[choice.ordinal] : undefined;
   if (byOrdinal && candidates.includes(byOrdinal)) return String(byOrdinal.id);
   return String(candidates[0].id);
 }

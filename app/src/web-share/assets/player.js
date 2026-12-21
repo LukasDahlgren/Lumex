@@ -22,6 +22,7 @@ import {
   isBrowserSession,
   onUnpaired,
   postPlayerState,
+  saveTrackChoice,
   setLoginNotice,
   setRangeFill,
   setupKeyboardNav,
@@ -48,6 +49,8 @@ import {
   isValidQuality,
   loadQuality,
   mediaEnv,
+  iphoneFlacFailed,
+  rememberIphoneFlacFailure,
   parseCustomBitrateMbps,
   pickDefaultAudio,
 } from "/assets/hls-choice.js";
@@ -143,7 +146,7 @@ const state = {
   hlsBudgetBytes: null,
   hlsLastQuotaBackoffAt: 0,
   hlsLastQuotaAt: 0,
-  startupHold: null, // { seq, expectedStartSec, timer } while holding play() for first frame + 3 s buffered
+  startupHold: null, // Wait for a decoded frame and enough buffered data at the requested position.
   segmentRates: [], // [{ start, end, kbps }] per loaded main fragment, for the live bitrate row
   infoTimer: null,
   info: null, // WebShareMovieInfo for the current movie (null if unavailable)
@@ -157,6 +160,7 @@ const state = {
   // WebShareVideoFormat for HLS: "h264" when this browser can't decode the source or show its HDR.
   videoFormat: "auto",
   videoFormatReason: null, // "codec" | "hdr" | "error" while videoFormat is "h264"
+  videoProbe: null,
   audioFormat: "auto", // "flac" while the lossless track is sent as FLAC (?sound=flac)
   flacFailed: false, // the browser could not play FLAC for this movie: stay on AAC
   ignoreErrorsUntil: 0,
@@ -185,6 +189,7 @@ const state = {
   forceLandscape: false, // iPhone: CSS 90deg rotated landscape while physically in portrait
   videoFill: false, // iPhone landscape: object-fit: cover zoom to eliminate windowboxing on scope remuxes
   openMenu: null,
+  sheetResume: false,
   subSettingsOpen: false,
   showAllAudio: false,
   showAllSubs: false,
@@ -226,6 +231,13 @@ function notifyHost(type, detail = {}) {
 
 function canPersistLocalPrefs() {
   return Boolean(state.capabilities.persistTrackChoices);
+}
+
+/** A track the viewer picked: remember it for this movie on every Lumex player. Best effort (older hosts refuse it). */
+function rememberTrackChoice(movieId, choice) {
+  if (!movieId || !state.capabilities?.rememberTracks) return;
+  // The page's cached movie info (and so its next Play preload) must pick up the new choice.
+  void saveTrackChoice(movieId, choice).then(() => notifyHost("lumex-player-tracks", { movieId }), () => {});
 }
 
 function clearExpiryTimer() {
@@ -288,6 +300,8 @@ function handleSessionExpired() {
   stopMediaElement();
   stage.hidden = true;
   $("hudMovieTitle").textContent = "";
+  const topTitle = $("hudTopTitle");
+  if (topTitle) topTitle.textContent = "";
   $("infoRows").replaceChildren();
   if (state.events) {
     state.events.close();
@@ -609,11 +623,31 @@ function setVideoFill(on) {
   syncVideoFill();
 }
 
+/**
+ * Phones get a larger, touch-first HUD (title top-left, big centre transport, labelled track buttons
+ * under the seek bar). touch-hud: a coarse pointer on a phone-sized screen; touch-hud-wide: that
+ * phone held (or CSS-rotated) landscape, where the buttons have room for their labels.
+ */
+function syncTouchHud() {
+  const media = (query) => typeof window.matchMedia === "function" && Boolean(window.matchMedia(query).matches);
+  const shortSide = Math.min(Number(window.innerWidth) || 0, Number(window.innerHeight) || 0);
+  const touch = media("(pointer: coarse)") && shortSide > 0 && shortSide <= 600;
+  stage.classList.toggle("touch-hud", touch);
+  stage.classList.toggle("touch-hud-wide", touch && isEffectiveLandscape());
+}
+
+function setupTouchHud() {
+  syncTouchHud();
+  window.addEventListener("resize", syncTouchHud);
+  window.addEventListener("orientationchange", syncTouchHud);
+}
+
 function setForceLandscape(on) {
   const next = Boolean(on) && nativeFullscreenOnly && !isPhysicallyLandscape();
   state.forceLandscape = next;
   document.documentElement.classList.toggle("force-landscape", next);
   stage.classList.toggle("force-landscape", next);
+  syncTouchHud();
   const rotateBtn = $("rotateBtn");
   if (rotateBtn) {
     rotateBtn.setAttribute("aria-pressed", next ? "true" : "false");
@@ -673,11 +707,9 @@ function setupIosPresentationControls() {
     if (ratio > 1.18 && !state.videoFill) {
       pinchDone = true;
       setVideoFill(true);
-      showToast("Fill screen", "info");
     } else if (ratio < 0.85 && state.videoFill) {
       pinchDone = true;
       setVideoFill(false);
-      showToast("Fit to screen", "info");
     }
   }, { passive: true });
   stage.addEventListener("touchend", (event) => {
@@ -840,6 +872,8 @@ function renderMovieHeader(movieId) {
   const movie = state.moviesById.get(movieId);
   const title = (movie && movie.title) || "Playing movie";
   $("hudMovieTitle").textContent = title;
+  const topTitle = $("hudTopTitle");
+  if (topTitle) topTitle.textContent = title;
   $("gestureMovieTitle").textContent = title;
   document.title = movie ? `${movie.title} · Lumex` : "Lumex · Player";
 }
@@ -940,6 +974,7 @@ async function attemptPlay() {
   if (!state.movieId) return;
   cancelStartupHold();
   try {
+    streamStats.startupEvent("play-request");
     await video.play();
     if (seq !== state.sessionSeq) return;
     state.needsGesture = false;
@@ -980,6 +1015,11 @@ function hlsUrl(movieId, audioTrackId, quality, videoFormat, audioFormat, startS
   const effectiveQuality = effectiveHlsQuality(quality, state.info, videoFormat, isNativeHlsPreferred(video));
   if (effectiveQuality && effectiveQuality !== "auto") params.push(`quality=${encodeURIComponent(effectiveQuality)}`);
   if (videoFormat === "h264") params.push("video=h264");
+  // Older public gateways reject unknown query keys before Safari can load the playlist.
+  if (videoFormat === "h264" && isNativeHlsPreferred(video) && state.videoFormatReason &&
+      (!state.capabilities.isBrowser || state.session?.supportsVideoReason === true)) {
+    params.push("videoReason=" + (state.videoProbe || state.videoFormatReason));
+  }
   if (audioFormat === "flac") params.push("sound=flac");
   return params.length ? `${base}?${params.join("&")}` : base;
 }
@@ -994,7 +1034,11 @@ async function decideVideoFormat(quality = state.quality) {
   const source = state.delivery === "hls" && state.info ? state.info.sourceVideo : null;
   let choice = { format: "auto", reason: null };
   try {
-    choice = await chooseVideoFormat(source, quality, videoFormatEnv());
+    state.videoProbe = null;
+    choice = await chooseVideoFormat(source, quality, {
+      ...videoFormatEnv(),
+      onVideoRejection: (probe) => { state.videoProbe = probe; },
+    });
   } catch {
     // Capability APIs failed: keep the source codec; the decode-error fallback still applies.
   }
@@ -1013,7 +1057,9 @@ async function decideAudioFormat(trackId = state.audioTrackId, quality = state.q
   if (!state.flacFailed && state.delivery === "hls" && state.info) {
     try {
       const capped = Boolean(state.info.playback && state.info.playback.mode === "transcoded");
-      format = await chooseAudioFormat(audioTrackById(trackId), quality, { capped }, videoFormatEnv());
+      const env = videoFormatEnv();
+      if (iphoneFlacFailed(env, state.movieId, trackId)) return "auto";
+      format = await chooseAudioFormat(audioTrackById(trackId), quality, { capped }, env);
     } catch {
       format = "auto";
     }
@@ -1029,7 +1075,8 @@ function fallBackFromFlac() {
   if (!state.movieId || state.delivery !== "hls" || state.audioFormat !== "flac") return false;
   reloadHls(() => {
     state.audioFormat = "auto";
-    state.flacFailed = true;
+    // Keep the existing movie-wide fallback when per-track storage isn't used.
+    state.flacFailed = !rememberIphoneFlacFailure(videoFormatEnv(), state.movieId, state.audioTrackId);
   });
   return true;
 }
@@ -1044,6 +1091,7 @@ function fallBackToH264() {
   reloadHls(() => {
     state.videoFormat = "h264";
     state.videoFormatReason = "error";
+    state.videoProbe = null;
   });
   return true;
 }
@@ -1239,8 +1287,11 @@ function checkStartupHold() {
     bufferedAhead: bufferAheadSec(),
     pendingStartSec: state.pendingStartSec,
     expectedStartSec: hold.expectedStartSec,
+    // Paused iPhone HLS can stop fetching after a partial resume segment.
+    targetBufferSec: hold.iphoneHls && video.readyState === 4 ? 1 : undefined,
   });
   if (readiness.ready) {
+    streamStats.startupEvent("startup-ready");
     cancelStartupHold();
     void attemptPlay();
   }
@@ -1252,6 +1303,7 @@ function beginStartupHold(seq, expectedStartSec = 0) {
   if (!state.hls) video.preload = "auto";
   const timer = window.setTimeout(() => {
     if (!state.startupHold || state.startupHold.seq !== seq) return;
+    streamStats.startupEvent("startup-timeout");
     cancelStartupHold();
     if (seq === state.sessionSeq && state.movieId && !state.error && state.resumePlaying) {
       void attemptPlay();
@@ -1259,6 +1311,7 @@ function beginStartupHold(seq, expectedStartSec = 0) {
   }, STARTUP_HOLD_TIMEOUT_MS);
   state.startupHold = {
     seq,
+    iphoneHls: !state.hls && !state.directFile && state.delivery === "hls" && videoFormatEnv().iphoneHls,
     expectedStartSec: Number.isFinite(expectedStartSec) && expectedStartSec > 0 ? expectedStartSec : 0,
     timer,
   };
@@ -1534,6 +1587,10 @@ async function attachSource(startSec, seq) {
     delivery: state.directFile ? "original" : state.delivery,
     quality: state.quality,
     video: state.videoFormat || undefined,
+    videoReason: state.videoProbe || state.videoFormatReason || undefined,
+    audioFallback: state.flacFailed || iphoneFlacFailed(env, movieId, state.audioTrackId) ? "flac" :
+      state.dolbyFailed ? "dolby" : undefined,
+    fileFallback: state.fileFailed || undefined,
     audio: state.audioFormat || undefined,
     startSec: Math.round(startSec || 0),
     player: state.directFile || state.delivery !== "hls" ? "direct" : isNativeHlsPreferred(video) ? "native-hls" : "hls.js",
@@ -1620,6 +1677,12 @@ async function startMovie(movieId, startSec = 0) {
   applySubtitlePosition(readLocalSubtitlePosition(movieId) ?? (info && info.subtitlePosition), false);
   state.delivery = deliveryFor(movieId, info);
   state.audioTrackId = pickDefaultAudio(info);
+  // The remembered subtitle (shared with the desktop player); applied once the source loads.
+  const rememberedSub = info && info.remembered ? info.remembered.subtitleTrackId : undefined;
+  if (typeof rememberedSub === "string" && isSubtitleSelectable(subtitleTracks().find((t) => t.id === rememberedSub))) {
+    state.subtitleTrackId = rememberedSub;
+    state.lastSubtitleTrackId = rememberedSub;
+  }
   await decideVideoFormat();
   const audioFormat = await decideAudioFormat();
   if (seq !== state.sessionSeq || state.movieId !== movieId) return;
@@ -1644,6 +1707,7 @@ async function switchAudio(trackId) {
     state.audioTrackId = trackId;
     state.audioFormat = audioFormat;
   });
+  rememberTrackChoice(movieId, { audioTrackId: trackId });
 }
 
 /** Quality switch: reload the HLS master with ?quality=<value> (keeping ?audio=), remember the choice. */
@@ -1666,7 +1730,7 @@ async function switchQuality(quality) {
   // "Original" keeps HDR on an SDR display, so the video format can change with the quality.
   const movieId = state.movieId;
   await decideVideoFormat(quality);
-  // "Original" (and uncapped "Auto") send lossless tracks as FLAC; 1080p, 720p and custom bitrate caps keep AAC.
+  // Re-evaluate lossless audio too. iPhone Auto uses AAC even when video stays original.
   const audioFormat = await decideAudioFormat(state.audioTrackId, quality);
   if (state.movieId !== movieId) return;
   await reloadHls(() => {
@@ -2289,6 +2353,7 @@ function bindControls() {
     bumpHud();
   });
   setupIosPresentationControls();
+  setupTouchHud();
 
   // As in the native players, a single click on the video does nothing (it just wakes the HUD);
   // double-click toggles fullscreen.
@@ -2308,9 +2373,10 @@ function bindControls() {
     if (event.pointerType !== "touch") bumpHud();
   });
   // iOS Safari still rubber-bands a fixed stage on vertical drag unless touchmove is prevented.
-  // Keep range scrubbing and scrollable menus/info panels untouched.
+  // Keep range scrubbing, scrollable menus/info panels and buttons untouched: on iOS a cancelled
+  // touchmove also drops the tap's click, so a finger that wobbles on Back or Close did nothing.
   stage.addEventListener("touchmove", (event) => {
-    if (event.target && event.target.closest && event.target.closest("input, .hud-menu, .info-panel")) return;
+    if (event.target && event.target.closest && event.target.closest("input, button, .hud-menu, .info-panel")) return;
     event.preventDefault();
   }, { passive: false });
   stage.addEventListener("pointerdown", (event) => {
@@ -2346,8 +2412,7 @@ function bindControls() {
       case "Escape":
         if (state.openMenu || !$("infoPanel").hidden) {
           event.preventDefault();
-          closeMenus();
-          setInfoPanelOpen(false);
+          closeSheets();
         } else if (isFullscreenActive()) {
           // Browsers usually leave element fullscreen on Escape themselves; this also covers
           // pseudo-fullscreen and browsers that hand the key to the page.
@@ -2902,6 +2967,7 @@ function selectSubtitle(trackId) {
     if (!isSubtitleSelectable(meta)) return;
     state.lastSubtitleTrackId = trackId;
   }
+  if (trackId !== state.subtitleTrackId) rememberTrackChoice(state.movieId, { subtitleTrackId: trackId });
   state.subtitleTrackId = trackId;
   applySubtitleTrack();
   renderTrackMenus();
@@ -3078,11 +3144,54 @@ function appendOption(list, { label, note, checked, disabled, keepOpen, expanded
   }
   btn.addEventListener("click", () => {
     if (disabled) return;
-    if (!keepOpen) closeMenus();
+    // The phone's Audio & subtitles page stays open across picks, as in phone video apps.
+    if (!keepOpen && state.openMenu !== "tracks") closeSheets();
     onSelect();
   });
   list.appendChild(btn);
   return btn;
+}
+
+const AUDIO_EXTRA_LABELS = [
+  [/commentary/i, "Commentary"],
+  [/descri|narrat|\bad\b|visually impaired/i, "Audio description"],
+];
+
+/**
+ * Audio rows show what a viewer picks by: the language (plus Commentary / Audio description) with the
+ * channel layout and Atmos as the note. Codec names and copies of the stream title are dropped; the
+ * codec comes back only to tell two otherwise identical tracks apart.
+ */
+function audioMenuLabels(tracks) {
+  const out = new Map();
+  for (const track of tracks) {
+    const parts = String(track.label || "").split(" · ").map((p) => p.trim()).filter(Boolean);
+    const language = parts[0] || "Audio";
+    const extras = [];
+    for (const [pattern, name] of AUDIO_EXTRA_LABELS) {
+      if (parts.slice(1).some((p) => pattern.test(p)) && !extras.includes(name)) extras.push(name);
+    }
+    const channels = parts.find((p) => /^(Mono|Stereo|\d\.\d|\d+ ch)$/.test(p)) || "";
+    const atmos = /atmos/i.test(`${track.codec || ""} ${track.label || ""}`);
+    // The format from the label (TrueHD, DTS-HD MA, AC-3…), kept aside to tell twins apart.
+    const format = parts.slice(1).find((p) => p !== channels && !AUDIO_EXTRA_LABELS.some(([pattern]) => pattern.test(p)));
+    out.set(track.id, {
+      label: [language, ...extras].join(" · "),
+      note: [channels, atmos ? "Atmos" : ""].filter(Boolean).join(" · "),
+      codec: String(format || track.codec || "").replace(/\s*Atmos$/i, ""),
+    });
+  }
+  const seen = new Map();
+  for (const entry of out.values()) {
+    const key = `${entry.label}|${entry.note}`;
+    seen.set(key, (seen.get(key) || 0) + 1);
+  }
+  for (const entry of out.values()) {
+    if (seen.get(`${entry.label}|${entry.note}`) > 1 && entry.codec) {
+      entry.note = [entry.note, entry.codec].filter(Boolean).join(" · ");
+    }
+  }
+  return out;
 }
 
 function renderTrackMenus() {
@@ -3094,9 +3203,12 @@ function renderTrackMenus() {
   audioList.replaceChildren();
   if (canSwitchAudio) {
     const { visible, hasHidden } = filterVisibleTracks(audioTracks, state.showAllAudio, originalLanguage, state.audioTrackId);
+    const labels = audioMenuLabels(visible);
     for (const track of visible) {
+      const { label, note } = labels.get(track.id);
       appendOption(audioList, {
-        label: track.label,
+        label,
+        note,
         checked: track.id === state.audioTrackId,
         onSelect: () => switchAudio(track.id),
       });
@@ -3144,6 +3256,8 @@ function renderTrackMenus() {
 
   const subs = subtitleTracks();
   $("subtitleWrap").hidden = subs.length === 0;
+  const tracksBtn = $("tracksBtn");
+  if (tracksBtn) tracksBtn.hidden = $("audioWrap").hidden && subs.length === 0;
   const subList = $("subtitleList");
   subList.replaceChildren();
   if (subs.length > 0) {
@@ -3187,6 +3301,10 @@ function setSubtitleSettingsOpen(open) {
 
 function closeMenus() {
   state.openMenu = null;
+  state.sheetResume = false;
+  stage.classList.remove("tracks-sheet-open");
+  const tracksBtn = $("tracksBtn");
+  if (tracksBtn) tracksBtn.setAttribute("aria-expanded", "false");
   state.customQualityOpen = false;
   setSubtitleSettingsOpen(false);
   const customPanel = $("qualityCustomPanel");
@@ -3199,15 +3317,49 @@ function closeMenus() {
   }
 }
 
+function isPlayingForSheet() {
+  return Boolean(state.movieId) && (!video.paused || (state.status === "loading" && state.resumePlaying));
+}
+
 function toggleMenu(name) {
-  const willOpen = state.openMenu !== name;
+  if (state.openMenu === name) {
+    closeSheets();
+    return;
+  }
+  // Phones open menus as full-screen pages and pause behind them, like the Audio & subtitles page.
+  const resume = stage.classList.contains("touch-hud") && isPlayingForSheet();
   closeMenus();
-  if (!willOpen) return;
   setInfoPanelOpen(false);
   state.openMenu = name;
+  state.sheetResume = resume;
+  if (resume) pausePlayback();
   $(`${name}Menu`).hidden = false;
   $(`${name}Btn`).setAttribute("aria-expanded", "true");
   keepHudVisible();
+}
+
+/** Phones: Audio and Subtitles side by side on one full-screen page; playback pauses while it shows. */
+function openTracksSheet() {
+  const resume = isPlayingForSheet();
+  closeMenus();
+  setInfoPanelOpen(false);
+  state.openMenu = "tracks";
+  state.sheetResume = resume;
+  if (resume) pausePlayback();
+  $("audioMenu").hidden = false;
+  $("subtitleMenu").hidden = false;
+  $("tracksBtn").setAttribute("aria-expanded", "true");
+  stage.classList.add("tracks-sheet-open");
+  keepHudVisible();
+}
+
+/** Closes whatever menu or page is open and resumes playback a phone page paused. */
+function closeSheets() {
+  const resume = Boolean(state.openMenu) && state.sheetResume;
+  closeMenus();
+  setInfoPanelOpen(false);
+  if (resume && state.movieId && video.paused) void attemptPlay();
+  bumpHud();
 }
 
 function setInfoPanelOpen(open) {
@@ -3279,6 +3431,8 @@ const INFO_SECTIONS = [
   { name: "Stream", labels: ["Current bitrate", "Buffer ahead", "Delivery speed", "Segment transfer", "Host wait", "Buffer append", "Player estimate", "Stalls"] },
   { name: "Display", labels: ["Display output", "Decoded size", "Dropped frames"] },
 ];
+// Left and right columns of the info card (balanced by row count, as in the macOS inspector).
+const INFO_COLUMNS = [["Playback", "Source", "Display"], ["Audio & subtitles", "Stream"]];
 const INFO_SECTION_BY_LABEL = Object.fromEntries(INFO_SECTIONS.flatMap((s) => s.labels.map((l) => [l, s.name])));
 
 function renderInfoPanel() {
@@ -3315,23 +3469,55 @@ function renderInfoPanel() {
   rows.push(...liveInfoRows());
   const sectionOrder = (label) => INFO_SECTIONS.findIndex((s) => s.name === (INFO_SECTION_BY_LABEL[label] || "Playback"));
   rows.sort((a, b) => sectionOrder(a[0]) - sectionOrder(b[0])); // stable: keeps order within a section
-  const dl = $("infoRows");
-  dl.replaceChildren();
-  let section = null;
+  // The macOS inspector's layout: the reason as a note under the title, then two columns of sections
+  // with one-line label/value rows (long values truncate; the full text is the row's tooltip).
+  const container = $("infoRows");
+  container.replaceChildren();
+  const bySection = new Map();
+  let reason = "";
   for (const [label, value] of rows) {
+    if (label === "Reason") {
+      reason = String(value);
+      continue;
+    }
     const name = INFO_SECTION_BY_LABEL[label] || "Playback";
-    if (name !== section) {
-      section = name;
-      const title = document.createElement("div");
+    if (!bySection.has(name)) bySection.set(name, []);
+    bySection.get(name).push([label, String(value)]);
+  }
+  if (reason) {
+    const note = document.createElement("p");
+    note.className = "info-reason";
+    note.textContent = reason;
+    container.append(note);
+  }
+  for (const names of INFO_COLUMNS) {
+    const column = document.createElement("div");
+    column.className = "info-col";
+    for (const name of names) {
+      const sectionRows = bySection.get(name);
+      if (!sectionRows || !sectionRows.length) continue;
+      const section = document.createElement("section");
+      section.className = "info-section";
+      const title = document.createElement("h3");
       title.className = "info-section-title";
       title.textContent = name;
-      dl.append(title);
+      section.append(title);
+      for (const [label, value] of sectionRows) {
+        const row = document.createElement("div");
+        row.className = "info-row";
+        row.title = `${label}: ${value}`;
+        const labelEl = document.createElement("span");
+        labelEl.className = "info-label";
+        labelEl.textContent = label;
+        const valueEl = document.createElement("span");
+        valueEl.className = "info-value";
+        valueEl.textContent = value;
+        row.append(labelEl, valueEl);
+        section.append(row);
+      }
+      column.append(section);
     }
-    const dt = document.createElement("dt");
-    dt.textContent = label;
-    const dd = document.createElement("dd");
-    dd.textContent = value;
-    dl.append(dt, dd);
+    if (column.children.length) container.append(column);
   }
   streamStats.drawGraph($("streamGraph"));
 }
@@ -3396,10 +3582,42 @@ function bindTrackControls() {
     setInfoPanelOpen($("infoPanel").hidden);
     bumpHud();
   });
-  $("infoClose").addEventListener("click", () => setInfoPanelOpen(false));
+  $("infoClose").addEventListener("click", () => closeSheets());
+  const tracksBtn = $("tracksBtn");
+  if (tracksBtn) {
+    tracksBtn.addEventListener("click", () => {
+      if (state.openMenu === "tracks") closeSheets();
+      else openTracksSheet();
+    });
+  }
+  // Phone pages: the backdrop swallows the tap's pointerdown (so the outside-tap handler doesn't close
+  // early) and closes on click, so no ghost click lands beneath it. A stray tap between the Audio &
+  // subtitles rows does nothing there; only the X or the button closes that page.
+  const sheetBackdrop = $("sheetBackdrop");
+  if (sheetBackdrop) {
+    sheetBackdrop.addEventListener("pointerdown", (event) => event.stopPropagation());
+    sheetBackdrop.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (state.openMenu !== "tracks") closeSheets();
+    });
+  }
+  // Phones: a tap on the empty part of the full-screen Quality page closes it, like a tap on the blur.
+  for (const name of ["audio", "quality", "subtitle"]) {
+    $(`${name}Menu`).addEventListener("click", (event) => {
+      if (event.target === event.currentTarget && state.openMenu !== "tracks" && stage.classList.contains("touch-hud")) {
+        closeSheets();
+      }
+    });
+  }
+  const sheetClose = $("sheetClose");
+  if (sheetClose) {
+    sheetClose.addEventListener("pointerdown", (event) => event.stopPropagation());
+    sheetClose.addEventListener("click", () => closeSheets());
+  }
   $("streamLogCopy").addEventListener("click", () => { void copyStreamLog(); });
   document.addEventListener("pointerdown", (event) => {
-    if (state.openMenu && !event.target.closest(".hud-menu-wrap")) {
+    if (state.openMenu && state.openMenu !== "tracks" && !event.target.closest(".hud-menu-wrap")) {
       closeMenus();
       bumpHud();
     }
@@ -3434,7 +3652,7 @@ function bindTrackControls() {
     qualityBitrateApply.addEventListener("click", () => {
       const mbps = parseCustomBitrateMbps(formatCustomQuality(state.customBitrateDraftMbps)) ?? DEFAULT_CUSTOM_BITRATE_MBPS;
       state.customBitrateMbps = mbps;
-      closeMenus();
+      closeSheets();
       void switchQuality(formatCustomQuality(mbps));
     });
   }

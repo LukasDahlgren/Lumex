@@ -36,6 +36,10 @@ const ICON_PATHS = Object.freeze({
   tv: { sw: 1.9, d: ["M4 7h16a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z", "m17 2-5 5-5-5"] },
   restart: { sw: 2, d: ["M3 12a9 9 0 1 0 3-6.7L3 8", "M3 3v5h5"] },
   close: { sw: 2, d: ["M18 6 6 18", "M6 6l12 12"] },
+  phone: { sw: 1.8, d: ["M9.5 2h5A2.5 2.5 0 0 1 17 4.5v15a2.5 2.5 0 0 1-2.5 2.5h-5A2.5 2.5 0 0 1 7 19.5v-15A2.5 2.5 0 0 1 9.5 2Z", "M11 18h2"] },
+  plus: { sw: 1.8, d: ["M12 5v14", "M5 12h14"] },
+  captions: { sw: 1.8, d: ["M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z", "M7 15h4", "M14 15h3", "M7 11h2", "M12 11h5"] },
+  signOut: { sw: 1.9, d: ["M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4", "m16 17 5-5-5-5", "M21 12H9"] },
 });
 
 /** `extraClass` joins "icon" on the <svg> (e.g. the sidebar section chevron). */
@@ -280,6 +284,90 @@ export function buildSidebarNav(doc, { active = "all", counts = {}, show = {}, l
   return [top, section];
 }
 
+// ---------- Me (the phone tab that replaces the sidebar's lists and footer) ----------
+
+function meRow(doc, { label, iconName, detail = "", online = null, chevron = false, danger = false, href = "" }) {
+  const row = href ? el(doc, "a", "me-row") : button(doc, "me-row");
+  if (href) row.href = href;
+  if (danger) row.classList.add("is-danger");
+  row.append(icon(doc, iconName, 18), el(doc, "span", "me-row-label", label));
+  if (detail || online !== null) {
+    const info = el(doc, "span", "me-row-detail");
+    if (online !== null) info.append(el(doc, "span", online ? "status-dot is-online" : "status-dot"));
+    if (detail) info.append(el(doc, "span", "me-row-detail-text", detail));
+    row.append(info);
+  }
+  if (chevron) row.append(icon(doc, "chevronRight", 14, "me-row-chevron"));
+  return row;
+}
+
+function meGroup(doc, title, rows, extraClass = "") {
+  const section = el(doc, "section", extraClass ? `me-section ${extraClass}` : "me-section");
+  const heading = el(doc, "h3", "me-section-title", title);
+  const group = el(doc, "div", "me-group");
+  group.append(...rows);
+  section.append(heading, group);
+  return section;
+}
+
+/**
+ * The Me page: who this is, the Library lists, then this device's settings and sign-out.
+ * `lists` rows carry { id, label, iconName, count }; `settings` rows { action | href, label, iconName,
+ * detail?, online? }; `transfers` is { summary, nodes } or null; `signOut` the last row's label.
+ */
+export function buildMePage(doc, { account = {}, lists = [], settings = [], transfers = null, signOut = "" } = {}) {
+  const page = el(doc, "div", "me-page");
+
+  const head = el(doc, "div", "me-account");
+  const avatar = el(doc, "span", "me-avatar", account.initial || "L");
+  avatar.setAttribute("aria-hidden", "true");
+  const text = el(doc, "div", "me-account-text");
+  text.append(el(doc, "strong", "me-account-name", account.name || "This device"));
+  if (account.host) text.append(el(doc, "span", "me-account-host", account.host));
+  if (account.status) {
+    const status = el(doc, "span", "me-account-status");
+    status.dataset.tone = account.status.tone || "idle";
+    status.append(el(doc, "span", "status-dot"), el(doc, "span", "", account.status.text || ""));
+    text.append(status);
+  }
+  head.append(avatar, text);
+  page.append(head);
+
+  if (lists.length) {
+    page.append(meGroup(doc, "Library", lists.map((list) => {
+      const row = meRow(doc, { label: list.label, iconName: list.iconName, detail: String(list.count ?? 0), chevron: true });
+      row.dataset.meView = list.id;
+      return row;
+    })));
+  }
+
+  if (transfers) {
+    const section = el(doc, "section", "me-section");
+    const titleRow = el(doc, "div", "me-section-head");
+    titleRow.append(el(doc, "h3", "me-section-title", "Transfers"));
+    if (transfers.summary) titleRow.append(el(doc, "span", "me-section-note", transfers.summary));
+    const group = el(doc, "div", "me-group me-transfers");
+    const list = el(doc, "div", "transfers-list");
+    list.append(...transfers.nodes);
+    group.append(list);
+    section.append(titleRow, group);
+    page.append(section);
+  }
+
+  const rows = settings.map((setting) => {
+    const row = meRow(doc, setting);
+    if (setting.action) row.dataset.meAction = setting.action;
+    return row;
+  });
+  if (signOut) {
+    const out = meRow(doc, { label: signOut, iconName: "signOut", danger: true });
+    out.dataset.meAction = "sign-out";
+    rows.push(out);
+  }
+  if (rows.length) page.append(meGroup(doc, "Settings", rows));
+  return page;
+}
+
 // ---------- Cards and shelves ----------
 
 function cardShell(doc, item, idx, className) {
@@ -479,21 +567,28 @@ function heroFacts(doc, item) {
 }
 
 /** Bare icon toggle (Favorite, Watchlist) with aria-pressed; state shows only as icon color. */
-function heroToggle(doc, action, on, { label, title, iconName }) {
+function heroToggle(doc, action, on, { label, title, iconName, caption }) {
   const btn = button(doc, "btn movie-page-favorite", label);
   btn.dataset.action = action;
   btn.setAttribute("aria-pressed", on ? "true" : "false");
   btn.title = title;
-  btn.append(icon(doc, iconName, 17));
+  btn.append(icon(doc, iconName, 17), heroCaption(doc, caption));
   return btn;
 }
 
-function heroIconButton(doc, action, label, iconName) {
+function heroIconButton(doc, action, label, iconName, caption) {
   const btn = button(doc, "btn movie-page-icon-button", label);
   btn.dataset.action = action;
   btn.title = label;
-  btn.append(icon(doc, iconName, 17));
+  btn.append(icon(doc, iconName, 17), heroCaption(doc, caption));
   return btn;
+}
+
+/** A short word under the icon, shown only on phones (the button's aria-label already names it). */
+function heroCaption(doc, text) {
+  const caption = el(doc, "span", "movie-page-action-caption", text);
+  caption.setAttribute("aria-hidden", "true");
+  return caption;
 }
 
 const MOVIE_CAST_PREVIEW = 8;
@@ -695,23 +790,23 @@ export function buildMoviePage(doc, item, ctx = {}) {
   play.append(icon(doc, "play", 12), el(doc, "span", "", allowHistory ? playLabel(item) : "Play"));
   actions.append(play);
   if (resume && item.playable) {
-    const restart = heroIconButton(doc, "play-start", "Play from the beginning", "restart");
+    const restart = heroIconButton(doc, "play-start", "Play from the beginning", "restart", "Restart");
     restart.disabled = Boolean(ctx.busy);
     actions.append(restart);
   }
   if (canEditFavorites) {
     const on = item.favorite === true;
     actions.append(heroToggle(doc, "favorite", on, {
-      label: "Favorite", title: on ? "Remove from Favorites" : "Add to Favorites", iconName: "star",
+      label: "Favorite", title: on ? "Remove from Favorites" : "Add to Favorites", iconName: "star", caption: "Favorite",
     }));
   }
   if (canEditWatchlist) {
     const on = item.inWatchlist === true;
     const label = on ? "Remove from Watchlist" : "Add to Watchlist";
-    actions.append(heroToggle(doc, "watchlist", on, { label, title: label, iconName: on ? "bookmarkFill" : "bookmark" }));
+    actions.append(heroToggle(doc, "watchlist", on, { label, title: label, iconName: on ? "bookmarkFill" : "bookmark", caption: "Watchlist" }));
   }
   if (ctx.role === "remote") {
-    actions.append(heroIconButton(doc, "choose-screen", ctx.screen?.name ? `Play on ${ctx.screen.name}` : "Choose a screen", "tv"));
+    actions.append(heroIconButton(doc, "choose-screen", ctx.screen?.name ? `Play on ${ctx.screen.name}` : "Choose a screen", "tv", "Screen"));
   }
   summary.append(actions);
   if (ctx.role === "remote") {

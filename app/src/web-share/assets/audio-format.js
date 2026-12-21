@@ -4,7 +4,7 @@
  * "flac" asks the host for the track as lossless FLAC in fMP4, every channel kept. It is requested when:
  *   - the host marked the track `lossless` (TrueHD, DTS-HD MA, FLAC, ALAC or PCM source, and the
  *     host's FFmpeg can encode FLAC),
- *   - the viewer picked "Original" quality, or "Auto" while the host applies no bitrate cap
+ *   - the viewer picked "Original" quality, or uncapped "Auto" outside iPhone native HLS
  *     (a cap means the link is slow; FLAC 7.1 adds several Mbps), and
  *   - the browser says it can decode FLAC in MP4 through the player it will use.
  * Otherwise "auto": today's delivery (AAC, AC-3, E-AC-3 copied, the rest AAC).
@@ -67,6 +67,9 @@ export async function canDecodeFlac(channels, env) {
  */
 export async function chooseAudioFormat(track, quality, host, env) {
   if (!track || track.lossless !== true) return "auto";
+  // iPhone Safari can advertise FLAC yet retry a resumed segment for tens of
+  // seconds. Use the host's AAC rendition unless the viewer chose Original.
+  if (env.iphoneHls && quality === "auto") return "auto";
   if (quality !== "original" && !(quality === "auto" && !(host && host.capped))) return "auto";
   return (await canDecodeFlac(track.channels, env)) ? "flac" : "auto";
 }

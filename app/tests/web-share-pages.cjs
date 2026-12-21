@@ -257,7 +257,7 @@ describe("Web Sharing browser pages", () => {
     const api = readText(path.join(assetsDir, "api.js"));
 
     assert.match(player, /function appendOption[\s\S]*?textContent = label/);
-    assert.match(player, /dt\.textContent = label[\s\S]*?dd\.textContent = value/);
+    assert.match(player, /labelEl\.textContent = label[\s\S]*?valueEl\.textContent = value/);
     assert.ok(info.includes('"Display output", "Unknown"'), "display output must stay Unknown");
 
     assert.ok(api.includes("/api/movie/"), "api.js should expose getMovieInfo");

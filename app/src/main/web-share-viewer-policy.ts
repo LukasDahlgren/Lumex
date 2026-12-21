@@ -71,7 +71,7 @@ export function validateViewerSession(raw: unknown, nowMs: number): BrowserSessi
 
 export type ViewerRouteKind =
   | "page" | "asset" | "session" | "library" | "movie" | "poster" | "art"
-  | "lease" | "favorite" | "watchlist" | "stream" | "media" | "file" | "hls" | "subs";
+  | "lease" | "favorite" | "watchlist" | "tracks" | "stream" | "media" | "file" | "hls" | "subs";
 
 export interface ViewerRoute {
   kind: ViewerRouteKind;
@@ -185,6 +185,7 @@ const HLS_MASTER_RULES: Record<string, QueryRule> = {
   ...HLS_CHOICE_RULES,
   start: (v) => /^\d{1,5}(?:\.\d{1,3})?$/.test(v) && Number(v) <= 86400,
   aacOnly: (v) => v === "1",
+  videoReason: (v) => /^(canplaytype|capabilities|codec|hdr|error)$/.test(v),
   audio: (v) => /^[A-Za-z0-9_-]{1,32}$/.test(v),
 };
 const PLAYER_PAGE_RULES: Record<string, QueryRule> = {
@@ -279,6 +280,7 @@ export function matchViewerRoute(method: string, rawUrl: string, opts: ViewerRou
   if (method === "POST") {
     if (path === "/api/playback") return route("lease", "play", NO_QUERY);
     if (path === "/api/favorite") return route("favorite", "editFavorites", NO_QUERY);
+    if (path === "/api/tracks") return route("tracks", "play", NO_QUERY);
     if (path === "/api/watchlist") return route("watchlist", "editWatchlist", NO_QUERY);
     return deny();
   }
@@ -353,6 +355,24 @@ export function checkViewerRequestShape(route: ViewerRoute, headers: HeaderBag):
 }
 
 /** `{movieId, on}` exactly, with a well-formed id and a boolean. Anything else is null. */
+const TRACK_ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
+
+/** Exactly {movieId, audioTrackId} or {movieId, subtitleTrackId} (null = subtitles off). */
+export function parseViewerTrackBody(body: unknown): { movieId: string; audioTrackId?: string; subtitleTrackId?: string | null } | null {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return null;
+  const keys = Object.keys(body);
+  const b = body as Record<string, unknown>;
+  if (keys.length !== 2 || typeof b.movieId !== "string" || !MOVIE_ID_RE.test(b.movieId)) return null;
+  if (keys.includes("audioTrackId")) {
+    return typeof b.audioTrackId === "string" && TRACK_ID_RE.test(b.audioTrackId) ? { movieId: b.movieId, audioTrackId: b.audioTrackId } : null;
+  }
+  if (keys.includes("subtitleTrackId")) {
+    const id = b.subtitleTrackId;
+    return id === null || (typeof id === "string" && TRACK_ID_RE.test(id)) ? { movieId: b.movieId, subtitleTrackId: id } : null;
+  }
+  return null;
+}
+
 export function parseViewerListBody(body: unknown): { movieId: string; on: boolean } | null {
   if (!body || typeof body !== "object" || Array.isArray(body)) return null;
   const keys = Object.keys(body);

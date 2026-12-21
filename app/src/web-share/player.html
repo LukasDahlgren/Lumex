@@ -50,12 +50,12 @@
     <!-- Playback information panel (toggle with "i") -->
     <aside class="info-panel" id="infoPanel" aria-label="Playback information" hidden>
       <div class="menu-head">
-        <h2>Playback information</h2>
+        <h2>Playback info</h2>
         <button class="hud-btn info-close" id="infoClose" type="button" aria-label="Close playback information">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
         </button>
       </div>
-      <dl class="info-rows" id="infoRows"></dl>
+      <div class="info-rows" id="infoRows"></div>
       <div class="stream-health">
         <canvas class="stream-graph" id="streamGraph" aria-label="Buffer and delivery speed, last 2 minutes" role="img"></canvas>
         <button class="stream-log-copy" id="streamLogCopy" type="button">Copy stream log</button>
@@ -99,15 +99,13 @@
         <button class="hud-btn hud-back-btn" id="stopBtn" type="button" aria-label="Back to library" title="Back to library">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
         </button>
+        <!-- Phones only (touch-hud): the title moves up beside Back, as in phone video apps. -->
+        <p class="hud-top-title" id="hudTopTitle" aria-hidden="true"></p>
       </div>
       <div class="hud-top-right" id="hudTopRight">
-        <!-- iPhone only (shown by player.js): AirPlay, Fill screen (landscape), Rotate (portrait). -->
+        <!-- iPhone only (shown by player.js): AirPlay, Rotate (portrait). Fill screen is a pinch on the picture. -->
         <button class="hud-btn" id="airplayBtn" type="button" aria-label="AirPlay" title="AirPlay" hidden>
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 17H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-1"/><path d="m12 15 5 6H7Z"/></svg>
-        </button>
-
-        <button class="hud-btn" id="videoFillBtn" type="button" aria-label="Fill screen" aria-pressed="false" title="Fill screen" hidden>
-          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="5.5" width="19" height="13" rx="2"/><path id="videoFillPath" d="M9.5 12H6m0 0 2-2m-2 2 2 2M14.5 12H18m0 0-2-2m2 2-2 2"/></svg>
         </button>
 
         <button class="hud-btn" id="rotateBtn" type="button" aria-label="Rotate to landscape" aria-pressed="false" title="Rotate to landscape" hidden>
@@ -164,9 +162,16 @@
           </div>
 
           <div class="hud-right-controls">
+            <!-- Phones only (touch-hud): one full-screen Audio & subtitles page that pauses playback. -->
+            <button class="hud-btn tracks-btn" id="tracksBtn" type="button" aria-label="Audio and subtitles" aria-haspopup="dialog" aria-expanded="false" title="Audio and subtitles" hidden>
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-4 3.5V17H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"/><path d="M7 10h4M14 10h3M7 13h7"/></svg>
+              <span class="hud-btn-label" aria-hidden="true">Audio &amp; subtitles</span>
+            </button>
+
             <div class="hud-menu-wrap" id="audioWrap" hidden>
               <button class="hud-btn" id="audioBtn" type="button" aria-label="Audio" aria-haspopup="menu" aria-expanded="false" title="Audio">
                 <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 14v-2a8 8 0 0 1 16 0v2"/><rect x="3" y="14" width="4" height="6" rx="1.5"/><rect x="17" y="14" width="4" height="6" rx="1.5"/></svg>
+              <span class="hud-btn-label" aria-hidden="true">Audio</span>
               </button>
               <div class="hud-menu" id="audioMenu" role="menu" aria-label="Audio" hidden>
                 <div class="menu-head"><h2>Audio</h2></div>
@@ -177,6 +182,7 @@
             <div class="hud-menu-wrap" id="subtitleWrap" hidden>
               <button class="hud-btn" id="subtitleBtn" type="button" aria-label="Subtitles" aria-haspopup="menu" aria-expanded="false" title="Subtitles (C)">
                 <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M7 12h3M13 12h4M7 15.5h6M16 15.5h1"/></svg>
+              <span class="hud-btn-label" aria-hidden="true">Subtitles</span>
               </button>
               <div class="hud-menu" id="subtitleMenu" role="menu" aria-label="Subtitles" hidden>
                 <div class="menu-view" id="subtitleTracksView">
@@ -219,6 +225,7 @@
             <div class="hud-menu-wrap" id="qualityWrap" hidden>
               <button class="hud-btn" id="qualityBtn" type="button" aria-label="Quality" aria-haspopup="menu" aria-expanded="false" title="Quality">
                 <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>
+              <span class="hud-btn-label" aria-hidden="true">Quality</span>
               </button>
               <div class="hud-menu" id="qualityMenu" role="menu" aria-label="Quality" hidden>
                 <div class="menu-head"><h2>Quality</h2></div>
@@ -239,16 +246,24 @@
 
             <button class="hud-btn" id="infoBtn" type="button" aria-label="Playback information" aria-pressed="false" title="Playback information (I)">
               <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>
-            </button>
+            <span class="hud-btn-label" aria-hidden="true">Info</span>
+              </button>
 
             <button class="hud-btn" id="fullscreenBtn" type="button" aria-label="Enter fullscreen" title="Fullscreen (F)">
               <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
                 <path id="fullscreenPath" d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/>
               </svg>
-            </button>
+            <span class="hud-btn-label" aria-hidden="true">Fullscreen</span>
+              </button>
           </div>
           </div>
         </div>
+
+        <!-- Phones: menus and info open full screen over a blurred picture; a tap on the blur closes them. -->
+        <div class="sheet-backdrop" id="sheetBackdrop" aria-hidden="true"></div>
+        <button class="hud-btn sheet-close" id="sheetClose" type="button" aria-label="Close" title="Close">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
+        </button>
 
         <!-- Bottom row: elapsed · seek line · remaining -->
         <div class="timeline-wrap">

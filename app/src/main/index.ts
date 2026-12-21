@@ -20,6 +20,7 @@ import {
   buildQuitConfirmContent,
   enableBrowserShareWithRetry,
   hasBrowserShareArg,
+  hasQuitArg,
   stopBrowserShareForQuit,
   type QuitConfirmRequest,
 } from "./browser-share-lifecycle";
@@ -1053,7 +1054,8 @@ function createMainWindow(initialHtml?: string): BrowserWindow {
 // Single-instance lock (bypassed only for headless/automated --smoke-screenshot runs)
 const gotSingleInstanceLock = SMOKE_SCREENSHOT_PATH ? true : app.requestSingleInstanceLock();
 
-if (!gotSingleInstanceLock) {
+// `--quit` with no Lumex running has nothing to do.
+if (!gotSingleInstanceLock || hasQuitArg(process.argv)) {
   app.quit();
 } else {
   app.setName("Lumex");
@@ -1065,6 +1067,14 @@ if (!gotSingleInstanceLock) {
   let pendingShowMainWindow = false;
   let pendingBrowserShareStart = false;
   app.on("second-instance", (_event, commandLine) => {
+    if (hasQuitArg(commandLine)) {
+      // Like Windows logoff: no prompt, players save their position. Browser access sessions are
+      // kept so an update can turn it back on (update:win relaunches with --browser-share).
+      diagnosticLog("app", "Quitting on request (--quit)");
+      isQuitting = true;
+      requestQuit();
+      return;
+    }
     const wantsBrowserShareOnly = hasBrowserShareArg(commandLine);
     if (!app.isReady() || starting) {
       if (wantsBrowserShareOnly) pendingBrowserShareStart = true;

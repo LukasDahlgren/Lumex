@@ -10,7 +10,7 @@ const ASSET = "(?:[A-Za-z0-9_-]{1,64}/){0,2}[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}\\
 const SAFE_PATH_RE = /^(?:\/[A-Za-z0-9._~-]+)*\/?$/;
 const QUERY_VALUE_RE = /^[A-Za-z0-9._-]{0,64}$/;
 
-const HLS_QUERY = ["quality", "video", "sound", "audio", "aacOnly", "start"];
+const HLS_QUERY = ["quality", "video", "sound", "audio", "aacOnly", "start", "videoReason"];
 
 // kind: login-page | login-asset | login | logout | session | page | api | api-post | media
 // activity: whether the request counts toward the idle timeout.
@@ -29,6 +29,7 @@ const ROUTES = [
   { methods: ["GET"], re: new RegExp(`^/api/art/${ID}/(?:backdrop(?:-[1-4])?|card-backdrop|logo)$`), kind: "api", activity: true },
   { methods: ["POST"], re: /^\/api\/playback$/, kind: "api-post", activity: false },
   { methods: ["POST"], re: /^\/api\/(?:favorite|watchlist)$/, kind: "api-post", activity: true },
+  { methods: ["POST"], re: /^\/api\/tracks$/, kind: "api-post", activity: true },
   { methods: ["GET", "HEAD"], re: new RegExp(`^/s/${STREAM_TOKEN}/(?:media|file)/${ID}$`), kind: "media", activity: true },
   { methods: ["GET"], re: new RegExp(`^/s/${STREAM_TOKEN}/hls/${ID}/${HLS_SUB}$`), kind: "media", activity: true, query: HLS_QUERY },
   { methods: ["GET"], re: new RegExp(`^/s/${STREAM_TOKEN}/subs/${ID}/[A-Za-z0-9_-]{1,32}\\.(?:vtt|pgs)$`), kind: "media", activity: true, query: ["page"] },
@@ -62,6 +63,7 @@ export function classify(method, rawUrl, maxUrlLength = 2048) {
       const value = eq === -1 ? "" : part.slice(eq + 1);
       const valid = key === "movieId" ? /^[A-Za-z0-9_-]{1,128}$/.test(value)
         : key === "startSec" || key === "page" ? /^\d{1,5}$/.test(value)
+        : key === "videoReason" ? path.endsWith("/master.m3u8") && /^(canplaytype|capabilities|codec|hdr|error)$/.test(value)
         : key === "standby" || key === "aacOnly" ? value === "1"
         : QUERY_VALUE_RE.test(value);
       if (!route.query.includes(key) || seen.has(key) || !valid) {

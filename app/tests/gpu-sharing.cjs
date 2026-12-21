@@ -243,6 +243,64 @@ test("Windows TV Sharing transcodes 4K HDR10 with NVDEC + NVENC in GPU workers, 
     void file;
   });
 
+test("Windows H.264 NVENC tone maps 4K HDR and reuses a cancelled resume request", { timeout: 420_000 }, async (t) => {
+  const bins = await gpuPrerequisites(t);
+  if (!bins) return;
+  const { ffmpeg, ffprobe } = bins;
+  const { canEncodeRawNvenc } = require(path.join(dist, "main/gpu-encode.js"));
+  assert.ok(await canEncodeRawNvenc(ffmpeg, false, "h264_nvenc"));
+  const { file, root } = hdrFixture(ffmpeg);
+  const { WebShareHls } = require(path.join(dist, "main/web-share-hls.js"));
+  const options = {
+    openSource: async () => ({ size: fs.statSync(file).size, name: "Fixture.mkv", local: false,
+      createStream: (s, e) => fs.createReadStream(file, { start: s, end: e }) }),
+    ffmpegPath: ffmpeg, ffprobePath: ffprobe,
+  };
+  const host = new WebShareHls(options);
+  t.after(() => host.close());
+  const query = new URLSearchParams("video=h264");
+  const get = (name, signal) => host.hls("m", name, query, { client: "phone", signal });
+  const master = (await get("master.m3u8")).body.toString();
+  assert.match(master, /avc1\./);
+  const variant = master.split("\n").find(l => l && !l.startsWith("#")).split("/")[0];
+  const init = (await get(variant + "/init.mp4")).body;
+  const calls = spySpawns(t);
+  const workers = () => calls.filter(args => args.includes("h264_nvenc"));
+  const abort = new AbortController();
+  const name = variant + "/2.m4s";
+  const pending = assert.rejects(get(name, abort.signal), /abort/i);
+  for (let i = 0; i < 200 && !workers().length; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  abort.abort();
+  await pending;
+  const result = await get(name);
+  const chunks = [init];
+  for await (const chunk of result.body) chunks.push(chunk);
+  assert.equal(workers().length, 1, "same segment retry keeps the original worker");
+  assert.ok(workers()[0].includes("--encode-raw"));
+  const out = path.join(root, "resume-avc.mp4");
+  fs.writeFileSync(out, Buffer.concat(chunks));
+  const { video, audio } = describeOutput(ffprobe, out);
+  assert.deepEqual([video.codec_tag_string, video.width, video.height, video.pix_fmt, video.color_transfer, video.color_primaries],
+    ["avc1", 1920, 1080, "yuv420p", "bt709", "bt709"]);
+  assert.ok(Number(video.start_time) > 18 && Math.abs(Number(video.start_time) - Number(audio.start_time)) < 0.5);
+  assert.ok(frameCount(ffprobe, out) > 0);
+
+  // A positive probe does not guarantee a free NVENC session when playback begins.
+  const fallback = new WebShareHls(options);
+  t.after(() => fallback.close());
+  const makeInit = fallback.makeInit.bind(fallback);
+  const attempts = [];
+  t.mock.method(fallback, "makeInit", async (...args) => {
+    const encoder = args[5].encoder;
+    attempts.push(encoder);
+    if (encoder === "h264_nvenc") throw new Error("NVENC session unavailable");
+    return makeInit(...args);
+  });
+  const software = await fallback.hls("m", "master.m3u8", query);
+  assert.match(software.body.toString(), /avc1\./);
+  assert.deepEqual(attempts, ["h264_nvenc", "libx264"]);
+});
+
 test("Windows Web Sharing HLS transcodes 4K HDR10 with NVDEC + NVENC in GPU workers and restarts cleanly at a later segment",
   { timeout: 900_000 }, async (t) => {
     const bins = await gpuPrerequisites(t);

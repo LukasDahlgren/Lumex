@@ -76,6 +76,7 @@ export function getSessionCapabilities(session) {
       reportState: false,
       usePrefetch: false,
       persistTrackChoices: false,
+      rememberTracks: false,
       allowHistory: false,
       allowRemoteControls: false,
       authRedirectUrl: "/",
@@ -102,6 +103,8 @@ export function getSessionCapabilities(session) {
       reportState: false,
       usePrefetch: false,
       persistTrackChoices: false,
+      // Web Share is for the owner: a browser shares the desktop's per-movie track memory.
+      rememberTracks: perms.has("play"),
       allowHistory: perms.has("browse"),
       allowRemoteControls: false,
       authRedirectUrl: "/login",
@@ -129,6 +132,7 @@ export function getSessionCapabilities(session) {
     reportState: isPlayer,
     usePrefetch: isPlayer,
     persistTrackChoices: isPlayer,
+    rememberTracks: isPlayer && session.guest !== true && !remoteOnly,
     allowHistory: !remoteOnly,
     allowRemoteControls: isRemote,
     authRedirectUrl: "/",
@@ -289,7 +293,7 @@ export async function apiFetch(path, options = {}) {
   const retryAfterSec = readRetryAfterSec(data, response);
 
   if (response.status === 403 && !options.retried && isBrowserSession(cachedSession) &&
-      upperMethod === "POST" && ["/api/favorite", "/api/watchlist", "/api/playback", "/logout"].includes(path)) {
+      upperMethod === "POST" && ["/api/favorite", "/api/watchlist", "/api/playback", "/api/tracks", "/logout"].includes(path)) {
     const fresh = await getSession();
     if (isBrowserSession(fresh) && fresh.csrfToken !== headers[CSRF_HEADER]) {
       return apiFetch(path, { ...options, retried: true });
@@ -486,6 +490,18 @@ export async function sendCommand(command) {
     method: "POST",
     body: command,
   });
+}
+
+/**
+ * Remember an audio ({ audioTrackId }) or subtitle ({ subtitleTrackId }, null = off) choice for this
+ * movie on every Lumex player. The cached movie info is refreshed so a replay in this page uses it.
+ */
+export async function saveTrackChoice(movieId, choice) {
+  const key = String(movieId);
+  // keepalive: a pick made just before the tab closes still lands.
+  const result = await apiFetch("/api/tracks", { method: "POST", body: { movieId: key, ...choice }, keepalive: true });
+  movieInfoCache.delete(key);
+  return result;
 }
 
 export async function postPlayerState(state) {

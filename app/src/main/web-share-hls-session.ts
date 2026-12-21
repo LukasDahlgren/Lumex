@@ -105,7 +105,8 @@ interface ContinuousSessionDeps {
   ffmpegBin: string;
   launch: (bin: string, args: string[], kind: "probe" | "segment" | "subtitle", nvdec?: boolean) => WorkerLaunch;
   acquireSlots: (movieId: string, signal: AbortSignal) => Promise<() => void>;
-  onDispose: (session: ContinuousHlsSession) => void;
+  onDispose: (session: ContinuousHlsSession, reason?: string) => void;
+  startupRetryMs?: number;
   /**
    * Speculative page-open session: buffer at most this many segments past the start until claimed
    * (keeps unclaimed RAM and Drive reads small). Undefined = a normal playback session.
@@ -363,7 +364,10 @@ export class ContinuousHlsSession {
         cleanup();
         reject(abortError());
         if (!this.hasServedAny && this.isIdle()) {
-          this.deps.onDispose(this);
+          // A native HLS client can cancel and immediately retry the very same segment.
+          // readSegment clears this timer. Explicit stop and a real seek still destroy us.
+          if (this.deps.startupRetryMs) this.scheduleIdleIfUnused(this.deps.startupRetryMs);
+          else this.deps.onDispose(this, "request-aborted");
         } else {
           this.scheduleIdleIfUnused();
         }
@@ -371,7 +375,7 @@ export class ContinuousHlsSession {
       const timer = setTimeout(() => {
         cleanup();
         reject(new Error("Segment timed out"));
-        if (this.isIdle()) this.deps.onDispose(this);
+        if (this.isIdle()) this.deps.onDispose(this, "segment-timeout");
       }, SEGMENT_FIRST_BYTE_TIMEOUT_MS);
       timer.unref?.();
       const waiter: SegmentWaiter = { index, resolve, reject, cleanup };
@@ -788,7 +792,7 @@ export class ContinuousHlsSession {
     this.segments.clear();
     this.totalBufferedBytes = 0;
     this.teardownWorker();
-    this.deps.onDispose(this);
+    this.deps.onDispose(this, "worker-or-source-failed");
   }
 
   private teardownWorker(): void {
@@ -822,12 +826,12 @@ export class ContinuousHlsSession {
     }
   }
 
-  private scheduleIdleIfUnused(): void {
+  private scheduleIdleIfUnused(retryMs?: number): void {
     if (this.closed || this.failed || !this.isIdle() || this.idleTimer) return;
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null;
-      if (!this.closed && this.isIdle()) this.deps.onDispose(this);
-    }, this.handoffIdleMs > 0 ? this.handoffIdleMs : this.parked ? PARKED_IDLE_TIMEOUT_MS : SESSION_IDLE_TIMEOUT_MS);
+      if (!this.closed && this.isIdle()) this.deps.onDispose(this, retryMs ? "retry-expired" : "idle");
+    }, retryMs ?? (this.handoffIdleMs > 0 ? this.handoffIdleMs : this.parked ? PARKED_IDLE_TIMEOUT_MS : SESSION_IDLE_TIMEOUT_MS));
     this.idleTimer.unref?.();
   }
 }

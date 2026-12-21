@@ -654,6 +654,7 @@ test("api.js capability model isolates viewer, future admin, and legacy paired s
   assert.equal(viewerCaps.reportState, false);
   assert.equal(viewerCaps.usePrefetch, false);
   assert.equal(viewerCaps.persistTrackChoices, false);
+  assert.equal(viewerCaps.rememberTracks, true);
   assert.equal(viewerCaps.allowHistory, true);
   assert.equal(viewerCaps.allowRemoteControls, false);
   assert.equal(viewerCaps.authRedirectUrl, "/login");
@@ -779,7 +780,7 @@ test("bridge.js suppresses viewer transfers locally, shares playback history, an
   assert.deepEqual(lib.continueWatching, ["m1"]);
 
   const info = await viewerBridge.getMovieInfo("m1");
-  assert.equal("remembered" in info, false, "viewer strips host remembered track history");
+  assert.deepEqual(info.remembered, { audioTrackId: "a2", subtitleTrackId: "s1" }, "viewer keeps the host's remembered tracks");
 
   assert.equal(await viewerBridge.setFavorite("m1", false), true);
   assert.equal(await viewerBridge.setWatchlist("m1", true), true);
@@ -840,7 +841,7 @@ test("view.js omits resume/progress controls when allowHistory is false", async 
 
 // ---------- 4. End-to-end mocked runtime tests for app.js (Home UI) ----------
 
-async function runAppScenario(runId, { fetchHandler, initialSearch = "", initialHash = "" }) {
+async function runAppScenario(runId, { fetchHandler, initialSearch = "", initialHash = "", phone = false }) {
   const { doc, byId } = createFakeDocument({
     sidebar: "aside",
     sidebarBackBtn: { tag: "button", disabled: true },
@@ -854,6 +855,9 @@ async function runAppScenario(runId, { fetchHandler, initialSearch = "", initial
     searchInput: "input",
     searchClear: "button",
     searchKbd: "span",
+    phoneSearchSlot: "div",
+    tabBar: "nav",
+    meBadge: { tag: "span", hidden: true },
     addMovieBtn: { tag: "button", hidden: true },
     transfersWrap: { tag: "div", hidden: true },
     transfersBtn: "button",
@@ -946,7 +950,8 @@ async function runAppScenario(runId, { fetchHandler, initialSearch = "", initial
     fetch: mockFetch,
     scrollY: 0,
     scrollTo() {},
-    matchMedia: () => ({ matches: false }),
+    // A phone matches every max-width query (the narrow sidebar and the tab bar).
+    matchMedia: (query) => ({ matches: phone && /max-width/.test(query) }),
     setTimeout: (fn, ms) => { const id = setTimeout(fn, ms); id.unref?.(); timers.add(id); return id; },
     clearTimeout: (id) => { timers.delete(id); clearTimeout(id); },
     addEventListener(type, fn) {
@@ -1361,6 +1366,73 @@ test("app.js preserves transfer UI for a simulated future admin session", async 
   }
 });
 
+test("app.js on a phone: a Home / Search / Me tab bar, with the lists and settings under Me", async () => {
+  const h = await runAppScenario("app-phone-tabs-1", {
+    phone: true,
+    fetchHandler: (url) => {
+      if (url === "/api/session") return makeJsonResponse(200, ADMIN_SESSION);
+      if (url === "/api/library") return makeJsonResponse(200, { movies: [], watchlist: [] });
+      if (url === "/api/transfers") {
+        return makeJsonResponse(200, {
+          transfers: [{ id: "t1", title: "Dune", filename: "Dune.mkv", kind: "copyurl", status: "running", pct: 60, canCancel: true }],
+        });
+      }
+      return makeJsonResponse(404, { ok: false, error: "not_found" });
+    },
+  });
+  const settle = () => flushMicrotasks();
+  const tab = (name) => {
+    const btn = h.doc.createElement("button");
+    btn.dataset.tab = name;
+    h.byId.get("tabBar").append(btn);
+    return btn;
+  };
+  try {
+    await settle();
+    const body = h.doc.body;
+    assert.equal(body.classList.contains("phone-tabs"), true);
+    assert.equal(h.byId.get("searchBox").parentNode, h.byId.get("phoneSearchSlot"), "the search field moves out of the sidebar");
+    assert.equal(h.byId.get("meBadge").hidden, false, "active transfers badge the Me tab");
+    assert.equal(h.byId.get("meBadge").textContent, "1");
+
+    const me = tab("me");
+    me.click();
+    await settle();
+    assert.equal(h.fakeWin.location.hash, "#/me");
+    assert.equal(me.attributes["aria-current"], "page");
+    const home = h.byId.get("home");
+    assert.equal(home.querySelectorAll(".me-page").length, 1);
+    const actions = home.querySelectorAll("[data-me-action]").map((n) => n.dataset.meAction);
+    assert.deepEqual(actions, ["add-movie", "settings", "sign-out"]);
+    assert.deepEqual(home.querySelectorAll("[data-me-view]").map((n) => n.dataset.meView), ["favorites", "watchlist"]);
+    assert.equal(home.querySelectorAll(".transfer-row").length, 1, "transfers list inline on Me");
+
+    home.querySelector('[data-me-view="favorites"]').click();
+    await settle();
+    assert.equal(h.fakeWin.location.hash, "#/favorites");
+    assert.equal(me.attributes["aria-current"], "page", "a list opened from Me keeps the Me tab lit");
+
+    tab("me").click();
+    await settle();
+    home.querySelector('[data-me-action="settings"]').click();
+    assert.equal(h.byId.get("settingsDialog").open, true, "Subtitle appearance opens Settings");
+    h.byId.get("settingsDialog").close();
+
+    tab("search").click();
+    await settle();
+    assert.equal(h.fakeWin.location.hash, "#/search");
+    assert.equal(body.classList.contains("tab-search"), true);
+    assert.equal(h.byId.get("searchInput").focused, true, "the Search tab raises the keyboard");
+
+    tab("home").click();
+    await settle();
+    assert.equal(h.fakeWin.location.hash, "");
+    assert.equal(body.classList.contains("tab-search"), false);
+  } finally {
+    h.cleanup();
+  }
+});
+
 // ---------- 5. End-to-end mocked runtime tests for player.js ----------
 
 async function runPlayerScenario(runId, { search = "?movieId=m1", fetchHandler, hostFrame = null, canPlayType, userAgent = "Mozilla/5.0" }) {
@@ -1588,7 +1660,7 @@ test("player.js viewer playback starts original stream without SSE, /api/state, 
     assert.equal(h.sseUrls.length, 0, "viewer player never opens /api/events");
     const calledUrls = h.mockFetch.calls.map((c) => c.url);
     assert.equal(calledUrls.includes("/api/state"), false, "viewer player never posts /api/state");
-    assert.equal(calledUrls.includes("/api/tracks"), false, "viewer player never posts /api/tracks");
+    assert.equal(calledUrls.includes("/api/tracks"), false, "viewer player posts /api/tracks only for a track pick");
     assert.equal(calledUrls.includes("/api/events"), false);
     assert.equal(h.parentMessages.some((m) => m.type === "lumex-player-closed"), true);
   } finally {
@@ -2070,8 +2142,91 @@ test("player.js custom bitrate opens slider on Custom, waits for Apply, and refl
 
     // Info panel displays Custom (36 Mbps).
     h.byId.get("infoBtn").click();
-    const text = h.byId.get("infoRows").children.map((c) => c.textContent);
+    const texts = (el) => [el.textContent, ...(el.children || []).flatMap(texts)];
+    const text = texts(h.byId.get("infoRows"));
     assert.ok(text.includes("Custom (36 Mbps)"), `expected Custom (36 Mbps) in info rows: ${JSON.stringify(text)}`);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("player.js viewer starts on the host's remembered tracks and saves a new pick to /api/tracks", async () => {
+  const h = await runPlayerScenario("player-remembered-tracks-1", {
+    hostFrame: { lumexInitialMovie: { id: "m1", title: "Dune", year: 2021, delivery: "hls" } },
+    fetchHandler: (url) => {
+      if (url === "/api/session") return makeJsonResponse(200, VIEWER_SESSION);
+      if (url === "/api/movie/m1") {
+        return makeJsonResponse(200, {
+          movieId: "m1",
+          delivery: "hls",
+          audioTracks: [
+            { id: "a0", label: "English · TrueHD", language: "eng", codec: "aac", delivered: "aac", default: true },
+            { id: "a1", label: "English · AC-3", language: "eng", codec: "aac", delivered: "aac" },
+          ],
+          subtitleTracks: [
+            { id: "s0", label: "English", language: "eng", available: true },
+            { id: "s1", label: "Swedish", language: "swe", available: true },
+          ],
+          playback: { mode: "compatible", container: "MKV", videoCodec: "H.264" },
+          remembered: { audioTrackId: "a1", subtitleTrackId: "s1" },
+        });
+      }
+      if (url === "/api/tracks") return makeJsonResponse(200, { ok: true });
+      if (url === "/api/stream/m1") return makeJsonResponse(200, { token: "tok_remembered", idleTimeoutSec: 600 });
+      return makeJsonResponse(404, { ok: false, error: "not_found" });
+    },
+  });
+
+  try {
+    const checked = (list) => list.children.filter((btn) => btn.getAttribute("aria-checked") === "true")
+      .map((btn) => btn.children[0].textContent);
+    const subList = h.byId.get("subtitleList");
+    // Audio rows show the language; the format comes back as the note only to tell the two English tracks apart.
+    assert.deepEqual(checked(h.byId.get("audioList")), ["English"]);
+    assert.deepEqual(h.byId.get("audioList").children.map((btn) => btn.children[1].textContent), ["TrueHD", "AC-3"]);
+    assert.deepEqual(checked(subList), ["Swedish"]);
+    assert.equal(h.mockFetch.calls.some((c) => c.url === "/api/tracks"), false, "starting on remembered tracks saves nothing");
+
+    h.byId.get("subtitleBtn").click();
+    subList.children[0].click(); // Off
+    await flushMicrotasks();
+    const posts = h.mockFetch.calls.filter((c) => c.url === "/api/tracks");
+    assert.equal(posts.length, 1);
+    assert.equal(posts[0].method, "POST");
+    assert.deepEqual(JSON.parse(posts[0].init.body), { movieId: "m1", subtitleTrackId: null });
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("player.js loads the remembered subtitle track once the source is ready", async () => {
+  const h = await runPlayerScenario("player-remembered-subs-1", {
+    hostFrame: { lumexInitialMovie: { id: "m1", title: "Arrival", delivery: "original" } },
+    fetchHandler: (url) => {
+      if (url === "/api/session") return makeJsonResponse(200, VIEWER_SESSION);
+      if (url === "/api/movie/m1") {
+        return makeJsonResponse(200, {
+          movieId: "m1",
+          delivery: "original",
+          audioTracks: [],
+          subtitleTracks: [{ id: "s0", label: "English", available: true }, { id: "s1", label: "Swedish", available: true }],
+          playback: { mode: "original", container: "MKV", videoCodec: "H.264" },
+          remembered: { subtitleTrackId: "s1" },
+        });
+      }
+      if (url === "/api/stream/m1") return makeJsonResponse(200, { token: "tok_subs", idleTimeoutSec: 600 });
+      if (url === "/s/tok_subs/subs/m1/s1.vtt") {
+        return { ok: true, status: 200, headers: { get: () => "text/vtt" }, text: async () => "WEBVTT\n", json: async () => null };
+      }
+      return makeJsonResponse(404, { ok: false, error: "not_found" });
+    },
+  });
+  try {
+    h.byId.get("videoEl").dispatchEvent({ type: "loadedmetadata" });
+    await flushMicrotasks();
+    const urls = h.mockFetch.calls.map((c) => c.url);
+    assert.equal(urls.includes("/s/tok_subs/subs/m1/s1.vtt"), true, JSON.stringify(urls));
+    assert.equal(urls.includes("/api/tracks"), false);
   } finally {
     h.cleanup();
   }
@@ -2117,7 +2272,8 @@ test("player.js filters default audio and subtitle menus to English, Swedish, un
 
     // Default view shows Off, English, Swedish, Japanese (originalLanguage), untagged, and "Show all tracks".
     assert.deepEqual(labelsOf(subList), ["Off", "English", "Swedish", "Japanese", "Track 6", "Show all tracks"]);
-    assert.deepEqual(labelsOf(audioList), ["Japanese · 5.1", "English · 5.1", "Swedish · Stereo", "Show all tracks"]);
+    assert.deepEqual(labelsOf(audioList), ["Japanese", "English", "Swedish", "Show all tracks"]);
+    assert.deepEqual(audioList.children.slice(0, 3).map((btn) => btn.children[1].textContent), ["5.1", "5.1", "Stereo"]);
 
     // Clicking "Show all tracks" in Subtitles reveals German and Spanish without closing the menu.
     h.byId.get("subtitleBtn").click();

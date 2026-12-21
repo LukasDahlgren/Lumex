@@ -1,7 +1,7 @@
 // Bridges Web Sharing track ids ("a0", "s2") and the desktop player's per-movie track memory
 // (movie-playback-settings.ts), so a choice made on the TV app or the desktop carries over to the other.
 import type { WebShareAudioTrack, WebShareSubtitleTrack } from "../shared/web-share-protocol";
-import type { TrackChoice } from "./movie-playback-settings";
+import { sameLanguage, type TrackChoice } from "./movie-playback-settings";
 
 /** Embedded tracks only: "a3" / "s3" are the 4th audio / subtitle stream, which mpv numbers 4. */
 function streamOrdinal(id: string, prefix: "a" | "s"): number | null {
@@ -27,10 +27,9 @@ export function describeWebTrack(tracks: readonly Track[], type: "audio" | "sub"
   const track = tracks.find((t) => t.id === id);
   const ordinal = streamOrdinal(id, prefix);
   if (!track || ordinal === null) return undefined; // Sidecar subtitles are not mapped.
-  const lang = track.language ?? "";
   const embedded = tracks.filter((t) => streamOrdinal(t.id, prefix) !== null);
-  const sameLanguage = embedded.filter((t) => (t.language ?? "") === lang);
-  const choice: TrackChoice = { id: ordinal + 1, ordinal: Math.max(0, sameLanguage.indexOf(track)) };
+  const sameLanguageTracks = embedded.filter((t) => sameLanguage(t.language, track.language));
+  const choice: TrackChoice = { id: ordinal + 1, ordinal: Math.max(0, sameLanguageTracks.indexOf(track)) };
   if (track.language) choice.lang = track.language;
   if (type === "audio") {
     const codec = codecNameFromLabel(track.codec);
@@ -52,7 +51,7 @@ export function resolveWebTrack(tracks: readonly Track[], type: "audio" | "sub",
   const prefix = type === "audio" ? "a" : "s";
   const embedded = tracks.filter((t) => streamOrdinal(t.id, prefix) !== null);
   const byId = choice.id !== undefined ? embedded.find((t) => streamOrdinal(t.id, prefix) === choice.id! - 1) : undefined;
-  let candidates = embedded.filter((t) => (t.language ?? "") === (choice.lang ?? ""));
+  let candidates = embedded.filter((t) => sameLanguage(t.language, choice.lang));
   if (byId && candidates.includes(byId) && (type === "sub" || !choice.codec || codecNameFromLabel(byId.codec) === choice.codec)) {
     return byId.id;
   }
@@ -65,7 +64,7 @@ export function resolveWebTrack(tracks: readonly Track[], type: "audio" | "sub",
     if (same.length) candidates = same;
   }
   if (!candidates.length) return undefined;
-  const sameLanguage = embedded.filter((t) => (t.language ?? "") === (choice.lang ?? ""));
-  const byOrdinal = choice.ordinal !== undefined ? sameLanguage[choice.ordinal] : undefined;
+  const sameLanguageTracks = embedded.filter((t) => sameLanguage(t.language, choice.lang));
+  const byOrdinal = choice.ordinal !== undefined ? sameLanguageTracks[choice.ordinal] : undefined;
   return byOrdinal && candidates.includes(byOrdinal) ? byOrdinal.id : candidates[0].id;
 }

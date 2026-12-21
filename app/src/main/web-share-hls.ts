@@ -48,7 +48,8 @@ import {
   type LiveGpuVideoPlan,
   type LiveVideoSource,
 } from "./gpu-live";
-import { detectToneMapSupport, hdrTransferOf } from "./hdr-tonemap";
+import { canEncodeRawNvenc } from "./gpu-encode";
+import { detectToneMapSupport, hdrTransferOf, hdrToSdrFilters } from "./hdr-tonemap";
 import { detectFlacSupport } from "./flac-support";
 import type { HlsPrewarmParams, WebShareStreaming, WebShareStreamCall, WebShareStreamResult } from "./web-share";
 import {
@@ -276,9 +277,9 @@ const QUALITY_PRESETS: Record<"1080p" | "720p", { maxResolution: 720 | 1080; max
   "720p": { maxResolution: 720, maxBitrateMbps: 8 },
 };
 /**
- * `?video=h264` (browsers without HEVC, or HDR sources on SDR displays): software libx264, 8-bit
+ * `?video=h264` (browsers without HEVC, or HDR sources on SDR displays): 8-bit
  * SDR, at most 1080p and this bitrate unless the quality choice asks for less. libx264 is in both
- * bundled FFmpeg builds; no H.264 hardware encoder is (NVENC and VideoToolbox are HEVC-only there).
+ * bundled FFmpeg builds. Windows can also encode validated raw frames with NVENC.
  */
 const H264_MAX_RESOLUTION = 1080;
 const H264_MAX_BITRATE_MBPS = 12;
@@ -300,6 +301,8 @@ interface MovieEntry {
   videoCodecStrings: Map<string, Promise<string | undefined>>;
   /** Hardware decode (VideoToolbox or NVDEC) rejected this movie once; transcode with software decoding from now on. */
   softwareDecode?: boolean;
+  softwareAvc?: boolean;
+  retryAvcOnCpu?: boolean;
   /** Matroska subtitle tracks and their indexed blocks (null: not Matroska or unreadable). */
   subIndex?: Promise<MatroskaSubtitleIndex | null>;
   /** Bounded per-movie LRU of raw Matroska subtitle blocks shared across adjacent page windows. */
@@ -990,6 +993,8 @@ export class WebShareHls implements WebShareStreaming {
       variant: variantName(variant),
       capKey: tc?.capKey ?? "copy",
       startIndex: o.startIndex,
+      startupRetryMs: process.platform === "win32" && o.client &&
+        (opts?.encoder === "h264_nvenc" || opts?.encoder === "libx264") ? 1500 : undefined,
       source: {
         ...o.source,
         createStream: (start, end, signal) => this.sourceCache.open(o.entry, o.source, start, end, signal),
@@ -1005,9 +1010,9 @@ export class WebShareHls implements WebShareStreaming {
         if (!inits.has(initKey)) inits.set(initKey, Promise.resolve(init));
         finishInit?.();
       },
-      onDispose: (s) => {
+      onDispose: (s, reason) => {
         finishInit?.();
-        this.dropSession(s, s.isPrewarm ? "failed" : undefined);
+        this.dropSession(s, s.isPrewarm ? "failed" : reason);
       },
       ...(o.prewarm ? { prewarmSegments: PREWARM_HLS_SEGMENTS } : {}),
       onFirstFragment: () => {
@@ -1267,7 +1272,7 @@ export class WebShareHls implements WebShareStreaming {
           attemptWorker = startWorker(this.launch(bin, [...REMUX_ALLOCATION_ARGS, ...args], "segment"), "segment");
         } else {
           const { gpu, hwDecode, hardwareDecode, maxResolution, encoder } = tc.options;
-          if (encoder === "libx264") throw new Error("Unsupported live encoder");
+          if (encoder === "libx264" || encoder === "h264_nvenc") throw new Error("Unsupported live encoder");
           const useNvdec = allowNvdec && !burnSubtitle && hwDecode === "nvdec";
           if (gpu) {
             const decoder = useNvdec ? "nvdec" : "cpu";
@@ -1361,6 +1366,16 @@ export class WebShareHls implements WebShareStreaming {
     const choice: StreamChoice = { quality, video, sound };
 
     if (req.kind === "master") {
+      const reason = query.get("videoReason");
+      // Changing encoders requires a new initialization segment and codec configuration.
+      if (video === "h264" && entry.retryAvcOnCpu) {
+        entry.softwareAvc = true;
+        entry.retryAvcOnCpu = false;
+        webHlsLog(`avc-fallback movie=${movieId} reason=nvenc-worker`);
+      }
+      if (video === "h264" && reason && /^(canplaytype|capabilities|codec|hdr|error)$/.test(reason)) {
+        webHlsLog(`video-fallback movie=${movieId} reason=${reason}`);
+      }
       const rawStart = query.get("start");
       if (rawStart !== null && (!/^\d+(?:\.\d+)?$/.test(rawStart) || Number(rawStart) > 86400 || query.getAll("start").length !== 1)) return null;
       const audioParam = query.get("audio");
@@ -1836,7 +1851,7 @@ export class WebShareHls implements WebShareStreaming {
     choice: StreamChoice,
   ): Promise<{ options: SegmentTranscodeOptions; capKey: string; nvdecSource?: NvdecSource } | null> {
     const decision = this.activeCapDecision(plan, choice.quality);
-    if (choice.video === "h264") return this.resolveH264(plan, decision);
+    if (choice.video === "h264") return this.resolveH264(entry, plan, decision);
     if (!decision) return null;
     const ffmpegBin = this.ffmpeg();
     const detect = this.opts.detectEncoder ?? detectLiveVideoEncoder;
@@ -1877,10 +1892,11 @@ export class WebShareHls implements WebShareStreaming {
   }
 
   /**
-   * `?video=h264`: always a libx264 transcode, capped at 1080p / H264_MAX_BITRATE_MBPS (or the quality
+   * `?video=h264`: 8-bit AVC, capped at 1080p / H264_MAX_BITRATE_MBPS (or the quality
    * choice when lower), tone-mapped to SDR when the source is HDR and FFmpeg has the filters.
    */
   private async resolveH264(
+    entry: MovieEntry,
     plan: MoviePlan,
     decision: { maxBitrateMbps: number; maxResolution: number } | null,
   ): Promise<{ options: SegmentTranscodeOptions; capKey: string }> {
@@ -1890,10 +1906,19 @@ export class WebShareHls implements WebShareStreaming {
     const transfer = hdrTransferOf(plan.video);
     const detect = this.opts.detectToneMap ?? detectToneMapSupport;
     const toneMap = transfer && await detect(this.ffmpeg()) ? transfer : undefined;
+    // Scale and tone-map in the strict decoder before sending raw NV12 to NVENC.
+    const gpu = !entry.softwareAvc && this.gpuWorkers() && plan.video
+      && await canEncodeRawNvenc(this.ffmpeg(), false, "h264_nvenc")
+      ? liveGpuVideoPlan({ ...liveVideoFromPlan(plan.video), is10Bit: false }, maxResolution, "fast_bilinear")
+      : null;
+    if (gpu && toneMap) {
+      gpu.filter = hdrToSdrFilters({ transfer: toneMap, colorRange: plan.video?.colorRange, maxResolution }).join(",");
+    }
     return {
-      capKey: `h264-${Math.round(maxBitrateMbps)}-${scale ? maxResolution : 0}${toneMap ? `-sdr${toneMap}` : ""}`,
+      capKey: `${gpu ? "nvenc-" : ""}h264-${Math.round(maxBitrateMbps)}-${scale ? maxResolution : 0}${toneMap ? `-sdr${toneMap}` : ""}`,
       options: {
-        encoder: "libx264",
+        encoder: gpu ? "h264_nvenc" : "libx264",
+        ...(gpu ? { gpu } : {}),
         maxBitrateMbps,
         maxResolution,
         scale,
@@ -2018,6 +2043,11 @@ export class WebShareHls implements WebShareStreaming {
     const work = new SharedWork((workSignal) => this.makeInit(entry, source, plan, layout, variant, tc?.options, workSignal).catch((err) => {
         // Cancelled because every requester left: not a decode failure.
         if (workSignal.aborted) throw err;
+        if (tc?.options.encoder === "h264_nvenc") {
+          entry.softwareAvc = true;
+          webHlsLog("avc-fallback reason=nvenc-init");
+          return this.init(entry, source, plan, layout, variant, choice, workSignal);
+        }
         if (tc?.options.hardwareDecode) {
           // The init doubles as the VideoToolbox trial: the vld path has no software fallback,
           // so a rejected stream (unsupported profile, older Mac) switches this movie to software decode.
@@ -2044,6 +2074,9 @@ export class WebShareHls implements WebShareStreaming {
   }
 
   private dropSession(session: ContinuousHlsSession, reason = "dropped"): void {
+    if (session.capKey?.includes("h264-")) {
+      webHlsLog(`avc-stop movie=${session.movieId} index=${session.startIndex} producing=${session.producing} reason=${reason}`);
+    }
     this.sessions.delete(session);
     if (session.profileId) profileEvent("session-drop", { sid: session.profileId, reason: reason.slice(0, 40) });
     if (session.isPrewarm) {
@@ -2265,6 +2298,14 @@ export class WebShareHls implements WebShareStreaming {
       return await session.readSegment(seg.index, call.signal);
     } catch (err) {
       const stderr = (err as { startupStderr?: string } | null)?.startupStderr;
+      if (tc?.options.encoder === "h264_nvenc" && stderr?.includes("GPU encoder:") && !call.signal?.aborted) {
+        entry.retryAvcOnCpu = true;
+      }
+      if (capKey.includes("h264-")) {
+        const reason = call.signal?.aborted ? "request-aborted" : stderr ? "worker" :
+          err instanceof Error && err.message === "Segment timed out" ? "timeout" : "stream-ended";
+        webHlsLog(`avc-request-ended movie=${movieId} index=${seg.index} reason=${reason}`);
+      }
       if (tc?.options.hwDecode === "nvdec" && tc.nvdecSource && stderr && isNvdecStartupError(stderr)) {
         reportNvdecStartupFailure(this.ffmpeg(), tc.nvdecSource);
         entry.softwareDecode = true;
@@ -2366,7 +2407,11 @@ export function hlsGpuTranscodeOptions(o: {
     .filter((t) => t > startSec)
     .slice(0, HLS_FORCED_KEYFRAME_SEGMENTS)
     .map((t) => t - startSec - HLS_KEYFRAME_EPSILON_SEC);
-  const zeroCopy = hlsGpuZeroCopy(tc, o.bin);
+  const avc = tc.encoder === "h264_nvenc";
+  const video = avc && tc.toneMap
+    ? { ...o.video, is10Bit: false, hdr10: undefined, colorPrimaries: "bt709", colorTransfer: "bt709", colorSpace: "bt709", colorRange: "tv" }
+    : o.video;
+  const zeroCopy = !avc && hlsGpuZeroCopy(tc, o.bin);
   return {
     bin: o.bin,
     decoder: tc.hwDecode === "nvdec" ? "nvdec" : "cpu",
@@ -2381,9 +2426,9 @@ export function hlsGpuTranscodeOptions(o: {
     } : undefined,
     encoderArgs: zeroCopy
       ? liveZeroCopyNvencArgs(o.video, rate, startSec, { copyts: true, keyframeTimes }, tc.gpu)
-      : liveNvencArgs(o.video, tc.gpu.geometry, rate, keyframeTimes),
+      : liveNvencArgs(video, tc.gpu.geometry, rate, keyframeTimes, avc),
     // hvc1 (parameter sets in the sample entry) is what Safari requires for HEVC in MP4.
-    muxerArgs: liveMuxerArgs(Boolean(o.audio), startSec, ["-tag:v", "hvc1", ...hlsFmp4OutputArgs()]),
+    muxerArgs: liveMuxerArgs(Boolean(o.audio), startSec, ["-tag:v", avc ? "avc1" : "hvc1", ...hlsFmp4OutputArgs()]),
     durationSec: o.durationSec,
   };
 }

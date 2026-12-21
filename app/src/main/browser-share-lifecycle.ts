@@ -7,6 +7,17 @@ export function hasBrowserShareArg(argv: readonly string[] | null | undefined): 
   return argv.includes(BROWSER_SHARE_ARG);
 }
 
+/**
+ * `Lumex.exe --quit` asks the running Lumex to quit without the close prompt (used by update:win).
+ * It goes through the single-instance handoff, so it also reaches a Lumex that Task Scheduler
+ * started at logon, which a normal shell's taskkill cannot close.
+ */
+export const QUIT_ARG = "--quit";
+
+export function hasQuitArg(argv: readonly string[] | null | undefined): boolean {
+  return Array.isArray(argv) && argv.includes(QUIT_ARG);
+}
+
 export interface QuitConfirmRequest {
   canBackground: boolean;
   hasTransfers: boolean;

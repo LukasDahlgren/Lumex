@@ -47,22 +47,58 @@ export function loadQuality(storage = globalThis.localStorage) {
   return isValidQuality(stored) ? stored : "auto";
 }
 
-/** The audio track a player starts with: the host's default, else the first. */
+/**
+ * The audio track a player starts with: the one remembered for this movie (shared with the desktop
+ * player), else the host's default, else the first. Preloads use it too, so Play continues their run.
+ */
 export function pickDefaultAudio(info) {
   const tracks = (info && info.audioTracks) || [];
-  const chosen = tracks.find((t) => t.default) || tracks[0];
+  const rememberedId = info && info.remembered && info.remembered.audioTrackId;
+  const chosen = (rememberedId && tracks.find((t) => t.id === rememberedId)) || tracks.find((t) => t.default) || tracks[0];
   return chosen ? chosen.id : null;
 }
 
 /** Capability probes for chooseVideoFormat / chooseAudioFormat, from a <video> element. */
 export function mediaEnv(video, win = globalThis.window) {
+  const nativeHls = isNativeHlsPreferred(video);
   return {
-    nativeHls: isNativeHlsPreferred(video),
+    nativeHls,
+    iphoneHls: nativeHls && /\biPhone\b/i.test(globalThis.navigator?.userAgent || ""),
     canPlayType: (type) => video.canPlayType(type),
     MediaSource: win && (win.MediaSource || win.ManagedMediaSource),
     mediaCapabilities: globalThis.navigator && globalThis.navigator.mediaCapabilities,
     matchMedia: win && typeof win.matchMedia === "function" ? (query) => win.matchMedia(query) : null,
   };
+}
+
+// Retry periodically in case a browser update or replacement file fixes decoding.
+const FLAC_RETRY_MS = 7 * 24 * 60 * 60 * 1000;
+
+function flacRetryKey(movieId, trackId) {
+  return "lumex.webShare.flacRetry." + JSON.stringify([movieId, trackId]);
+}
+
+export function rememberIphoneFlacFailure(env, movieId, trackId) {
+  if (!env.iphoneHls || !movieId || !trackId) return false;
+  try {
+    localStorage.setItem(flacRetryKey(movieId, trackId), String(Date.now() + FLAC_RETRY_MS));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function iphoneFlacFailed(env, movieId, trackId) {
+  if (!env.iphoneHls || !movieId || !trackId) return false;
+  const key = flacRetryKey(movieId, trackId);
+  try {
+    const retry = localStorage.getItem(key);
+    if (Number(retry) > Date.now()) return true;
+    if (retry !== null) localStorage.removeItem(key);
+  } catch {
+    // Playback still has its in-memory fallback when storage is unavailable.
+  }
+  return false;
 }
 
 /**
@@ -81,7 +117,7 @@ export function effectiveHlsQuality(quality, info, videoFormat, nativeHls) {
  * The /api/prefetch `hls` body for a fresh start of `info` at `startSec`, exactly as startMovie
  * would request it, or null when the movie isn't delivered over HLS.
  */
-export async function hlsPrewarmParams(info, startSec, quality, env) {
+export async function hlsPrewarmParams(info, startSec, quality, env, movieId) {
   if (!info || info.delivery !== "hls") return null;
   const audio = pickDefaultAudio(info);
   let video = "auto";
@@ -94,7 +130,7 @@ export async function hlsPrewarmParams(info, startSec, quality, env) {
   try {
     const track = ((info.audioTracks) || []).find((t) => t.id === audio);
     const capped = Boolean(info.playback && info.playback.mode === "transcoded");
-    sound = await chooseAudioFormat(track, quality, { capped }, env);
+    if (!iphoneFlacFailed(env, movieId, audio)) sound = await chooseAudioFormat(track, quality, { capped }, env);
   } catch {
     sound = "auto";
   }

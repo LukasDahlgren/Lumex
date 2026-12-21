@@ -102,6 +102,7 @@ test("gateway, management and host enforce viewer ownership and revoke active pl
   const playlist = id => send({ path: "/s/" + id + "/hls/fixture/master.m3u8?video=h264" });
   assert.equal((await playlist(a)).body, "#EXTM3U");
   assert.equal((await send({ path: "/s/" + a + "/hls/fixture/master.m3u8?video=h264", headers: {range: "bytes=0-"} })).status, 200);
+  assert.equal((await send({ path: "/s/" + a + "/hls/fixture/master.m3u8?start=0.000&audio=a0&video=h264&videoReason=hdr" })).status, 200);
   assert.equal((await playlist(b)).status, 429);
   // Switching back to the original stream frees the single transcode slot; switching up again needs it.
   assert.equal((await send({ path: "/s/" + a + "/hls/fixture/master.m3u8?quality=original" })).status, 200);

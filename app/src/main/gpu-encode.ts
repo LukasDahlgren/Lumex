@@ -189,13 +189,13 @@ export async function tryNvdec(bin: string, prefix: Buffer, streams: ValidatedRe
 
 /** Probe only generated pixels in the raw-only GPU worker; never hand it a movie. `tenBit` checks
  * Main10 (p010le) encoding, which HDR sharing needs. Cached per binary and bit depth. */
-export function canEncodeRawNvenc(bin: string, tenBit = false): Promise<boolean> {
-  const key = tenBit ? `${bin}\0main10` : bin;
+export function canEncodeRawNvenc(bin: string, tenBit = false, encoder: "hevc_nvenc" | "h264_nvenc" = "hevc_nvenc"): Promise<boolean> {
+  const key = encoder === "h264_nvenc" ? bin + "\0avc" : tenBit ? `${bin}\0main10` : bin;
   const known = nvencChecks.get(key);
   if (known) return known;
   const checking = (async () => {
     const launch = launchRawEncoder(bin, ["-nostdin", "-v", "error", "-f", "rawvideo", "-pixel_format", tenBit ? "p010le" : "nv12",
-      "-video_size", "256x256", "-framerate", "24", "-i", "pipe:0", "-frames:v", "1", "-c:v", "hevc_nvenc",
+      "-video_size", "256x256", "-framerate", "24", "-i", "pipe:0", "-frames:v", "1", "-c:v", encoder,
       "-surfaces", "8", "-rc-lookahead", "0", "-bf", "0", ...(tenBit ? ["-profile:v", "main10", "-pix_fmt", "p010le"] : []),
       "-f", "null", "pipe:1"]);
     try {

@@ -200,6 +200,12 @@ export async function listenViewer(opts: Options) {
       case "library": return json(await service.library(session));
       case "favorite":
       case "watchlist": return json(await service.setListMembership(session, r.kind, parseJson(raw)));
+      case "tracks": {
+        const done = probes.tryEnter(sid);
+        if (!done) return busy();
+        try { return json(await service.saveTracks(session, parseJson(raw), { signal: abort.signal })); }
+        finally { done(); }
+      }
       case "movie": {
         const done = probes.tryEnter(sid);
         if (!done) return busy();

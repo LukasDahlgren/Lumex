@@ -1088,6 +1088,8 @@ export function setWebShareViewerEnabled(enabled: boolean): Promise<void> {
         catalog: createWebShareViewerCatalog(hls),
         setFavorite,
         setWatchlist,
+        readTrackMemory,
+        saveTrackMemory,
         cancelClient: id => hls.cancelClient(id),
         handOffClient: (id, owner) => hls.handOffClient(id, owner),
       });

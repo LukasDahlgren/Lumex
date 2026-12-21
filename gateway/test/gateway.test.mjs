@@ -106,6 +106,7 @@ test("login success issues a host-only session cookie and a BrowserSession", () 
   assert.deepEqual(session.permissions, ["browse", "play", "editFavorites", "editWatchlist"]);
   assert.match(session.csrfToken, /^[A-Za-z0-9_-]{43}$/);
   assert.equal(session.expiresAtMs, h.clock.now() + 30 * MIN);
+  assert.equal(session.supportsVideoReason, true);
   const set = res.setCookie.join("\n");
   assert.match(set, /^__Host-lumex_session=[A-Za-z0-9_-]{43}; Path=\/; Secure; HttpOnly; SameSite=Strict$/m);
   assert.match(set, /^__Host-lumex_prelogin=; .*Max-Age=0/m);
@@ -214,6 +215,27 @@ test("state-changing API calls need exact origin, session CSRF and an exact body
   assert.deepEqual(JSON.parse(h.fakeHost.requests.at(-1).body), { movieId: "m1", on: true });
   assert.equal((await h.request({ path: "/api/library", jar, body: "x", headers: { "content-type": "application/json" } })).status, 400,
     "GET with a body is rejected");
+}));
+
+test("track choices forward exactly {movieId, audioTrackId} or {movieId, subtitleTrackId}", () => withHarness({}, async (h) => {
+  const { jar, session } = await h.login();
+  const post = (json, headers = {}) => h.request({
+    method: "POST", path: "/api/tracks", jar, json, headers: { origin: ORIGIN, "x-lumex-csrf": session.csrfToken, ...headers },
+  });
+  const before = h.fakeHost.requests.length;
+  for (const json of [
+    { movieId: "m1" }, { movieId: "m1", audioTrackId: null }, { movieId: "m1", audioTrackId: "a1", subtitleTrackId: "s1" },
+    { movieId: "../x", audioTrackId: "a1" }, { movieId: "m1", audioTrackId: "a/1" }, { movieId: "m1", subtitleTrackId: 2 },
+    { movieId: "m1", audioTrackId: "a1", profileId: "other" },
+  ]) {
+    assert.equal((await post(json)).status, 400, JSON.stringify(json));
+  }
+  assert.equal((await post({ movieId: "m1", audioTrackId: "a1" }, { "x-lumex-csrf": null })).status, 403);
+  assert.equal(h.fakeHost.requests.length, before);
+  assert.equal((await post({ audioTrackId: "a1", movieId: "m1" })).status, 200);
+  assert.deepEqual(JSON.parse(h.fakeHost.requests.at(-1).body), { movieId: "m1", audioTrackId: "a1" });
+  assert.equal((await post({ movieId: "m1", subtitleTrackId: null })).status, 200);
+  assert.deepEqual(JSON.parse(h.fakeHost.requests.at(-1).body), { movieId: "m1", subtitleTrackId: null });
 }));
 
 test("logout revokes the session, closes its open stream and notifies the host", () => withHarness({}, async (h) => {

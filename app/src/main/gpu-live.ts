@@ -94,14 +94,14 @@ export function liveCudaScale(bin: string, video: LiveGpuVideoPlan): boolean {
   return Boolean(video.filter && hasLiveCudaScale(bin) && /^scale=\d+:\d+:flags=(fast_bilinear|lanczos)(:in_range=(tv|pc):out_range=\3)?$/.test(video.filter));
 }
 
-function liveNvencOutputArgs(rateArgs: string[], tenBit: boolean, colorArgs: string[]): string[] {
+function liveNvencOutputArgs(rateArgs: string[], tenBit: boolean, colorArgs: string[], avc = false): string[] {
   const maxRateIdx = rateArgs.indexOf("-maxrate");
   const maxRateMbps = maxRateIdx >= 0 ? Number.parseInt(rateArgs[maxRateIdx + 1] ?? "", 10) : 0;
   const highTier = Number.isFinite(maxRateMbps) && maxRateMbps > 40 ? ["-tier", "high"] : [];
   return [
-    "-c:v", "hevc_nvenc", "-preset", "p4", "-tune", "hq", "-rc", "vbr", ...rateArgs, "-g", "48",
+    "-c:v", avc ? "h264_nvenc" : "hevc_nvenc", "-preset", "p4", "-tune", "hq", "-rc", "vbr", ...rateArgs, "-g", "48",
     "-bf", "0", "-surfaces", "8", "-rc-lookahead", "0",
-    "-profile:v", tenBit ? "main10" : "main", ...highTier, ...colorArgs,
+    "-profile:v", avc ? "high" : tenBit ? "main10" : "main", ...(avc ? [] : highTier), ...colorArgs,
     "-map_metadata", "-1", "-cluster_time_limit", "100", "-flush_packets", "1", "-f", "matroska", "pipe:1"];
 }
 
@@ -119,7 +119,7 @@ export function forcedKeyframeArgs(times: readonly number[] | undefined): string
 }
 
 /** NVENC worker arguments for a live transcode (raw frames on pipe:0, Matroska on pipe:1). */
-export function liveNvencArgs(source: LiveVideoSource, geometry: GpuGeometry, rateArgs: string[], keyframeTimes?: readonly number[]): string[] {
+export function liveNvencArgs(source: LiveVideoSource, geometry: GpuGeometry, rateArgs: string[], keyframeTimes?: readonly number[], avc = false): string[] {
   const { color, filter } = gpuColorArgs(source);
   const hdr = source.hdr10;
   const hdrArgs = [
@@ -134,7 +134,7 @@ export function liveNvencArgs(source: LiveVideoSource, geometry: GpuGeometry, ra
     // HDR10 SEI (mastering display + content light level): raw frames carry no side data.
     ...(tenBit ? hdrArgs : []),
     "-i", "pipe:0", "-map", "0:v:0", ...filter, ...forcedKeyframeArgs(keyframeTimes),
-    ...liveNvencOutputArgs(rateArgs, tenBit, ["-pix_fmt", geometry.pixelFormat, ...color])];
+    ...liveNvencOutputArgs(rateArgs, tenBit, ["-pix_fmt", geometry.pixelFormat, ...color], avc)];
 }
 
 /**
@@ -171,7 +171,7 @@ export function liveZeroCopyNvencArgs(source: LiveVideoSource, rateArgs: string[
     ...liveNvencOutputArgs(rateArgs, source.is10Bit, color)];
 }
 
-/** Strict muxer: our own HEVC (pipe:0) plus the optional one-track audio sidecar (pipe:3). */
+/** Strict muxer: our own HEVC or AVC (pipe:0) plus the optional one-track audio sidecar (pipe:3). */
 export function liveMuxerArgs(sidecar: boolean, videoOffsetSec: number, outputArgs: string[]): string[] {
   const input = ["-fflags", "+igndts", "-probesize", "32768", "-analyzeduration", "1", "-fpsprobesize", "0",
     "-protocol_whitelist", "pipe", "-format_whitelist", "matroska"];

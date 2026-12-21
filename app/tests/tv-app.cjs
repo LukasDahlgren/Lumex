@@ -466,6 +466,8 @@ test("track memory maps desktop (mpv) choices to web track ids and back", () => 
   assert.equal(memory.resolveWebTrack(movieInfo.subtitleTracks, "sub", { off: true }), null);
   assert.equal(memory.resolveWebTrack(movieInfo.subtitleTracks, "sub", { external: "Movie.en.srt" }), undefined);
   assert.equal(memory.describeWebTrack(movieInfo.subtitleTracks, "sub", "sc0"), undefined);
+  // The desktop saves mpv's tags ("en-US", "sv"); the web tracks carry FFmpeg's ("eng", "swe").
+  assert.equal(memory.resolveWebTrack(tracks, "audio", { id: 2, lang: "en-US", codec: "ac3", ordinal: 1 }), "a1");
   assert.equal(memory.codecNameFromLabel("E-AC-3 Atmos"), "eac3");
   assert.equal(memory.codecNameFromLabel("DTS-HD MA"), "dts");
   for (const t of tracks) {

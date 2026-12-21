@@ -251,6 +251,12 @@ async function runPlayerHarness(runId, {
   deviceMemory = 8,
   saveData = false,
   withHls = false,
+  nativeHls = false,
+  sourceVideo = null,
+  rejectCodec = false,
+  supportsVideoReason = undefined,
+  lossless = false,
+  storage = null,
   legacyReports = null,
 } = {}) {
   const clock = makeFakeClock();
@@ -284,6 +290,7 @@ async function runPlayerHarness(runId, {
     byId.set(id, el);
   }
   const docListeners = new Map();
+  if (nativeHls) byId.get("videoEl").canPlayType = type => rejectCodec && type.includes("hvc1") ? "" : "probably";
   const doc = {
     documentElement: new FakeElement("html"),
     body: new FakeElement("body"),
@@ -326,6 +333,7 @@ async function runPlayerHarness(runId, {
     if (url === "/api/session") {
       return makeJsonResponse(200, {
         role: "viewer",
+        supportsVideoReason,
         permissions: ["browse", "play"],
         csrfToken: "csrf-1",
         expiresAtMs: Date.now() + 3_600_000,
@@ -341,7 +349,8 @@ async function runPlayerHarness(runId, {
       return makeJsonResponse(200, {
         movieId: "m1",
         delivery,
-        audioTracks: [{ id: "a0", label: "English", codec: "aac", delivered: "copy", default: true }],
+        sourceVideo,
+        audioTracks: [{ id: "a0", label: "English", codec: lossless ? "TrueHD" : "aac", lossless, delivered: "copy", default: true }],
         subtitleTracks: [],
         playback: { mode: delivery === "hls" ? "compatible" : "original", container: delivery === "hls" ? "MKV" : "MP4", videoCodec: "H.264", bitrateKbps },
       });
@@ -375,7 +384,7 @@ async function runPlayerHarness(runId, {
   globalThis.window = fakeWin;
   globalThis.document = doc;
   globalThis.fetch = mockFetch;
-  globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+  globalThis.localStorage = storage || { getItem: () => null, setItem() {}, removeItem() {} };
   globalThis.sessionStorage = { getItem: () => null, setItem() {}, removeItem() {} };
   globalThis.HTMLMediaElement = { HAVE_CURRENT_DATA: 2, HAVE_FUTURE_DATA: 3, HAVE_ENOUGH_DATA: 4 };
   Object.defineProperty(globalThis, "navigator", {
@@ -588,6 +597,122 @@ describe("Web Sharing #6: bounded forward buffering (quota & mobile)", () => {
 });
 
 describe("Web Sharing #8: startup hold (first frame + 3 s buffered)", () => {
+  for (const reason of ["canplaytype", "hdr"]) {
+    test("iPhone reports the native HLS video selection reason " + reason, async () => {
+      const h = await runPlayerHarness("probe-" + reason, {
+        userAgent: "iPhone Safari/604.1", delivery: "hls", nativeHls: true, supportsVideoReason: true, rejectCodec: reason === "canplaytype",
+        sourceVideo: { codec: "hevc", range: "PQ", height: 2160, is10Bit: true },
+      });
+      try {
+        const query = new URL(h.video.src, "https://example.test").searchParams;
+        assert.equal(query.get("video"), "h264");
+        assert.equal(query.get("videoReason"), reason);
+        assert.equal(window.lumexStreamStats.records[0].videoReason, reason);
+      } finally { await h.cleanup(); }
+    });
+  }
+  test("legacy gateways receive a playable master URL while the phone retains its fallback reason", async () => {
+    const h = await runPlayerHarness("legacy-video-reason", {
+      userAgent: "iPhone Safari/604.1", delivery: "hls", nativeHls: true,
+      sourceVideo: { codec: "hevc", range: "PQ", height: 2160, is10Bit: true },
+    });
+    try {
+      const query = new URL(h.video.src, "https://example.test").searchParams;
+      assert.equal(query.get("video"), "h264");
+      assert.equal(query.has("videoReason"), false);
+      assert.equal(window.lumexStreamStats.records[0].videoReason, "hdr");
+    } finally { await h.cleanup(); }
+  });
+
+  for (const device of ["iPhone", "Macintosh"]) {
+    test(device + " native HLS resumes with its own readiness threshold", async () => {
+      const h = await runPlayerHarness("native-" + device, {
+        search: "?movieId=m1&startSec=600", delivery: "hls", nativeHls: true,
+        userAgent: "Mozilla/5.0 (" + device + ") Safari/604.1",
+      });
+      try {
+        const v = h.video;
+        v.duration = 3600;
+        v.readyState = 4;
+        v.seeking = true;
+        v.buffered = makeTimeRanges([[599.2, 602.2]]);
+        v.dispatchEvent({ type: "loadedmetadata" });
+        assert.equal(v.currentTime, 600);
+        assert.equal(v.playCalls, 0);
+        v.seeking = false;
+        v.readyState = 3;
+        v.dispatchEvent({ type: "seeked" });
+        assert.equal(v.playCalls, 0);
+        v.readyState = 4;
+        v.buffered = makeTimeRanges([[599.2, 600.9]]);
+        v.dispatchEvent({ type: "canplaythrough" });
+        assert.equal(v.playCalls, 0);
+        v.buffered = makeTimeRanges([[599.2, 602.2]]);
+        v.dispatchEvent({ type: "progress" });
+        assert.equal(v.playCalls, device === "iPhone" ? 1 : 0);
+        v.buffered = makeTimeRanges([[599.2, 603]]);
+        v.dispatchEvent({ type: "progress" });
+        assert.equal(v.playCalls, 1);
+        v.dispatchEvent({ type: "playing" });
+        assert.deepEqual(window.lumexStreamStats.records.slice(-3).map(r => r.ev),
+          ["startup-ready", "play-request", "playing"]);
+      } finally { await h.cleanup(); }
+    });
+  }
+
+  test("iPhone Auto skips FLAC and Original remembers a rejected track across launches and prewarm", async () => {
+    const data = new Map();
+    const storage = { getItem: k => data.get(k) ?? null, setItem: (k,v) => data.set(k,v), removeItem: k => data.delete(k) };
+    const options = { delivery: "hls", nativeHls: true, lossless: true, storage, userAgent: "iPhone Safari/604.1" };
+    const h = await runPlayerHarness("flac-fail", options);
+    try {
+      assert.doesNotMatch(h.video.src, /sound=flac/);
+      assert.match(h.video.src, /aacOnly=1/);
+      h.byId.get("qualityList").children[1].click(); // Original
+      await flushMicrotasks(24);
+      assert.match(h.video.src, /sound=flac/);
+      h.video.error = { code: 3 };
+      h.video.dispatchEvent({ type: "error" });
+      await flushMicrotasks();
+      assert.doesNotMatch(h.video.src, /sound=flac/);
+      const m = await loadWebShare("assets/hls-choice.js");
+      const env = m.mediaEnv(h.video);
+      const info = { delivery: "hls", audioTracks: [{ id: "a0", lossless: true }] };
+      assert.equal((await m.hlsPrewarmParams(info, 0, "auto", env, "m2")).sound, "auto");
+      assert.equal((await m.hlsPrewarmParams(info, 0, "original", env, "m1")).sound, "auto");
+      assert.equal((await m.hlsPrewarmParams(info, 0, "original", env, "m2")).sound, "flac");
+      assert.equal(m.iphoneFlacFailed(env, "m1", "a1"), false);
+    } finally { await h.cleanup(); }
+    for (const device of ["iPhone", "Macintosh"]) {
+      const replay = await runPlayerHarness("replay-" + device, { ...options, userAgent: device + " Safari/604.1" });
+      try {
+        assert.equal(window.lumexStreamStats.records[0].audio, device === "iPhone" ? "auto" : "flac");
+        if (device === "iPhone") {
+          replay.byId.get("qualityList").children[1].click();
+          await flushMicrotasks(24);
+          assert.doesNotMatch(replay.video.src, /sound=flac/);
+        }
+      } finally { await replay.cleanup(); }
+    }
+  });
+
+  test("expired iPhone FLAC failures allow retry", async () => {
+    const m = await loadWebShare("assets/hls-choice.js");
+    const saved = globalThis.localStorage;
+    const storage = new Map();
+    globalThis.localStorage = {
+      getItem: key => storage.get(key) ?? null,
+      setItem: key => storage.set(key, String(Date.now() - 1)),
+      removeItem: key => storage.delete(key),
+    };
+    try {
+      const env = { iphoneHls: true };
+      assert.equal(m.rememberIphoneFlacFailure(env, "m1", "a0"), true);
+      assert.equal(m.iphoneFlacFailed(env, "m1", "a0"), false);
+      assert.equal(storage.size, 0);
+    } finally { globalThis.localStorage = saved; }
+  });
+
   test("evaluateStartupReadiness handles normal, short video, resume, and unknown duration", async () => {
     const m = await loadWebShare("assets/playback-buffer.js");
 

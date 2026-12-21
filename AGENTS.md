@@ -1,3 +1,21 @@
+# Shorthand
+
+When the user says one of these names (with or without the `@`), they mean that part of the project:
+
+| Say | Means |
+|---|---|
+| @app | `app/`: the whole Electron app |
+| @main | `app/src/main/`: Electron main process (playback, streaming, transcode, DLNA, IPC) |
+| @ui | `app/src/renderer/`: desktop app UI |
+| @browser | `app/src/web-share/` (Web Share / Browser access: player, app-ui, login) plus the `web-share-*.ts` files in `app/src/main/` |
+| @gateway | `gateway/`: login and routing gateway for Web Share |
+| @server | `server/`: Python backend (sync, shared cache) |
+| @tv | `tv/tizen/`: Samsung TV app |
+| @native | `app/native/`: native player code (windows, mac, libmpv) |
+| @tests | `app/tests/` |
+| @docs | `docs/` |
+| @design | `design.md` |
+
 # UI design
 
 - Read [design.md](design.md) before changing UI, styling, layout, or branding. Keep it short: update it only for theme-level changes (tokens, colors, global interaction rules), never to document individual features or screens.

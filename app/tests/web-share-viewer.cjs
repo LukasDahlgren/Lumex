@@ -20,7 +20,7 @@ const { WebShareViewerLists, ViewerListsError } = require(path.join(distMain, "w
 const viewer = require(path.join(distMain, "web-share-viewer.js"));
 const { WEB_SHARE_PERMISSIONS, WEB_SHARE_PROFILE_ID } = require(path.join(distMain, "..", "shared", "web-share-browser.js"));
 
-const { matchViewerRoute, checkViewerRequestShape, parseViewerListBody, validateViewerSession, roleCan, webShareRoleFor, isWebShareAdminAvailable } = policy;
+const { matchViewerRoute, checkViewerRequestShape, parseViewerListBody, parseViewerTrackBody, validateViewerSession, roleCan, webShareRoleFor, isWebShareAdminAvailable } = policy;
 const { projectBrowserLibrary, projectBrowserMovieInfo, WebShareViewerService, ViewerApiError, WEB_SHARE_VIEWER_CATALOG_KEYS } = viewer;
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-webshare-viewer-"));
@@ -66,6 +66,7 @@ test("viewer route allowlist admits only the browser player's routes, with the r
     ["GET", `/s/${TOKEN}/file/${ID}`, "file", "play"],
     ["HEAD", `/s/${TOKEN}/file/${ID}`, "file", "play"],
     ["GET", `/s/${TOKEN}/hls/${ID}/master.m3u8`, "hls", "play"],
+    ["GET", `/s/${TOKEN}/hls/${ID}/master.m3u8?video=h264&videoReason=capabilities`, "hls", "play"],
     ["GET", `/s/${TOKEN}/hls/${ID}/master.m3u8?start=12.345&aacOnly=1&audio=a1&quality=1080p&video=h264&sound=flac`, "hls", "play"],
     ["GET", `/s/${TOKEN}/hls/${ID}/a1-aac/index.m3u8?quality=720p&video=h264`, "hls", "play"],
     ["GET", `/s/${TOKEN}/hls/${ID}/master.m3u8?start=12.345&aacOnly=1&audio=a0&quality=40mbps`, "hls", "play"],
@@ -80,6 +81,7 @@ test("viewer route allowlist admits only the browser player's routes, with the r
     ["GET", `/s/${TOKEN}/subs/${ID}/s3.pgs?page=7`, "subs", "play"],
     ["POST", "/api/favorite", "favorite", "editFavorites"],
     ["POST", "/api/watchlist", "watchlist", "editWatchlist"],
+    ["POST", "/api/tracks", "tracks", "play"],
   ];
   for (const [method, url, kind, permission] of allowed) {
     const d = matchViewerRoute(method, url);
@@ -103,7 +105,7 @@ test("viewer route allowlist admits only the browser player's routes, with the r
 test("everything private or unlisted is denied, whatever the method", () => {
   const denied = [
     ["POST", "/api/pair"], ["POST", "/api/connect"], ["POST", "/api/invite"], ["POST", "/api/command"],
-    ["POST", "/api/state"], ["POST", "/api/tracks"], ["POST", "/api/prefetch"], ["POST", "/api/unpair"],
+    ["POST", "/api/state"], ["GET", "/api/tracks"], ["POST", "/api/prefetch"], ["POST", "/api/unpair"],
     ["GET", "/api/events"], ["GET", "/api/screens"], ["GET", "/api/stream-rate"],
     ["GET", "/api/transfers"], ["POST", "/api/transfers/url"], ["POST", "/api/transfers/cancel"],
     ["GET", "/remote"], ["GET", "/assets/remote.js"], ["GET", "/assets/remote.css"],
@@ -262,6 +264,19 @@ test("list bodies are exactly {movieId, on}", () => {
   }
 });
 
+test("track bodies are exactly {movieId, audioTrackId} or {movieId, subtitleTrackId}", () => {
+  assert.deepEqual(parseViewerTrackBody({ movieId: ID, audioTrackId: "a1" }), { movieId: ID, audioTrackId: "a1" });
+  assert.deepEqual(parseViewerTrackBody({ movieId: ID, subtitleTrackId: "s2" }), { movieId: ID, subtitleTrackId: "s2" });
+  assert.deepEqual(parseViewerTrackBody({ movieId: ID, subtitleTrackId: null }), { movieId: ID, subtitleTrackId: null });
+  for (const body of [
+    null, [], {}, { movieId: ID }, { movieId: ID, audioTrackId: null }, { movieId: ID, audioTrackId: "a1", subtitleTrackId: "s1" },
+    { movieId: "../x", audioTrackId: "a1" }, { movieId: ID, audioTrackId: "a/1" }, { movieId: ID, audioTrackId: "x".repeat(33) },
+    { movieId: ID, subtitleTrackId: 3 }, { movieId: ID, on: true }, { profileId: "x", audioTrackId: "a1" },
+  ]) {
+    assert.equal(parseViewerTrackBody(body), null, JSON.stringify(body));
+  }
+});
+
 // ---------- Session and capabilities ----------
 
 test("gateway session context validates strictly and fails closed", () => {
@@ -412,7 +427,7 @@ test("catalog projection keeps only browser fields, synced lists and shelves, or
   }
 });
 
-test("movie info projection drops remembered tracks and unknown fields, keeps validated source video", () => {
+test("movie info projection drops incoming remembered tracks and unknown fields, keeps validated source video", () => {
   const info = {
     movieId: "ignored", delivery: "hls",
     audioTracks: [
@@ -434,6 +449,11 @@ test("movie info projection drops remembered tracks and unknown fields, keeps va
   assert.ok(!JSON.stringify(out).includes("/Users/x") && !JSON.stringify(out).includes("Movies/x"));
   assert.equal(projectBrowserMovieInfo({ ...info, sourceVideo: { codec: "h264; rm -rf" } }, "m1").sourceVideo, undefined);
   assert.equal(projectBrowserMovieInfo({ delivery: "weird" }, "m1"), null);
+
+  // Host track memory resolves to the projected tracks' ids; a choice that matches nothing is left out.
+  const memory = { audio: { id: 2, lang: "", ordinal: 1 }, subtitle: { off: true } };
+  assert.deepEqual(projectBrowserMovieInfo(info, "m1", memory).remembered, { audioTrackId: "a1", subtitleTrackId: null });
+  assert.equal("remembered" in projectBrowserMovieInfo(info, "m1", { audio: { id: 9, lang: "fr" } }), false);
 });
 
 // ---------- Viewer service ----------
@@ -516,7 +536,7 @@ test("viewer service: session, library and list writes work with synced writers 
 
   // Movie info: projected, keyed to the session (never a device), and 404 for unshared titles.
   const info = await svc.movieInfo(SESSION, "m1");
-  assert.equal("remembered" in info, false);
+  assert.equal("remembered" in info, false, "the catalog's own remembered field never passes through");
   assert.deepEqual(catalog.calls.find((c) => Array.isArray(c) && c[0] === "movieInfo"), ["movieInfo", "m1", SESSION.sessionId]);
   await assert.rejects(svc.movieInfo(SESSION, "m2"), (e) => e.status === 404);
   await assert.rejects(svc.movieInfo(SESSION, "../x"), (e) => e.status === 404);
@@ -525,6 +545,39 @@ test("viewer service: session, library and list writes work with synced writers 
   for (const name of ["openMedia", "openOriginal", "openPoster", "openArt", "hls", "subtitle", "isMoviePlayable"]) {
     assert.equal(catalog.calls.includes(name), false, name);
   }
+});
+
+test("viewer service: track choices read from and save to the host's per-movie track memory", async () => {
+  const catalog = fakeCatalog();
+  catalog.streaming.movieInfo = async () => ({
+    delivery: "hls", playback: { mode: "original" },
+    audioTracks: [{ id: "a0", label: "English", language: "eng", codec: "TrueHD", delivered: "aac" }, { id: "a1", label: "English", language: "eng", codec: "AC-3", delivered: "aac" }],
+    subtitleTracks: [{ id: "s0", label: "English", language: "eng", available: true }, { id: "s1", label: "Swedish", language: "swe", available: true }],
+  });
+  const memory = new Map();
+  const saves = [];
+  const svc = new WebShareViewerService({
+    catalog,
+    readTrackMemory: (id) => memory.get(id) ?? null,
+    saveTrackMemory(id, patch) { saves.push([id, patch]); memory.set(id, { ...memory.get(id), ...patch }); return true; },
+  });
+  assert.equal("remembered" in await svc.movieInfo(SESSION, "m1"), false);
+  assert.deepEqual(await svc.saveTracks(SESSION, { movieId: "m1", audioTrackId: "a1" }), { ok: true });
+  assert.deepEqual(await svc.saveTracks(SESSION, { movieId: "m1", subtitleTrackId: "s1" }), { ok: true });
+  assert.deepEqual(saves[0], ["m1", { audio: { id: 2, lang: "eng", codec: "ac3", ordinal: 1 } }]);
+  assert.deepEqual((await svc.movieInfo(SESSION, "m1")).remembered, { audioTrackId: "a1", subtitleTrackId: "s1" });
+  await svc.saveTracks(SESSION, { movieId: "m1", subtitleTrackId: null });
+  assert.deepEqual((await svc.movieInfo(SESSION, "m1")).remembered, { audioTrackId: "a1", subtitleTrackId: null });
+
+  const expectErr = (fn, status) => assert.rejects(fn, (e) => e instanceof ViewerApiError && e.status === status);
+  const before = saves.length;
+  await expectErr(() => svc.saveTracks(SESSION, { movieId: "gone", audioTrackId: "a0" }), 404);
+  await expectErr(() => svc.saveTracks(SESSION, { movieId: "m1", audioTrackId: "a0", subtitleTrackId: "s0" }), 400);
+  await expectErr(() => svc.saveTracks({ ...SESSION, role: "admin" }, { movieId: "m1", audioTrackId: "a0" }), 403);
+  // An id the movie doesn't have is accepted but saves nothing.
+  assert.deepEqual(await svc.saveTracks(SESSION, { movieId: "m1", audioTrackId: "a7" }), { ok: true });
+  assert.equal(saves.length, before);
+  await expectErr(() => new WebShareViewerService({ catalog }).saveTracks(SESSION, { movieId: "m1", audioTrackId: "a0" }), 503);
 });
 
 // ---------- Host adapter: synced lists & progress, no transfers/jobs ----------

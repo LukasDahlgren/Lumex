@@ -154,7 +154,13 @@ export function createStreamStats(video) {
     if (stallStart) return;
     stallStart = push({ ev: "stall", pos: r1(video.currentTime), buf: r1(bufferAheadOf(video)) });
   };
+  function startupEvent(ev) {
+    if (meta.active && !playedOnce) {
+      push({ ev, pos: r1(video.currentTime), buf: r1(bufferAheadOf(video)), rs: video.readyState });
+    }
+  }
   const onPlaying = () => {
+    startupEvent("playing");
     playedOnce = true;
     endStall("playing");
   };
@@ -406,6 +412,7 @@ export function createStreamStats(video) {
 
   return {
     start,
+    startupEvent,
     stop,
     attachHls,
     attachPrefetch,

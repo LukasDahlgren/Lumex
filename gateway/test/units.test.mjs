@@ -204,10 +204,18 @@ test("route allowlist: exact paths, methods, query keys and no ambiguous encodin
   assert.ok(ok("GET", "/player?standby=1"));
   assert.ok(ok("GET", `/player?movieId=${"m".repeat(128)}&startSec=123`));
   assert.ok(ok("GET", `/s/${"a".repeat(32)}/hls/m1/master.m3u8?aacOnly=1`));
+  const hls = `/s/${"a".repeat(32)}/hls/m1/`;
+  for (const reason of ["canplaytype", "capabilities", "codec", "hdr", "error"]) {
+    assert.ok(ok("GET", hls + "master.m3u8?start=0.000&audio=a0&video=h264&videoReason=" + reason));
+  }
+  assert.ok(!ok("GET", hls + "master.m3u8?videoReason=unknown"));
+  assert.ok(!ok("GET", hls + "a0-copy/0.m4s?videoReason=hdr"));
   assert.ok(ok("GET", "/assets/app-ui/app.js"));
   assert.ok(ok("GET", "/api/library"));
   assert.ok(ok("GET", "/api/art/m1/backdrop-2"));
   assert.ok(ok("POST", "/api/favorite"));
+  assert.ok(ok("POST", "/api/tracks"));
+  assert.ok(!ok("GET", "/api/tracks"));
   assert.ok(ok("HEAD", `/s/${"a".repeat(32)}/media/m1`));
   assert.ok(ok("GET", `/s/${"a".repeat(32)}/hls/m1/a1-aac/12.m4s?quality=auto&start=12.5`));
   assert.ok(ok("GET", `/s/${"a".repeat(32)}/subs/m1/s0.vtt`));

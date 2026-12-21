@@ -312,7 +312,7 @@ export function createWebBridge({ fetch: fetchImpl, csrfToken = () => "", refres
       if (typeof movieId !== "string" || !MOVIE_ID_RE.test(movieId)) throw new BridgeError("bad_movie_id");
       const info = await getJson(`/api/movie/${movieId}`);
       if (!info || typeof info !== "object" || Array.isArray(info)) return null;
-      if ((!historyAllowed() || currentCaps()?.isBrowser) && "remembered" in info) {
+      if (!historyAllowed() && "remembered" in info) {
         const { remembered: _ignored, ...rest } = info;
         return rest;
       }

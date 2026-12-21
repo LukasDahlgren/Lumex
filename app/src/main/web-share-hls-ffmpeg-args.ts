@@ -16,9 +16,8 @@ export const HLS_INPUT_FORMATS = "matroska,webm";
 const PROBE_FORMATS = "matroska,webm,mov";
 
 export interface SegmentTranscodeOptions {
-  /** `libx264` only for `?video=h264`; every other value is an HEVC encoder. */
-  encoder: LiveVideoEncoder | "libx264";
-  /** libx264 only: convert this HDR transfer to BT.709 SDR (hdr-tonemap.ts). */
+  encoder: LiveVideoEncoder | "libx264" | "h264_nvenc";
+  /** H.264 only: convert this HDR transfer to BT.709 SDR (hdr-tonemap.ts). */
   toneMap?: HdrTransfer;
   maxBitrateMbps: number;
   maxResolution: number;
@@ -122,7 +121,7 @@ export function buildSegmentArgs(input: SegmentArgsInput): string[] {
   ];
   if (input.audio) args.push("-map", `0:a:${input.audio.ordinal}`);
   if (tc) {
-    const h264 = tc.encoder === "libx264";
+    const h264 = tc.encoder === "libx264" || tc.encoder === "h264_nvenc";
     if (h264 && tc.toneMap) {
       args.push("-vf", hdrToSdrFilters({
         transfer: tc.toneMap,

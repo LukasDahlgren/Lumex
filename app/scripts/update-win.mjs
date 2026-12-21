@@ -52,7 +52,12 @@ function isLumexRunning() {
   return res.status === 0 && /"Lumex\.exe"/i.test(res.stdout || "");
 }
 
-/** True when a running Lumex.exe was started with --browser-share (e.g. via `npm run browser`). */
+/**
+ * True when a running Lumex has Browser access on: its viewer listener (127.0.0.1:47102, see
+ * web-share-viewer-server.ts) is up, or it was started with --browser-share. The command line alone
+ * is not enough: Windows hides it for a Lumex the logon auto-host task started, and Browser access
+ * can be turned on from the tray.
+ */
 function isBrowserShareRunning() {
   // Clean PSModulePath so Windows PowerShell 5.1 loads its own modules when started from PowerShell 7.
   const env = { ...process.env };
@@ -64,7 +69,10 @@ function isBrowserShareRunning() {
     [
       "-NoProfile",
       "-Command",
-      "Get-CimInstance Win32_Process -Filter \"Name='Lumex.exe'\" | ForEach-Object { $_.CommandLine }",
+      "Get-NetTCPConnection -State Listen -LocalAddress 127.0.0.1 -LocalPort 47102 -ErrorAction SilentlyContinue | " +
+        "Where-Object { (Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).ProcessName -eq 'Lumex' } | " +
+        "ForEach-Object { 'listener " + BROWSER_SHARE_ARG + "' }; " +
+        "Get-CimInstance Win32_Process -Filter \"Name='Lumex.exe'\" | ForEach-Object { $_.CommandLine }",
     ],
     { encoding: "utf8", windowsHide: true, env },
   );
@@ -74,6 +82,15 @@ function isBrowserShareRunning() {
 
 let resumeBrowserShare = forceBrowserShare;
 
+function waitUntilLumexExits(ms) {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    if (!isLumexRunning()) return true;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
+  }
+  return !isLumexRunning();
+}
+
 function stopRunningLumex() {
   if (!isLumexRunning()) return;
   if (!resumeBrowserShare && isBrowserShareRunning()) {
@@ -81,25 +98,34 @@ function stopRunningLumex() {
     console.log("[update:win] Browser access is on; it will be turned back on after the update.");
   }
   console.log("[update:win] Closing running Lumex.exe before installing...");
+  // `--quit` reaches the running Lumex through its single-instance handoff, including one the
+  // logon task started, which taskkill from this shell is denied. Builds before it ignore the flag.
+  if (existsSync(installedExe)) {
+    spawnSync(installedExe, ["--quit"], { stdio: "ignore", windowsHide: true, timeout: 15000 });
+    if (waitUntilLumexExits(10000)) return;
+  }
+
   spawnSync("taskkill", ["/IM", "Lumex.exe"], { stdio: "ignore", windowsHide: true });
+  if (waitUntilLumexExits(5000)) return;
 
-  const deadline = Date.now() + 5000;
-  while (Date.now() < deadline) {
-    if (!isLumexRunning()) return;
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
-  }
+  console.log("[update:win] Force-closing Lumex.exe...");
+  spawnSync("taskkill", ["/F", "/T", "/IM", "Lumex.exe"], { stdio: "ignore", windowsHide: true });
+  if (waitUntilLumexExits(3000)) return;
 
-  if (isLumexRunning()) {
-    console.log("[update:win] Force-closing Lumex.exe...");
-    spawnSync("taskkill", ["/F", "/T", "/IM", "Lumex.exe"], {
-      stdio: "ignore",
-      windowsHide: true,
-    });
-    const forceDeadline = Date.now() + 3000;
-    while (Date.now() < forceDeadline && isLumexRunning()) {
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
-    }
-  }
+  // A Lumex started by Task Scheduler (the logon auto-host task) or as administrator denies
+  // taskkill from a normal shell. Without this the installer aborts with exit code 2.
+  console.log("[update:win] Lumex.exe could not be closed from this shell; force-closing it via UAC...");
+  spawnSync("powershell.exe", [
+    "-NoProfile", "-Command",
+    "Start-Process -FilePath taskkill.exe -ArgumentList '/F','/T','/IM','Lumex.exe' -Verb RunAs -WindowStyle Hidden -Wait",
+  ], { stdio: "inherit", windowsHide: true });
+  if (waitUntilLumexExits(5000)) return;
+
+  console.error(
+    "[update:win] Lumex.exe is still running and could not be closed.\n" +
+    "[update:win] Quit Lumex from its tray icon, or run `taskkill /F /T /IM Lumex.exe` in an elevated terminal, then run this again.",
+  );
+  process.exit(1);
 }
 
 const builderEnv = { CSC_IDENTITY_AUTO_DISCOVERY: "false" };

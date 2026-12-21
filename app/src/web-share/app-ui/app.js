@@ -82,7 +82,7 @@ async function hlsParamsFor(item) {
   probeVideo ||= document.createElement("video");
   // The same start Play uses (play(): resume position, whole seconds).
   const startSec = Math.floor(view.resumePosition(item.progress));
-  return hlsPrewarmParams(info, startSec, loadQuality(), mediaEnv(probeVideo, window));
+  return hlsPrewarmParams(info, startSec, loadQuality(), mediaEnv(probeVideo, window), item.id);
 }
 
 // Player devices ask the host to warm a movie before Play: its Drive bytes, and for HLS movies the
@@ -529,6 +529,7 @@ function syncUploadUi() {
   if (!allowTransfers) {
     state.transfers = [];
     setTransfersOpen(false);
+    $("meBadge").hidden = true;
   }
   if (!allowUpload && $("uploadDialog").open) {
     $("uploadDialog").close();
@@ -548,6 +549,8 @@ function renderTransfers() {
   const badge = $("transfersBadge");
   badge.hidden = activeCount === 0;
   badge.textContent = String(activeCount);
+  $("meBadge").hidden = activeCount === 0;
+  $("meBadge").textContent = String(activeCount);
 
   const summary = $("transfersSummary");
   if (activeCount > 0) summary.textContent = `${activeCount} active`;
@@ -555,11 +558,9 @@ function renderTransfers() {
   else summary.textContent = "";
 
   const container = $("transfersList");
-  if (!list.length) {
-    container.replaceChildren(view.buildTransfersEmpty(document));
-    return;
-  }
-  container.replaceChildren(...list.map((transfer) => view.buildTransferRow(document, transfer)));
+  if (!list.length) container.replaceChildren(view.buildTransfersEmpty(document));
+  else container.replaceChildren(...list.map((transfer) => view.buildTransferRow(document, transfer)));
+  refreshMePage();
 }
 
 function revokeTransferCapabilities() {
@@ -667,23 +668,27 @@ function bindUploadUi() {
     setTransfersOpen(next);
     if (next) void loadTransfers();
   });
-  $("transfersList").addEventListener("click", async (e) => {
-    if (!canCancelTransfer()) return;
+  $("transfersList").addEventListener("click", (e) => {
     const btn = e.target.closest("button[data-cancel-job]");
-    if (!btn || btn.disabled) return;
-    const jobId = btn.dataset.cancelJob;
-    if (!jobId) return;
-    btn.disabled = true;
-    try {
-      await lumex.cancelTransfer(jobId);
-      showToast("Transfer stopped", "info");
-      void loadTransfers();
-    } catch (err) {
-      if (err?.status === 401) return handleAuthLost(err);
-      btn.disabled = false;
-      showToast(err?.code === "forbidden" ? "Only transfers on this host can be stopped." : "Could not stop transfer.", "error");
-    }
+    if (btn) void cancelTransferFrom(btn);
   });
+}
+
+/** A transfer's Stop button, in the sidebar popover or on the Me page. */
+async function cancelTransferFrom(btn) {
+  if (!canCancelTransfer() || btn.disabled) return;
+  const jobId = btn.dataset.cancelJob;
+  if (!jobId) return;
+  btn.disabled = true;
+  try {
+    await lumex.cancelTransfer(jobId);
+    showToast("Transfer stopped", "info");
+    void loadTransfers();
+  } catch (err) {
+    if (err?.status === 401) return handleAuthLost(err);
+    btn.disabled = false;
+    showToast(err?.code === "forbidden" ? "Only transfers on this host can be stopped." : "Could not stop transfer.", "error");
+  }
 }
 
 // ---------- Toast ----------
@@ -727,7 +732,12 @@ const VIEW_TITLES = Object.freeze({
   watchlist: "Watchlist",
   recent: "Recently Added",
   unwatched: "Unwatched",
+  // Phone tabs (no sidebar row): the Search screen with its field, and Me.
+  search: "Search",
+  me: "Me",
 });
+/** The lists that live under Me on a phone, so the Me tab stays lit while one is open. */
+const ME_LISTS = new Set(["continue", "favorites", "watchlist", "recent", "unwatched"]);
 const VIEW_EMPTY = Object.freeze({
   continue: ["Nothing in progress", "Movies you start watching show up here."],
   favorites: ["No favorites yet", "Star a movie on its page to add it here."],
@@ -765,6 +775,115 @@ function renderSidebar() {
   }));
 }
 
+/**
+ * The Me page: the Library lists and the sidebar footer's settings, as rows. Labels and visibility
+ * come from the sidebar's own controls, which enterHome/syncUploadUi/renderScreenChip keep current.
+ */
+function mePage() {
+  const allowHistory = state.capabilities.allowHistory;
+  const lists = [
+    { id: "continue", label: "Continue Watching", iconName: "playCircle", count: continueItems().length, show: allowHistory },
+    { id: "favorites", label: "Favorites", iconName: "star", count: favoriteItems().length, always: true },
+    { id: "watchlist", label: "Watchlist", iconName: "bookmark", count: watchlistItems().length, always: true },
+    { id: "recent", label: "Recently Added", iconName: "clock", count: recentItems().length, show: showRecent() },
+    { id: "unwatched", label: "Unwatched", iconName: "eye", count: unwatchedItems().length, show: allowHistory },
+  ].filter((list) => list.always || (list.show && list.count > 0));
+
+  const settings = [];
+  if (!$("screenChip").hidden) {
+    const screen = currentScreen();
+    settings.push({ action: "screen", label: "Play on", iconName: "tv", detail: screen ? screen.name : "No screens", online: Boolean(screen?.online) });
+  }
+  if (!$("connectPhoneBtn").hidden) settings.push({ action: "connect-phone", label: "Connect phone", iconName: "phone" });
+  if (canUpload()) settings.push({ action: "add-movie", label: "Add movie", iconName: "plus" });
+  settings.push({ action: "settings", label: "Subtitle appearance", iconName: "captions" });
+  if (!$("modeLink").hidden) {
+    settings.push({ href: $("modeLink").getAttribute("href") || "/remote", label: $("modeLinkLabel").textContent, iconName: "playCircle" });
+  }
+
+  const transfers = canViewTransfers()
+    ? {
+        summary: $("transfersSummary").textContent,
+        nodes: state.transfers.length
+          ? state.transfers.map((transfer) => view.buildTransferRow(document, transfer))
+          : [view.buildTransfersEmpty(document)],
+      }
+    : null;
+
+  const status = $("connectionStatus");
+  return view.buildMePage(document, {
+    account: {
+      initial: $("avatarInitial").textContent,
+      name: $("menuDeviceName").textContent,
+      host: $("menuHostName").textContent,
+      status: status.hidden ? null : { tone: status.dataset.tone, text: $("connectionText").textContent },
+    },
+    lists,
+    settings,
+    transfers,
+    signOut: $("disconnectBtnLabel").textContent,
+  });
+}
+
+/** Re-renders Me when something it shows changes (screens, transfers, the connection). */
+function refreshMePage() {
+  if (state.view === "me" && !state.query.trim() && !state.detailId) renderHome();
+}
+
+function runMeAction(action) {
+  if (action === "screen") openScreenDialog();
+  else if (action === "connect-phone") openConnectDialog();
+  else if (action === "add-movie") openUploadDialog();
+  else if (action === "settings") $("settingsBtn").click();
+  else if (action === "sign-out") $("disconnectBtn").click();
+}
+
+// ---------- Phone tab bar (640px and narrower, in place of the sidebar) ----------
+
+const phoneLayout = window.matchMedia?.("(max-width: 640px)") || null;
+const isPhoneLayout = () => Boolean(phoneLayout?.matches);
+
+function activeTab() {
+  if (state.query || state.view === "search") return "search";
+  if (state.view === "me" || ME_LISTS.has(state.view)) return "me";
+  return "home";
+}
+
+function syncTabBar() {
+  const tab = activeTab();
+  document.body.classList.toggle("tab-search", tab === "search");
+  document.querySelectorAll("#tabBar [data-tab]").forEach((btn) => {
+    if (btn.dataset.tab === tab) btn.setAttribute("aria-current", "page");
+    else btn.removeAttribute("aria-current");
+  });
+}
+
+/** On a phone the search field lives on the Search screen; elsewhere it goes back above the sidebar lists. */
+function syncPhoneLayout() {
+  const phone = isPhoneLayout();
+  document.body.classList.toggle("phone-tabs", phone);
+  const box = $("searchBox");
+  if (phone && box.parentElement !== $("phoneSearchSlot")) $("phoneSearchSlot").append(box);
+  else if (!phone && box.parentElement === $("phoneSearchSlot")) $("sidebar").insertBefore(box, $("sidebar").querySelector(".sidebar-scroll"));
+  if (phone) setSidebarOpen(false);
+  syncTabBar();
+}
+
+/** The Search tab: back to the results if there are some, otherwise the empty field with the keyboard up. */
+function openSearchTab() {
+  const route = { view: "search", query: state.query, movie: "", player: false };
+  if (sameRoute(route, currentRoute())) window.scrollTo(0, 0);
+  else navigate(route, { search: Boolean(route.query) });
+  // Inside the tap, so iOS raises the keyboard.
+  if (!state.query) $("searchInput").focus();
+}
+
+function selectTab(tab) {
+  if (tab === "home") setView("all");
+  else if (tab === "me") setView("me");
+  else if (tab === "search") openSearchTab();
+}
+
 /** Home's shelves, as on the desktop: Continue Watching, Favorites, Watchlist, the host's generated shelves, then All Movies. */
 function homeSections(rendered) {
   const sections = [];
@@ -797,6 +916,11 @@ function renderHome() {
     nodes = matches.length
       ? view.buildCards(document, matches, rendered)
       : [view.buildEmpty(document, `No matches for "${query}"`, "Try a different title, genre or name.")];
+  } else if (state.view === "me") {
+    className += " is-me";
+    nodes = [mePage()];
+  } else if (state.view === "search") {
+    nodes = [view.buildEmpty(document, "Search your library", "Find movies by title, genre or cast.")];
   } else if (!state.items.length) {
     nodes = [view.buildEmpty(document, "No shared movies yet", "Choose movies to share in Lumex on the host computer.")];
   } else if (state.view === "all") {
@@ -821,6 +945,7 @@ function renderHome() {
   $("pageTitle").textContent = state.view === "all" ? "" : VIEW_TITLES[state.view] || "";
   $("statsBar").replaceChildren(view.buildStats(document, shown, state.items.length));
   renderSidebar();
+  syncTabBar();
   home.querySelectorAll(".home-row-strip").forEach((strip) => strip.addEventListener("scroll", syncRowArrows, { passive: true }));
   queueMicrotask(syncRowArrows);
 }
@@ -857,7 +982,10 @@ function routeFromHash(hash = window.location.hash) {
   let arg = "";
   try { arg = slash < 0 ? "" : decodeURIComponent(path.slice(slash + 1)); } catch { arg = ""; }
   if (head === "movie" && arg) route.movie = arg;
-  else if (head === "search" && arg) route.query = arg;
+  else if (head === "search" && arg) {
+    route.view = "search";
+    route.query = arg;
+  }
   else if (VIEW_TITLES[head]) route.view = head;
   return route;
 }
@@ -975,7 +1103,8 @@ function scrollRow(btn) {
 const narrowLayout = window.matchMedia?.("(max-width: 959px)") || null;
 
 function setSidebarOpen(open) {
-  const collapsed = document.body.classList.contains("sidebar-collapsed");
+  // Phones have the tab bar instead of the overlay.
+  const collapsed = document.body.classList.contains("sidebar-collapsed") && !document.body.classList.contains("phone-tabs");
   const show = Boolean(open) && collapsed;
   document.body.classList.toggle("sidebar-open", show);
   $("sidebarOpenBtn")?.setAttribute("aria-expanded", String(show));
@@ -1402,6 +1531,8 @@ window.addEventListener("message", (e) => {
     afterPlayerClosed();
     // Closed from the player's own Stop: drop its history entry so Back doesn't land on it again.
     if (!closedByBack && history.state?.lumexRoute?.player) history.back();
+  } else if (type === "lumex-player-tracks" && fromPlayer && typeof e.data?.movieId === "string") {
+    movieInfoRequests.delete(e.data.movieId); // The remembered tracks changed: the next Play preload re-reads them.
   } else if (type === "lumex-player-fullscreen" && fromPlayer) {
     setPlayerFramePseudoFullscreen(e.data?.active === true);
   } else if (type === "lumex-player-expired") {
@@ -1469,12 +1600,13 @@ async function play(item, fromStart) {
 function renderScreenChip() {
   const isRemote = state.session?.role === "remote";
   $("screenChip").hidden = !isRemote;
-  if (!isRemote) return;
+  if (!isRemote) return refreshMePage();
   pickDefaultScreen();
   const screen = currentScreen();
   $("screenChipName").textContent = screen ? screen.name : "No screens";
   $("screenChipDot").classList.toggle("is-online", Boolean(screen?.online));
   renderDetail();
+  refreshMePage();
 }
 
 function openScreenDialog() {
@@ -1501,8 +1633,9 @@ function setQuery(value) {
   }
 }
 
-/** "/" and a collapsed sidebar: open the overlay first, then focus the field. */
+/** "/": the Search tab on a phone; a collapsed sidebar opens its overlay first, then focus the field. */
 function focusSearch() {
+  if (isPhoneLayout()) return openSearchTab();
   if (document.body.classList.contains("sidebar-collapsed")) setSidebarOpen(true);
   $("searchInput").focus();
   $("searchInput").select();
@@ -1520,6 +1653,7 @@ function setMenuOpen(open) {
 function setConnection(connected) {
   $("connectionStatus").dataset.tone = connected ? "ok" : "warn";
   $("connectionText").textContent = connected ? "Connected" : "Reconnecting";
+  refreshMePage();
 }
 
 // ---------- Images ----------
@@ -1566,6 +1700,12 @@ function bindEvents() {
   wireImages($("moviePageContent"));
 
   $("home").addEventListener("click", (e) => {
+    const meView = e.target.closest("[data-me-view]");
+    if (meView) return setView(meView.dataset.meView);
+    const meAction = e.target.closest("button[data-me-action]");
+    if (meAction) return runMeAction(meAction.dataset.meAction);
+    const cancel = e.target.closest("button[data-cancel-job]");
+    if (cancel) return void cancelTransferFrom(cancel);
     const retry = e.target.closest('[data-action="retry-library"]');
     if (retry) {
       if (state.session) void loadLibrary();
@@ -1628,11 +1768,18 @@ function bindEvents() {
   $("sidebarScrim").addEventListener("click", () => setSidebarOpen(false));
   syncSidebarLayout();
   narrowLayout?.addEventListener?.("change", syncSidebarLayout);
+  $("tabBar").addEventListener("click", (e) => {
+    const tab = e.target.closest("[data-tab]");
+    if (tab) selectTab(tab.dataset.tab);
+  });
+  syncPhoneLayout();
+  phoneLayout?.addEventListener?.("change", syncPhoneLayout);
 
   $("searchInput").addEventListener("input", (e) => setQuery(e.target.value));
   // On a phone the sidebar overlay covers the results: the keyboard's Search key closes it.
+  // On the phone Search screen it just puts the keyboard away.
   $("searchInput").addEventListener("keydown", (e) => {
-    if (e.key !== "Enter" || !document.body.classList.contains("sidebar-open")) return;
+    if (e.key !== "Enter" || !(document.body.classList.contains("sidebar-open") || isPhoneLayout())) return;
     e.preventDefault();
     setSidebarOpen(false);
     $("searchInput").blur();

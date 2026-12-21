@@ -32,10 +32,12 @@ Quiet: the artwork carries the page, and the text sits on it with as few parts a
 - Title, then the facts as one `--font-mono` line, then the synopsis with a plain-text More. No ruled cells or boxed groups.
 - Play is the only filled control (light `--accent`, `--pop-radius` corners). Watched, Favorite, Watchlist, Share to TV and ⋯ are bare icons with no border or fill until hover; state shows only as icon color.
 - Backdrops show as a mono `1 / 5` counter that steps to the next one, not dots.
+- On phones (640px and narrower) the uncropped 16:9 backdrop sits on top with the text below it, Play fills the width, and the bare icons get a short caption underneath.
 
 ## Layout
 
 - Two layers: a translucent base layer holding the sidebar, and an opaque raised pane card (`.main-pane`) that scrolls on its own. Never make the card darker than the base.
+- Web Sharing on phones (640px and narrower) swaps the sidebar for a bottom tab bar: Home, Search, Me. Me holds the Library lists and the device settings as grouped rows. The active tab shows only as brighter text, never a filled pill.
 - Artwork dominates: the poster grid is the default library view, and posters are artwork only (details live on the movie page).
 - Respect platform titlebars: traffic lights on macOS, caption buttons and the caption strip on Windows. Controls inside drag regions must be `no-drag`.
 
@@ -50,4 +52,4 @@ Quiet: the artwork carries the page, and the text sits on it with as few parts a
 
 ## Native players
 
-The macOS (AppKit) and Windows (painted GDI+) playback HUDs are native and live outside styles.css. All players share the macOS layout and scale: back / play-pause / forward in the middle of the picture (52, 76, 52px); at the bottom a 1080px column with the seek line and its times on the bottom row and, above it, the title on the left and volume, track tools and fullscreen on the right. The macOS player draws these on Liquid Glass. The Windows player and the Web Sharing player draw them as bare icons with a soft shadow over the bottom fade: no plates and no imitation glass.
+The macOS (AppKit) and Windows (painted GDI+) playback HUDs are native and live outside styles.css. All players share the macOS layout and scale: back / play-pause / forward in the middle of the picture (52, 76, 52px); at the bottom a 1080px column with the seek line and its times on the bottom row and, above it, the title on the left and volume, track tools and fullscreen on the right. The macOS player draws these on Liquid Glass. The Windows player and the Web Sharing player draw them as bare icons with a soft shadow over the bottom fade: no plates and no imitation glass. On phones the Web Sharing player switches to a larger touch layout: Back and the title top-left, a wide 56/84px centre transport, and the seek line above centred track tools that carry text labels in landscape. There, Audio and Subtitles share one button, and the track menus open full screen over the blurred picture (the Audio & subtitles page pauses playback). Playback info is the macOS inspector's card everywhere: two columns of label · value rows under small caps section headers.

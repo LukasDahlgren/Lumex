@@ -97,6 +97,19 @@ test("a remembered track that is gone falls back to the language preferences", (
   assert.equal(resolveTrackChoice([{ id: 7, type: "audio", lang: "jpn", codec: "aac" }], "audio", audio), "7");
 });
 
+test("a choice saved with another tag form of the same language is still found (mpv en-US vs FFmpeg eng)", () => {
+  // Web Sharing saves FFmpeg's ISO 639-2 codes; mpv reports the file's IETF tags.
+  const mpv = [
+    { id: 1, type: "audio", lang: "en-US", codec: "truehd" },
+    { id: 2, type: "audio", lang: "en-US", codec: "ac3" },
+    { id: 1, type: "sub", lang: "en", codec: "subrip" },
+    { id: 2, type: "sub", lang: "sv", codec: "subrip" },
+  ];
+  assert.equal(resolveTrackChoice(mpv, "audio", { id: 2, lang: "eng", codec: "ac3", ordinal: 1 }), "2");
+  assert.equal(resolveTrackChoice(mpv, "sub", { id: 2, lang: "swe", forced: false, ordinal: 0 }), "2");
+  assert.equal(resolveTrackChoice(mpv, "sub", { id: 2, lang: "ger", ordinal: 0 }), undefined);
+});
+
 test("stored track choices are validated", () => {
   const audio = describeTrack(tracks, "audio", "2");
   assert.deepEqual(validMovieSettings({ audio, subtitle: { off: true, id: 4 }, subtitleTrack: "3" }), { subtitleTrack: "3", audio, subtitle: { off: true } });

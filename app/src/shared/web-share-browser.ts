@@ -77,8 +77,13 @@ export interface BrowserLibrary {
 }
 
 export type BrowserMovieInfo = Pick<WebShareMovieInfo,
-  "movieId" | "delivery" | "audioTracks" | "subtitleTracks" | "playback" | "sourceVideo" | "subtitlePosition"
+  "movieId" | "delivery" | "audioTracks" | "subtitleTracks" | "playback" | "sourceVideo" | "subtitlePosition" | "remembered"
 >;
+
+/** POST /api/tracks: the track the viewer just picked (one field per post). subtitleTrackId null = off. */
+export type BrowserTrackChoice =
+  | { movieId: string; audioTrackId: string }
+  | { movieId: string; subtitleTrackId: string | null };
 
 export type BrowserApiError =
   | { ok: false; error: "unauthenticated" | "forbidden" | "not_found" | "bad_request" | "unavailable" }
@@ -102,6 +107,7 @@ export interface WebShareBrowserApi {
   "POST /api/playback": BrowserEndpoint<{ ok: true }, { token: string; stop: boolean; positionSec?: number; durationSec?: number; status?: "playing" | "paused" | "ended" }>;
   "POST /api/favorite": ListEndpoint;
   "POST /api/watchlist": ListEndpoint;
+  "POST /api/tracks": BrowserEndpoint<{ ok: true }, BrowserTrackChoice>;
 }
 
 // Host-side admission is per logical playback. Media requests reuse the server-issued

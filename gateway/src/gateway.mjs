@@ -36,6 +36,7 @@ const RANGE_RE = /^bytes=(?:\d{1,15}-\d{0,15}|-\d{1,15})$/;
 const LOCATION_RE = /^\/(?!\/)[A-Za-z0-9._~\/?=&-]{0,512}$/;
 const COOKIE_VALUE_RE = /^[A-Za-z0-9._-]{1,256}$/;
 const MOVIE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const TRACK_ID_RE = /^[A-Za-z0-9_-]{1,32}$/; // track ids in app/src/main/web-share-viewer-policy.ts
 
 function cookie(name, value, maxAgeSec) {
   const parts = [`${name}=${value}`, "Path=/", "Secure", "HttpOnly", "SameSite=Strict"];
@@ -308,7 +309,7 @@ export function createGateway({ config, now = () => Date.now(), logger = () => {
   // ----- sessions -----
 
   function browserSession(s) {
-    return { role: s.role, permissions: [...VIEWER_PERMISSIONS], csrfToken: s.csrfToken, expiresAtMs: sessions.expiresAt(s) };
+    return { role: s.role, permissions: [...VIEWER_PERMISSIONS], csrfToken: s.csrfToken, expiresAtMs: sessions.expiresAt(s), supportsVideoReason: true };
   }
 
   function setSessionCookie(res, token) {
@@ -603,8 +604,11 @@ export function createGateway({ config, now = () => Date.now(), logger = () => {
       }
       if (!isJsonType(req)) return sendJson(res, 400, { ok: false, error: "bad_request" });
       const lease = c.path === "/api/playback";
+      const tracks = c.path === "/api/tracks";
       const raw = await readBody(req, L.maxApiBodyBytes);
-      const parsed = lease
+      const parsed = tracks
+        ? parseExactJson(raw, ["movieId", "audioTrackId"]) ?? parseExactJson(raw, ["movieId", "subtitleTrackId"])
+        : lease
         ? parseExactJson(raw, ["token", "stop"]) ?? parseExactJson(raw, ["token", "stop", "status"]) ??
           parseExactJson(raw, ["token", "stop", "status", "reportSeq"]) ??
           parseExactJson(raw, ["token", "stop", "positionSec", "durationSec", "status"]) ??
@@ -626,6 +630,16 @@ export function createGateway({ config, now = () => Date.now(), logger = () => {
           return sendJson(res, 400, { ok: false, error: "bad_request" });
         }
         body = Buffer.from(JSON.stringify(parsed));
+      } else if (tracks) {
+        const audio = parsed && "audioTrackId" in parsed;
+        const id = audio ? parsed.audioTrackId : parsed?.subtitleTrackId;
+        if (!parsed || typeof parsed.movieId !== "string" || !MOVIE_ID_RE.test(parsed.movieId) ||
+            !(TRACK_ID_RE.test(typeof id === "string" ? id : "") || (!audio && id === null))) {
+          return sendJson(res, 400, { ok: false, error: "bad_request" });
+        }
+        body = Buffer.from(JSON.stringify(audio
+          ? { movieId: parsed.movieId, audioTrackId: id }
+          : { movieId: parsed.movieId, subtitleTrackId: id }));
       } else {
         if (!parsed || typeof parsed.movieId !== "string" || !MOVIE_ID_RE.test(parsed.movieId) || typeof parsed.on !== "boolean") {
           return sendJson(res, 400, { ok: false, error: "bad_request" });

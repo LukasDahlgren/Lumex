@@ -45,13 +45,19 @@ export async function canDecode(codec, source, env) {
     // Safari's native HLS player: canPlayType is the closest question it answers synchronously.
     if (typeof env.canPlayType === "function") {
       const answer = env.canPlayType(type);
-      if (answer === "") return false;
+      if (answer === "") {
+        env.onVideoRejection?.("canplaytype");
+        return false;
+      }
     }
   } else {
     const MS = env.MediaSource;
     if (MS && typeof MS.isTypeSupported === "function") {
       try {
-        if (!MS.isTypeSupported(type)) return false;
+        if (!MS.isTypeSupported(type)) {
+          env.onVideoRejection?.("mse");
+          return false;
+        }
       } catch {
         // Treat a throwing check as unknown.
       }
@@ -70,7 +76,10 @@ export async function canDecode(codec, source, env) {
           framerate: Number(source.frameRate) || 24,
         },
       });
-      if (result && result.supported === false) return false;
+      if (result && result.supported === false) {
+        env.onVideoRejection?.("capabilities");
+        return false;
+      }
     } catch {
       // Older engines reject unknown fields; keep the answer from the checks above.
     }

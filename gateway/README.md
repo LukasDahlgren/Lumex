@@ -75,8 +75,9 @@ Paths may contain only unreserved characters. Percent-encoding, backslashes, dot
 | `GET /api/library`, `/api/movie/:id`, `/api/poster/:id`, `/api/stream/:id`, `/api/art/:id/:kind` | Proxied. |
 | `POST /api/playback` | Exact origin and session CSRF. Send `{token, stop}` to renew or release without extending login idle time. Include `positionSec`, `durationSec` and `status` together to update shared progress for the movie bound to this session’s token. |
 | `POST /api/favorite`, `POST /api/watchlist` | Exact `Origin`, session CSRF, and exactly `{movieId, on}`, re-serialized before forwarding. |
+| `POST /api/tracks` | Exact `Origin`, session CSRF, and exactly `{movieId, audioTrackId}` or `{movieId, subtitleTrackId}` (`null` = subtitles off), re-serialized before forwarding. The host saves the choice to the per-movie track memory the desktop player uses. |
 | `GET`/`HEAD /s/:token/media/:id`, `/s/:token/file/:id` | Proxied media. Allows one `Range` only. Status 200, 206 and 416 and the length and range headers pass through. HEAD sends no body. |
-| `GET /s/:token/hls/:id/<host HLS path>` | Proxied. Allowed query keys: `quality`, `video`, `sound`, `audio`, `aacOnly`, `start`. |
+| `GET /s/:token/hls/:id/<host HLS path>` | Proxies `quality`, `video`, `sound`, `audio`, `aacOnly` and `start`. Only the master playlist accepts `videoReason`, advertised by `supportsVideoReason` in the session. |
 | `GET /s/:token/subs/:id/:track.vtt` | Browser WebVTT subtitles only. |
 | Everything else | 404 or 405, including `/remote`, `/api/events`, `/api/transfers`, `/api/screens`, `/i/…`, `/s/*/live/…`, `OPTIONS` and HEAD on non-media routes. |
 

@@ -4,7 +4,9 @@
  * owner routes matched requests here with a validated BrowserSessionContext.
  *
  * The catalog adapter is read-only by construction (WebShareViewerCatalog): no progress writes,
- * track memory, prefetch, owner list, Drive mutation, job or transfer callbacks exist on it.
+ * track memory, prefetch, owner list, Drive mutation, job or transfer callbacks exist on it. Track
+ * memory is a separate service option: Web Share is for the owner, so a browser shares the desktop
+ * player's per-movie audio/subtitle choice the same way it shares watch progress.
  */
 import type { Readable } from "node:stream";
 import {
@@ -18,7 +20,9 @@ import {
 } from "../shared/web-share-browser";
 import type { WebShareLibrary, WebShareMovieInfo, WebShareSourceVideo } from "../shared/web-share-protocol";
 import { MOVIE_ID_RE, sanitizeLibrary, sanitizeMovieInfo } from "./web-share-sanitize";
-import { parseViewerListBody, roleCan } from "./web-share-viewer-policy";
+import { parseViewerListBody, parseViewerTrackBody, roleCan } from "./web-share-viewer-policy";
+import { describeWebTrack, resolveWebTrack } from "./web-share-track-memory";
+import type { TrackChoice } from "./movie-playback-settings";
 import { ViewerListsError, type ViewerListName, type WebShareViewerLists } from "./web-share-viewer-lists";
 
 // ---------- Read-only adapter contract ----------
@@ -60,7 +64,7 @@ export interface WebShareViewerStreaming {
 
 /**
  * Everything a browser viewer may reach on the host. Each call rechecks current sharing.
- * Deliberately absent: onProgress, readTrackMemory, saveTrackMemory, setFavorite, setWatchlist,
+ * Deliberately absent: onProgress, readTrackMemory, saveTrackMemory (service options instead), setFavorite, setWatchlist,
  * prefetch, cancelPrefetch, listTransfers, uploadUrl, cancelTransfer.
  */
 export interface WebShareViewerCatalog {
@@ -166,11 +170,21 @@ function projectSourceVideo(raw: unknown): WebShareSourceVideo | undefined {
   return out;
 }
 
-/** Movie info for a browser: delivery, tracks, playback and source video. No remembered tracks. */
-export function projectBrowserMovieInfo(info: WebShareMovieInfo, movieId: string): BrowserMovieInfo | null {
+type TrackMemory = { audio?: TrackChoice; subtitle?: TrackChoice };
+
+/** Movie info for a browser: delivery, tracks, playback, source video and the remembered track choice. */
+export function projectBrowserMovieInfo(info: WebShareMovieInfo, movieId: string, memory?: TrackMemory | null): BrowserMovieInfo | null {
   const clean = sanitizeMovieInfo(info, movieId);
   if (!clean) return null;
   const sourceVideo = projectSourceVideo(info.sourceVideo);
+  // Host-resolved only: an incoming `remembered` field on `info` is never passed through.
+  const remembered: NonNullable<BrowserMovieInfo["remembered"]> = {};
+  if (memory) {
+    const audioTrackId = resolveWebTrack(clean.audioTracks, "audio", memory.audio);
+    const subtitleTrackId = resolveWebTrack(clean.subtitleTracks, "sub", memory.subtitle);
+    if (typeof audioTrackId === "string") remembered.audioTrackId = audioTrackId;
+    if (subtitleTrackId !== undefined) remembered.subtitleTrackId = subtitleTrackId;
+  }
   return {
     movieId: clean.movieId,
     delivery: clean.delivery,
@@ -179,6 +193,7 @@ export function projectBrowserMovieInfo(info: WebShareMovieInfo, movieId: string
     playback: clean.playback,
     ...(sourceVideo ? { sourceVideo } : {}),
     ...(clean.subtitlePosition !== undefined ? { subtitlePosition: clean.subtitlePosition } : {}),
+    ...(Object.keys(remembered).length ? { remembered } : {}),
   };
 }
 
@@ -200,6 +215,10 @@ export interface WebShareViewerServiceOptions {
   setFavorite?(movieId: string, on: boolean): boolean | Promise<boolean>;
   /** Account-synced watchlist writer (used when `lists` is not provided). */
   setWatchlist?(movieId: string, on: boolean): boolean | Promise<boolean>;
+  /** The desktop player's per-movie track memory, read back as BrowserMovieInfo.remembered. */
+  readTrackMemory?(movieId: string): TrackMemory | null;
+  /** Remember a browser's track choice for this movie on every Lumex player. False when not found. */
+  saveTrackMemory?(movieId: string, patch: TrackMemory): boolean;
 }
 
 const LIST_FOR: Record<"favorite" | "watchlist", { list: ViewerListName; permission: BrowserPermission }> = {
@@ -216,12 +235,16 @@ export class WebShareViewerService {
   private readonly lists?: WebShareViewerLists;
   private readonly writeFavorite?: (movieId: string, on: boolean) => boolean | Promise<boolean>;
   private readonly writeWatchlist?: (movieId: string, on: boolean) => boolean | Promise<boolean>;
+  private readonly readTrackMemory?: (movieId: string) => TrackMemory | null;
+  private readonly saveTrackMemory?: (movieId: string, patch: TrackMemory) => boolean;
 
   constructor(opts: WebShareViewerServiceOptions) {
     this.catalog = opts.catalog;
     this.lists = opts.lists;
     this.writeFavorite = opts.setFavorite;
     this.writeWatchlist = opts.setWatchlist;
+    this.readTrackMemory = opts.readTrackMemory;
+    this.saveTrackMemory = opts.saveTrackMemory;
   }
 
   private require(session: BrowserSessionContext, permission: BrowserPermission): void {
@@ -253,9 +276,35 @@ export class WebShareViewerService {
       throw new ViewerApiError(404, "not_found");
     }
     const info = await this.catalog.streaming.movieInfo(movieId, { ...call, client: session.sessionId });
-    const clean = info && projectBrowserMovieInfo(info, movieId);
+    const clean = info && projectBrowserMovieInfo(info, movieId, this.readTrackMemory?.(movieId));
     if (!clean) throw new ViewerApiError(404, "not_found");
     return clean;
+  }
+
+  /**
+   * POST /api/tracks: the viewer picked an audio or subtitle track. Saved to the per-movie memory the
+   * desktop and TV players share. Accepts exactly {movieId, audioTrackId} or {movieId, subtitleTrackId}.
+   */
+  async saveTracks(session: BrowserSessionContext, body: unknown, call: WebShareViewerStreamCall = {}): Promise<{ ok: true }> {
+    this.require(session, "play");
+    const parsed = parseViewerTrackBody(body);
+    if (!parsed) throw new ViewerApiError(400, "bad_request");
+    if (!this.catalog.isShared(parsed.movieId)) throw new ViewerApiError(404, "not_found");
+    const save = this.saveTrackMemory;
+    if (!save) throw new ViewerApiError(503, "unavailable");
+    const info = await this.catalog.streaming.movieInfo(parsed.movieId, { ...call, client: session.sessionId });
+    const clean = info && sanitizeMovieInfo(info, parsed.movieId);
+    if (!clean) throw new ViewerApiError(404, "not_found");
+    const patch: TrackMemory = {};
+    if (parsed.audioTrackId !== undefined) {
+      const audio = describeWebTrack(clean.audioTracks, "audio", parsed.audioTrackId);
+      if (audio) patch.audio = audio;
+    } else if (parsed.subtitleTrackId !== undefined) {
+      const subtitle = describeWebTrack(clean.subtitleTracks, "sub", parsed.subtitleTrackId);
+      if (subtitle) patch.subtitle = subtitle;
+    }
+    if (Object.keys(patch).length && !save(parsed.movieId, patch)) throw new ViewerApiError(404, "not_found");
+    return { ok: true };
   }
 
   /**
