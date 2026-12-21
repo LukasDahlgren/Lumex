@@ -745,7 +745,16 @@ export class WebShareHls implements WebShareStreaming {
    * for Windows NVENC).
    */
   prewarmHls(movieId: string, params: HlsPrewarmParams, client: string | undefined, reason: "page" | "hover" = "page"): void {
-    if (reason !== "page" || !client) return;
+    if (reason === "page" && client) this.startHlsPrewarm(movieId, params, client, false);
+  }
+
+  /**
+   * `fromMaster`: the player asked for a transcoded master playlist and will read the segment at
+   * `start` next. The playlist needs the init segment, so start that pipeline now and take the init
+   * from it, rather than run one encoder for the init and then a second one for the segment. This
+   * also covers a quality switch, where the client still has a pipeline for the previous quality.
+   */
+  private startHlsPrewarm(movieId: string, params: HlsPrewarmParams, client: string, fromMaster: boolean): PrewarmedHls | undefined {
     const start = typeof params.start === "number" && Number.isFinite(params.start) && params.start >= 0 && params.start <= 86400
       ? params.start
       : 0;
@@ -758,12 +767,12 @@ export class WebShareHls implements WebShareStreaming {
     const existing = this.prewarmedHls.get(client);
     if (existing && existing.signature === signature && (!existing.session || existing.session.isPrewarm)) {
       this.armHlsPrewarmTtl(existing);
-      return;
+      return existing;
     }
     if (existing) this.discardHlsPrewarm(existing, "replaced");
     // This client is (or just was) playing the movie: its session serves Play, idle ones expire on their own.
     const playing = [...this.sessions].some((s) => s.client === client && !s.isPrewarm && s.movieId === movieId);
-    if (playing || this.activeClientLive.has(client)) {
+    if ((playing && !fromMaster) || this.activeClientLive.has(client)) {
       webHlsLog(`prewarm-skip movie=${movieId} reason=playing`);
       return;
     }
@@ -783,16 +792,17 @@ export class WebShareHls implements WebShareStreaming {
     };
     this.prewarmedHls.set(client, pw);
     this.armHlsPrewarmTtl(pw);
-    webHlsLog(`prewarm-start movie=${movieId} start=${start.toFixed(1)}s quality=${quality} video=${video}`);
+    webHlsLog(`prewarm-start movie=${movieId} start=${start.toFixed(1)}s quality=${quality} video=${video}${fromMaster ? " via=master" : ""}`);
     let markReady!: () => void;
     pw.ready = new Promise<void>((resolve) => { markReady = resolve; });
-    void this.runHlsPrewarm(pw, start, audio, { quality, video, sound }, params.preferAac === true, markReady)
+    void this.runHlsPrewarm(pw, start, audio, { quality, video, sound }, params.preferAac === true, markReady, fromMaster)
       .catch((err) => {
         if (this.prewarmedHls.get(client) !== pw) return;
         const name = (err as Error | null)?.name;
         this.discardHlsPrewarm(pw, name === "AbortError" ? "aborted" : "failed", name === "AbortError" ? undefined : (err as Error)?.message);
       })
       .finally(markReady);
+    return pw;
   }
 
   /** `POST /api/prefetch { cancel: true }`: drop this client's unclaimed HLS prewarm (optionally only for movieId). */
@@ -876,6 +886,7 @@ export class WebShareHls implements WebShareStreaming {
     choice: StreamChoice,
     preferAac: boolean,
     markReady: () => void,
+    fromMaster = false,
   ): Promise<void> {
     const signal = pw.abort.signal;
     const { movieId, client } = pw;
@@ -908,6 +919,18 @@ export class WebShareHls implements WebShareStreaming {
     const seg = layout.segments.reduce((prev, next) => next.start <= start ? next : prev);
     signal.throwIfAborted();
     if (this.prewarmedHls.get(client) !== pw) return;
+    if (fromMaster) {
+      const own = [...this.sessions].filter((s) => s.client === client && !s.isPrewarm);
+      const entryKey = entry.key;
+      if (own.some((s) => s.matches(client, movieId, entryKey, variantName(variant), tc.capKey) && s.canServe(seg.index))) {
+        return this.discardHlsPrewarm(pw, "playing", undefined, true); // A reload: the running pipeline serves it.
+      }
+      // The player has left its previous quality or movie: that pipeline gives way if slots are short.
+      for (const session of own) {
+        if (this.global.hasAvailable() && this.semaphoreFor(movieId).hasAvailable()) break;
+        this.dropSession(session, "quality");
+      }
+    }
     // Never queue a speculative pipeline ahead of real playback.
     if (!this.global.hasAvailable() || !this.semaphoreFor(movieId).hasAvailable()) {
       return this.discardHlsPrewarm(pw, "busy");
@@ -1393,7 +1416,25 @@ export class WebShareHls implements WebShareStreaming {
         track = plan.audio.find((a) => a.default) ?? plan.audio[0];
       }
       const requestedAt = performance.now();
-      const master = await this.masterPlaylist(entry, source, plan, track && hlsAudioTrack(track, { preferAac: call.preferAac || query.get("aacOnly") === "1" }), choice, call.signal, movieId, rawStart === null ? undefined : Number(rawStart), !call.preferAac);
+      const preferAac = call.preferAac || query.get("aacOnly") === "1";
+      const tc = call.client && rawStart !== null ? await this.resolveTranscode(entry, plan, choice) : null;
+      if (call.client && tc) {
+        const start = Number(rawStart);
+        // Play during the movie page's own warm-up: let it settle, then keep it if it fits.
+        const page = this.prewarmedHls.get(call.client);
+        if (page?.movieId === movieId) await waitWithSignal(page.ready, call.signal);
+        const layout = await this.layout(entry, source, plan, call.signal, movieId);
+        const seg = layout.segments.reduce((prev, next) => next.start <= start ? next : prev);
+        const audio = track && hlsAudioTrack(track, { preferAac });
+        const vName = variantName(firstVariant(audio, await this.variantModes(audio, choice)));
+        const warm = page?.session;
+        if (!warm?.isPrewarm || !warm.matches(call.client, movieId, entry.key, vName, tc.capKey) || !warm.canServe(seg.index)) {
+          const early = this.startHlsPrewarm(movieId, { start, audio: audioParam ?? "", quality, video, sound, preferAac }, call.client, true);
+          // Once the pipeline exists, the playlist waits for its init instead of starting an encoder.
+          if (early) await waitWithSignal(early.ready, call.signal);
+        }
+      }
+      const master = await this.masterPlaylist(entry, source, plan, track && hlsAudioTrack(track, { preferAac }), choice, call.signal, movieId, rawStart === null ? undefined : Number(rawStart), !call.preferAac);
       this.traceMaster(call.client ?? "", movieId, requestedAt);
       return { contentType: "application/vnd.apple.mpegurl", body: Buffer.from(master, "utf8") };
     }

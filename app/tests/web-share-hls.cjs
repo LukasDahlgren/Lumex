@@ -2333,6 +2333,65 @@ describe("FFmpeg integration", { skip: canIntegrate ? false : "ffmpeg/ffprobe or
       host.cancelPrewarmHls("pw", "web1");
       await waitFor(() => liveSessionStreams().length === 0, "cancel discarded the prewarm");
 
+      // 6b. A transcoded master with a start position starts the one pipeline Play uses, init included.
+      host.close();
+      const cold = makeHost();
+      try {
+        await cold.movieInfo("pw");
+        // A quality cap only applies below the source bitrate.
+        (await cold.entry("pw", trackedSource).plan.promise).bitrateKbps = 75000;
+        reset();
+        const at = (index, extra = "") => new URLSearchParams(`start=${layout.segments[index].start.toFixed(3)}&video=h264${extra}`);
+        await firstVariant(cold, at(4));
+        assert.equal(sessionStreams().length, 1, "the master started the pipeline");
+        assert.equal(sessionStreams()[0].start, layout.segments[4].byteStart, "at the requested position");
+        await cold.hls("pw", variant + "/init.mp4", h264, { client: "web1" });
+        await segmentData(cold, variant, 4, h264);
+        assert.equal(launches, 1, "master, init and first segment share one encoder run");
+
+        // Quality switch: the new pipeline starts with its master although the old one still exists.
+        const capped = new URLSearchParams("video=h264&quality=3mbps");
+        await firstVariant(cold, at(5, "&quality=3mbps"));
+        assert.equal(launches, 2);
+        await segmentData(cold, variant, 5, capped);
+        assert.equal(launches, 2, "the switch started one encoder, not two");
+
+        // Reloading the same quality in reach of the running pipeline starts nothing.
+        await firstVariant(cold, at(6, "&quality=3mbps"));
+        assert.equal(launches, 2, "a reload keeps the running pipeline");
+
+        // A page prewarm that already covers the position is kept by the master.
+        cold.close();
+        reset();
+        cold.prewarmHls("pw", { start: layout.segments[3].start + 0.5, video: "h264" }, "web1", "page");
+        await firstVariant(cold, at(3));
+        await segmentData(cold, variant, 3, h264);
+        assert.equal(sessionStreams().length, 1, "the master kept the page prewarm");
+
+        // Anonymous requests and masters without a position keep the old behaviour.
+        cold.close();
+        reset();
+        await cold.hls("pw", "master.m3u8", at(4));
+        await cold.hls("pw", "master.m3u8", h264, { client: "web1" });
+        assert.equal(sessionStreams().length, 0);
+      } finally {
+        cold.close();
+      }
+      // One worker slot: the previous quality gives way, and the switch still needs one encoder.
+      const single = makeHost({ maxConcurrentWorkers: 1, maxShortWorkers: 1 });
+      try {
+        await single.movieInfo("pw");
+        (await single.entry("pw", trackedSource).plan.promise).bitrateKbps = 75000;
+        await firstVariant(single, new URLSearchParams("start=0&video=h264"));
+        await segmentData(single, variant, 0, h264);
+        reset();
+        await firstVariant(single, new URLSearchParams("start=0&video=h264&quality=3mbps"));
+        await segmentData(single, variant, 0, new URLSearchParams("video=h264&quality=3mbps"));
+        assert.equal(launches, 1);
+      } finally {
+        single.close();
+      }
+
       // 7. Play while the prewarm is still in flight joins it instead of starting a second pipeline.
       host.close();
       reset();
