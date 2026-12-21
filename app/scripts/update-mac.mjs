@@ -20,12 +20,15 @@ if (process.arch !== "arm64") {
 const args = new Set(process.argv.slice(2));
 const noLaunch = args.has("--no-launch");
 const skipGateway = args.has("--skip-gateway");
+// --browser relaunches with Browser access on even if the running app was not started that way.
+const forceBrowserShare = args.has("--browser");
+const BROWSER_SHARE_ARG = "--browser-share";
 // Keep accepting the legacy flag. The emitting build already checks types.
 // --fast is accepted for parity with update:win; macOS already copies the unpacked app.
 for (const arg of args) {
-  if (arg !== "--no-launch" && arg !== "--skip-typecheck" && arg !== "--fast" && arg !== "--skip-gateway") {
+  if (!["--no-launch", "--skip-typecheck", "--fast", "--skip-gateway", "--browser"].includes(arg)) {
     console.error(`Unknown option: ${arg}`);
-    console.error("Use: npm run update:mac -- [--no-launch] [--skip-gateway] [--skip-typecheck]");
+    console.error("Use: npm run update:mac -- [--no-launch] [--browser] [--skip-gateway] [--skip-typecheck]");
     process.exit(1);
   }
 }
@@ -49,8 +52,23 @@ function sleepMs(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
+/** True when the running Lumex main process was started with --browser-share (e.g. via `npm run browser`). */
+function isBrowserShareRunning() {
+  const res = spawnSync("ps", ["-axww", "-o", "command="], { encoding: "utf8" });
+  if (res.status !== 0) return false;
+  return (res.stdout || "")
+    .split("\n")
+    .some((line) => line.includes("/Contents/MacOS/Lumex") && line.split(/\s+/).includes(BROWSER_SHARE_ARG));
+}
+
+let resumeBrowserShare = forceBrowserShare;
+
 function stopRunningLumex() {
   if (!isLumexRunning()) return;
+  if (!resumeBrowserShare && isBrowserShareRunning()) {
+    resumeBrowserShare = true;
+    console.log("[update:mac] Browser access is on; it will be turned back on after the update.");
+  }
   console.log("[update:mac] Quitting running Lumex...");
   spawnSync("osascript", ["-e", 'tell application "Lumex" to quit'], { stdio: "ignore" });
 
@@ -82,7 +100,7 @@ function isGatewayServiceInstalled() {
 
 function updateGatewayIfInstalled() {
   if (skipGateway || !isGatewayServiceInstalled()) return;
-  console.log("[update:mac] Updating and restarting com.lumex.web-share.gateway...");
+  console.log("[update:mac] Updating com.lumex.web-share.gateway (restarts only if its files changed)...");
   const res = spawnSync(process.execPath, [path.join(__dirname, "update-gateway.mjs")], {
     cwd: appRoot,
     stdio: "inherit",
@@ -136,8 +154,14 @@ if (targetApp !== homeApp && existsSync(homeApp)) {
 updateGatewayIfInstalled();
 
 if (!noLaunch) {
-  console.log("[update:mac] Launching Lumex...");
-  spawnSync("open", [targetApp], { stdio: "ignore" });
+  if (resumeBrowserShare) {
+    // Start in the background with Browser access, as `npm run browser` does.
+    console.log("[update:mac] Launching Lumex with Browser access...");
+    spawnSync("open", ["-gj", "-a", targetApp, "--args", BROWSER_SHARE_ARG], { stdio: "ignore" });
+  } else {
+    console.log("[update:mac] Launching Lumex...");
+    spawnSync("open", [targetApp], { stdio: "ignore" });
+  }
 }
 
 console.log(`[update:mac] Done! Updated ${targetApp} in place.`);

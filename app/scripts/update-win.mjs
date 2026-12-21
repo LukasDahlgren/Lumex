@@ -14,6 +14,9 @@ if (process.platform !== "win32") {
 const args = new Set(process.argv.slice(2));
 const noLaunch = args.has("--no-launch");
 const skipGateway = args.has("--skip-gateway");
+// --browser relaunches with Browser access on even if the running app was not started that way.
+const forceBrowserShare = args.has("--browser");
+const BROWSER_SHARE_ARG = "--browser-share";
 // --fast skips the NSIS installer (~45s) and copies the unpacked app over the existing install.
 // It does not refresh the uninstall entry's version and leaves files later builds no longer ship.
 const fast = args.has("--fast");
@@ -21,9 +24,9 @@ const installDir = path.join(process.env.LOCALAPPDATA || "", "Programs", "Lumex"
 const installedExe = path.join(installDir, "Lumex.exe");
 // Keep accepting the legacy flag. The emitting build already checks types.
 for (const arg of args) {
-  if (arg !== "--no-launch" && arg !== "--skip-typecheck" && arg !== "--fast" && arg !== "--skip-gateway") {
+  if (!["--no-launch", "--skip-typecheck", "--fast", "--skip-gateway", "--browser"].includes(arg)) {
     console.error(`Unknown option: ${arg}`);
-    console.error("Use: npm run update:win -- [--fast] [--no-launch] [--skip-gateway] [--skip-typecheck]");
+    console.error("Use: npm run update:win -- [--fast] [--no-launch] [--browser] [--skip-gateway] [--skip-typecheck]");
     process.exit(1);
   }
 }
@@ -49,8 +52,34 @@ function isLumexRunning() {
   return res.status === 0 && /"Lumex\.exe"/i.test(res.stdout || "");
 }
 
+/** True when a running Lumex.exe was started with --browser-share (e.g. via `npm run browser`). */
+function isBrowserShareRunning() {
+  // Clean PSModulePath so Windows PowerShell 5.1 loads its own modules when started from PowerShell 7.
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (key.toLowerCase() === "psmodulepath") delete env[key];
+  }
+  const res = spawnSync(
+    "powershell.exe",
+    [
+      "-NoProfile",
+      "-Command",
+      "Get-CimInstance Win32_Process -Filter \"Name='Lumex.exe'\" | ForEach-Object { $_.CommandLine }",
+    ],
+    { encoding: "utf8", windowsHide: true, env },
+  );
+  if (res.status !== 0) return false;
+  return (res.stdout || "").split(/\r?\n/).some((line) => line.split(/\s+/).includes(BROWSER_SHARE_ARG));
+}
+
+let resumeBrowserShare = forceBrowserShare;
+
 function stopRunningLumex() {
   if (!isLumexRunning()) return;
+  if (!resumeBrowserShare && isBrowserShareRunning()) {
+    resumeBrowserShare = true;
+    console.log("[update:win] Browser access is on; it will be turned back on after the update.");
+  }
   console.log("[update:win] Closing running Lumex.exe before installing...");
   spawnSync("taskkill", ["/IM", "Lumex.exe"], { stdio: "ignore", windowsHide: true });
 
@@ -90,7 +119,7 @@ function isGatewayServiceInstalled() {
 
 function updateGatewayIfInstalled() {
   if (skipGateway || !isGatewayServiceInstalled()) return;
-  console.log("[update:win] Updating and restarting LumexWebShareGateway...");
+  console.log("[update:win] Updating LumexWebShareGateway (restarts only if its files changed)...");
   const res = spawnSync(process.execPath, [path.join(__dirname, "update-gateway.mjs")], {
     cwd: appRoot,
     stdio: "inherit",
@@ -145,12 +174,14 @@ updateGatewayIfInstalled();
 
 if (!noLaunch) {
   if (existsSync(installedExe)) {
-    console.log("[update:win] Relaunching Lumex...");
     const launchEnv = { ...process.env };
     delete launchEnv.ELECTRON_RUN_AS_NODE;
-    const child = spawn(installedExe, [], {
+    // With Browser access, start hidden in the tray as `npm run browser` does.
+    console.log(resumeBrowserShare ? "[update:win] Relaunching Lumex with Browser access..." : "[update:win] Relaunching Lumex...");
+    const child = spawn(installedExe, resumeBrowserShare ? [BROWSER_SHARE_ARG] : [], {
       detached: true,
       stdio: "ignore",
+      windowsHide: resumeBrowserShare,
       env: launchEnv,
     });
     child.unref();

@@ -1,9 +1,15 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+
+// Deploys the Web Share gateway + login bundle and restarts the gateway only when something changed.
+// A restart ends every browser session (sessions live in gateway memory) and invalidates open login
+// pages, so an app-only update must leave the running gateway alone.
+//   --restart-only  restart without syncing files
+//   --force         sync and restart even when nothing changed
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const appRoot = path.resolve(__dirname, "..");
@@ -11,17 +17,85 @@ const repoRoot = path.resolve(appRoot, "..");
 
 const rawArgs = process.argv.slice(2);
 const restartOnly = rawArgs.includes("--restart-only") || rawArgs.includes("-RestartOnly");
+const force = rawArgs.includes("--force") || rawArgs.includes("-Force");
+
+function sha256(filePath) {
+  return createHash("sha256").update(readFileSync(filePath)).digest("hex");
+}
+
+const gatewaySrcDir = path.join(repoRoot, "gateway", "src");
+const webShareSrcDir = path.join(appRoot, "src", "web-share");
+const LOGIN_ASSETS = [
+  "login.html",
+  path.join("assets", "login.css"),
+  path.join("assets", "login.js"),
+  path.join("assets", "tokens.css"),
+  path.join("assets", "fonts", "Inter.ttf"),
+];
+
+/** Gateway files to deploy: { src, rel } where rel is relative to the gateway config directory. */
+function gatewaySources() {
+  const files = readdirSync(gatewaySrcDir)
+    .filter((f) => f.endsWith(".mjs"))
+    .sort()
+    .map((f) => ({ src: path.join(gatewaySrcDir, f), rel: path.join("src", f) }));
+  for (const asset of LOGIN_ASSETS) {
+    const src = path.join(webShareSrcDir, asset);
+    if (existsSync(src)) files.push({ src, rel: path.join("login", asset) });
+  }
+  return files;
+}
 
 if (process.platform === "win32") {
-  const psArgs = [
-    "-NoProfile",
-    "-ExecutionPolicy",
-    "Bypass",
-    "-File",
-    path.join(__dirname, "update-gateway.ps1"),
-  ];
+  const psScript = path.join(__dirname, "update-gateway.ps1");
+  const dataRoot = "C:\\ProgramData\\Lumex\\web-share";
+  const boundarySrc = path.join(repoRoot, "deploy", "windows", "web-share", "caddy", "lumex-boundary.caddy");
+
+  // The deployed files are readable only by administrators, so remember what the last successful
+  // deploy shipped in the user's profile. When the sources still match, skip the UAC prompt and the
+  // restart entirely. --force bypasses this (e.g. after reinstalling the gateway by hand).
+  const stampFile = path.join(
+    process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"),
+    "Lumex",
+    "gateway-deployed.json",
+  );
+  const digest = createHash("sha256");
+  digest.update(`root:${dataRoot}\n`);
+  digest.update(`script:${sha256(psScript)}\n`); // migrations in the script count as changes
+  for (const { src, rel } of gatewaySources()) digest.update(`${rel}:${sha256(src)}\n`);
+  if (existsSync(boundarySrc)) digest.update(`caddy:${sha256(boundarySrc)}\n`);
+  const sourceDigest = digest.digest("hex");
+
+  let deployedDigest = null;
+  try {
+    deployedDigest = JSON.parse(readFileSync(stampFile, "utf8")).sourceDigest ?? null;
+  } catch {
+    // No record yet: let the elevated script compare the deployed files itself.
+  }
+
+  if (!restartOnly && !force && deployedDigest === sourceDigest) {
+    console.log("[update:gateway] Gateway files unchanged since the last deploy; left the service running, sessions kept.");
+    process.exit(0);
+  }
+
+  const psArgs = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", psScript];
   if (restartOnly) psArgs.push("-RestartOnly");
-  const res = spawnSync("powershell.exe", psArgs, { cwd: appRoot, stdio: "inherit" });
+  if (force) psArgs.push("-Force");
+  // Drop an inherited PSModulePath: from a PowerShell 7 terminal it points Windows PowerShell 5.1
+  // at PS7 modules, and built-in cmdlets such as Get-FileHash and Restart-Service then fail to load.
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (key.toLowerCase() === "psmodulepath") delete env[key];
+  }
+  const res = spawnSync("powershell.exe", psArgs, { cwd: appRoot, stdio: "inherit", env });
+  if (res.status === 0 && !restartOnly) {
+    try {
+      mkdirSync(path.dirname(stampFile), { recursive: true });
+      writeFileSync(stampFile, JSON.stringify({ sourceDigest, deployedAt: new Date().toISOString() }, null, 2));
+    } catch (err) {
+      console.warn(`[update:gateway] Could not record the deploy (${err.message}); the next update will check again.`);
+    }
+  }
   process.exit(res.status ?? 1);
 }
 
@@ -41,6 +115,31 @@ const defaultRoot = isUserAgent
   : "/Library/Application Support/Lumex/web-share";
 const dataRoot = (process.env.LUMEX_WEB_SHARE_ROOT || "").trim() || defaultRoot;
 
+const gatewayConfigDir = path.join(dataRoot, "gateway", "config");
+const caddyConfigDir = path.join(dataRoot, "caddy", "config");
+const boundarySrc = path.join(repoRoot, "deploy", "windows", "web-share", "caddy", "lumex-boundary.caddy");
+const boundaryDst = path.join(caddyConfigDir, "lumex-boundary.caddy");
+
+/** True when dst is missing, unreadable, or differs from src. */
+function differs(src, dst) {
+  try {
+    return sha256(src) !== sha256(dst);
+  } catch {
+    return true;
+  }
+}
+
+const changedGatewayFiles = restartOnly
+  ? []
+  : gatewaySources().filter(({ src, rel }) => differs(src, path.join(gatewayConfigDir, rel)));
+const caddyChanged =
+  !restartOnly && existsSync(boundarySrc) && existsSync(caddyConfigDir) && differs(boundarySrc, boundaryDst);
+
+if (!restartOnly && !force && changedGatewayFiles.length === 0 && !caddyChanged) {
+  console.log("[update:gateway] Gateway files unchanged; left the service running, sessions kept.");
+  process.exit(0);
+}
+
 const needsRoot = !isUserAgent && typeof process.getuid === "function" && process.getuid() !== 0;
 if (needsRoot) {
   console.log("[update:gateway] Elevating via sudo...");
@@ -51,62 +150,22 @@ if (needsRoot) {
   process.exit(res.status ?? 1);
 }
 
-const gatewayConfigDir = path.join(dataRoot, "gateway", "config");
-const gatewaySrcTarget = path.join(gatewayConfigDir, "src");
-const loginTarget = path.join(gatewayConfigDir, "login");
-const caddyConfigDir = path.join(dataRoot, "caddy", "config");
-
 if (!existsSync(gatewayConfigDir)) {
   console.error(`[update:gateway] Gateway config directory not found at '${gatewayConfigDir}'.`);
   process.exit(1);
 }
 
-function sha256(filePath) {
-  return createHash("sha256").update(readFileSync(filePath)).digest("hex");
+for (const { src, rel } of changedGatewayFiles) {
+  const dst = path.join(gatewayConfigDir, rel);
+  mkdirSync(path.dirname(dst), { recursive: true });
+  copyFileSync(src, dst);
 }
-
-let caddyChanged = false;
-
 if (!restartOnly) {
-  // 1. Sync gateway JS sources
-  const gatewaySrc = path.join(repoRoot, "gateway", "src");
-  mkdirSync(gatewaySrcTarget, { recursive: true });
-  const mjsFiles = readdirSync(gatewaySrc).filter((f) => f.endsWith(".mjs"));
-  for (const name of mjsFiles) {
-    copyFileSync(path.join(gatewaySrc, name), path.join(gatewaySrcTarget, name));
-  }
-  console.log(`[update:gateway] Synced ${mjsFiles.length} gateway modules -> ${gatewaySrcTarget}`);
-
-  // 2. Sync anonymous login bundle
-  const webShareSrc = path.join(appRoot, "src", "web-share");
-  const loginAssets = [
-    "login.html",
-    path.join("assets", "login.css"),
-    path.join("assets", "login.js"),
-    path.join("assets", "tokens.css"),
-    path.join("assets", "fonts", "Inter.ttf"),
-  ];
-  for (const asset of loginAssets) {
-    const srcFile = path.join(webShareSrc, asset);
-    const dstFile = path.join(loginTarget, asset);
-    if (existsSync(srcFile)) {
-      mkdirSync(path.dirname(dstFile), { recursive: true });
-      copyFileSync(srcFile, dstFile);
-    }
-  }
-  console.log(`[update:gateway] Synced login bundle -> ${loginTarget}`);
-
-  // 3. Sync Caddy boundary snippet if Caddy config exists
-  const boundarySrc = path.join(repoRoot, "deploy", "windows", "web-share", "caddy", "lumex-boundary.caddy");
-  const boundaryDst = path.join(caddyConfigDir, "lumex-boundary.caddy");
-  if (existsSync(boundarySrc) && existsSync(caddyConfigDir)) {
-    const changed = !existsSync(boundaryDst) || sha256(boundarySrc) !== sha256(boundaryDst);
-    if (changed) {
-      copyFileSync(boundarySrc, boundaryDst);
-      caddyChanged = true;
-      console.log(`[update:gateway] Updated lumex-boundary.caddy -> ${boundaryDst}`);
-    }
-  }
+  console.log(`[update:gateway] ${changedGatewayFiles.length} gateway/login file(s) changed -> ${gatewayConfigDir}`);
+}
+if (caddyChanged) {
+  copyFileSync(boundarySrc, boundaryDst);
+  console.log(`[update:gateway] Updated lumex-boundary.caddy -> ${boundaryDst}`);
 }
 
 const domain = isUserAgent && typeof process.getuid === "function" ? `gui/${process.getuid()}` : "system";
@@ -117,11 +176,15 @@ function kickstart(label) {
   return res.status === 0;
 }
 
-if (!kickstart(GATEWAY_LABEL)) {
-  console.error(`[update:gateway] Failed to restart ${domain}/${GATEWAY_LABEL}. Is the launchd service loaded?`);
-  process.exit(1);
+if (restartOnly || force || changedGatewayFiles.length > 0) {
+  if (!kickstart(GATEWAY_LABEL)) {
+    console.error(`[update:gateway] Failed to restart ${domain}/${GATEWAY_LABEL}. Is the launchd service loaded?`);
+    process.exit(1);
+  }
+  console.log(`[update:gateway] ${GATEWAY_LABEL} restarted.`);
+} else {
+  console.log(`[update:gateway] Gateway unchanged; left ${GATEWAY_LABEL} running, sessions kept.`);
 }
-console.log(`[update:gateway] ${GATEWAY_LABEL} restarted.`);
 
 if (caddyChanged) {
   if (kickstart(CADDY_LABEL)) {
