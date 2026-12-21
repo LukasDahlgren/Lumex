@@ -3,10 +3,12 @@ const assert = require("node:assert/strict");
 
 const {
   BROWSER_SHARE_ARG,
+  SHOW_WINDOW_ARG,
   buildQuitConfirmContent,
   enableBrowserShareWithRetry,
   hasBrowserShareArg,
   hasQuitArg,
+  hasShowWindowArg,
   stopBrowserShareForQuit,
 } = require("../dist/main/browser-share-lifecycle");
 const { registerSharingIpcHandlers } = require("../dist/main/ipc/sharing");
@@ -23,6 +25,14 @@ test("hasBrowserShareArg detects --browser-share only when present", () => {
   assert.equal(hasBrowserShareArg(["Lumex.exe", "--browser-share=1"]), false);
   assert.equal(hasBrowserShareArg([]), false);
   assert.equal(hasBrowserShareArg(null), false);
+});
+
+test("hasShowWindowArg detects --show-window only when present", () => {
+  assert.equal(hasShowWindowArg(["Lumex.exe", BROWSER_SHARE_ARG, SHOW_WINDOW_ARG]), true);
+  assert.equal(hasShowWindowArg(["Lumex.exe", BROWSER_SHARE_ARG]), false);
+  assert.equal(hasShowWindowArg(["Lumex.exe", "--show-window=1"]), false);
+  assert.equal(hasShowWindowArg([]), false);
+  assert.equal(hasShowWindowArg(null), false);
 });
 
 test("buildQuitConfirmContent tailors copy for browser share, transfers, and both", () => {

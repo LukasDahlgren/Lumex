@@ -17,6 +17,7 @@ const skipGateway = args.has("--skip-gateway");
 // --browser relaunches with Browser access on even if the running app was not started that way.
 const forceBrowserShare = args.has("--browser");
 const BROWSER_SHARE_ARG = "--browser-share";
+const SHOW_WINDOW_ARG = "--show-window";
 // --fast skips the NSIS installer (~45s) and copies the unpacked app over the existing install.
 // It does not refresh the uninstall entry's version and leaves files later builds no longer ship.
 const fast = args.has("--fast");
@@ -58,12 +59,16 @@ function isLumexRunning() {
  * is not enough: Windows hides it for a Lumex the logon auto-host task started, and Browser access
  * can be turned on from the tray.
  */
-function isBrowserShareRunning() {
+function cleanPowerShellEnv(extra = {}) {
   // Clean PSModulePath so Windows PowerShell 5.1 loads its own modules when started from PowerShell 7.
-  const env = { ...process.env };
+  const env = { ...process.env, ...extra };
   for (const key of Object.keys(env)) {
     if (key.toLowerCase() === "psmodulepath") delete env[key];
   }
+  return env;
+}
+
+function isBrowserShareRunning() {
   const res = spawnSync(
     "powershell.exe",
     [
@@ -74,10 +79,66 @@ function isBrowserShareRunning() {
         "ForEach-Object { 'listener " + BROWSER_SHARE_ARG + "' }; " +
         "Get-CimInstance Win32_Process -Filter \"Name='Lumex.exe'\" | ForEach-Object { $_.CommandLine }",
     ],
-    { encoding: "utf8", windowsHide: true, env },
+    { encoding: "utf8", windowsHide: true, env: cleanPowerShellEnv() },
   );
   if (res.status !== 0) return false;
   return (res.stdout || "").split(/\r?\n/).some((line) => line.split(/\s+/).includes(BROWSER_SHARE_ARG));
+}
+
+/**
+ * When running from Session 0 (for example over SSH), spawn() would start Lumex invisibly with no
+ * window or tray icon on the desktop. Relay the launch through a one-shot Interactive scheduled task
+ * with ExecutionTimeLimit=0 so Task Scheduler never kills it after 72 hours.
+ */
+function relaunchViaInteractiveTaskIfSession0(exePath, launchArgs) {
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    "if ((Get-Process -Id $PID).SessionId -ne 0) { Write-Output 'LOCAL'; exit 0 }",
+    "$user = (Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue).UserName",
+    "if (-not $user) {",
+    "  foreach ($line in (& quser 2>$null)) {",
+    "    if ($line -match '^\\s*>?(\\S+)\\s+console\\s+\\d+\\s+Active') { $user = $Matches[1]; break }",
+    "  }",
+    "}",
+    "if (-not $user) { Write-Output 'NO_USER'; exit 0 }",
+    "$taskName = 'LumexUpdateRelaunch'",
+    "$action = if ($env:LUMEX_LAUNCH_ARGS) {",
+    "  New-ScheduledTaskAction -Execute $env:LUMEX_LAUNCH_EXE -Argument $env:LUMEX_LAUNCH_ARGS",
+    "} else {",
+    "  New-ScheduledTaskAction -Execute $env:LUMEX_LAUNCH_EXE",
+    "}",
+    "$principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited",
+    "$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew",
+    "Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal -Settings $settings -Force | Out-Null",
+    "try {",
+    "  Start-ScheduledTask -TaskName $taskName",
+    "  Start-Sleep -Seconds 2",
+    "} finally {",
+    "  Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue | Out-Null",
+    "}",
+    "Write-Output 'LAUNCHED'",
+  ].join("\n");
+
+  const res = spawnSync(
+    "powershell.exe",
+    ["-NoProfile", "-Command", script],
+    {
+      encoding: "utf8",
+      windowsHide: true,
+      env: cleanPowerShellEnv({
+        LUMEX_LAUNCH_EXE: exePath,
+        LUMEX_LAUNCH_ARGS: launchArgs.join(" "),
+      }),
+    },
+  );
+  if (res.status !== 0) {
+    return { status: "error", detail: (res.stderr || res.stdout || "").trim() };
+  }
+  const line = (res.stdout || "").trim().split(/\r?\n/).pop() || "";
+  if (line === "LOCAL") return { status: "local" };
+  if (line === "NO_USER") return { status: "no-user" };
+  if (line === "LAUNCHED") return { status: "launched" };
+  return { status: "error", detail: line || "unexpected output" };
 }
 
 let resumeBrowserShare = forceBrowserShare;
@@ -200,17 +261,30 @@ updateGatewayIfInstalled();
 
 if (!noLaunch) {
   if (existsSync(installedExe)) {
-    const launchEnv = { ...process.env };
-    delete launchEnv.ELECTRON_RUN_AS_NODE;
-    // With Browser access, start hidden in the tray as `npm run browser` does.
-    console.log(resumeBrowserShare ? "[update:win] Relaunching Lumex with Browser access..." : "[update:win] Relaunching Lumex...");
-    const child = spawn(installedExe, resumeBrowserShare ? [BROWSER_SHARE_ARG] : [], {
-      detached: true,
-      stdio: "ignore",
-      windowsHide: resumeBrowserShare,
-      env: launchEnv,
-    });
-    child.unref();
+    const launchArgs = resumeBrowserShare ? [BROWSER_SHARE_ARG, SHOW_WINDOW_ARG] : [];
+    console.log(
+      resumeBrowserShare
+        ? "[update:win] Relaunching Lumex with window and Browser access..."
+        : "[update:win] Relaunching Lumex...",
+    );
+    const relayed = relaunchViaInteractiveTaskIfSession0(installedExe, launchArgs);
+    if (relayed.status === "launched") {
+      console.log("[update:win] Launched Lumex in the active desktop session.");
+    } else if (relayed.status === "no-user") {
+      console.warn("[update:win] No active desktop session found; skipping relaunch from Session 0.");
+    } else if (relayed.status === "error") {
+      console.warn(`[update:win] Could not relaunch in the desktop session (${relayed.detail || "unknown error"}); skipping relaunch.`);
+    } else {
+      const launchEnv = { ...process.env };
+      delete launchEnv.ELECTRON_RUN_AS_NODE;
+      const child = spawn(installedExe, launchArgs, {
+        detached: true,
+        stdio: "ignore",
+        windowsHide: false,
+        env: launchEnv,
+      });
+      child.unref();
+    }
   } else {
     console.warn(`[update:win] Installed executable not found at ${installedExe}; skipping relaunch.`);
   }

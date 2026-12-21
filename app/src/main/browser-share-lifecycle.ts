@@ -1,10 +1,16 @@
 import type { WebShareManagementActionResult } from "../shared/types";
 
 export const BROWSER_SHARE_ARG = "--browser-share";
+export const SHOW_WINDOW_ARG = "--show-window";
 
 export function hasBrowserShareArg(argv: readonly string[] | null | undefined): boolean {
   if (!Array.isArray(argv)) return false;
   return argv.includes(BROWSER_SHARE_ARG);
+}
+
+export function hasShowWindowArg(argv: readonly string[] | null | undefined): boolean {
+  if (!Array.isArray(argv)) return false;
+  return argv.includes(SHOW_WINDOW_ARG);
 }
 
 /**

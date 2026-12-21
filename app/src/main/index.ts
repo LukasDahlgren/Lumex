@@ -21,6 +21,7 @@ import {
   enableBrowserShareWithRetry,
   hasBrowserShareArg,
   hasQuitArg,
+  hasShowWindowArg,
   stopBrowserShareForQuit,
   type QuitConfirmRequest,
 } from "./browser-share-lifecycle";
@@ -129,6 +130,7 @@ function parseSmokeScreenshotArg(argv: string[]): string | null {
 
 const SMOKE_SCREENSHOT_PATH = app.isPackaged ? null : parseSmokeScreenshotArg(process.argv);
 const START_IN_BROWSER_SHARE_MODE = !SMOKE_SCREENSHOT_PATH && hasBrowserShareArg(process.argv);
+const HIDE_WINDOW_ON_STARTUP = START_IN_BROWSER_SHARE_MODE && !hasShowWindowArg(process.argv);
 
 function scheduleWindowsPlayerPrewarmOnce(): void {
   if (windowsPlayerPrewarmed || SMOKE_SCREENSHOT_PATH) return;
@@ -281,10 +283,23 @@ function scheduleSaveWindowState(win: BrowserWindow): void {
   }, 300);
 }
 
+function focusMainWindow(win: BrowserWindow): void {
+  if (process.platform === "win32") {
+    // Bypass Windows' foreground lock when restoring after an external process exits or on second-instance.
+    win.setAlwaysOnTop(true);
+    win.moveTop();
+    win.focus();
+    win.setAlwaysOnTop(false);
+  } else {
+    win.focus();
+  }
+}
+
 function showMainWindow(): void {
   hiddenForPlayback = false;
   if (!mainWindow || mainWindow.isDestroyed()) {
-    createMainWindow();
+    const win = createMainWindow();
+    focusMainWindow(win);
     void restoreActivePlayerWindows();
     return;
   }
@@ -297,7 +312,7 @@ function showMainWindow(): void {
   if (!mainWindow.isVisible()) {
     mainWindow.show();
   }
-  mainWindow.focus();
+  focusMainWindow(mainWindow);
   void restoreActivePlayerWindows();
   refreshTrayMenu();
 }
@@ -329,15 +344,7 @@ function restoreMainWindowAfterPlayback(): void {
   if (!mainWindow.isVisible()) {
     mainWindow.show();
   }
-  if (process.platform === "win32") {
-    // Bypass Windows' foreground lock after an external/sandboxed player process exits.
-    mainWindow.setAlwaysOnTop(true);
-    mainWindow.moveTop();
-    mainWindow.focus();
-    mainWindow.setAlwaysOnTop(false);
-  } else {
-    mainWindow.focus();
-  }
+  focusMainWindow(mainWindow);
   refreshTrayMenu();
 }
 
@@ -1075,24 +1082,26 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv)) {
       requestQuit();
       return;
     }
-    const wantsBrowserShareOnly = hasBrowserShareArg(commandLine);
+    const wantsBrowserShare = hasBrowserShareArg(commandLine);
+    const wantsBrowserShareOnly = wantsBrowserShare && !hasShowWindowArg(commandLine);
     if (!app.isReady() || starting) {
-      if (wantsBrowserShareOnly) pendingBrowserShareStart = true;
-      else pendingShowMainWindow = true;
+      if (wantsBrowserShare) pendingBrowserShareStart = true;
+      if (!wantsBrowserShareOnly) pendingShowMainWindow = true;
       return;
     }
-    if (wantsBrowserShareOnly) {
+    if (wantsBrowserShare) {
       startBrowserShareInBackground("second-instance");
-      return;
     }
-    showMainWindow();
+    if (!wantsBrowserShareOnly) {
+      showMainWindow();
+    }
   });
 
   app.whenReady().then(async () => {
     const rendererHtml = path.join(__dirname, "..", "renderer", "index.html");
     const startupHtml = path.join(__dirname, "..", "renderer", "startup.html");
     nativeTheme.themeSource = "dark";
-    if (!SMOKE_SCREENSHOT_PATH && !START_IN_BROWSER_SHARE_MODE) {
+    if (!SMOKE_SCREENSHOT_PATH && !HIDE_WINDOW_ON_STARTUP) {
       createMainWindow(startupHtml);
     }
     let startupSucceeded = false;
@@ -1115,7 +1124,7 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv)) {
           void dialog.showMessageBox(mainWindow, { type: "error", title: "Playback unavailable", message, buttons: ["OK"] });
         }
       });
-      if (!SMOKE_SCREENSHOT_PATH && !START_IN_BROWSER_SHARE_MODE) {
+      if (!SMOKE_SCREENSHOT_PATH && !HIDE_WINDOW_ON_STARTUP) {
         scheduleWindowsPlayerPrewarmOnce();
       }
       setUnindexedPlaybackListener((relPath) => {

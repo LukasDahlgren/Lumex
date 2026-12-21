@@ -4,8 +4,8 @@
     Configures (or disables) unattended Windows boot hosting for Lumex Web Share:
       1. Sets LumexWebShareCaddy and LumexWebShareGateway services to Automatic startup.
       2. Registers an AtLogOn Scheduled Task for the desktop owner that immediately locks the
-         workstation (optional, enabled by default) and starts Lumex.exe --browser-share silently
-         in the system tray with Browser access enabled.
+         workstation (optional, enabled by default) and starts Lumex.exe --browser-share --show-window
+         (or headless in the tray with -ShowWindow $false) with Browser access enabled.
       3. Reports current service startup types, Scheduled Task state, Windows sleep timeouts,
          and AutoAdminLogon status.
 
@@ -41,6 +41,9 @@ param(
 
     [Parameter()]
     [bool]$LockOnLogon = $true,
+
+    [Parameter()]
+    [bool]$ShowWindow = $true,
 
     [Parameter()]
     [ValidateRange(0, 60)]
@@ -185,12 +188,13 @@ switch ($Action) {
             }
         }
 
+        $lumexArgs = if ($ShowWindow) { '--browser-share --show-window' } else { '--browser-share' }
         $actions = New-Object System.Collections.Generic.List[object]
         if ($LockOnLogon) {
             $rundll = Join-Path $env:SystemRoot 'System32\rundll32.exe'
             $actions.Add((New-ScheduledTaskAction -Execute $rundll -Argument 'user32.dll,LockWorkStation'))
         }
-        $actions.Add((New-ScheduledTaskAction -Execute $resolvedExe -Argument '--browser-share'))
+        $actions.Add((New-ScheduledTaskAction -Execute $resolvedExe -Argument $lumexArgs))
 
         $trigger = New-ScheduledTaskTrigger -AtLogOn -User $DesktopOwnerAccount
         if ($LockOnLogon -and $LockDelaySeconds -gt 0) {
@@ -205,13 +209,14 @@ switch ($Action) {
             -MultipleInstances IgnoreNew `
             -StartWhenAvailable
 
+        $windowDesc = if ($ShowWindow) { 'opens Lumex with Browser access enabled' } else { 'starts Lumex silently in the tray with Browser access enabled' }
         $desc = if ($LockOnLogon) {
-            'Locks the desktop on logon and starts Lumex silently in the tray with Browser access enabled.'
+            "Locks the desktop on logon and $windowDesc."
         } else {
-            'Starts Lumex silently in the tray with Browser access enabled on logon.'
+            "On logon, $windowDesc."
         }
 
-        if ($PSCmdlet.ShouldProcess($taskName, "Register AtLogOn task for $DesktopOwnerAccount ($resolvedExe --browser-share)")) {
+        if ($PSCmdlet.ShouldProcess($taskName, "Register AtLogOn task for $DesktopOwnerAccount ($resolvedExe $lumexArgs)")) {
             Register-ScheduledTask `
                 -TaskName $taskName `
                 -Action $actions.ToArray() `
@@ -224,8 +229,8 @@ switch ($Action) {
 
         Write-Output "Enabled Lumex Web Share auto-host."
         Write-Output "  Services: $caddyServiceName, $gatewayServiceName -> Automatic"
-        Write-Output "  Task:     $taskName (User: $DesktopOwnerAccount, LockOnLogon: $LockOnLogon, Delay: $(if ($LockOnLogon -and $LockDelaySeconds -gt 0) { "${LockDelaySeconds}s" } else { 'none' }))"
-        Write-Output "  Binary:   $resolvedExe --browser-share"
+        Write-Output "  Task:     $taskName (User: $DesktopOwnerAccount, LockOnLogon: $LockOnLogon, ShowWindow: $ShowWindow, Delay: $(if ($LockOnLogon -and $LockDelaySeconds -gt 0) { "${LockDelaySeconds}s" } else { 'none' }))"
+        Write-Output "  Binary:   $resolvedExe $lumexArgs"
         if (-not (Get-AutoLogonEnabled)) {
             Write-Output ''
             Write-Output 'Next step for power-button-only boot (no manual login):'
