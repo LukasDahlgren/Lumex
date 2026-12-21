@@ -40,6 +40,8 @@ run(npmCmd, ["run", "build"], appRoot);
 
 if (!skipTests) {
   run(npmCmd, ["run", "test:headless:built"], appRoot);
+  // GitHub CI does not cover Web Share, so a release checks it and the gateway here.
+  run(npmCmd, ["run", "test:sharing:built"], appRoot);
 
   const releaseTests = ["release-assets.cjs", "mac-signature.cjs", "electron-fuses.cjs"]
     .map((file) => path.join("tests", file))

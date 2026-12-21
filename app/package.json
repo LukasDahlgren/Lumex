@@ -27,6 +27,8 @@
     "test:player": "node tests/run-player.mjs",
     "test:window-controls": "node tests/run-window-controls.mjs",
     "test:web-share": "npm run build && node --test tests/web-share-integration.mjs && npm --prefix ../gateway test && node --test ../deploy/windows/web-share/validation/validate-offline.mjs",
+    "test:sharing": "npm run build && npm run test:sharing:built",
+    "test:sharing:built": "node --test \"tests/web-share-*.cjs\" \"tests/sharing-*.cjs\" tests/browser-share-lifecycle.cjs tests/remote-host.cjs && npm --prefix ../gateway test",
     "test:safety": "npm run build:ts && npm run test:safety:built",
     "test:stream": "npm run build:ts && node --test tests/direct-stream.cjs tests/shared-cache.cjs tests/playback-prefetch.cjs tests/stream-errors.cjs tests/drive-request-trace.cjs tests/drive-throughput.cjs tests/matroska-index.cjs tests/matroska-dolby-vision.cjs tests/matroska-subtitles.cjs",
     "test:win-sandbox": "npm run build:win-sandbox -- -WithTest && npm run build:ts && node --test --test-name-pattern=Windows tests/process-isolation.cjs",
