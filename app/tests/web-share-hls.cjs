@@ -1250,6 +1250,51 @@ describe("FFmpeg integration", { skip: canIntegrate ? false : "ffmpeg/ffprobe or
     }
   });
 
+  test("a cancelled first copy segment keeps its pipeline for the retry, then expires; a seek ends it at once", async () => {
+    const mkv = path.join(tmpRoot, "startup-retry.mkv");
+    assert.equal(spawnSync(ffmpeg, ["-v", "error", "-y", "-i", fixture, "-c", "copy", mkv]).status, 0);
+    const host = new hls.WebShareHls({
+      openSource: async (id) => (id === "fx" ? localSource(mkv) : null),
+      ffmpegPath: ffmpeg, ffprobePath: ffprobe, launch: testLaunch(), maxConcurrentWorkers: 1,
+    });
+    const query = new URLSearchParams();
+    const sessions = host["sessions"];
+    const cancelFirst = async (index) => {
+      const abort = new AbortController();
+      const pending = host.hls("fx", `a0-copy/${index}.m4s`, query, { signal: abort.signal, client: "dev" });
+      const rejected = assert.rejects(pending, { name: "AbortError" });
+      const deadline = Date.now() + 5000;
+      // Cancel once the request waits on its pipeline, before the worker's first fragment.
+      while (![...sessions].some((s) => s.startIndex === index && !s.isIdle()) && Date.now() < deadline) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      const session = [...sessions].find((s) => s.startIndex === index);
+      assert.ok(session, "the request started a pipeline");
+      abort.abort();
+      await rejected;
+      return session;
+    };
+    try {
+      await readAll(await host.hls("fx", "master.m3u8", query));
+      const first = await cancelFirst(3);
+      const retry = await readAll(await host.hls("fx", "a0-copy/3.m4s", query, { client: "dev" }));
+      assert.equal(retry.toString("latin1", 4, 8), "moof");
+      assert.ok(sessions.size === 1 && sessions.has(first), "the retry joined the running pipeline");
+
+      const second = await cancelFirst(0);
+      assert.ok(sessions.has(second));
+      await readAll(await host.hls("fx", "a0-copy/9.m4s", query, { client: "dev" }));
+      assert.equal(sessions.has(second), false, "a seek does not wait for the retry window");
+
+      const third = await cancelFirst(1);
+      const deadline = Date.now() + 5000;
+      while (sessions.has(third) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.equal(sessions.size, 0, "an abandoned start is dropped after the retry window");
+    } finally {
+      host.close();
+    }
+  });
+
   test("a separate short-worker pool keeps probes from evicting another viewer's idle session", async () => {
     const mkv = path.join(tmpRoot, "pool.mkv");
     assert.equal(spawnSync(ffmpeg, ["-v", "error", "-y", "-i", fixture, "-c", "copy", mkv]).status, 0);

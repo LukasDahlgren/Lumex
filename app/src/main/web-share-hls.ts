@@ -329,6 +329,13 @@ interface SubtitleLookaheadState {
 }
 
 /**
+ * How long a pipeline outlives a cancelled first segment request. Browsers (Safari above all) often
+ * cancel and at once retry the same segment while starting; the retry then joins the running worker
+ * instead of paying for a new one and another source open. It stays evictable and a seek ends it.
+ */
+const STARTUP_RETRY_MS = 1500;
+
+/**
  * Concurrency limiter that always dequeues foreground (priority 0) waiters ahead of background
  * lookahead (priority 1) waiters, observing live priority promotions on in-flight jobs.
  */
@@ -993,8 +1000,7 @@ export class WebShareHls implements WebShareStreaming {
       variant: variantName(variant),
       capKey: tc?.capKey ?? "copy",
       startIndex: o.startIndex,
-      startupRetryMs: process.platform === "win32" && o.client &&
-        (opts?.encoder === "h264_nvenc" || opts?.encoder === "libx264") ? 1500 : undefined,
+      startupRetryMs: o.client ? STARTUP_RETRY_MS : undefined,
       source: {
         ...o.source,
         createStream: (start, end, signal) => this.sourceCache.open(o.entry, o.source, start, end, signal),
@@ -2074,9 +2080,7 @@ export class WebShareHls implements WebShareStreaming {
   }
 
   private dropSession(session: ContinuousHlsSession, reason = "dropped"): void {
-    if (session.capKey?.includes("h264-")) {
-      webHlsLog(`avc-stop movie=${session.movieId} index=${session.startIndex} producing=${session.producing} reason=${reason}`);
-    }
+    webHlsLog(`pipeline-stop movie=${session.movieId} index=${session.startIndex} variant=${session.variant} producing=${session.producing} reason=${reason}`);
     this.sessions.delete(session);
     if (session.profileId) profileEvent("session-drop", { sid: session.profileId, reason: reason.slice(0, 40) });
     if (session.isPrewarm) {
