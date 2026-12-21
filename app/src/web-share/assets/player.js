@@ -1334,6 +1334,10 @@ async function attachHlsJs(movieId, url, startSec, seq) {
     enableWorker: false,
     startPosition: startSec > 0 ? startSec : -1,
     lowLatencyMode: false,
+    // Segments from different host pipeline runs (detail preload, prewarm, a restart after a seek)
+    // can meet with a gap of a FLAC frame or two (~0.1-0.15 s). With hls.js's 0.1 s default it
+    // treats the buffer as ending there and stops loading until playback stalls at the gap.
+    maxBufferHole: 0.5,
     ...initialBuffer,
     ...(fLoader ? { fLoader } : {}),
   });

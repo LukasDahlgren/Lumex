@@ -679,6 +679,27 @@ describe("HLS cleanup hook", () => {
     assert.equal(hls.sessions.size, 1);
     hls.close();
   });
+
+  test("handOffClient parks a preload-sized session for its owner and drops longer ones", () => {
+    const { WebShareHls, HANDOFF_IDLE_MS, HANDOFF_MAX_SEGMENTS } = require(path.join(distMain, "web-share-hls.js"));
+    const hls = new WebShareHls({ openSource: async () => null, ffmpegPath: null, ffprobePath: null, detectEncoder: async () => "libx264" });
+    const events = [];
+    const fakeSession = (client, requestedSegments, isPrewarm = false) => ({
+      client, movieId: "m", isPrewarm, requestedSegments,
+      destroy: () => events.push(`drop:${client}`),
+      handOff: (owner, ms) => events.push(`handoff:${client}:${owner}:${ms}`),
+    });
+    hls.sessions.add(fakeSession("preload", 4));
+    hls.sessions.add(fakeSession("watched", HANDOFF_MAX_SEGMENTS + 1));
+    hls.sessions.add(fakeSession("prewarm", 1, true));
+    hls.sessions.add(fakeSession("other", 4));
+    for (const c of ["preload", "watched", "prewarm"]) hls.handOffClient(c, "viewer-1");
+    assert.deepEqual(events, [`handoff:preload:viewer-1:${HANDOFF_IDLE_MS}`, "drop:watched", "drop:prewarm"]);
+    // Without an owner it is a plain cancel.
+    hls.handOffClient("other", "");
+    assert.deepEqual(events.slice(3), ["drop:other"]);
+    hls.close();
+  });
 });
 
 test("Drive metering: HLS output is not counted as source bytes; HLS inputs add to the totals", async () => {

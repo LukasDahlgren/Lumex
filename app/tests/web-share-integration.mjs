@@ -32,11 +32,13 @@ const open = async () => ({ size: media.length, contentType: "video/mp4",
 async function stack(t) {
   const stateDir = tempDir();
   const cancelled = [];
+  const handedOff = [];
   const progress = [];
   const played = [];
   const host = await listenViewer({
     key: SERVICE_KEY, port: 0, pagesDir, lists: new WebShareViewerLists(), limiters: createPlaybackLimiters(),
     cancelClient: id => cancelled.push(id),
+    handOffClient: (id, owner) => handedOff.push([id, owner]),
     onViewerProgress: (...args) => progress.push(args),
     onViewerPlayed: id => played.push(id),
     catalog: {
@@ -60,7 +62,7 @@ async function stack(t) {
   const management = createWebShareManagementClient({ port: gw.managementServer.address().port,
     env: { LUMEX_GATEWAY_MANAGEMENT_KEY_FILE: key } });
   assert.equal((await management.setPassword(PASSWORD)).ok, true);
-  return { stateDir, host, management, port: gw.publicServer.address().port, cancelled, progress, played };
+  return { stateDir, host, management, port: gw.publicServer.address().port, cancelled, handedOff, progress, played };
 }
 
 async function login(send) {
@@ -74,7 +76,7 @@ async function login(send) {
 }
 
 test("gateway, management and host enforce viewer ownership and revoke active playback", async t => {
-  const { host, port, management, cancelled, progress } = await stack(t);
+  const { host, port, management, cancelled, handedOff, progress } = await stack(t);
   const jar = new Map();
   const send = options => request(port, { jar, ...options });
   assert.equal((await send({ path: "/api/library" })).status, 401);
@@ -126,7 +128,11 @@ test("gateway, management and host enforce viewer ownership and revoke active pl
   for (const stop of [false, true]) {
     assert.equal((await send({ path: "/api/playback", method: "POST", headers, json: { token: a, stop } })).status, 200);
   }
-  assert.ok(cancelled.includes(a));
+  // An explicit release hands the pipeline to the same viewer session (the host keeps preload-sized ones).
+  assert.ok(!cancelled.includes(a));
+  assert.equal(handedOff.length, 1);
+  assert.equal(handedOff[0][0], a);
+  assert.match(handedOff[0][1], /\S/);
   assert.equal((await playlist(b)).status, 200);
   assert.ok(await token());
   assert.equal((await management.getManagementState(true)).sessions.length, 2);

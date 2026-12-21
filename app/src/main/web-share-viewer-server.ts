@@ -23,6 +23,8 @@ interface Options extends WebShareViewerServiceOptions {
   pagesDir: string;
   limiters: PlaybackLimiters;
   cancelClient(id: string): void;
+  /** A token was released: the host may keep a preload-sized pipeline briefly for the same viewer's Play. */
+  handOffClient?(id: string, owner: string): void;
   onViewerProgress?(id: string, token: string, position: number, duration: number | undefined, status: ViewerProgressStatus, stop: boolean): void;
   onViewerPlayed?(id: string): void;
   onViewerEnd?(id: string, token: string): void;
@@ -96,14 +98,17 @@ export async function listenViewer(opts: Options) {
     buffering.set(playbackId, expiry);
     holdDownloadsForPlayback(expiry, true);
   }
-  admission.onPlaybackEnd(({ playbackId, movieId }) => {
+  admission.onPlaybackEnd(({ playbackId, movieId, sessionId: owner, reason }) => {
     releaseDownloadHold(playbackId);
     played.delete(playbackId);
     latestReport.delete(playbackId);
     completed.delete(playbackId);
     active.delete(playbackId);
     opts.onViewerEnd?.(movieId, playbackId);
-    opts.cancelClient(playbackId);
+    // An explicit release may be the detail-page preload giving way to Play: the host keeps a
+    // short pipeline for the same viewer session's next token (it decides which ones qualify).
+    if (reason === "released" && owner && opts.handOffClient) opts.handOffClient(playbackId, owner);
+    else opts.cancelClient(playbackId);
   });
   const used = new Map<string, number>();
   const revoked = new Map<string, number>();
@@ -343,7 +348,7 @@ export async function listenViewer(opts: Options) {
       } else {
         if (!openRange()) return;
         requestedAt = performance.now();
-        const call = { signal: range!.signal, client: token };
+        const call = { signal: range!.signal, client: token, owner: sid };
         const subPage = r.kind === "subs" ? r.query.get("page") : null;
         const result = r.kind === "hls"
           ? await catalog.streaming.hls(id, r.hlsPath!, new URLSearchParams([...r.query]), call)

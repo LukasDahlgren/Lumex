@@ -255,6 +255,10 @@ const DEFAULT_MAX_WORKERS_PER_MOVIE = 2;
 const PREWARM_LIVE_BUFFER_BYTES = 4 * 1024 * 1024;
 /** Abandon an unclaimed pre-warmed live worker after this long so idle movie pages never leak FFmpeg. */
 const PREWARM_LIVE_TTL_MS = 25_000;
+/** How long a detail-page preload's handed-off pipeline waits for the same viewer's Play. */
+export const HANDOFF_IDLE_MS = 60_000;
+/** A released session that requested more segments than this was real playback, not a preload. */
+export const HANDOFF_MAX_SEGMENTS = 12;
 /** An unclaimed browser HLS prewarm buffers its start segment plus this many more, then backpressures. */
 const PREWARM_HLS_SEGMENTS = 1;
 /** Prewarmed browser HLS pipelines across all clients (each client also keeps at most one). */
@@ -795,6 +799,25 @@ export class WebShareHls implements WebShareStreaming {
    * HLS prewarms and continuous sessions. For release and revocation, so FFmpeg does not outlive
    * the playback until the idle timeout.
    */
+  /**
+   * The client's token was released. A short continuous session (at most HANDOFF_MAX_SEGMENTS
+   * requested, as a detail-page preload does before Play) is parked for HANDOFF_IDLE_MS instead of
+   * dropped, so the same owner's next token continues the same FFmpeg run: no cold start, and no
+   * audio gap where two runs' segments meet. Parked sessions stop producing and are the first
+   * evicted when a worker slot is needed. Longer sessions (real playback that stopped) are dropped.
+   */
+  handOffClient(client: string, owner: string): void {
+    if (!client || !owner) return this.cancelClient(client);
+    this.cancelClientLive(client);
+    this.cancelPrewarmHls(undefined, client);
+    if (this.prewarmedLive?.client === client) this.cancelPrewarmLive(undefined, client);
+    for (const session of [...this.sessions]) {
+      if (session.client !== client) continue;
+      if (session.isPrewarm || session.requestedSegments > HANDOFF_MAX_SEGMENTS) this.dropSession(session, "cancel");
+      else session.handOff(owner, HANDOFF_IDLE_MS);
+    }
+  }
+
   cancelClient(client: string): void {
     if (!client) return;
     this.cancelClientLive(client);
@@ -1031,7 +1054,7 @@ export class WebShareHls implements WebShareStreaming {
     }
     if (t.segmentLogged) return;
     t.segmentLogged = true;
-    webHlsLog(`first-segment movie=${movieId} index=${index} via=${served.via} waitMs=${Math.round(now - requestedAt)} sinceMasterMs=${Math.round(now - t.masterAt)}${served.prewarmAgeMs !== undefined ? ` prewarmAgeMs=${served.prewarmAgeMs}` : ""}`);
+    webHlsLog(`first-segment movie=${movieId} index=${index} via=${served.via} waitMs=${Math.round(now - requestedAt)} sinceMasterMs=${Math.round(now - t.masterAt)}${served.adopted ? " adopted=1" : ""}${served.prewarmAgeMs !== undefined ? ` prewarmAgeMs=${served.prewarmAgeMs}` : ""}`);
   }
 
   /** One chunked MPEG-TS response for AVPlay. Reuse the DLNA encoder and the Web Sharing source. */
@@ -2175,6 +2198,14 @@ export class WebShareHls implements WebShareStreaming {
     }
 
     const recent = [...this.sessions].reverse();
+    // The same viewer's detail-page preload handed its pipeline off: continue it under this token.
+    if (client && call.owner) {
+      const handed = recent.find((s) => s.handedOffBy === call.owner && s.sameStream(movieId, entryKey, vName, capKey) && s.canServe(seg.index));
+      if (handed) {
+        handed.adopt(client);
+        served.adopted = true;
+      }
+    }
     const matches = (existing: ContinuousHlsSession) =>
       existing.matches(client, movieId, entryKey, vName, capKey) && existing.canServe(seg.index);
     // Prefer a matching prewarm, then the most recently used compatible pipeline.
@@ -2379,6 +2410,8 @@ interface SegmentServed {
   prewarmAgeMs?: number;
   /** Served beside a kept prewarm (an early segment before the resume seek). */
   keptPrewarm?: boolean;
+  /** Continued a pipeline handed off by the same viewer's released token (detail preload -> Play). */
+  adopted?: boolean;
 }
 
 /** Timestamped `[Web HLS]` line in the app diagnostic log (browser HLS start-up timing; low volume). */

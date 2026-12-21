@@ -40,6 +40,8 @@ export interface WebShareViewerStreamCall {
   signal?: AbortSignal;
   /** Opaque per-session key for cancelling stale work. Never a paired device id. */
   client?: string;
+  /** Viewer session that owns `client`, for continuing a handed-off pipeline under a new token. */
+  owner?: string;
   subtitlePage?: number;
   subtitleFormat?: "vtt" | "pgs";
 }

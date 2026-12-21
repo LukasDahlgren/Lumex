@@ -127,7 +127,10 @@ const REPORTED_SEGMENTS = 2;
  * to FFmpeg's stdout when full.
  */
 export class ContinuousHlsSession {
-  readonly client: string;
+  /** Request key; reassigned when a handed-off session is adopted by its owner's next token. */
+  client: string;
+  /** Set while handed off: only this owner's next token may adopt the session. */
+  private handoffOwner: string | null = null;
   readonly movieId: string;
   readonly entryKey: string;
   readonly variant: string;
@@ -158,6 +161,7 @@ export class ContinuousHlsSession {
   private readonly windowScale: number;
   private prewarm: boolean;
   private parked = false;
+  private handoffIdleMs = 0;
   private reportedSegments = 0;
   /** Profiling only (`--profile-web-share`): 0 when disabled. */
   readonly profileId: number;
@@ -255,6 +259,42 @@ export class ContinuousHlsSession {
     this.parked = true;
     this.clearIdleTimer();
     this.scheduleIdleIfUnused();
+  }
+
+  /**
+   * The client released its token to hand this pipeline to the same owner's next token (detail-page
+   * preload -> Play). Park it so it stops producing and stays evictable, for `idleMs` at most.
+   */
+  handOff(owner: string, idleMs: number): void {
+    if (this.closed || this.failed || this.prewarm) return;
+    this.handoffOwner = owner;
+    this.handoffIdleMs = idleMs;
+    this.parked = true;
+    this.clearIdleTimer();
+    this.scheduleIdleIfUnused();
+  }
+
+  get handedOffBy(): string | null { return this.handoffOwner; }
+
+  /** Segments requested so far: a detail-page preload asks for a handful, real playback for more. */
+  get requestedSegments(): number { return this.highestRequested - this.startIndex + 1; }
+
+  /** A new token of the handing-off owner takes the session over. */
+  adopt(client: string): void {
+    this.client = client;
+    this.handoffOwner = null;
+    this.handoffIdleMs = 0;
+    this.clearIdleTimer();
+    this.scheduleIdleIfUnused();
+  }
+
+  /** Same pipeline settings, ignoring the request key (for adoption). */
+  sameStream(movieId: string, entryKey: string, variant: string, capKey: string): boolean {
+    return !this.closed && !this.failed
+      && this.movieId === movieId
+      && this.entryKey === entryKey
+      && this.variant === variant
+      && this.capKey === capKey;
   }
 
   matches(client: string, movieId: string, entryKey: string, variant: string, capKey: string): boolean {
@@ -787,7 +827,7 @@ export class ContinuousHlsSession {
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null;
       if (!this.closed && this.isIdle()) this.deps.onDispose(this);
-    }, this.parked ? PARKED_IDLE_TIMEOUT_MS : SESSION_IDLE_TIMEOUT_MS);
+    }, this.handoffIdleMs > 0 ? this.handoffIdleMs : this.parked ? PARKED_IDLE_TIMEOUT_MS : SESSION_IDLE_TIMEOUT_MS);
     this.idleTimer.unref?.();
   }
 }

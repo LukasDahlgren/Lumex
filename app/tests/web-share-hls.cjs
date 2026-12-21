@@ -1134,6 +1134,39 @@ describe("FFmpeg integration", { skip: canIntegrate ? false : "ffmpeg/ffprobe or
     assert.equal(lossless, undefined);
   });
 
+  test("a released preload's pipeline is continued by the same viewer's next token", async () => {
+    const mkv = path.join(tmpRoot, "handoff.mkv");
+    const r = spawnSync(ffmpeg, ["-v", "error", "-y", "-i", fixture, "-c", "copy", mkv]);
+    assert.equal(r.status, 0, String(r.stderr));
+    let workers = 0;
+    const base = testLaunch();
+    // macOS runs the real sandbox launcher, which cannot be wrapped here: worker counts are checked elsewhere.
+    const launch = base ? (bin, args) => {
+      if (args.includes("pipe:1") && args.includes("-movflags")) workers += 1;
+      return base(bin, args);
+    } : undefined;
+    const counted = Boolean(base);
+    const host = new hls.WebShareHls({ openSource: async () => localSource(mkv), ffmpegPath: ffmpeg, ffprobePath: ffprobe, ...(launch ? { launch } : {}) });
+    try {
+      await host.movieInfo("fx");
+      await readAll(await host.hls("fx", "master.m3u8", new URLSearchParams(), { client: "tok-a", owner: "viewer-1" }));
+      // Detail preload: segments 2-3 under token A, then the token is released.
+      for (const n of [2, 3]) await readAll(await host.hls("fx", `a0-copy/${n}.m4s`, new URLSearchParams(), { client: "tok-a", owner: "viewer-1" }));
+      const afterPreload = workers;
+      if (counted) assert.ok(afterPreload >= 1, "the preload started a pipeline");
+      host.handOffClient("tok-a", "viewer-1");
+      // Another viewer cannot take it over.
+      await readAll(await host.hls("fx", "a0-copy/4.m4s", new URLSearchParams(), { client: "tok-x", owner: "viewer-2" }));
+      if (counted) assert.equal(workers, afterPreload + 1, "a different owner starts its own pipeline");
+      // Play under token B of the same viewer continues the preload's run.
+      const seg = await readAll(await host.hls("fx", "a0-copy/4.m4s", new URLSearchParams(), { client: "tok-b", owner: "viewer-1" }));
+      assert.equal(seg.toString("latin1", 4, 8), "moof");
+      if (counted) assert.equal(workers, afterPreload + 1, "no new pipeline for the handed-off continuation");
+    } finally {
+      host.close();
+    }
+  });
+
   test("cold cloud movieInfo shares the Matroska probe and Cues ranges", async (t) => {
     const srt = path.join(tmpRoot, "inspection.srt");
     const mkv = path.join(tmpRoot, "inspection.mkv");

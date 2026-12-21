@@ -909,7 +909,9 @@ const viewerStreaming: WebShareViewerStreaming = Object.freeze({
   },
   async hls(movieId, subPath, query, call) {
     const hls = activeHls;
-    return hls && sharedEntry(movieId) ? hls.hls(movieId, subPath, query, { signal: call?.signal, client: call?.client }) : null;
+    return hls && sharedEntry(movieId)
+      ? hls.hls(movieId, subPath, query, { signal: call?.signal, client: call?.client, ...(call?.owner ? { owner: call.owner } : {}) })
+      : null;
   },
   async subtitle(movieId, trackId, call) {
     const hls = activeHls;
@@ -1087,6 +1089,7 @@ export function setWebShareViewerEnabled(enabled: boolean): Promise<void> {
         setFavorite,
         setWatchlist,
         cancelClient: id => hls.cancelClient(id),
+        handOffClient: (id, owner) => hls.handOffClient(id, owner),
       });
       recordSourceBytes = listener.recordSourceBytes;
       const instance: ActiveBrowserViewer = {

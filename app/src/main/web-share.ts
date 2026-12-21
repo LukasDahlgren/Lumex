@@ -207,6 +207,11 @@ export interface WebShareStreamCall {
   signal?: AbortSignal;
   /** The requesting device id, so a newer seek can cancel that device's stale work. */
   client?: string;
+  /**
+   * Browser viewer session behind `client` (Browser access keys work by stream token). Lets a new
+   * token of the same viewer continue a pipeline handed off by its detail-page preload.
+   */
+  owner?: string;
 }
 
 /**
