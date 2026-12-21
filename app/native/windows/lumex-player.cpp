@@ -2078,6 +2078,73 @@ bool applySandboxOptions(Player& player, int argc, wchar_t** argv) {
     return true;
 }
 
+// `--lumex-shader-warmup=<folder>`: play Lumex's own clips in a window that is never shown, so mpv fills
+// --gpu-shader-cache-dir, then exit. None of the player's windows, controls or IPC are created.
+int warmShaders(Mpv& mpv, const std::wstring& folder, int argc, wchar_t** argv) {
+    const HINSTANCE instance = GetModuleHandleW(nullptr);
+    WNDCLASSW hiddenClass{};
+    hiddenClass.hInstance = instance;
+    hiddenClass.lpfnWndProc = DefWindowProcW;
+    hiddenClass.lpszClassName = L"LumexShaderWarmup";
+    if (!RegisterClassW(&hiddenClass)) return fail("Could not register the warm-up window class.");
+    // Full-screen size, because the scaling shaders depend on it. No WS_VISIBLE and no ShowWindow, so
+    // mpv's child window stays hidden with it.
+    const HWND window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, hiddenClass.lpszClassName, L"", WS_POPUP,
+        0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), nullptr, nullptr, instance, nullptr);
+    if (!window) return fail("Could not create the warm-up window.");
+    mpv_handle* handle = mpv.create();
+    if (!handle) return fail("Could not create libmpv.");
+    const auto wid = std::to_string(static_cast<uint32_t>(reinterpret_cast<UINT_PTR>(window)));
+    const char* options[][2] = {{"wid", wid.c_str()}, {"config", "no"}, {"load-scripts", "no"}, {"osc", "no"},
+        {"input-default-bindings", "no"}, {"vo", "gpu-next"}, {"gpu-api", "d3d11"}, {"gpu-context", "d3d11"},
+        {"hwdec", "auto-safe"}, {"ao", "null"}, {"idle", "yes"}, {"access-references", "no"}, {"length", "0.4"}};
+    for (const auto& option : options) {
+        if (mpv.setOption(handle, option[0], option[1]) < 0) return fail(option[0]);
+    }
+    for (int i = 2; i < argc; ++i) {
+        std::string option = utf8(argv[i]);
+        // The sandbox launcher always adds the control channel and stream plugin; neither is used here.
+        if (option.rfind("--input-ipc-client=", 0) == 0 || option.rfind("--scripts=", 0) == 0 ||
+            option.rfind("--lumex-", 0) == 0) continue;
+        const auto separator = option.find('=');
+        if (option.compare(0, 2, "--") != 0 || separator == std::string::npos) return fail("Invalid warm-up options.");
+        option[separator] = '\0';
+        // An unknown rendering option only makes the cache less complete.
+        mpv.setOption(handle, option.c_str() + 2, option.c_str() + separator + 1);
+    }
+    if (mpv.initialize(handle) < 0) return fail("Could not initialize libmpv.");
+
+    std::vector<std::string> clips;
+    WIN32_FIND_DATAW entry{};
+    const HANDLE search = FindFirstFileW((folder + L"\\*.mkv").c_str(), &entry);
+    if (search != INVALID_HANDLE_VALUE) {
+        do clips.push_back(utf8((folder + L"\\" + entry.cFileName).c_str()));
+        while (FindNextFileW(search, &entry));
+        FindClose(search);
+    }
+    int drawn = 0;
+    for (const auto& clip : clips) {
+        const char* load[] = {"loadfile", clip.c_str(), "replace", nullptr};
+        if (mpv.command(handle, 0, load) < 0) continue;
+        const ULONGLONG deadline = GetTickCount64() + 10000;
+        bool started = false, ended = false, drew = false;
+        while (!ended && GetTickCount64() < deadline) {
+            // mpv's window is a child of ours, so its thread waits for this one to answer messages.
+            MSG message{};
+            while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
+            const auto* event = mpv.wait(handle, 0.01);
+            if (event->event_id == MPV_EVENT_START_FILE) started = true;
+            else if (event->event_id == MPV_EVENT_PLAYBACK_RESTART && started) drew = true;
+            else if (event->event_id == MPV_EVENT_END_FILE && started) ended = true;
+        }
+        if (drew) ++drawn;
+    }
+    std::fprintf(stderr, "Drew %d of %d warm-up clips.\n", drawn, static_cast<int>(clips.size()));
+    std::fflush(stderr);
+    // Shaders are written as they are compiled, so there is nothing to wait for in mpv's shutdown.
+    ExitProcess(!clips.empty() && drawn == static_cast<int>(clips.size()) ? 0 : 1);
+}
+
 void applyWindowIcon(HWND hwnd) {
     wchar_t iconPath[MAX_PATH]{};
     const DWORD length = GetEnvironmentVariableW(L"LUMEX_WINDOW_ICON", iconPath, MAX_PATH);
@@ -2109,6 +2176,11 @@ int wmain(int argc, wchar_t** argv) {
     library.erase(library.find_last_of(L'\\') + 1);
     library += L"libmpv-2.dll";
     if (!player.mpv.load(library.c_str())) return fail("Could not load the x64 libmpv runtime.");
+    constexpr wchar_t warmupOption[] = L"--lumex-shader-warmup=";
+    for (int i = 2; i < argc; ++i) {
+        if (std::wcsncmp(argv[i], warmupOption, std::size(warmupOption) - 1) == 0)
+            return warmShaders(player.mpv, argv[i] + std::size(warmupOption) - 1, argc, argv);
+    }
     const HINSTANCE instance = GetModuleHandleW(nullptr);
     std::array<BYTE, cursorSize * cursorSize / 8> andMask;
     andMask.fill(0xff);

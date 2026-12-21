@@ -30,7 +30,8 @@ import { HIGH_QUALITY_OPTIONS, NEUTRAL_PICTURE, PICTURE_KEYS, readHighQualityVid
 import { debugLaunchArgs, readDebugOptions } from "./video-debug-options";
 import { observePlayback, parseMpvTrackList } from "./playback-ipc";
 import { holdDownloadsForPlayback } from "./playback-bandwidth";
-import { launchWindowsPlayer, nativeWindowsPlayer, usesWindowsPlayerSandbox } from "./windows-player";
+import { hasShaderCache, saveShaderCache, shaderCacheKey, trimShaderCache } from "./player-shader-cache";
+import { launchShaderWarmup, launchWindowsPlayer, nativeWindowsPlayer, usesWindowsPlayerSandbox } from "./windows-player";
 import { cachedDolbyVisionProfile } from "./rclone/prefetch";
 import { focusPlayerWindow } from "./player-focus";
 import { NativePlayerSession, usesNativeMacPlayer, nativeMacPlayerPath } from "./native-mac-player";
@@ -1236,6 +1237,47 @@ export function discardPrestartedPlayer(includeBackground = false): void {
   discardPlayer(player);
 }
 
+let shaderWarmup: { stop(): void } | null = null;
+let failedShaderKey = "";
+
+/**
+ * Compile the player's shaders once per display, quality setting and libmpv, in the background, so a
+ * movie's first frame does not wait for it. `display` describes the primary display (size, color).
+ * Does nothing while a movie plays or when the saved cache already covers this combination.
+ */
+export function warmWindowsPlayerShaders(display: string): void {
+  if (!usesWindowsPlayerSandbox() || shaderWarmup) return;
+  if ([...activePlayers].some(isAlive) || activeLaunches > 0) return;
+  const windowsNative = nativeWindowsPlayer();
+  if (!windowsNative || !fs.existsSync(windowsNative.executable) || !fs.existsSync(windowsNative.library)) return;
+  try {
+    const { assetDir } = buildPlayerLaunch({ start: 0 });
+    const clips = path.join(assetDir, "shader-warmup");
+    const options = readHighQualityVideo() ? HIGH_QUALITY_OPTIONS.map(([name, value]) => `--${name}=${value}`) : [];
+    const key = shaderCacheKey(windowsNative.library, clips, options, display);
+    if (key === failedShaderKey || hasShaderCache(key)) return;
+    trimShaderCache();
+    const started = performance.now();
+    let stopped = false;
+    const run = launchShaderWarmup(windowsNative.executable, windowsNative.library, clips, options, (shaderDir) => {
+      shaderWarmup = null;
+      if (stopped) return; // Play interrupted it: the next idle moment tries again.
+      let files = 0;
+      try { files = shaderDir ? saveShaderCache(shaderDir, key) : 0; } catch { /* Reported below. */ }
+      diagnosticLog("app", `[Player shaders] ${files ? `saved ${files} shaders` : "nothing saved"} in ${Math.round(performance.now() - started)}ms`);
+      if (!files) { failedShaderKey = key; return; }
+      // The player waiting in the background started without them.
+      if (prestartedPlayer?.keepWarm) {
+        discardPrestartedPlayer(true);
+        startHiddenWindowsPlayer(true);
+      }
+    });
+    shaderWarmup = { stop: () => { stopped = true; run.stop(); } };
+  } catch (error) {
+    diagnosticLog("app", `[Player shaders] warm-up not started: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
 function takePrestartedPlayer(mpvBin: string): Player | null {
   if (!prestartedPlayer) return null;
   const { player, timer } = prestartedPlayer;
@@ -1282,6 +1324,7 @@ async function launchPlayerInternal(
   if (windowsNative && (!fs.existsSync(windowsNative.executable) || !fs.existsSync(windowsNative.library))) {
     return { ok: false, error: "The Windows native player is missing. Launch Lumex with npm run dev:win-player." };
   }
+  shaderWarmup?.stop(); // The movie gets the GPU.
   const started = performance.now();
   let notifiedLoaded = false;
   const notifyLoaded = () => {
@@ -1599,6 +1642,7 @@ export async function controlPlayback(id: string, action: PlaybackAction, positi
 }
 
 export function stopAllPlayers(): void {
+  shaderWarmup?.stop();
   discardPrestartedPlayer(true);
   for (const player of activePlayers) discardPlayer(player);
   if (prewarmedPlayer) {

@@ -52,6 +52,7 @@ const assetsDir = path.join(appRoot, "assets");
 mkdirSync(assetsDir, { recursive: true });
 cpSync(path.join(appRoot, "fonts"), path.join(assetsDir, "fonts"), { recursive: true });
 cpSync(path.join(appRoot, "OFL-Inter.txt"), path.join(assetsDir, "OFL-Inter.txt"));
+cpSync(path.join(appRoot, "shader-warmup"), path.join(assetsDir, "shader-warmup"), { recursive: true });
 // The Mac app variant adds system-icon padding to the canonical artwork.
 // Missing icons must fail the build instead of leaving stale copies in place.
 for (const name of ["icon.png", "icon.ico", "icon-mac.png"]) {

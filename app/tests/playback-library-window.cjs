@@ -20,7 +20,7 @@ function fixture(platform, initiallyVisible = true) {
   let now = 1000;
   const timers = new Set();
   const context = {
-    process: { platform }, isQuitting: false, hiddenForPlayback: false,
+    process: { platform }, isQuitting: false, hiddenForPlayback: false, scheduleShaderWarmup() {},
     mainWindow: {
       isDestroyed: () => false, isMinimized: () => minimized, isFocused: () => true,
       isVisible: () => visible, hide: () => { visible = false; },
@@ -41,7 +41,7 @@ function fixture(platform, initiallyVisible = true) {
     clearTimeout: (timer) => { timers.delete(timer); },
   };
   vm.createContext(context);
-  vm.runInContext(source.slice(source.indexOf('function showMainWindow()'), source.indexOf('function toggleMainWindow()')), context);
+  vm.runInContext(source.slice(source.indexOf('function focusMainWindow('), source.indexOf('function toggleMainWindow()')), context);
   return {
     context, visible: () => visible, minimized: () => minimized, setMinimized: (v) => { minimized = v; },
     skippedTaskbar: () => skippedTaskbar, focused: () => focused,

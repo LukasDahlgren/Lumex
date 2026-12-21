@@ -49,6 +49,7 @@ import {
   stopResumedPlayback,
   prewarmNativePlayer,
   prewarmWindowsPlayer,
+  warmWindowsPlayerShaders,
   restoreActivePlayerWindows,
 } from "./player";
 import { closePlaybackProxy, getPrefetchCacheMemoryBytes, getStreamPid, getStreamPort, sampleStreamDriveReads, startStreamIdleWatchdog, stopStreamIdleWatchdog, stopStreamServer, setPlaybackStreamErrorListener, setStreamServerStartedListener, setUnindexedPlaybackListener } from "./rclone";
@@ -137,6 +138,17 @@ function scheduleWindowsPlayerPrewarmOnce(): void {
   windowsPlayerPrewarmed = true;
   // Let the library finish opening before the background Windows player starts.
   setTimeout(() => { if (!isQuitting) prewarmWindowsPlayer(); }, 5000).unref();
+  scheduleShaderWarmup();
+}
+
+/** Compile the player's shaders while nothing plays; returns at once when they are already saved. */
+function scheduleShaderWarmup(): void {
+  if (process.platform !== "win32") return;
+  setTimeout(() => {
+    if (isQuitting) return;
+    const { size, scaleFactor, colorSpace } = screen.getPrimaryDisplay();
+    warmWindowsPlayerShaders(JSON.stringify([size.width, size.height, scaleFactor, colorSpace]));
+  }, 12_000).unref();
 }
 
 function startBrowserShareInBackground(reason: "startup" | "second-instance"): void {
@@ -332,6 +344,7 @@ function restoreMainWindowAfterPlayback(): void {
   const port = getStreamPort();
   if (port > 0 && !isQuitting) prewarmNativePlayer(port);
   if (!isQuitting) runAfterLibraryRestore(prewarmWindowsPlayer);
+  scheduleShaderWarmup();
   if (!hiddenForPlayback) return;
   hiddenForPlayback = false;
   if (isQuitting || !mainWindow || mainWindow.isDestroyed()) return;

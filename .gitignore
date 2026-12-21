@@ -37,6 +37,7 @@ playback-outbox-*.json
 
 # Media & subtitles
 *.mkv
+!app/shader-warmup/*.mkv
 *.mp4
 !app/fixtures/development-60s.mp4
 *.avi
