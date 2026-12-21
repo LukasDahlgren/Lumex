@@ -1,8 +1,9 @@
 /* Lumex Web Share — gateway login page (login.html).
  * Uses tokens and base components from /assets/tokens.css per design.md. */
 
+/* See-through, so the base layer and its glow show as they do in the library. */
 .login-body {
-  background: var(--bg);
+  background: transparent;
 }
 
 .login-screen {

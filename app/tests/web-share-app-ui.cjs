@@ -29,6 +29,7 @@ const EXPECTED_METHODS = [
 /** Published path (under /assets/) -> source file, as the copy step must lay them out. */
 const SERVED = {
   "/assets/tokens.css": "web-share/assets/tokens.css",
+  "/assets/app-ui/ambient.js": "web-share/app-ui/ambient.js",
   "/assets/app-ui/app.css": "web-share/app-ui/app.css",
   "/assets/app-ui/app.js": "web-share/app-ui/app.js",
   "/assets/app-ui/bridge.js": "web-share/app-ui/bridge.js",
@@ -112,11 +113,11 @@ test("app.html installs as a Home Screen web app", () => {
 
 test("home page uses the desktop layout: a sidebar beside a raised pane", () => {
   assert.match(APP_HTML, /<aside class="sidebar" id="sidebar"/);
-  assert.match(APP_HTML, /<div class="main-pane" id="mainPane">/);
+  assert.match(APP_HTML, /<div class="main-pane" id="mainPane" tabindex="-1">/);
   assert.doesNotMatch(APP_HTML, /class="topbar/);
   for (const id of [
     "searchInput", "sidebarNav", "sidebarBackBtn", "sidebarOpenBtn", "sidebarCloseBtn", "sidebarScrim", "screenChip", "menuBtn",
-    "modeLink", "disconnectBtn", "settingsBtn", "pageTitle", "statsBar", "home", "moviePage", "moviePageContent", "screenDialog", "toast",
+    "modeLink", "disconnectBtn", "settingsBtn", "pageTitle", "home", "moviePage", "moviePageContent", "screenDialog", "toast",
   ]) {
     assert.match(APP_HTML, new RegExp(`id="${id}"`), id);
   }
@@ -412,7 +413,11 @@ test("movie page shows the desktop hero, facts and About the movie", async () =>
     originalLanguage: "en",
     studios: ["Warner Bros.", "Regency", "Forward Pass"],
     cast: ["Al Pacino", "Robert De Niro"],
-    roles: [{ name: "Al Pacino", character: "Vincent Hanna" }, { name: "Robert De Niro" }],
+    roles: [
+      { name: "Al Pacino", character: "Vincent Hanna", photoUrl: "/api/art/r1/cast-0" },
+      { name: "Robert De Niro", photoUrl: "/api/art/other/cast-1" },
+      { name: "Val Kilmer", photoUrl: "https://image.tmdb.org/t/p/w185/x.jpg" },
+    ],
   });
   const page = view.buildMoviePage(doc, heat, { role: "player", canEdit: true });
   const backdrops = page.find("movie-page-backdrop");
@@ -435,7 +440,9 @@ test("movie page shows the desktop hero, facts and About the movie", async () =>
   assert.match(about.textContent, /Michael Mann/);
   assert.match(about.textContent, /Vincent Hanna/);
   assert.match(about.textContent, /15/);
-  assert.deepEqual(page.find("movie-cast-link").map((n) => n.dataset.person), ["Al Pacino", "Robert De Niro"]);
+  assert.deepEqual(page.find("movie-cast-link").map((n) => n.dataset.person), ["Al Pacino", "Robert De Niro", "Val Kilmer"]);
+  assert.deepEqual(page.find("movie-cast-image").map((n) => n.src), ["/api/art/r1/cast-0"], "only this movie's own host-served photos");
+  assert.equal(page.find("movie-cast-initials").length, 3, "initials stay underneath for a missing photo");
   assert.match(page.find("movie-page-starring")[0].textContent, /Starring Al Pacino, Robert De Niro/);
 });
 
@@ -503,7 +510,7 @@ test("Play on a Player device opens a fullscreen frame inside the click", () => 
   assert.match(fn, /searchParams\.set\("movieId", movie\.id\)/);
   assert.deepEqual([...fn.matchAll(/searchParams\.set\("([^"]+)"/g)].map((match) => match[1]), ["movieId", "startSec"]);
   assert.match(fn, /frame\.requestFullscreen\?\.\(\)/);
-  assert.match(glue, /state\.session\?\.role === "player"\) \{\s*openEmbeddedPlayer\(item, startSec\);/);
+  assert.match(glue, /state\.session\?\.role === "player"\) \{\s*openEmbeddedPlayer\(item, startSec, tapAt\);/);
 });
 
 test("iPhone Play hands the tap to a preloaded player frame, which plays inline in our HUD", () => {
@@ -512,7 +519,7 @@ test("iPhone Play hands the tap to a preloaded player frame, which plays inline 
   const fn = glue.slice(glue.indexOf("function startStandbyPlayer"), glue.indexOf("function closeEmbeddedPlayer"));
   assert.ok(fn.length > 0, "startStandbyPlayer exists");
   assert.doesNotMatch(fn, /\bawait\b/, "the standby player starts synchronously inside the tap");
-  assert.match(fn, /frame\.lumexInitialMovie = movie;\s*start\(movie\.id, /);
+  assert.match(fn, /frame\.lumexInitialMovie = movie;\s*frame\.lumexTap = tap;\s*start\(movie\.id, /);
   const player = read("web-share/assets/player.js");
   const unlock = player.slice(player.indexOf("function unlockInlinePlayback"), player.indexOf("async function beginPlayback"));
   assert.ok(unlock.length > 0, "unlockInlinePlayback exists");
@@ -875,6 +882,88 @@ test("web-share-tmdb serves only contained, magic-checked JPEG/PNG/WebP art", { 
 });
 
 
+test("cast photos: billed order maps to cast-N, warmed into and served from the art cache only", async () => {
+  const distMain = path.join(__dirname, "..", "dist", "main");
+  const descriptions = require(path.join(distMain, "description-cache.js"));
+  const tmdb = require(path.join(distMain, "web-share-tmdb.js"));
+  const { sanitizeLibrary } = require(path.join(distMain, "web-share-sanitize.js"));
+  const original = descriptions.readCachedDescription;
+  const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "lumex-cast-"));
+  const photo = (name) => `https://image.tmdb.org/t/p/w185/${name}.jpg`;
+  const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(64)]);
+  const entry = { relPath: "Heat (1995).mkv", title: "Heat (1995).mkv" };
+  descriptions.readCachedDescription = () => ({
+    genres: [], cast: [], details: { roles: [
+      { name: "Al Pacino", character: "Vincent Hanna", photoUrl: photo("pacino") },
+      { name: "Al Pacino", character: "Duplicate", photoUrl: photo("dupe") },
+      { name: "Robert De Niro", character: "", photoUrl: "https://evil.example/t/p/w185/x.jpg" },
+      { name: "Val Kilmer", character: "Chris", photoUrl: photo("kilmer") },
+    ] },
+  });
+  try {
+    const { roles } = tmdb.resolveRichMovieMeta(entry, "m1", dir);
+    assert.deepEqual(roles, [
+      { name: "Al Pacino", character: "Vincent Hanna", photoUrl: "/api/art/m1/cast-0" },
+      { name: "Robert De Niro" },
+      { name: "Val Kilmer", character: "Chris", photoUrl: "/api/art/m1/cast-2" },
+    ]);
+    assert.equal(await tmdb.openCachedArt("m1", "cast-0", entry, dir), null, "a missing photo is never fetched on request");
+
+    const fetched = [];
+    tmdb.resetArtWarmAttempts();
+    await tmdb.warmArtDiskCache([entry], dir, () => true, async (url) => { fetched.push(url); return { ok: true, data: jpeg }; });
+    assert.deepEqual(fetched.sort(), [photo("kilmer"), photo("pacino")]);
+    assert.equal((await tmdb.openCachedArt("m1", "cast-2", entry, dir)).contentType, "image/jpeg");
+    assert.equal(await tmdb.openCachedArt("m1", "cast-1", entry, dir), null);
+    assert.equal(tmdb.isWebShareArtKind("cast-11"), true);
+    assert.equal(tmdb.isWebShareArtKind("cast-12"), false);
+
+    const clean = sanitizeLibrary({ continueWatching: [], movies: [{ id: "m1", title: "Heat", playable: true, roles: [
+      ...roles, { name: "Remote", photoUrl: photo("remote") },
+    ] }] });
+    assert.deepEqual(clean.movies[0].roles, [...roles, { name: "Remote" }], "TMDB URLs never reach a browser");
+  } finally {
+    descriptions.readCachedDescription = original;
+    tmdb.resetArtWarmAttempts();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the pane card scrolls on its own, except on phones", () => {
+  const css = read("web-share/app-ui/app.css").replace(/\r\n/g, "\n");
+  const glue = read("web-share/app-ui/app.js");
+  const query = glue.match(/const paneLayout = window\.matchMedia\?\.\("([^"]+)"\)/)[1];
+  const block = css.split(`@media ${query} {\n`)[1]?.split("\n}\n")[0];
+  assert.ok(block, "app.css and app.js switch on the same query");
+  assert.match(block, /\.main-pane \{\s*height: var\(--pane-height\);[^}]*overflow-y: auto;/);
+  // Only the helper and iPhone pseudo-fullscreen may touch the window's scroll.
+  assert.equal(glue.match(/window\.scrollTo\(/g).length, 2);
+  assert.equal(glue.match(/window\.scrollY/g).length, 1);
+});
+
+test("the base layer's glow is visible and matches the desktop's tones", async () => {
+  const tokens = read("web-share/assets/tokens.css");
+  const appCss = read("web-share/app-ui/app.css");
+  const desktop = read("renderer/styles.css");
+  const rule = (css, selector) => css.replace(/\r\n/g, "\n").split(`\n${selector} {\n`)[1].split("\n}")[0];
+  // A body background would paint over the z-index -1 glow, because html has a background of its own.
+  assert.match(rule(tokens, "html"), /background: var\(--base\)/);
+  assert.doesNotMatch(rule(tokens, "body"), /background/);
+  assert.doesNotMatch(rule(appCss, "body"), /background/);
+  assert.match(rule(read("web-share/assets/player.css"), ".player-body"), /background: #000000/);
+  const value = (css, name) => rule(css, ".ambient-glow").match(new RegExp(`${name}: ([^;]+);`))[1];
+  for (const name of ["--ambient-1", "--ambient-2", "--ambient-3", "opacity"]) {
+    assert.equal(value(tokens, name), value(desktop, name), name);
+  }
+
+  const { ambientTone, ambientTones } = await load("web-share/app-ui/ambient.js");
+  assert.equal(ambientTone([200, 40, 40]), "hsl(0 90% 47%)");
+  assert.equal(ambientTone([10, 10, 10]), "hsl(0 0% 46%)");
+  const pixels = new Uint8ClampedArray(4 * 4 * 4).fill(20);
+  pixels.set([20, 60, 220, 255], 4 * 5);
+  assert.match(ambientTones(pixels, 4, 4)[1], /^hsl\(228 /, "the vivid pixel tints the middle blob");
+});
+
 test("subtitle appearance round-trips and applies the same styles to preview and player", async () => {
   const values = new Map();
   const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
@@ -1000,10 +1089,67 @@ test("home page and player choose the HLS stream with the same shared helpers", 
   assert.match(app, /const startSec = fromStart \? 0 : Math\.floor\(view\.resumePosition\(item\.progress\)\);/);
   // Body shape the host validates (web-share.ts handlePrefetch `hls`).
   assert.match(choice, /!env.nativeHls .*aacOnly: true/);
-  assert.match(player, /!isNativeHlsPreferred\(video\).*aacOnly=1/);
+  assert.match(choice, /\} else if \(!nativeHls\) params\.push\("aacOnly=1"\);/);
+  assert.match(player, /hlsMasterQuery\(\{[\s\S]*?nativeHls: isNativeHlsPreferred\(video\),/);
   assert.match(player, /hlsUrl\(movieId, state.audioTrackId, state.quality, state.videoFormat, state.audioFormat, startSec\)/);
   assert.match(player, /startPosition: startSec > 0 \? startSec : -1/);
   assert.match(choice, /QUALITY_VALUES = Object\.freeze\(\["auto", "original", "1080p", "720p"\]\)/);
+});
+
+test("Browser access preloads request the exact master query the player will (hls.js and Safari)", async () => {
+  const { hlsMasterQuery, planHlsPreload } = await load("web-share/assets/hls-choice.js");
+  const info = {
+    delivery: "hls",
+    playback: { mode: "compatible" },
+    audioTracks: [{ id: "a1", codec: "AAC", default: true }, { id: "a2", codec: "AAC" }],
+  };
+  const MediaSource = { isTypeSupported: () => false };
+  const hlsJs = { nativeHls: false, MediaSource, canPlayType: () => "" };
+  const safari = { nativeHls: true, iphoneHls: true, canPlayType: () => "" };
+  const playerQuery = (env) => hlsMasterQuery({
+    startSec: 754, isBrowser: true, copyDolby: false, nativeHls: env.nativeHls, audioTrackId: "a1",
+    quality: "auto", info, videoFormat: "auto", audioFormat: "auto",
+  });
+
+  const js = await planHlsPreload(info, { startSec: 754, isBrowser: true, env: hlsJs, movieId: "m1" });
+  assert.equal(js.warmOnly, false);
+  assert.equal(js.query, playerQuery(hlsJs));
+  assert.equal(js.query, "start=754.000&aacOnly=1&audio=a1");
+
+  // Safari plays HLS itself: the preload only warms the host, with the player's ?quality=original.
+  const native = await planHlsPreload(info, { startSec: 754, isBrowser: true, env: safari, movieId: "m1" });
+  assert.equal(native.warmOnly, true);
+  assert.equal(native.query, playerQuery(safari));
+  assert.equal(native.query, "start=754.000&aacOnly=1&audio=a1&quality=original");
+
+  assert.equal(await planHlsPreload({ ...info, delivery: "original" }, { env: hlsJs }), null);
+  assert.equal(await planHlsPreload(info, { env: { nativeHls: false, canPlayType: () => "" } }), null, "no MSE and no native HLS");
+});
+
+test("Continue Watching warms its first movie on Home, behind the ?preload= switch", () => {
+  const app = read("web-share/app-ui/app.js");
+  assert.match(app, /function renderHome\(\) \{[\s\S]*?warmContinueWatching\(\);\r?\n\}/);
+  assert.match(app, /const item = continueItems\(\)\[0\];/);
+  // The switch rides in the fragment: Browser access rejects unknown query keys on "/".
+  assert.match(app, /window\.location\.hash/);
+  assert.doesNotMatch(app, /searchParams?\)?\.get\("preload"\)|location\.search\)\.get\("preload"\)/);
+  assert.match(app, /localStorage\.getItem\(PRELOAD_EXPERIMENT_KEY\) !== "off"/);
+  // Closing the Continue Watching movie's own page keeps its warm-up for the card.
+  assert.match(app, /if \(continueWarmTarget\(\)\?\.id !== closedId\) detailPreloader\.detailClosed\(\);/);
+  // The card's tap claims it like the movie page's Play does.
+  assert.match(app, /const preload = detailPreloader\.claimForPlay\(movie\.id, startSec\);/);
+});
+
+test("the player shows a spinner from first paint and times start-up from the tap", () => {
+  const html = read("web-share/player.html");
+  const player = read("web-share/assets/player.js");
+  const stats = read("web-share/assets/stream-stats.js");
+  assert.match(html, /<div class="stage-center-status" id="bootSpinner" role="status" aria-label="Loading">/);
+  assert.doesNotMatch(html, /id="bootSpinner"[^>]*hidden/);
+  assert.match(player, /if \(hasMovie\) hideBootSpinner\(\);/);
+  assert.equal((player.match(/hideBootSpinner\(\);\s*\$\("roleMismatchView"\)\.hidden = false;/g) || []).length, 2);
+  assert.match(player, /takeHostTap\(movieId\);/);
+  assert.match(stats, /sinceTapMs: Math\.max\(0, Date\.now\(\) - meta\.tapAt\)/);
 });
 
 test("native HLS on Auto requests original quality when uncapped so iPhone opens in 4K", async () => {

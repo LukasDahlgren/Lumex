@@ -316,152 +316,198 @@
           </div>
         </div>
 
-        <section class="settings-card web-share-mgmt-card" id="webShareMgmtCard" aria-labelledby="webShareMgmtTitle">
-          <div class="web-share-mgmt-head">
-            <div class="web-share-mgmt-title-group">
-              <div class="web-share-mgmt-title-row">
-                <h3 class="sharing-group-title" id="webShareMgmtTitle">Browser access</h3>
-                <span class="web-share-mgmt-pill" id="webShareViewerStatusPill" data-state="off">Disabled</span>
-                <span class="web-share-mgmt-pill" id="webShareGatewayStatusPill" data-state="muted">Checking…</span>
+        <section class="sharing-section" id="webShareMgmtCard" aria-labelledby="webShareMgmtTitle">
+          <header class="sharing-section-head">
+            <span class="sharing-section-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18z"/></svg></span>
+            <div class="sharing-section-text">
+              <div class="sharing-section-title-row">
+                <h3 class="sharing-section-title" id="webShareMgmtTitle">Browser access</h3>
+                <span class="sharing-state" id="webShareViewerStatusPill" data-state="off">Disabled</span>
               </div>
-              <p class="sharing-rail-hint" id="webShareMgmtSummary">Watch from any browser at home or away through the HTTPS gateway.</p>
-              <div class="web-share-public-url" id="webSharePublicUrlRow" hidden>
-                <span class="sharing-kv-mono web-share-public-url-text" id="webSharePublicUrl"></span>
-                <button class="btn btn-ghost sharing-client-action" id="webSharePublicCopyBtn" type="button">Copy link</button>
-              </div>
+              <p class="sharing-section-hint" id="webShareMgmtSummary">Watch from any browser, at home or away, through the HTTPS gateway.</p>
             </div>
             <div class="sharing-head-actions">
-              <button class="btn btn-ghost" id="webShareMgmtRefreshBtn" type="button">Refresh</button>
+              <button class="btn btn-icon sharing-refresh-btn" id="webShareMgmtRefreshBtn" type="button" title="Refresh" aria-label="Refresh browser access status"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66L20 8.5"/><path d="M20 3.5v5h-5"/></svg></button>
               <button class="btn btn-primary" id="webShareViewerToggleBtn" type="button">Enable browser access</button>
             </div>
-          </div>
-          <p class="folder-error web-share-error web-share-mgmt-error" id="webShareMgmtError" role="alert"></p>
+          </header>
 
-          <div class="web-share-stat-strip" id="webShareDashboardStats" aria-label="Browser streaming overview">
-            <div class="web-share-stat">
-              <span class="web-share-stat-label">Streams</span>
-              <strong class="web-share-stat-value" id="webShareStatStreams">0 / 2</strong>
-              <span class="web-share-stat-sub" id="webShareStatStreamsSub">Idle</span>
-            </div>
-            <div class="web-share-stat">
-              <span class="web-share-stat-label">Output</span>
-              <strong class="web-share-stat-value" id="webShareStatThroughput">0 Mbps</strong>
-              <span class="web-share-stat-sub" id="webShareStatThroughputSub">0 B sent</span>
-            </div>
-            <div class="web-share-stat">
-              <span class="web-share-stat-label">Drive read</span>
-              <strong class="web-share-stat-value" id="webShareStatDrive">0 Mbps</strong>
-              <span class="web-share-stat-sub" id="webShareStatDriveSub">0 B read</span>
-            </div>
-            <div class="web-share-stat">
-              <span class="web-share-stat-label">Sessions</span>
-              <strong class="web-share-stat-value" id="webShareStatSessions">0 active</strong>
-              <span class="web-share-stat-sub" id="webShareStatSessionsSub">0 remembered</span>
-            </div>
-          </div>
-
-          <div class="web-share-mgmt-section web-share-streams-section" id="webShareStreamsSection">
-            <div class="web-share-mgmt-section-head">
-              <h6 class="sharing-rail-label" id="webShareStreamsHeading">Streaming now</h6>
-              <span class="sharing-kv-mono web-share-streams-meta" id="webShareStreamsMeta"></span>
-            </div>
-            <div class="web-share-streams-list" id="webShareStreamsList"></div>
-          </div>
-
-          <div class="web-share-access-grid">
-            <div class="web-share-mgmt-section">
-              <div class="web-share-mgmt-section-head">
-                <h6 class="sharing-rail-label" id="webShareSessionsHeading">Active browser sessions</h6>
-                <button class="btn btn-danger-ghost sharing-client-action" id="webShareRevokeAllBtn" type="button" disabled>Sign out everywhere</button>
+          <div class="settings-card sharing-card">
+            <div class="sharing-card-bar">
+              <span class="sharing-state" id="webShareGatewayStatusPill" data-state="muted">Checking…</span>
+              <div class="sharing-link" id="webSharePublicUrlRow" hidden>
+                <span class="sharing-mono sharing-link-text" id="webSharePublicUrl"></span>
+                <button class="btn btn-ghost sharing-row-action" id="webSharePublicCopyBtn" type="button">Copy link</button>
               </div>
-              <div class="web-share-mgmt-list" id="webShareSessionsList"></div>
+            </div>
+            <p class="folder-error web-share-error sharing-card-error" id="webShareMgmtError" role="alert"></p>
+
+            <div class="sharing-stats" id="webShareDashboardStats" aria-label="Browser streaming overview">
+              <div class="sharing-stat">
+                <span class="sharing-stat-label">Streams</span>
+                <strong class="sharing-stat-value" id="webShareStatStreams">0 / 2</strong>
+                <span class="sharing-stat-sub" id="webShareStatStreamsSub">Idle</span>
+              </div>
+              <div class="sharing-stat">
+                <span class="sharing-stat-label">Output</span>
+                <strong class="sharing-stat-value" id="webShareStatThroughput">0 Mbps</strong>
+                <span class="sharing-stat-sub" id="webShareStatThroughputSub">0 B sent</span>
+              </div>
+              <div class="sharing-stat">
+                <span class="sharing-stat-label">Drive read</span>
+                <strong class="sharing-stat-value" id="webShareStatDrive">0 Mbps</strong>
+                <span class="sharing-stat-sub" id="webShareStatDriveSub">0 B read</span>
+              </div>
+              <div class="sharing-stat">
+                <span class="sharing-stat-label">Sessions</span>
+                <strong class="sharing-stat-value" id="webShareStatSessions">0 active</strong>
+                <span class="sharing-stat-sub" id="webShareStatSessionsSub">0 remembered</span>
+              </div>
             </div>
 
-            <div class="web-share-mgmt-section">
-              <h6 class="sharing-rail-label" id="webShareRememberedHeading">Remembered devices</h6>
-              <div class="web-share-mgmt-list" id="webShareRememberedDevicesList"></div>
+            <div class="sharing-block" id="webShareStreamsSection">
+              <div class="sharing-block-head">
+                <h4 class="sharing-label" id="webShareStreamsHeading">Streaming now</h4>
+                <span class="sharing-mono sharing-block-meta" id="webShareStreamsMeta"></span>
+              </div>
+              <div class="sharing-rows" id="webShareStreamsList"></div>
             </div>
-          </div>
 
-          <div class="web-share-mgmt-section">
-            <div class="web-share-mgmt-section-head">
-              <h6 class="sharing-rail-label" id="webSharePasswordHeading">Viewer password</h6>
-              <button class="btn btn-ghost sharing-client-action" id="webSharePasswordExpandBtn" type="button" hidden>Change password</button>
+            <div class="sharing-block-grid">
+              <div class="sharing-block">
+                <div class="sharing-block-head">
+                  <h4 class="sharing-label" id="webShareSessionsHeading">Active browser sessions</h4>
+                  <button class="btn btn-ghost sharing-row-action is-danger" id="webShareRevokeAllBtn" type="button" disabled>Sign out everywhere</button>
+                </div>
+                <div class="sharing-rows" id="webShareSessionsList"></div>
+                <button class="sharing-more" id="webShareSessionsMore" type="button" hidden></button>
+              </div>
+              <div class="sharing-block">
+                <div class="sharing-block-head">
+                  <h4 class="sharing-label" id="webShareRememberedHeading">Remembered devices</h4>
+                </div>
+                <div class="sharing-rows" id="webShareRememberedDevicesList"></div>
+                <button class="sharing-more" id="webShareRememberedMore" type="button" hidden></button>
+              </div>
             </div>
-            <div class="web-share-password-wrap" id="webSharePasswordFormWrap">
-              <p class="sharing-rail-hint" id="webSharePasswordHint">Set a unique password (20+ characters recommended). Changing the password signs out all browsers and remembered devices.</p>
-              <form class="web-share-password-form" id="webSharePasswordForm" novalidate autocomplete="off">
-                <div class="web-share-password-fields">
-                  <input id="webSharePasswordInput" class="web-share-password-input" type="password" autocomplete="new-password" spellcheck="false" minlength="12" maxlength="1024" placeholder="New viewer password (12+ characters)" aria-label="New viewer password" />
-                  <input id="webSharePasswordConfirmInput" class="web-share-password-input" type="password" autocomplete="new-password" spellcheck="false" minlength="12" maxlength="1024" placeholder="Confirm password" aria-label="Confirm viewer password" />
+
+            <div class="sharing-block sharing-password">
+              <div class="sharing-setting-row">
+                <div class="sharing-setting-text">
+                  <strong id="webSharePasswordHeading">Viewer password</strong>
+                  <span>Changing it signs out every browser and remembered device.</span>
                 </div>
-                <div class="web-share-password-actions">
-                  <button class="btn btn-ghost" id="webSharePasswordToggleBtn" type="button" aria-pressed="false">Show</button>
-                  <button class="btn btn-primary" id="webSharePasswordSubmitBtn" type="submit">Set password</button>
-                </div>
-              </form>
-              <p class="folder-error web-share-error" id="webSharePasswordError" role="alert"></p>
+                <button class="btn" id="webSharePasswordExpandBtn" type="button" hidden>Change password</button>
+              </div>
+              <div class="web-share-password-wrap" id="webSharePasswordFormWrap">
+                <p class="sharing-section-hint" id="webSharePasswordHint">Use a unique password, 20 or more characters recommended.</p>
+                <form class="web-share-password-form" id="webSharePasswordForm" novalidate autocomplete="off">
+                  <div class="web-share-password-fields">
+                    <input id="webSharePasswordInput" class="web-share-password-input" type="password" autocomplete="new-password" spellcheck="false" minlength="12" maxlength="1024" placeholder="New password (12+ characters)" aria-label="New viewer password" />
+                    <input id="webSharePasswordConfirmInput" class="web-share-password-input" type="password" autocomplete="new-password" spellcheck="false" minlength="12" maxlength="1024" placeholder="Confirm password" aria-label="Confirm viewer password" />
+                  </div>
+                  <div class="web-share-password-actions">
+                    <button class="btn btn-ghost" id="webSharePasswordToggleBtn" type="button" aria-pressed="false">Show</button>
+                    <button class="btn btn-primary" id="webSharePasswordSubmitBtn" type="submit">Set password</button>
+                  </div>
+                </form>
+                <p class="folder-error web-share-error" id="webSharePasswordError" role="alert"></p>
+              </div>
             </div>
           </div>
         </section>
 
-        <section class="sharing-group" id="sharingLocalSection" aria-labelledby="sharingLocalTitle">
-          <div class="sharing-group-head">
-            <div class="web-share-mgmt-title-group">
-              <div class="web-share-mgmt-title-row">
-                <h3 class="sharing-group-title" id="sharingLocalTitle">TV app &amp; remotes</h3>
-                <span class="web-share-mgmt-pill" id="sharingLocalStatusPill" data-state="off">Off</span>
+        <section class="sharing-section" id="sharingLocalSection" aria-labelledby="sharingLocalTitle">
+          <header class="sharing-section-head">
+            <span class="sharing-section-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4.5" width="15" height="10" rx="1.5"/><path d="M6.5 18.5h7"/><rect x="18" y="9" width="4" height="10.5" rx="1.2"/></svg></span>
+            <div class="sharing-section-text">
+              <div class="sharing-section-title-row">
+                <h3 class="sharing-section-title" id="sharingLocalTitle">TV app &amp; remotes</h3>
+                <span class="sharing-state" id="sharingLocalStatusPill" data-state="off">Off</span>
               </div>
-              <p class="sharing-rail-hint">Local network access for the Samsung TV app and paired phone remotes.</p>
+              <p class="sharing-section-hint">The Lumex Samsung TV app and phone remotes on your local network.</p>
             </div>
             <div class="sharing-head-actions">
               <button class="btn sharing-toggle-btn" id="sharingToggleBtn" type="button" title="Start TV app &amp; remotes (LAN)"><span id="sharingToggleLabel">Start TV app</span></button>
             </div>
-          </div>
+          </header>
+
           <div class="sharing-layout">
-            <section class="settings-card sharing-devices-card" aria-labelledby="sharingClientsTitle">
-              <h5 class="sharing-section-label" id="sharingClientsTitle">Online now</h5>
-              <div class="sharing-clients" id="sharingClients"></div>
-              <div class="sharing-paired" id="sharingPairedGroup" hidden>
-                <h5 class="sharing-section-label">Paired</h5>
-                <div id="webShareDevices"></div>
-              </div>
-            </section>
-            <aside class="sharing-rail" aria-label="TV app pairing and address">
-              <section class="settings-card sharing-rail-card web-share-card" id="webShareCard" aria-labelledby="webSharePairTitle">
-                <h5 class="sharing-rail-label" id="webSharePairTitle">Pair a new device</h5>
-                <p class="folder-error web-share-error" id="webShareError" role="alert"></p>
-                <p class="sharing-rail-hint" id="webShareOffHint">Start TV app to pair a Samsung TV or phone remote on your local network.</p>
-                <div class="web-share-details" id="webShareDetails" hidden>
-                  <div class="web-share-qr" id="webShareQr" hidden></div>
-                  <strong id="webShareCode" class="web-share-code" aria-live="polite">------</strong>
-                  <p class="sharing-rail-hint"><span id="webShareCodeHint">Open the link on your device and enter the code.</span> <span id="webShareCodeExpiry" class="web-share-expiry"></span></p>
-                  <div class="sharing-rail-actions">
-                    <button class="btn btn-primary" id="webShareCopyBtn" type="button">Copy link</button>
-                    <button class="btn" id="webShareNewCodeBtn" type="button">New code</button>
-                  </div>
+            <div class="settings-card sharing-card sharing-devices-card">
+              <div class="sharing-block">
+                <div class="sharing-block-head">
+                  <h4 class="sharing-label" id="sharingClientsTitle">Online now</h4>
                 </div>
-                <dl class="sharing-kv sharing-local-addrs">
-                  <div><dt>Address</dt><dd id="webShareUrls" class="sharing-kv-mono">Off</dd></div>
-                  <div id="webShareLanRow" hidden><dt>LAN IP</dt><dd id="webShareLanUrl" class="sharing-kv-mono"></dd></div>
-                </dl>
-              </section>
+                <div class="sharing-rows sharing-clients" id="sharingClients"></div>
+              </div>
+              <div class="sharing-block sharing-paired" id="sharingPairedGroup" hidden>
+                <div class="sharing-block-head">
+                  <h4 class="sharing-label" id="sharingPairedTitle">Paired</h4>
+                </div>
+                <div class="sharing-rows" id="webShareDevices"></div>
+                <button class="sharing-more" id="sharingPairedMore" type="button" hidden></button>
+              </div>
+            </div>
+
+            <aside class="settings-card sharing-card sharing-pair-card web-share-card" id="webShareCard" aria-labelledby="webSharePairTitle">
+              <h4 class="sharing-label" id="webSharePairTitle">Pair a device</h4>
+              <p class="folder-error web-share-error" id="webShareError" role="alert"></p>
+              <p class="sharing-section-hint" id="webShareOffHint">Start the TV app to pair a Samsung TV or phone remote.</p>
+              <div class="web-share-details" id="webShareDetails" hidden>
+                <div class="web-share-qr" id="webShareQr" hidden></div>
+                <strong id="webShareCode" class="web-share-code" aria-live="polite">------</strong>
+                <p class="sharing-section-hint"><span id="webShareCodeHint">Open the link on your device and enter the code.</span> <span id="webShareCodeExpiry" class="web-share-expiry"></span></p>
+                <div class="sharing-pair-actions">
+                  <button class="btn btn-primary" id="webShareCopyBtn" type="button">Copy link</button>
+                  <button class="btn" id="webShareNewCodeBtn" type="button">New code</button>
+                </div>
+              </div>
+              <dl class="sharing-facts sharing-facts-stack">
+                <div><dt>Address</dt><dd id="webShareUrls" class="sharing-mono">Off</dd></div>
+                <div id="webShareLanRow" hidden><dt>LAN IP</dt><dd id="webShareLanUrl" class="sharing-mono"></dd></div>
+              </dl>
             </aside>
           </div>
         </section>
 
-        <section class="settings-card sharing-dlna-card" id="sharingDlnaCard" aria-labelledby="sharingAddressesTitle">
-          <div class="sharing-dlna-main">
-            <div class="web-share-mgmt-title-row">
-              <h3 class="sharing-group-title" id="sharingAddressesTitle">DLNA</h3>
-              <span class="web-share-mgmt-pill" id="sharingDlnaStatus" data-state="off">Off</span>
-              <span class="sharing-kv-mono sharing-dlna-lan" id="sharingDlnaLanRow" hidden><span id="sharingDlnaStatusSub"></span></span>
+        <section class="sharing-section sharing-dlna" id="sharingDlnaCard" aria-labelledby="sharingAddressesTitle">
+          <header class="sharing-section-head">
+            <span class="sharing-section-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8V6.5A1.5 1.5 0 0 1 4.5 5h15A1.5 1.5 0 0 1 21 6.5v11a1.5 1.5 0 0 1-1.5 1.5H14"/><path d="M3 19h.01"/><path d="M3 15.5a3.5 3.5 0 0 1 3.5 3.5"/><path d="M3 12a7 7 0 0 1 7 7"/></svg></span>
+            <div class="sharing-section-text">
+              <div class="sharing-section-title-row">
+                <h3 class="sharing-section-title" id="sharingAddressesTitle">DLNA</h3>
+                <span class="sharing-state" id="sharingDlnaStatus" data-state="off">Off</span>
+              </div>
+              <p class="sharing-section-hint" id="sharingDlnaHint">Lets any TV's built-in media player browse your library. Rarely needed with the Lumex TV app.</p>
             </div>
-            <p class="sharing-rail-hint" id="sharingDlnaHint">Built-in TV media player (rarely needed with the Lumex TV app). <span id="sharingDlnaNote"></span>Approve TVs in <button class="link-btn" type="button" data-open-tv-settings>TV settings</button>.</p>
-            <p class="folder-error web-share-error" id="sharingDlnaError" role="alert"></p>
-          </div>
-          <div class="sharing-head-actions">
-            <button class="btn" id="sharingDlnaToggleBtn" type="button" title="Turn on TV (DLNA) sharing">Start DLNA</button>
+            <div class="sharing-head-actions">
+              <button class="btn" id="sharingDlnaToggleBtn" type="button" title="Turn on TV (DLNA) sharing">Start DLNA</button>
+            </div>
+          </header>
+
+          <div class="settings-card sharing-card sharing-dlna-body">
+            <div class="sharing-dlna-off" id="sharingDlnaOff">
+              <ol class="sharing-steps">
+                <li><span class="sharing-step-num">1</span><span>Start DLNA here.</span></li>
+                <li><span class="sharing-step-num">2</span><span>On your TV, open its media player or source list.</span></li>
+                <li><span class="sharing-step-num">3</span><span>Pick <strong id="sharingDlnaOffName">Lumex</strong> and approve the TV when Lumex asks.</span></li>
+              </ol>
+            </div>
+            <dl class="sharing-facts sharing-dlna-facts" id="sharingDlnaFacts" hidden>
+              <div><dt>Shows up as</dt><dd id="sharingDlnaName">Lumex</dd></div>
+              <div id="sharingDlnaLanRow" hidden><dt>Address</dt><dd class="sharing-mono" id="sharingDlnaStatusSub"></dd></div>
+              <div><dt>Library</dt><dd id="sharingDlnaMode">All movies</dd></div>
+              <div><dt>TVs</dt><dd id="sharingDlnaTvs">None yet</dd></div>
+            </dl>
+            <div class="sharing-dlna-pending" id="sharingDlnaPending" hidden>
+              <span class="sharing-state" data-state="warn" id="sharingDlnaNote"></span>
+              <button class="btn btn-primary sharing-row-action" id="sharingDlnaReviewBtn" type="button" data-open-tv-settings>Review</button>
+            </div>
+            <p class="folder-error web-share-error sharing-card-error" id="sharingDlnaError" role="alert"></p>
+            <div class="sharing-card-foot">
+              <span>Approval, quality limits and allowed TVs</span>
+              <button class="btn btn-ghost sharing-row-action" type="button" data-open-tv-settings>TV settings</button>
+            </div>
           </div>
         </section>
       </div>

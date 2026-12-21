@@ -67,15 +67,20 @@ function names(value, max, maxLen = 80) {
   return out;
 }
 
-/** Billed cast as { name, character } (character "" when unknown), up to twelve. */
-function roles(value) {
-  if (!Array.isArray(value)) return [];
+/** Billed cast as { name, character, photo } ("" when unknown), up to twelve. */
+function roles(movie) {
+  if (!Array.isArray(movie.roles)) return [];
+  const photoRe = new RegExp(`^/api/art/${movie.id}/cast-(?:\\d|1[01])$`);
   const out = [];
-  for (const entry of value) {
+  for (const entry of movie.roles) {
     if (!entry || typeof entry !== "object") continue;
     const name = shortString(entry.name, 80).trim();
     if (!name || out.some((r) => r.name === name)) continue;
-    out.push({ name, character: shortString(entry.character, 80).trim() });
+    out.push({
+      name,
+      character: shortString(entry.character, 80).trim(),
+      photo: typeof entry.photoUrl === "string" && photoRe.test(entry.photoUrl) ? entry.photoUrl : "",
+    });
     if (out.length >= 12) break;
   }
   return out;
@@ -154,7 +159,7 @@ export function toLibraryItem(movie, { allowHistory = true } = {}) {
     studios: names(movie.studios, 4),
     releaseDate: typeof movie.releaseDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(movie.releaseDate) ? movie.releaseDate : "",
     originalLanguage: typeof movie.originalLanguage === "string" && /^[a-z]{2,3}$/.test(movie.originalLanguage) ? movie.originalLanguage : "",
-    roles: roles(movie.roles),
+    roles: roles(movie),
     ...(rating !== undefined ? { rating } : {}),
     ...(facets ? { facets } : {}),
   };

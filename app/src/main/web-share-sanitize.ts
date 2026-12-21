@@ -177,7 +177,9 @@ export function sanitizeLibrary(lib: WebShareLibrary): WebShareLibrary {
         const name = cleanLabel(role?.name, 80);
         if (!name) continue;
         const character = cleanLabel(role?.character, 80);
-        roles.push(character ? { name, character } : { name });
+        const photoUrl = typeof role?.photoUrl === "string" && /^\/api\/art\/[A-Za-z0-9_-]{1,128}\/cast-(?:\d|1[01])$/.test(role.photoUrl)
+          ? role.photoUrl : "";
+        roles.push({ name, ...(character ? { character } : {}), ...(photoUrl ? { photoUrl } : {}) });
         if (roles.length >= 12) break;
       }
       if (roles.length) out.roles = roles;

@@ -133,6 +133,23 @@ function initSharingPage(host) {
   let mgmtState = null;
   let passwordFormOpen = false;
 
+  // Long lists (paired devices, browser sessions, remembered devices) show the first few rows and a
+  // "Show all" toggle. The flag lives here, not in the DOM, because polls rebuild the lists.
+  const LIST_CAP = 4;
+  const expanded = { paired: false, sessions: false, devices: false };
+  const capped = (key, list) => (expanded[key] ? list : list.slice(0, LIST_CAP));
+  const syncMore = (btnId, key, total) => {
+    const btn = $(btnId);
+    if (!btn) return;
+    btn.hidden = total <= LIST_CAP;
+    btn.textContent = expanded[key] ? "Show fewer" : `Show all ${total}`;
+    btn.setAttribute("aria-expanded", expanded[key] ? "true" : "false");
+  };
+  const timeOf = (value) => {
+    const t = typeof value === "number" ? value : Date.parse(value || "");
+    return Number.isFinite(t) ? t : 0;
+  };
+
   const movieFor = (relPath) => (relPath ? (getAllMovies() || []).find((m) => m.path === relPath) : null);
   const titleFor = (relPath, movie = movieFor(relPath)) => {
     if (!relPath) return "";
@@ -186,7 +203,7 @@ function initSharingPage(host) {
     const main = el("div", "sharing-client-main");
     const head = el("div", "sharing-client-head");
     const primary = el("strong", "sharing-client-name");
-    const mode = el("span", "sharing-mode-pill");
+    const mode = el("span", "sharing-tag");
     head.append(primary, mode);
     const secondary = el("div", "sharing-client-status");
     const progress = el("div", "sharing-client-progress");
@@ -201,7 +218,7 @@ function initSharingPage(host) {
     metrics.append(rate, sent);
 
     const actions = el("div", "sharing-head-actions");
-    const action = el("button", "btn btn-danger-ghost sharing-client-action");
+    const action = el("button", "btn btn-ghost sharing-row-action is-danger");
     action.type = "button";
     action.addEventListener("click", () => runRowAction(row, action));
     actions.append(action);
@@ -311,9 +328,9 @@ function initSharingPage(host) {
   });
 
   const renderEmpty = (text) => {
-    let empty = clientsEl.querySelector(".web-share-devices-empty");
+    let empty = clientsEl.querySelector(".sharing-empty");
     if (!empty) {
-      empty = el("p", "web-share-devices-empty");
+      empty = el("p", "sharing-empty");
       clientsEl.appendChild(empty);
     }
     empty.textContent = text;
@@ -344,14 +361,19 @@ function initSharingPage(host) {
   // Paired Web Sharing devices that are not online right now (online ones are in the list above).
   let pairedSig = "";
   const renderPaired = () => {
-    const away = webDevices.filter((d) => !onlineWebKeys.has(d.deviceId));
+    const away = webDevices
+      .filter((d) => !onlineWebKeys.has(d.deviceId))
+      .sort((a, b) => timeOf(b.lastSeenAt || b.pairedAt) - timeOf(a.lastSeenAt || a.pairedAt));
     pairedGroup.hidden = away.length === 0;
+    const pairedTitle = $("sharingPairedTitle");
+    if (pairedTitle) pairedTitle.textContent = away.length ? `Paired · ${away.length}` : "Paired";
+    syncMore("sharingPairedMore", "paired", away.length);
     // Rebuild only when the list changes so polls keep hover and focus on the Revoke buttons.
     const minute = Math.floor(Date.now() / 60000);
-    const sig = JSON.stringify([minute, away.map((d) => [d.deviceId, d.name, d.role, d.guest, d.lastSeenAt, d.pairedAt])]);
+    const sig = JSON.stringify([minute, expanded.paired, away.map((d) => [d.deviceId, d.name, d.role, d.guest, d.lastSeenAt, d.pairedAt])]);
     if (sig === pairedSig) return;
     pairedSig = sig;
-    pairedEl.replaceChildren(...away.map((dev) => {
+    pairedEl.replaceChildren(...capped("paired", away).map((dev) => {
       const row = el("div", "sharing-client is-offline");
       const art = el("div", "sharing-client-art");
       art.setAttribute("aria-hidden", "true");
@@ -359,12 +381,12 @@ function initSharingPage(host) {
       const main = el("div", "sharing-client-main");
       const head = el("div", "sharing-client-head");
       head.append(el("strong", "sharing-client-name", dev.name || "Unnamed device"));
-      if (dev.guest) head.append(el("span", "web-share-role-pill", "Guest"));
+      if (dev.guest) head.append(el("span", "sharing-tag", "Guest"));
       const seenAt = Date.parse(dev.lastSeenAt || dev.pairedAt || "");
       const seen = Number.isFinite(seenAt) ? `seen ${formatAgo(Date.now() - seenAt)}` : "never seen";
       main.append(head, el("div", "sharing-client-status", `${dev.role === "player" ? "TV app" : "Remote"} · ${seen}`));
       const actions = el("div", "sharing-head-actions");
-      const btn = el("button", "btn btn-danger-ghost sharing-client-action", "Revoke");
+      const btn = el("button", "btn btn-ghost sharing-row-action is-danger", "Revoke");
       btn.type = "button";
       btn.title = "Unpair this device";
       btn.setAttribute("aria-label", `Revoke ${dev.name || "device"}`);
@@ -413,7 +435,7 @@ function initSharingPage(host) {
       row.remove();
       rows.delete(key);
     }
-    const empty = clientsEl.querySelector(".web-share-devices-empty");
+    const empty = clientsEl.querySelector(".sharing-empty");
     if (clients.length) {
       empty?.remove();
     } else if (!activity.dlnaRunning && !activity.webRunning) {
@@ -427,6 +449,7 @@ function initSharingPage(host) {
     }
     renderPaired();
     renderBrowserActivity(activity.browser, now);
+    renderDlnaCard();
   };
 
   const poll = async () => {
@@ -499,8 +522,8 @@ function initSharingPage(host) {
     const main = el("div", "sharing-client-main");
     const head = el("div", "sharing-client-head");
     const primary = el("strong", "sharing-client-name");
-    const mode = el("span", "sharing-mode-pill");
-    const spec = el("span", "sharing-kv-mono web-share-stream-spec");
+    const mode = el("span", "sharing-tag");
+    const spec = el("span", "sharing-tag");
     head.append(primary, mode, spec);
     const secondary = el("div", "sharing-client-status");
     const progress = el("div", "sharing-client-progress");
@@ -515,7 +538,7 @@ function initSharingPage(host) {
     metrics.append(rate, sent);
 
     const actions = el("div", "sharing-head-actions");
-    const action = el("button", "btn btn-danger-ghost sharing-client-action", "Stop");
+    const action = el("button", "btn btn-ghost sharing-row-action is-danger", "Stop");
     action.type = "button";
     action.title = "Stop this browser stream immediately";
     action.addEventListener("click", async () => {
@@ -713,12 +736,12 @@ function initSharingPage(host) {
         row.remove();
         browserStreamRows.delete(id);
       }
-      let empty = listEl.querySelector(".web-share-mgmt-empty");
+      let empty = listEl.querySelector(".sharing-empty");
       if (streams.length) {
         empty?.remove();
       } else {
         if (!empty) {
-          empty = el("p", "web-share-mgmt-empty");
+          empty = el("p", "sharing-empty");
           listEl.appendChild(empty);
         }
         const viewerOn = Boolean(browser?.enabled ?? mgmtState?.viewerEnabled);
@@ -786,7 +809,6 @@ function initSharingPage(host) {
     if (toggleBtn) {
       toggleBtn.textContent = viewerOn ? "Disable browser access" : "Enable browser access";
       toggleBtn.classList.toggle("btn-primary", !viewerOn);
-      toggleBtn.classList.toggle("btn-danger-ghost", viewerOn);
       toggleBtn.disabled = mgmtBusy || (!viewerOn && (!gw.reachable || !gw.passwordConfigured));
     }
 
@@ -843,29 +865,34 @@ function initSharingPage(host) {
         minute,
         gw.reachable,
         [...activeBrowserSessionIds].sort(),
+        expanded.sessions,
         sessions.map((s) => [s.sessionId, s.deviceId, s.lastActiveAtMs, s.expiresAtMs]),
       ]);
       if (nextSig !== sessionsSig) {
         sessionsSig = nextSig;
         if (!gw.reachable) {
-          sessionsList.replaceChildren(el("p", "web-share-mgmt-empty", "Connect the Web Share gateway to list browser sessions."));
+          sessionsList.replaceChildren(el("p", "sharing-empty", "Connect the Web Share gateway to list browser sessions."));
         } else if (sessions.length === 0) {
-          sessionsList.replaceChildren(el("p", "web-share-mgmt-empty", "No active browser sessions."));
+          sessionsList.replaceChildren(el("p", "sharing-empty", "No active browser sessions."));
         } else {
-          sessionsList.replaceChildren(...sessions.map((s) => {
-            const row = el("div", "web-share-mgmt-row");
+          // Streaming sessions first, then the most recently active.
+          const ordered = sessions.slice().sort((a, b) =>
+            (activeBrowserSessionIds.has(b.sessionId) ? 1 : 0) - (activeBrowserSessionIds.has(a.sessionId) ? 1 : 0) ||
+            (Number(b.lastActiveAtMs) || 0) - (Number(a.lastActiveAtMs) || 0));
+          sessionsList.replaceChildren(...capped("sessions", ordered).map((s) => {
+            const row = el("div", "sharing-client is-compact");
             const main = el("div", "sharing-client-main");
             const head = el("div", "sharing-client-head");
-            head.append(el("strong", "sharing-client-name sharing-kv-mono", `Session ${shortId(s.sessionId)}`));
+            head.append(el("strong", "sharing-client-name sharing-mono", `Session ${shortId(s.sessionId)}`));
             if (activeBrowserSessionIds.has(s.sessionId)) {
-              const livePill = el("span", "web-share-mgmt-pill", "Streaming");
+              const livePill = el("span", "sharing-state", "Streaming");
               livePill.dataset.state = "on";
               head.append(livePill);
             }
-            if (s.deviceId) head.append(el("span", "web-share-role-pill", "Remembered"));
+            if (s.deviceId) head.append(el("span", "sharing-tag", "Remembered"));
             const detail = `Active ${formatAgo(now - s.lastActiveAtMs)} · Expires ${formatRemaining(s.expiresAtMs - now)}`;
             main.append(head, el("div", "sharing-client-status", detail));
-            const btn = el("button", "btn btn-danger-ghost sharing-client-action", "Revoke");
+            const btn = el("button", "btn btn-ghost sharing-row-action is-danger", "Revoke");
             btn.type = "button";
             btn.setAttribute("aria-label", `Revoke session ${shortId(s.sessionId)}`);
             btn.addEventListener("click", async () => {
@@ -897,23 +924,25 @@ function initSharingPage(host) {
       const nextSig = JSON.stringify([
         minute,
         gw.reachable,
+        expanded.devices,
         devices.map((d) => [d.deviceId, d.lastUsedAtMs, d.expiresAtMs]),
       ]);
       if (nextSig !== devicesSig) {
         devicesSig = nextSig;
         if (!gw.reachable) {
-          devicesList.replaceChildren(el("p", "web-share-mgmt-empty", "Connect the Web Share gateway to list remembered devices."));
+          devicesList.replaceChildren(el("p", "sharing-empty", "Connect the Web Share gateway to list remembered devices."));
         } else if (devices.length === 0) {
-          devicesList.replaceChildren(el("p", "web-share-mgmt-empty", "No remembered devices."));
+          devicesList.replaceChildren(el("p", "sharing-empty", "No remembered devices."));
         } else {
-          devicesList.replaceChildren(...devices.map((d) => {
-            const row = el("div", "web-share-mgmt-row");
+          const ordered = devices.slice().sort((a, b) => (Number(b.lastUsedAtMs) || 0) - (Number(a.lastUsedAtMs) || 0));
+          devicesList.replaceChildren(...capped("devices", ordered).map((d) => {
+            const row = el("div", "sharing-client is-compact");
             const main = el("div", "sharing-client-main");
             const head = el("div", "sharing-client-head");
-            head.append(el("strong", "sharing-client-name sharing-kv-mono", `Device ${shortId(d.deviceId)}`));
+            head.append(el("strong", "sharing-client-name sharing-mono", `Device ${shortId(d.deviceId)}`));
             const detail = `Last used ${formatAgo(now - d.lastUsedAtMs)} · Expires ${formatRemaining(d.expiresAtMs - now)}`;
             main.append(head, el("div", "sharing-client-status", detail));
-            const btn = el("button", "btn btn-danger-ghost sharing-client-action", "Revoke");
+            const btn = el("button", "btn btn-ghost sharing-row-action is-danger", "Revoke");
             btn.type = "button";
             btn.setAttribute("aria-label", `Revoke remembered device ${shortId(d.deviceId)}`);
             btn.addEventListener("click", async () => {
@@ -939,6 +968,8 @@ function initSharingPage(host) {
         }
       }
     }
+    syncMore("webShareSessionsMore", "sessions", gw.reachable ? sessions.length : 0);
+    syncMore("webShareRememberedMore", "devices", gw.reachable ? devices.length : 0);
     renderBrowserStats(lastBrowserActivity, state);
     renderSummary(lastActivity);
     syncNavIndicator();
@@ -968,6 +999,19 @@ function initSharingPage(host) {
       mgmtTimer = null;
     }
   };
+
+  $("sharingPairedMore")?.addEventListener("click", () => {
+    expanded.paired = !expanded.paired;
+    renderPaired();
+  });
+  $("webShareSessionsMore")?.addEventListener("click", () => {
+    expanded.sessions = !expanded.sessions;
+    if (mgmtState) renderMgmtState(mgmtState);
+  });
+  $("webShareRememberedMore")?.addEventListener("click", () => {
+    expanded.devices = !expanded.devices;
+    if (mgmtState) renderMgmtState(mgmtState);
+  });
 
   if (hasMgmtApi) {
     $("webSharePublicCopyBtn")?.addEventListener("click", async () => {
@@ -1092,33 +1136,62 @@ function initSharingPage(host) {
     });
   }
 
-  // ----- DLNA card -----
+  // ----- DLNA section -----
+  const setText = (id, text) => {
+    const node = $(id);
+    if (node) node.textContent = text;
+  };
+  const setHidden = (id, hidden) => {
+    const node = $(id);
+    if (node) node.hidden = hidden;
+  };
   const renderDlnaCard = () => {
     const state = dlnaState || { status: "stopped" };
     const running = state.status === "running";
+    const busy = state.status === "starting" || state.status === "stopping";
     const statusEl = $("sharingDlnaStatus");
     if (statusEl) {
       statusEl.textContent = state.status === "starting"
         ? "Starting…"
-        : state.status === "stopping"
-          ? "Stopping…"
-          : running ? state.name || "Lumex" : "Off";
-      statusEl.dataset.state = running ? "on" : (state.status === "starting" || state.status === "stopping") ? "warn" : "off";
+        : state.status === "stopping" ? "Stopping…" : running ? "On" : "Off";
+      statusEl.dataset.state = running ? "on" : busy ? "warn" : "off";
     }
+    const name = state.name || "Lumex";
+    setText("sharingDlnaOffName", name);
+    setHidden("sharingDlnaOff", running);
+    setHidden("sharingDlnaFacts", !running);
+    setText("sharingDlnaName", name);
+
     const lan = running && state.lanIp && state.port ? `${state.lanIp}:${state.port}` : "";
-    $("sharingDlnaStatusSub").textContent = lan;
-    $("sharingDlnaLanRow").hidden = !lan;
+    setText("sharingDlnaStatusSub", lan);
+    setHidden("sharingDlnaLanRow", !lan);
+
+    setText("sharingDlnaMode", state.mode === "single-movie"
+      ? `One movie: ${state.singleMovieTitle || state.singleMoviePath || "selected movie"}`
+      : state.mode === "deep-cleaned-only"
+        ? "Deep Cleaned movies only"
+        : state.mode === "cleaned-only" ? "Cleaned movies only" : "All movies");
+
+    const connected = (lastActivity?.clients || []).filter((c) => c.source === "dlna" && (c.online || c.activeStreams > 0)).length;
+    // Saved TVs plus TVs allowed for this session only.
+    const approved = new Set([
+      ...(Array.isArray(state.allowedIps) ? state.allowedIps.map((d) => d.ip) : []),
+      ...(Array.isArray(state.sessionAllowedIps) ? state.sessionAllowedIps : []),
+    ]).size;
+    const tvs = [];
+    if (connected) tvs.push(`${connected} connected`);
+    if (approved) tvs.push(`${approved} approved`);
+    setText("sharingDlnaTvs", tvs.length ? tvs.join(" · ") : "None yet");
+
     const pending = running && Array.isArray(state.pendingDevices) ? state.pendingDevices.length : 0;
-    const notes = [];
-    if (running && state.mode === "single-movie") notes.push(`Sharing one movie: ${state.singleMovieTitle || state.singleMoviePath || ""}.`);
-    if (pending) notes.push(`${pending} TV${pending === 1 ? "" : "s"} waiting for approval.`);
-    $("sharingDlnaNote").textContent = notes.length ? `${notes.join(" ")} ` : "";
-    $("sharingDlnaError").textContent = state.status === "stopped" && state.error ? state.error : "";
+    setText("sharingDlnaNote", pending ? `${pending} TV${pending === 1 ? " is" : "s are"} waiting for approval` : "");
+    setHidden("sharingDlnaPending", pending === 0);
+    setText("sharingDlnaError", state.status === "stopped" && state.error ? state.error : "");
   };
 
   $("sharingSettingsBtn")?.addEventListener("click", () => openSettingsToTab("web-share"));
-  $("sharingDlnaHint")?.addEventListener("click", (event) => {
-    if (event.target.closest("[data-open-tv-settings]")) openSettingsToTab("tv");
+  $("sharingDlnaCard")?.addEventListener("click", (event) => {
+    if (event.target.closest?.("[data-open-tv-settings]")) openSettingsToTab("tv");
   });
 
   // ----- Sidebar live indicator -----
@@ -1190,6 +1263,7 @@ function initSharingPage(host) {
     hide() {
       shown = false;
       passwordFormOpen = false;
+      expanded.paired = expanded.sessions = expanded.devices = false;
       clearPasswordFields();
       syncTimer();
     },

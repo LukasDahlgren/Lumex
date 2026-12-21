@@ -37,10 +37,9 @@ import {
 } from "/assets/api.js";
 import { readSubtitleAppearance, renderSubtitleAppearance, saveSubtitleAppearance } from "/assets/subtitle-appearance.js";
 import { createWebBridge } from "./bridge.js";
+import { createAmbient } from "./ambient.js";
 import { createPrefetcher } from "./prefetch.js";
-import { effectiveHlsQuality, hlsPrewarmParams, loadQuality, mediaEnv, pickDefaultAudio } from "/assets/hls-choice.js";
-import { canCopyDolby, canPlayOriginalFile, chooseAudioFormat } from "/assets/audio-format.js";
-import { chooseVideoFormat } from "/assets/video-format.js";
+import { hlsPrewarmParams, loadQuality, mediaEnv, planHlsPreload } from "/assets/hls-choice.js";
 import { detectBufferProfile } from "/assets/playback-buffer.js";
 import { createDetailPreloader } from "/assets/detail-preload.js";
 import * as view from "./view.js";
@@ -94,60 +93,90 @@ const prefetcher = createPrefetcher({
   hlsParams: hlsParamsFor,
 });
 
-/** Exact HLS master URL plan matching player.js, or ineligible for direct/original/native HLS. */
+/**
+ * A/B switch for the Continue Watching preload and the Safari (native HLS) host warm-up. On by
+ * default; open the site as /#preload=off (or /#preload=on) to change it for this browser. A
+ * fragment, not a query: Browser access rejects unknown query keys on "/", and fragments never
+ * reach the server. routeFromHash ignores a fragment with "=" in it.
+ */
+const PRELOAD_EXPERIMENT_KEY = "lumex_preload_experiment";
+const preloadExperimentOn = (() => {
+  let on = true;
+  try {
+    const param = /^#\/?preload=(on|off)$/.exec(window.location.hash || "")?.[1];
+    if (param === "off" || param === "on") localStorage.setItem(PRELOAD_EXPERIMENT_KEY, param);
+    on = localStorage.getItem(PRELOAD_EXPERIMENT_KEY) !== "off";
+  } catch {
+    on = true;
+  }
+  return () => on;
+})();
+
+/**
+ * Exact HLS master URL plan matching player.js (hls-choice.js planHlsPreload). Safari (native HLS)
+ * gets a warm-only plan: the host starts the pipeline and hands it to Play, no bytes kept here.
+ */
 async function detailPreloadPlanFor(item) {
   const info = await movieInfo(item.id);
   const delivery = (info && info.delivery) || item.delivery || "original";
   if (delivery !== "hls") return { eligible: false };
   probeVideo ||= document.createElement("video");
   const env = mediaEnv(probeVideo, window);
-  if (env.nativeHls || !env.MediaSource) return { eligible: false };
-
+  if (env.nativeHls && !preloadExperimentOn()) return { eligible: false };
   const isBrowser = Boolean(state.capabilities.isBrowser);
-  const quality = isBrowser ? "auto" : loadQuality();
-  const audioTrackId = pickDefaultAudio(info);
-  const audioTrack = ((info && info.audioTracks) || []).find((t) => t.id === audioTrackId);
-
-  let videoFormat = "auto";
-  try {
-    videoFormat = (await chooseVideoFormat(info && info.sourceVideo, quality, env)).format;
-  } catch {
-    videoFormat = "auto";
-  }
-
-  const directFile = isBrowser && canPlayOriginalFile(info, quality, videoFormat, audioTrackId, env);
-  if (directFile) return { eligible: false };
-
-  const copyDolby = isBrowser && !directFile && canCopyDolby(audioTrack, env);
-  let audioFormat = "auto";
-  try {
-    const capped = Boolean(info && info.playback && info.playback.mode === "transcoded");
-    audioFormat = await chooseAudioFormat(audioTrack, quality, { capped }, env);
-  } catch {
-    audioFormat = "auto";
-  }
-
   const startSec = state.capabilities.allowHistory ? Math.floor(view.resumePosition(item.progress)) : 0;
-  const effectiveQuality = effectiveHlsQuality(quality, info, videoFormat, false);
-
+  const plan = await planHlsPreload({ ...info, delivery }, {
+    startSec,
+    isBrowser,
+    quality: isBrowser ? "auto" : loadQuality(),
+    env,
+    movieId: item.id,
+    supportsVideoReason: state.session?.supportsVideoReason === true,
+  });
+  if (!plan) return { eligible: false };
   return {
     eligible: true,
+    warmOnly: plan.warmOnly,
     startSec,
     masterUrlForToken(token) {
-      const base = `/s/${encodeURIComponent(token)}/hls/${encodeURIComponent(item.id)}/master.m3u8`;
-      const params = [`start=${Number.isFinite(startSec) ? Math.min(86400, Math.max(0, startSec)).toFixed(3) : "0"}`];
-      if (isBrowser) {
-        if (!copyDolby) params.push("aacOnly=1");
-      } else {
-        params.push("aacOnly=1");
-      }
-      if (audioTrackId) params.push(`audio=${encodeURIComponent(audioTrackId)}`);
-      if (effectiveQuality && effectiveQuality !== "auto") params.push(`quality=${encodeURIComponent(effectiveQuality)}`);
-      if (videoFormat === "h264") params.push("video=h264");
-      if (audioFormat === "flac") params.push("sound=flac");
-      return `${base}?${params.join("&")}`;
+      return `/s/${encodeURIComponent(token)}/hls/${encodeURIComponent(item.id)}/master.m3u8?${plan.query}`;
     },
   };
+}
+
+/**
+ * After this long a Continue Watching warm-up may run again for the same movie (on the next Home
+ * render or tab return): the host parks a released warm pipeline for 60 s (HANDOFF_IDLE_MS).
+ */
+const CONTINUE_WARM_REARM_MS = 75_000;
+
+/**
+ * Browser access: warm the first Continue Watching movie at its resume point while Home is on
+ * screen, the same way its movie page would (RAM preload with hls.js, host warm-up on Safari), so a
+ * Continue Watching tap starts warm. One movie at a time; opening another movie's page replaces it.
+ */
+function continueWarmTarget() {
+  if (!preloadExperimentOn() || !state.capabilities.isBrowser || !state.capabilities.canPlay) return null;
+  const item = continueItems()[0];
+  return item && item.playable === true ? item : null;
+}
+
+function warmContinueWatching() {
+  if (document.visibilityState === "hidden" || state.detailId || $("playerFrame") || state.query.trim()) return;
+  if (state.view !== "all" && state.view !== "continue") return;
+  const item = continueWarmTarget();
+  if (!item) return;
+  if (detailPreloader.activeMovieId === item.id) {
+    // Bytes already in RAM (hls.js) stay usable; only a Safari warm-up, which lives in the host's
+    // 60 s parked pipeline, or an empty run goes stale and is worth repeating.
+    const diag = detailPreloader.getDiagnostics();
+    const stale = !diag || diag.warmOnly || !(diag.cachedBytes > 0);
+    if (!stale || performance.now() - detailPreloader.activeStartedAt < CONTINUE_WARM_REARM_MS) return;
+    detailPreloader.clear("continue-rearm");
+  }
+  // Still wanted while Home or this movie's own page is showing, and no player is open.
+  detailPreloader.detailOpened(item, () => !$("playerFrame") && (!state.detailId || state.detailId === item.id) &&
+    document.visibilityState !== "hidden");
 }
 
 // Movie detail page -> Play bounded JS RAM preload (80 MiB desktop / 32 MiB mobile at resume).
@@ -838,6 +867,21 @@ function runMeAction(action) {
   else if (action === "sign-out") $("disconnectBtn").click();
 }
 
+// ---------- Page scroll ----------
+
+// The pane card scrolls on its own, like the desktop's; phones scroll the window. Same query as app.css.
+const paneLayout = window.matchMedia?.("(min-width: 641px) and (min-height: 500px)") || null;
+const paneScrolls = () => Boolean(paneLayout?.matches);
+
+function pageScroll() {
+  return (paneScrolls() ? $("mainPane").scrollTop : window.scrollY) || 0;
+}
+
+function setPageScroll(top) {
+  if (paneScrolls()) $("mainPane").scrollTop = top;
+  else window.scrollTo(0, top);
+}
+
 // ---------- Phone tab bar (640px and narrower, in place of the sidebar) ----------
 
 const phoneLayout = window.matchMedia?.("(max-width: 640px)") || null;
@@ -872,7 +916,7 @@ function syncPhoneLayout() {
 /** The Search tab: back to the results if there are some, otherwise the empty field with the keyboard up. */
 function openSearchTab() {
   const route = { view: "search", query: state.query, movie: "", player: false };
-  if (sameRoute(route, currentRoute())) window.scrollTo(0, 0);
+  if (sameRoute(route, currentRoute())) setPageScroll(0);
   else navigate(route, { search: Boolean(route.query) });
   // Inside the tap, so iOS raises the keyboard.
   if (!state.query) $("searchInput").focus();
@@ -908,11 +952,9 @@ function renderHome() {
   const query = state.query.trim();
   let className = "movie-sheet is-grid";
   let nodes;
-  let shown = state.items.length;
 
   if (query) {
     const matches = view.sortByTitle(view.searchItems(state.items, query));
-    shown = matches.length;
     nodes = matches.length
       ? view.buildCards(document, matches, rendered)
       : [view.buildEmpty(document, `No matches for "${query}"`, "Try a different title, genre or name.")];
@@ -930,7 +972,6 @@ function renderHome() {
     const items = itemsForView(state.view);
     const landscape = state.view === "continue";
     if (landscape) className += " is-continue-page";
-    shown = items.length;
     const [title, hint] = VIEW_EMPTY[state.view] || ["Nothing here", ""];
     nodes = items.length
       ? view.buildCards(document, items, rendered, { landscape, resume: landscape })
@@ -940,14 +981,14 @@ function renderHome() {
   home.className = className;
   home.replaceChildren(...nodes);
   state.rendered = rendered;
-  // Home shows the library stats in the header; every other list shows its title there instead.
+  // Home's shelves carry their own headings; every other list shows its title in the header.
   document.body.classList.toggle("library-home", state.view === "all");
   $("pageTitle").textContent = state.view === "all" ? "" : VIEW_TITLES[state.view] || "";
-  $("statsBar").replaceChildren(view.buildStats(document, shown, state.items.length));
   renderSidebar();
   syncTabBar();
   home.querySelectorAll(".home-row-strip").forEach((strip) => strip.addEventListener("scroll", syncRowArrows, { passive: true }));
   queueMicrotask(syncRowArrows);
+  warmContinueWatching();
 }
 
 /** Shows one sidebar list (or Home), leaving any search and movie page. */
@@ -956,7 +997,7 @@ function setView(id) {
   setSidebarOpen(false);
   const route = { view: next, query: "", movie: "", player: false };
   if (sameRoute(route, currentRoute())) {
-    window.scrollTo(0, 0);
+    setPageScroll(0);
     return;
   }
   navigate(route);
@@ -1030,11 +1071,15 @@ function writeRoute(route, { push = false, search = false } = {}) {
   }
 }
 
+/** Keeps the list's scroll position in its history entry, for Back and reload. */
+function saveListScroll() {
+  if (state.detailId || !history.state?.lumexRoute) return;
+  try { history.replaceState({ ...history.state, scrollY: pageScroll() }, ""); } catch { /* not needed */ }
+}
+
 /** Opens a new screen: remembers the list's scroll position, adds a history entry and shows it. */
 function navigate(route, { search = false } = {}) {
-  if (!state.detailId && history.state?.lumexRoute) {
-    try { history.replaceState({ ...history.state, scrollY: window.scrollY || 0 }, ""); } catch { /* not needed */ }
-  }
+  saveListScroll();
   writeRoute(route, { push: true, search });
   applyRoute(route);
 }
@@ -1061,7 +1106,7 @@ function applyRoute(route) {
     if ($("searchInput").value !== route.query) $("searchInput").value = route.query;
     $("searchClear").classList.toggle("visible", Boolean(route.query));
     renderHome();
-    if (!item) window.scrollTo(0, Number(history.state?.scrollY) || 0);
+    if (!item) setPageScroll(Number(history.state?.scrollY) || 0);
   }
   if (item && state.detailId !== item.id) openDetail(item);
   setSidebarOpen(false);
@@ -1073,8 +1118,13 @@ function startRoutes() {
   routesReady = true;
   if (!first) return;
   const route = { ...routeFromHistory(), player: false };
+  const scroll = Number(history.state?.scrollY) || 0;
   writeRoute(route);
   applyRoute(route);
+  // The browser restores the window's scroll on a reload, but not the pane's. Focus lets the keys scroll it.
+  if (!paneScrolls()) return;
+  if (!state.detailId) setPageScroll(scroll);
+  if (document.activeElement === document.body) $("mainPane").focus({ preventScroll: true });
 }
 
 /** Arrows show only when a shelf overflows, and disable at either end. */
@@ -1142,6 +1192,8 @@ function shuffledBackdrops(item) {
   return list;
 }
 
+const ambient = createAmbient(document);
+
 function renderDetail() {
   if (!state.detailId) return;
   const item = byId().get(state.detailId);
@@ -1174,6 +1226,9 @@ function renderDetail() {
     backdropIndex: page.backdropIndex,
   }));
   if (focused) content.querySelector(`[data-action="${focused}"]`)?.focus({ preventScroll: true });
+  // One tint per page, from the backdrop it opened on: retinting on every rotation would repaint the window.
+  if (!page.backdrops.includes(page.glowBackdrop)) page.glowBackdrop = page.backdrops[page.backdropIndex] || "";
+  ambient.tint(page.glowBackdrop);
   scheduleBackdropRotation();
 }
 
@@ -1248,7 +1303,7 @@ function openDetail(item) {
   if (!item) return;
   if (!state.detailId) {
     state.lastFocus = document.activeElement;
-    state.libraryScrollY = window.scrollY || 0;
+    state.libraryScrollY = pageScroll();
   }
   if (state.page?.id !== item.id) {
     state.page = { id: item.id, synopsisExpanded: false, castExpanded: false, studiosExpanded: false, backdrops: shuffledBackdrops(item), backdropIndex: 0 };
@@ -1259,7 +1314,7 @@ function openDetail(item) {
   $("sidebarBackBtn").disabled = false;
   setSidebarOpen(false);
   renderDetail();
-  window.scrollTo(0, 0);
+  setPageScroll(0);
   loadMovieInfo(item);
   prefetcher.detailOpened(item, () => state.detailId === item.id && !$("playerFrame"));
   detailPreloader.detailOpened(item, () => state.detailId === item.id && !$("playerFrame"));
@@ -1273,12 +1328,14 @@ function closeDetail(restoreFocus = true) {
   clearTimeout(state.backdropTimer);
   state.backdropTimer = 0;
   prefetcher.detailClosed();
-  detailPreloader.detailClosed();
+  // Back to Home from the Continue Watching movie's own page: keep its warm-up for the card.
+  if (continueWarmTarget()?.id !== closedId) detailPreloader.detailClosed();
   $("moviePage").hidden = true;
   $("moviePageContent").replaceChildren();
   document.body.classList.remove("detail-open");
+  ambient.tint("");
   $("sidebarBackBtn").disabled = true;
-  window.scrollTo(0, state.libraryScrollY || 0);
+  setPageScroll(state.libraryScrollY || 0);
   if (restoreFocus) {
     // The card that opened the page, or another card for the same movie after a library refresh.
     const idx = state.rendered.findIndex((entry) => entry.id === closedId);
@@ -1286,6 +1343,7 @@ function closeDetail(restoreFocus = true) {
     target?.focus({ preventScroll: true });
   }
   state.lastFocus = null;
+  warmContinueWatching();
 }
 
 /** UI close: unwind the history entry the page pushed, so browser Back and our Back agree. */
@@ -1352,7 +1410,7 @@ async function toggleList(item, kind) {
  * inside the click: a page navigation would drop the click's user activation, so the browser would
  * block fullscreen and audible autoplay and the player would open paused behind its "Play" prompt.
  */
-function openEmbeddedPlayer(item, startSec) {
+function openEmbeddedPlayer(item, startSec, tapAt = Date.now()) {
   // The same-origin player can read this snapshot from its frame after checking its session.
   const movie = {
     id: item.id,
@@ -1364,7 +1422,9 @@ function openEmbeddedPlayer(item, startSec) {
     badges: [...item.badges],
   };
   const preload = detailPreloader.claimForPlay(movie.id, startSec);
-  if (startStandbyPlayer(movie, startSec)) {
+  // The player times its start-up from this tap (stream log "sinceTapMs").
+  const tap = { movieId: movie.id, at: tapAt };
+  if (startStandbyPlayer(movie, startSec, tap)) {
     preload?.releaseOrClear?.();
     pushPlayerEntry();
     return;
@@ -1385,6 +1445,7 @@ function openEmbeddedPlayer(item, startSec) {
   frame.allow = "autoplay; fullscreen";
   frame.allowFullscreen = true;
   frame.lumexInitialMovie = movie;
+  frame.lumexTap = tap;
   if (preload) frame.lumexPreload = preload;
   if (state.subtitleAppearance) frame.lumexSubtitleAppearance = { ...state.subtitleAppearance };
   frame.src = target.pathname + target.search;
@@ -1473,7 +1534,7 @@ function prepareStandbyPlayer() {
   document.body.append(frame);
 }
 
-function startStandbyPlayer(movie, startSec) {
+function startStandbyPlayer(movie, startSec, tap = null) {
   const frame = $("standbyPlayerFrame");
   let start = null;
   try { start = frame?.contentWindow?.lumexStartFromHost; } catch { /* not loaded yet */ }
@@ -1488,6 +1549,7 @@ function startStandbyPlayer(movie, startSec) {
   state.events = null;
   frame.lumexSubtitleAppearance = state.subtitleAppearance ? { ...state.subtitleAppearance } : null;
   frame.lumexInitialMovie = movie;
+  frame.lumexTap = tap;
   start(movie.id, startSec > 0 ? Math.floor(startSec) : 0);
   return true;
 }
@@ -1545,6 +1607,7 @@ window.addEventListener("message", (e) => {
 });
 
 async function play(item, fromStart) {
+  const tapAt = Date.now();
   if (!item) return;
   if (!item.playable) {
     showToast(item.unplayableReason || "This movie can't play in a browser.", "error");
@@ -1554,7 +1617,7 @@ async function play(item, fromStart) {
   prefetcher.playing(item); // the host keeps warming this movie for the player
 
   if (state.capabilities.canPlay || state.session?.role === "player") {
-    openEmbeddedPlayer(item, startSec);
+    openEmbeddedPlayer(item, startSec, tapAt);
     return;
   }
   if (!state.capabilities.allowRemoteControls) {
@@ -1629,7 +1692,7 @@ function setQuery(value) {
   else {
     writeRoute(route);
     applyRoute(route);
-    window.scrollTo(0, 0);
+    setPageScroll(0);
   }
 }
 
@@ -1742,6 +1805,7 @@ function bindEvents() {
       renderDetail();
     }
   });
+  window.addEventListener("pagehide", saveListScroll);
   // Back/Forward, and an address edited by hand (which arrives without our state: stamp it).
   window.addEventListener("popstate", () => {
     if (!routesReady) return;

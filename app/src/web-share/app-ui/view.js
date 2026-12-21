@@ -512,14 +512,6 @@ export function buildEmpty(doc, title, hint, retryLabel = "") {
   return wrap;
 }
 
-/** The header's library stats: "<strong>12</strong> movies", or "<strong>3</strong> of 12" on a list page. */
-export function buildStats(doc, shown, total) {
-  const text = el(doc, "span", "library-stats-text");
-  if (shown !== total) text.append(el(doc, "strong", "", String(shown)), ` of ${total}`);
-  else text.append(el(doc, "strong", "", String(total)), ` ${total === 1 ? "movie" : "movies"}`);
-  return text;
-}
-
 // ---------- Movie page ----------
 
 const FORMAT_LOGOS = Object.freeze({
@@ -608,7 +600,7 @@ function buildCast(doc, roles, expanded) {
   }
   const list = el(doc, "ul", "movie-cast-list");
   list.id = "moviePageCast";
-  for (const { name, character } of expanded ? roles : roles.slice(0, MOVIE_CAST_PREVIEW)) {
+  for (const { name, character, photo: photoUrl } of expanded ? roles : roles.slice(0, MOVIE_CAST_PREVIEW)) {
     const role = splitCastCharacter(character || "");
     const person = el(doc, "li", "movie-cast-person");
     const link = button(doc, "movie-cast-link");
@@ -618,6 +610,8 @@ function buildCast(doc, roles, expanded) {
     const photo = el(doc, "span", "movie-cast-photo");
     photo.setAttribute("aria-hidden", "true");
     photo.append(el(doc, "span", "movie-cast-initials", castInitials(name)));
+    // Over the initials, which stay visible until it loads and when the host has no photo.
+    if (photoUrl) photo.append(img(doc, "movie-cast-image", photoUrl));
     link.append(photo, el(doc, "span", "movie-cast-name", name));
     if (role.name) link.append(el(doc, "span", "movie-cast-role", role.name));
     for (const note of role.notes) link.append(el(doc, "span", "movie-cast-note", note));
@@ -681,7 +675,7 @@ function aboutFacts(doc, item, studiosExpanded) {
   return list;
 }
 
-/** "About the movie": the cast (initials, as the desktop shows without a photo), then label/value facts. */
+/** "About the movie": the cast (photos, or initials without one), then label/value facts. */
 export function buildMovieAbout(doc, item, { castExpanded = false, studiosExpanded = false } = {}) {
   const roles = item.roles?.length ? item.roles : (item.cast || []).map((name) => ({ name, character: "" }));
   const facts = aboutFacts(doc, item, studiosExpanded);

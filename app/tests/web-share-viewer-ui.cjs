@@ -884,7 +884,6 @@ async function runAppScenario(runId, { fetchHandler, initialSearch = "", initial
     mainPane: "div",
     libraryView: "div",
     pageTitle: "h2",
-    statsBar: "span",
     home: "main",
     loading: "div",
     moviePage: { tag: "section", hidden: true },

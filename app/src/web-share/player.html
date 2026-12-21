@@ -14,6 +14,11 @@
 <body class="player-body">
   <div class="ambient-glow" aria-hidden="true"><span></span><span></span><span></span></div>
 
+  <!-- Shown from first paint until player.js draws its UI, so a tap on Play never shows a blank screen. -->
+  <div class="stage-center-status" id="bootSpinner" role="status" aria-label="Loading">
+    <div class="spinner" aria-hidden="true"></div>
+  </div>
+
   <!-- Wrong-role notice -->
   <main class="notice-screen" id="roleMismatchView" hidden>
     <section class="notice-card" aria-labelledby="roleMismatchTitle">

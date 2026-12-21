@@ -26,7 +26,7 @@ const ROUTES = [
   { methods: ["GET"], re: new RegExp(`^/assets/${ASSET}$`), kind: "api", activity: true },
   { methods: ["GET"], re: /^\/api\/library$/, kind: "api", activity: true },
   { methods: ["GET"], re: new RegExp(`^/api/(?:movie|poster|stream)/${ID}$`), kind: "api", activity: true },
-  { methods: ["GET"], re: new RegExp(`^/api/art/${ID}/(?:backdrop(?:-[1-4])?|card-backdrop|logo)$`), kind: "api", activity: true },
+  { methods: ["GET"], re: new RegExp(`^/api/art/${ID}/(?:backdrop(?:-[1-4])?|card-backdrop|logo|cast-(?:\\d|1[01]))$`), kind: "api", activity: true },
   { methods: ["POST"], re: /^\/api\/playback$/, kind: "api-post", activity: false },
   { methods: ["POST"], re: /^\/api\/(?:favorite|watchlist)$/, kind: "api-post", activity: true },
   { methods: ["POST"], re: /^\/api\/tracks$/, kind: "api-post", activity: true },

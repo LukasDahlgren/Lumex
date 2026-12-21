@@ -154,9 +154,11 @@ export function createStreamStats(video) {
     if (stallStart) return;
     stallStart = push({ ev: "stall", pos: r1(video.currentTime), buf: r1(bufferAheadOf(video)) });
   };
+  /** Time since the Play tap on the home page (Date.now() clock), on the first start after a tap only. */
+  const sinceTap = () => (Number.isFinite(meta.tapAt) ? { sinceTapMs: Math.max(0, Date.now() - meta.tapAt) } : {});
   function startupEvent(ev) {
     if (meta.active && !playedOnce) {
-      push({ ev, pos: r1(video.currentTime), buf: r1(bufferAheadOf(video)), rs: video.readyState });
+      push({ ev, pos: r1(video.currentTime), buf: r1(bufferAheadOf(video)), rs: video.readyState, ...sinceTap() });
     }
   }
   const onPlaying = () => {
@@ -193,8 +195,9 @@ export function createStreamStats(video) {
     playedOnce = false;
     seeking = false;
     lastQuality = quality();
-    meta = { active: true };
-    push({ ev: "start", ...info, ...browserInfo() });
+    const { tapAt, ...rest } = info;
+    meta = { active: true, tapAt: Number.isFinite(tapAt) && tapAt > 0 ? tapAt : null };
+    push({ ev: "start", ...rest, ...sinceTap(), ...browserInfo() });
     timer = window.setInterval(sample, SAMPLE_MS);
   }
 

@@ -5,7 +5,7 @@
  * early (web-share-hls.ts prewarmHls). If the two ever disagreed the host would discard the prewarm
  * and start cold, so both sides must use these helpers.
  */
-import { chooseAudioFormat } from "./audio-format.js";
+import { canCopyDolby, canPlayOriginalFile, chooseAudioFormat } from "./audio-format.js";
 import { isNativeHlsPreferred } from "./hls-loader.js";
 import { chooseVideoFormat } from "./video-format.js";
 
@@ -114,6 +114,42 @@ export function effectiveHlsQuality(quality, info, videoFormat, nativeHls) {
 }
 
 /**
+ * The query of the HLS master playlist URL the player requests (player.js hlsUrl), without the
+ * leading "?". The movie-page and Continue Watching preloads request the same URL, so the host
+ * hands their warm pipeline to Play (web-share-hls.ts handOffClient); a different query would only
+ * start a second, cold pipeline.
+ *
+ * - isBrowser: a Browser access session (AAC only unless Dolby can be copied).
+ * - nativeHls: the browser plays HLS itself (Safari), not hls.js.
+ * - videoReason: sent with ?video=h264 on native HLS when the gateway accepts it.
+ */
+export function hlsMasterQuery({
+  startSec = 0,
+  isBrowser = false,
+  copyDolby = false,
+  nativeHls = false,
+  audioTrackId = null,
+  quality = "auto",
+  info = null,
+  videoFormat = "auto",
+  audioFormat = "auto",
+  videoReason = null,
+} = {}) {
+  const params = [];
+  params.push(`start=${Number.isFinite(startSec) ? Math.min(86400, Math.max(0, startSec)).toFixed(3) : "0"}`);
+  if (isBrowser) {
+    if (!copyDolby) params.push("aacOnly=1");
+  } else if (!nativeHls) params.push("aacOnly=1");
+  if (audioTrackId) params.push(`audio=${encodeURIComponent(audioTrackId)}`);
+  const effectiveQuality = effectiveHlsQuality(quality, info, videoFormat, nativeHls);
+  if (effectiveQuality && effectiveQuality !== "auto") params.push(`quality=${encodeURIComponent(effectiveQuality)}`);
+  if (videoFormat === "h264") params.push("video=h264");
+  if (videoFormat === "h264" && nativeHls && videoReason) params.push("videoReason=" + videoReason);
+  if (audioFormat === "flac") params.push("sound=flac");
+  return params.join("&");
+}
+
+/**
  * The /api/prefetch `hls` body for a fresh start of `info` at `startSec`, exactly as startMovie
  * would request it, or null when the movie isn't delivered over HLS.
  */
@@ -137,4 +173,69 @@ export async function hlsPrewarmParams(info, startSec, quality, env, movieId) {
   const start = Number.isFinite(startSec) && startSec > 0 ? Math.min(86400, startSec) : 0;
   const effectiveQuality = effectiveHlsQuality(quality, info, video, Boolean(env && env.nativeHls));
   return { start, ...(!env.nativeHls ? { aacOnly: true } : {}), ...(audio ? { audio } : {}), quality: effectiveQuality, video, sound };
+}
+
+/**
+ * What a Browser access preload (movie page or Continue Watching) should request so Play continues
+ * the same host pipeline: the master query player.js would send for a fresh start of `info` at
+ * `startSec`, mirroring its startMovie choices. Null when Play won't use HLS (original file or
+ * direct delivery), or when the browser can play neither hls.js nor native HLS.
+ *
+ * `warmOnly` (native HLS, Safari): the browser's own player can't take bytes from JavaScript, so the
+ * preload only gets the host producing the first segments and hands that pipeline over.
+ */
+export async function planHlsPreload(info, {
+  startSec = 0,
+  isBrowser = true,
+  quality = "auto",
+  env = {},
+  movieId = "",
+  supportsVideoReason = false,
+} = {}) {
+  if (!info || info.delivery !== "hls") return null;
+  const nativeHls = Boolean(env.nativeHls);
+  if (!nativeHls && !env.MediaSource) return null;
+  const audioTrackId = pickDefaultAudio(info);
+  const audioTrack = ((info.audioTracks) || []).find((t) => t.id === audioTrackId);
+
+  let videoFormat = "auto";
+  let videoReason = null;
+  let videoProbe = null;
+  try {
+    const choice = await chooseVideoFormat(info.sourceVideo, quality, {
+      ...env,
+      onVideoRejection: (probe) => { videoProbe = probe; },
+    });
+    videoFormat = choice.format;
+    videoReason = choice.reason;
+  } catch {
+    videoFormat = "auto";
+  }
+
+  if (isBrowser && canPlayOriginalFile(info, quality, videoFormat, audioTrackId, env)) return null;
+  const copyDolby = isBrowser && canCopyDolby(audioTrack, env);
+
+  let audioFormat = "auto";
+  try {
+    const capped = Boolean(info.playback && info.playback.mode === "transcoded");
+    if (!iphoneFlacFailed(env, movieId, audioTrackId)) {
+      audioFormat = await chooseAudioFormat(audioTrack, quality, { capped }, env);
+    }
+  } catch {
+    audioFormat = "auto";
+  }
+
+  const query = hlsMasterQuery({
+    startSec,
+    isBrowser,
+    copyDolby,
+    nativeHls,
+    audioTrackId,
+    quality,
+    info,
+    videoFormat,
+    audioFormat,
+    videoReason: videoReason && (!isBrowser || supportsVideoReason) ? (videoProbe || videoReason) : null,
+  });
+  return { warmOnly: nativeHls, query };
 }

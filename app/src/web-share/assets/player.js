@@ -44,7 +44,7 @@ import { chooseAudioFormat, canCopyDolby, canPlayOriginalFile, dolbyCodec } from
 import {
   DEFAULT_CUSTOM_BITRATE_MBPS,
   QUALITY_KEY,
-  effectiveHlsQuality,
+  hlsMasterQuery,
   formatCustomQuality,
   isValidQuality,
   loadQuality,
@@ -106,6 +106,11 @@ const streamStats = createStreamStats(video);
 // Devtools: lumexStreamStats.records / .jsonl() (same data as "Copy stream log").
 window.lumexStreamStats = streamStats;
 const stage = $("playerStage");
+/** The start-up spinner in player.html: visible until the player first draws its UI or a notice. */
+function hideBootSpinner() {
+  const el = $("bootSpinner");
+  if (el) el.hidden = true;
+}
 const seekRange = $("seekRange");
 const seekPreview = $("seekPreview");
 const volumeRange = $("volumeRange");
@@ -167,6 +172,8 @@ const state = {
   reloading: false, // source swap in flight (audio switch / retry): ignore element errors, keep reported position
   resumePlaying: true,
   lastPositionSec: 0,
+  tapAt: null, // Date.now() of the home page's Play tap, until the first stream start logs it
+  tapToStartMovieMs: null,
   subStyle: { size: 1, brightness: 1, color: "white", background: false },
   subTrackEl: null,
   subTrackBlobUrl: null,
@@ -804,6 +811,7 @@ function updateBufferedUi() {
 
 function updatePlaybackUi() {
   const hasMovie = Boolean(state.movieId);
+  if (hasMovie) hideBootSpinner();
   stage.hidden = !hasMovie;
 
   if (!hasMovie) {
@@ -907,6 +915,25 @@ function clearHlsPreload(reason = "clear") {
   }
 }
 
+/**
+ * The home page's Play tap time (Date.now()) for this movie, for the stream log's start-up timing:
+ * `sinceTapMs` on the start events, and `toStartMovieMs` (frame load and session) on "start".
+ */
+function takeHostTap(movieId) {
+  state.tapAt = null;
+  state.tapToStartMovieMs = null;
+  let tap = null;
+  try {
+    tap = hostFrame && hostFrame.lumexTap;
+    if (hostFrame) hostFrame.lumexTap = null;
+  } catch {
+    tap = null;
+  }
+  if (!tap || tap.movieId !== movieId || !Number.isFinite(tap.at) || tap.at <= 0) return;
+  state.tapAt = tap.at;
+  state.tapToStartMovieMs = Math.max(0, Date.now() - tap.at);
+}
+
 function takeHostPreload(movieId, startSec) {
   const preload = hostFrame && hostFrame.lumexPreload ? hostFrame.lumexPreload : null;
   if (!preload) return null;
@@ -1006,22 +1033,22 @@ function streamUrl(kind, movieId, rest = "") {
 
 function hlsUrl(movieId, audioTrackId, quality, videoFormat, audioFormat, startSec) {
   const base = streamUrl("hls", movieId, "/master.m3u8");
-  const params = [];
-  params.push(`start=${Number.isFinite(startSec) ? Math.min(86400, Math.max(0, startSec)).toFixed(3) : "0"}`);
-  if (state.capabilities.isBrowser) {
-    if (!state.copyDolby) params.push("aacOnly=1");
-  } else if (!isNativeHlsPreferred(video)) params.push("aacOnly=1");
-  if (audioTrackId) params.push(`audio=${encodeURIComponent(audioTrackId)}`);
-  const effectiveQuality = effectiveHlsQuality(quality, state.info, videoFormat, isNativeHlsPreferred(video));
-  if (effectiveQuality && effectiveQuality !== "auto") params.push(`quality=${encodeURIComponent(effectiveQuality)}`);
-  if (videoFormat === "h264") params.push("video=h264");
-  // Older public gateways reject unknown query keys before Safari can load the playlist.
-  if (videoFormat === "h264" && isNativeHlsPreferred(video) && state.videoFormatReason &&
-      (!state.capabilities.isBrowser || state.session?.supportsVideoReason === true)) {
-    params.push("videoReason=" + (state.videoProbe || state.videoFormatReason));
-  }
-  if (audioFormat === "flac") params.push("sound=flac");
-  return params.length ? `${base}?${params.join("&")}` : base;
+  const query = hlsMasterQuery({
+    startSec,
+    isBrowser: Boolean(state.capabilities.isBrowser),
+    copyDolby: state.copyDolby,
+    nativeHls: isNativeHlsPreferred(video),
+    audioTrackId,
+    quality,
+    info: state.info,
+    videoFormat,
+    audioFormat,
+    // Older public gateways reject unknown query keys before Safari can load the playlist.
+    videoReason: state.videoFormatReason && (!state.capabilities.isBrowser || state.session?.supportsVideoReason === true)
+      ? (state.videoProbe || state.videoFormatReason)
+      : null,
+  });
+  return query ? `${base}?${query}` : base;
 }
 
 function videoFormatEnv() {
@@ -1594,7 +1621,12 @@ async function attachSource(startSec, seq) {
     audio: state.audioFormat || undefined,
     startSec: Math.round(startSec || 0),
     player: state.directFile || state.delivery !== "hls" ? "direct" : isNativeHlsPreferred(video) ? "native-hls" : "hls.js",
+    hostPreload: state.hlsPreload && state.hlsPreload.movieId === movieId ? "ram" : undefined,
+    ...(state.tapAt ? { tapAt: state.tapAt, toStartMovieMs: state.tapToStartMovieMs ?? undefined } : {}),
   });
+  // Only the first start after a tap is timed from it; reloads and seeks are not.
+  state.tapAt = null;
+  state.tapToStartMovieMs = null;
   if (state.directFile || state.delivery !== "hls") {
     clearHlsPreload("direct");
     video.src = state.directFile ? streamUrl("file", movieId) : streamUrl("media", movieId);
@@ -1616,6 +1648,7 @@ async function startMovie(movieId, startSec = 0) {
   if (state.movieId !== movieId) releaseViewerPlayback();
   clearHlsPreload("new-movie");
   const initialPreload = takeHostPreload(movieId, startSec);
+  takeHostTap(movieId);
   await ensureMovieKnown(movieId);
 
   state.sessionSeq += 1;
@@ -3677,6 +3710,7 @@ async function init() {
     }
     if (err && (err.status === 503 || err.status === 429 || err.code === "unavailable" || err.code === "busy" || err.code === "rate_limited")) {
       const classified = classifyPlaybackError(err);
+      hideBootSpinner();
       stage.hidden = false;
       $("hudCenterTransport").hidden = true;
       $("bufferingOverlay").hidden = true;
@@ -3704,11 +3738,13 @@ async function init() {
     // Viewer sessions keep quality and track choices in page memory only.
     state.quality = "auto";
     if (!caps.canPlay) {
+      hideBootSpinner();
       $("roleMismatchView").hidden = false;
       return;
     }
     scheduleExpiryCheck(session);
   } else if (session.role !== "player") {
+    hideBootSpinner();
     $("roleMismatchView").hidden = false;
     return;
   }

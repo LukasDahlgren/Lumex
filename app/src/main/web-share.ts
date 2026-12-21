@@ -128,7 +128,7 @@ export interface WebShareDependencies {
   openOriginal?(movieId: string): Promise<WebShareMediaSource | null>;
   /** Optional: serves GET /api/poster/:movieId (any paired role). */
   openPoster?(movieId: string): Promise<WebSharePoster | null>;
-  /** Optional: serves GET /api/art/:movieId/:kind (backdrop | card-backdrop | logo, any paired role). */
+  /** Optional: serves GET /api/art/:movieId/:kind (backdrop | card-backdrop | logo | cast-N, any paired role). */
   openArt?(movieId: string, kind: string): Promise<WebSharePoster | null>;
   /** Continue Watching, from the receiver's playback clock. Throttled by the host while playing. */
   onProgress?(
@@ -938,7 +938,7 @@ class WebShareServer {
     const kind = slash > 0 ? rest.slice(slash + 1) : "";
     if (
       !MOVIE_ID_RE.test(movieId) ||
-      !/^(?:backdrop(?:-[1-4])?|card-backdrop|logo)$/.test(kind) ||
+      !/^(?:backdrop(?:-[1-4])?|card-backdrop|logo|cast-(?:\d|1[01]))$/.test(kind) ||
       !this.opts.openArt
     ) {
       return sendJson(ctx.res, 404, { error: "not_found" });

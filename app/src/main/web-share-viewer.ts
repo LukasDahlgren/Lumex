@@ -139,7 +139,11 @@ export function projectBrowserLibrary(
     if (m.releaseDate !== undefined) out.releaseDate = m.releaseDate;
     if (m.originalLanguage !== undefined) out.originalLanguage = m.originalLanguage;
     if (m.studios !== undefined) out.studios = [...m.studios];
-    if (m.roles !== undefined) out.roles = m.roles.map((r) => (r.character !== undefined ? { name: r.name, character: r.character } : { name: r.name }));
+    if (m.roles !== undefined) out.roles = m.roles.map((r) => ({
+      name: r.name,
+      ...(r.character !== undefined ? { character: r.character } : {}),
+      ...(r.photoUrl !== undefined ? { photoUrl: r.photoUrl } : {}),
+    }));
     if (m.addedAt !== undefined) out.addedAt = m.addedAt;
     if (m.episode !== undefined) {
       const e = m.episode;

@@ -60,6 +60,7 @@ test("viewer route allowlist admits only the browser player's routes, with the r
     ["GET", `/api/poster/${ID}`, "poster", "browse"],
     ["GET", `/api/art/${ID}/backdrop-2`, "art", "browse"],
     ["GET", `/api/art/${ID}/card-backdrop`, "art", "browse"],
+    ["GET", `/api/art/${ID}/cast-11`, "art", "browse"],
     ["GET", `/api/stream/${ID}`, "stream", "play"],
     ["GET", `/s/${TOKEN}/media/${ID}`, "media", "play"],
     ["HEAD", `/s/${TOKEN}/media/${ID}`, "media", "play"],
@@ -154,12 +155,18 @@ test("ambiguous encodings, path forms and query parameters are rejected", () => 
 
 test("every query key and asset the current browser pages send passes the policy", () => {
   const webShare = path.resolve(__dirname, "../src/web-share");
-  // player.js hlsUrl(): start, aacOnly, audio, quality, video, sound (all at once is the widest case).
+  // player.js hlsUrl() -> hls-choice.js hlsMasterQuery(): start, aacOnly, audio, quality, video, sound
+  // (all at once is the widest case). The Browser access preloads build the same query.
   const player = fs.readFileSync(path.join(webShare, "assets", "player.js"), "utf8");
+  const choice = fs.readFileSync(path.join(webShare, "assets", "hls-choice.js"), "utf8");
+  assert.match(player, /hlsMasterQuery\(/);
   for (const key of ["start", "aacOnly", "audio", "quality", "video", "sound"]) {
-    assert.match(player, new RegExp(`${key}=`), `player.js still sends ${key}`);
+    assert.match(choice, new RegExp(`${key}=`), `hls-choice.js still sends ${key}`);
   }
   assert.equal(matchViewerRoute("GET", `/s/${TOKEN}/subs/${ID}/s1.vtt?page=1`).ok, true);
+  // The Web Share preload A/B switch is a fragment (#preload=off), because "/" takes no query.
+  assert.equal(matchViewerRoute("GET", "/?preload=off").ok, false);
+  assert.equal(matchViewerRoute("GET", "/").ok, true);
   assert.equal(matchViewerRoute("GET", `/s/${TOKEN}/hls/${ID}/master.m3u8?start=0.000&aacOnly=1&audio=a0&quality=720p&video=h264&sound=flac`).ok, true);
   // Assets: the shell's whole asset graph (HTML references, module imports, stylesheet urls) is
   // exactly VIEWER_STATIC_ASSETS. A drift here means the enumerated list needs updating.

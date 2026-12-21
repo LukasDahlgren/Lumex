@@ -861,6 +861,41 @@ export function createDetailPreloader({
     return result.outcome;
   }
 
+  /**
+   * Warm-only request (native HLS): wait for the host to start answering, then drop the body. The
+   * host keeps producing into its session buffer, so Safari's own request for it is served from
+   * host RAM after the handoff. Returns false on any error.
+   */
+  async function warmRequest(run, url) {
+    if (!url || !isSameOriginUrl(url, baseOrigin)) return false;
+    const reqAbort = typeof AbortController === "function"
+      ? new AbortController()
+      : { signal: undefined, abort() {} };
+    const onRunAbort = () => { try { reqAbort.abort(); } catch { /* ignore */ } };
+    run.abortController?.signal?.addEventListener?.("abort", onRunAbort, { once: true });
+    try {
+      const res = await fetchFn(url, {
+        credentials: "same-origin",
+        cache: "no-store",
+        priority: "low",
+        signal: reqAbort.signal,
+      });
+      if (!res || !res.ok) {
+        const status = Number(res && res.status) || 0;
+        if (status === 401 && typeof onAuthLost === "function") onAuthLost({ status: 401, code: "unauthenticated" });
+        if (status === 429 || status === 503) cooldownUntil = nowFn() + retryCooldownMs;
+        return false;
+      }
+      try { await res.body?.cancel?.(); } catch { /* ignore */ }
+      return !run.stopped && active === run;
+    } catch {
+      return false;
+    } finally {
+      run.abortController?.signal?.removeEventListener?.("abort", onRunAbort);
+      try { reqAbort.abort(); } catch { /* ignore */ }
+    }
+  }
+
   async function executePreload(item, isOpen, runSeq) {
     if (runSeq !== seq || hidden() || (isOpen && !isOpen()) || !isEligibleItem(item)) return;
     if (nowFn() < cooldownUntil) return;
@@ -898,6 +933,9 @@ export function createDetailPreloader({
       liveToken: null,
       abortController,
       stopped: false,
+      warmOnly: Boolean(plan.warmOnly),
+      warmed: false,
+      startedAt: nowFn(),
     };
     active = run;
 
@@ -978,6 +1016,17 @@ export function createDetailPreloader({
 
       const media = parseMediaPlaylist(mediaText, variant.uri, baseOrigin);
       if (!media || !media.segments.length) return;
+
+      if (plan.warmOnly) {
+        const startIdx = findStartSegmentIndex(media.segments, startSec);
+        if (startIdx < 0) return;
+        for (const url of [media.initUrl, media.segments[startIdx].url]) {
+          if (url && !(await warmRequest(run, url))) return;
+        }
+        run.warmed = true;
+        if (!run.stopped && active === run && !hidden() && (!isOpen || isOpen())) preloadCompletedCleanly = true;
+        return;
+      }
 
       if (media.initUrl) {
         const initOutcome = await fetchSegment(run, {
@@ -1147,8 +1196,13 @@ export function createDetailPreloader({
       return active ? active.movieId : "";
     },
 
+    /** performance.now() when the active run started, or 0 (for re-arming a stale background warm). */
+    get activeStartedAt() {
+      return active ? active.startedAt : 0;
+    },
+
     getDiagnostics() {
-      return active ? active.store.getDiagnostics() : null;
+      return active ? { ...active.store.getDiagnostics(), warmOnly: active.warmOnly, warmed: active.warmed } : null;
     },
   };
 }

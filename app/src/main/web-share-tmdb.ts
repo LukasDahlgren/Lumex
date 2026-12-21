@@ -12,6 +12,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { MovieDescription } from "../shared/types";
+import type { WebShareCastRole } from "../shared/web-share-protocol";
 import { getDataDir } from "./config";
 import { readCachedDescription } from "./description-cache";
 import { peekSavedImdbRating } from "./imdb-ratings";
@@ -32,14 +33,19 @@ export type WebShareArtKind =
   | "backdrop-3"
   | "backdrop-4"
   | "card-backdrop"
-  | "logo";
+  | "logo"
+  | `cast-${number}`;
 export const WEB_SHARE_ART_KINDS: readonly ("backdrop" | "card-backdrop" | "logo")[] = Object.freeze(["backdrop", "card-backdrop", "logo"]);
 const MAX_SHARED_BACKDROPS = 5;
 const BACKDROP_INDEX_KIND_RE = /^backdrop-([1-4])$/;
+/** Photo of the Nth billed cast member (MAX_ROLES = 12). */
+const CAST_KIND_RE = /^cast-(\d|1[01])$/;
 
 export const MAX_ART_BYTES = 6 * 1024 * 1024;
 const ART_WARM_CONCURRENCY = 3;
 const ART_WARM_MAX_PER_SESSION = 450;
+/** Cast photos (about 10 KB each) have their own allowance and download after all other art. */
+const CAST_WARM_MAX_PER_SESSION = 600;
 const ART_WARM_TIMEOUT_MS = 8_000;
 const MAX_GENRES = 8;
 const MAX_CAST = 5;
@@ -50,10 +56,11 @@ const ART_CACHE_EXTS = ["jpg", "png", "webp"] as const;
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 /** Only TMDB's image CDN, in the exact sizes the description cache stores. Logos: PNG only (no SVG). */
-const REMOTE_ART_RE: Record<"backdrop" | "card-backdrop" | "logo", RegExp> = {
+const REMOTE_ART_RE: Record<"backdrop" | "card-backdrop" | "logo" | "cast", RegExp> = {
   backdrop: /^https:\/\/image\.tmdb\.org\/t\/p\/w1280\/\w[\w.-]*$/,
   "card-backdrop": /^https:\/\/image\.tmdb\.org\/t\/p\/w780\/\w[\w.-]*$/,
   logo: /^https:\/\/image\.tmdb\.org\/t\/p\/w500\/\w[\w.-]*\.png$/,
+  cast: /^https:\/\/image\.tmdb\.org\/t\/p\/w185\/\w[\w.-]*$/,
 };
 
 /** Structurally the same as web-share-host.ts's SharedEntry (kept local to avoid an import cycle). */
@@ -75,6 +82,8 @@ export interface WebShareRemoteArtUrls {
   backdrops: string[];
   "card-backdrop": string | null;
   logo: string | null;
+  /** By billing position, matching the cast-N art kinds; null where TMDB has no photo. */
+  cast: (string | null)[];
 }
 
 export interface RichMovieMeta {
@@ -94,7 +103,7 @@ export interface RichMovieMeta {
   releaseDate?: string;
   originalLanguage?: string;
   studios?: string[];
-  roles?: { name: string; character?: string }[];
+  roles?: WebShareCastRole[];
   favorite?: boolean;
   addedAt?: string;
   /** Remote TMDB URLs the host may warm into the disk cache; never sent to browsers. */
@@ -108,7 +117,7 @@ export function getWebShareArtCacheDir(): string {
 export function isWebShareArtKind(value: unknown): value is WebShareArtKind {
   return (
     typeof value === "string" &&
-    ((WEB_SHARE_ART_KINDS as readonly string[]).includes(value) || BACKDROP_INDEX_KIND_RE.test(value))
+    ((WEB_SHARE_ART_KINDS as readonly string[]).includes(value) || BACKDROP_INDEX_KIND_RE.test(value) || CAST_KIND_RE.test(value))
   );
 }
 
@@ -126,7 +135,7 @@ export function sniffArtImageType(data: Buffer): { contentType: WebShareArtImage
   return null;
 }
 
-function remoteArt(kind: "backdrop" | "card-backdrop" | "logo", value: unknown): string | null {
+function remoteArt(kind: keyof typeof REMOTE_ART_RE, value: unknown): string | null {
   return typeof value === "string" && REMOTE_ART_RE[kind].test(value) ? value : null;
 }
 
@@ -157,6 +166,18 @@ function cachedDescriptionFor(entry: WebShareTmdbEntry): MovieDescription | null
     || (posterIdentity ? readCachedDescription(movieDescriptionKey(display.title, display.year, "")) : null);
 }
 
+/** Billed cast, deduplicated. The position in this list is the N of a photo's cast-N art kind. */
+function castFrom(desc: MovieDescription | null): { name: string; character: string; photo: string | null }[] {
+  const cast: { name: string; character: string; photo: string | null }[] = [];
+  for (const role of Array.isArray(desc?.details?.roles) ? desc.details.roles : []) {
+    const name = cleanName(role?.name);
+    if (!name || cast.some((r) => r.name === name)) continue;
+    cast.push({ name, character: cleanName(role?.character), photo: remoteArt("cast", role?.photoUrl) });
+    if (cast.length >= MAX_ROLES) break;
+  }
+  return cast;
+}
+
 function remoteArtUrlsFrom(desc: MovieDescription | null): WebShareRemoteArtUrls {
   const rawBackdrops = Array.isArray(desc?.backdropUrls) && desc.backdropUrls.length
     ? desc.backdropUrls
@@ -176,6 +197,7 @@ function remoteArtUrlsFrom(desc: MovieDescription | null): WebShareRemoteArtUrls
     backdrops,
     "card-backdrop": remoteArt("card-backdrop", desc?.cardBackdropUrl),
     logo: remoteArt("logo", desc?.logoUrl),
+    cast: castFrom(desc).map((role) => role.photo),
   };
 }
 
@@ -199,7 +221,9 @@ export function findCachedArtFile(cacheDir: string, remoteUrl: string | null | u
 
 /**
  * Rich metadata for one shared entry from Lumex's caches only. Art URLs (`/api/art/:movieId/:kind`) are
- * included only when `movieId` is given and the image is already in the disk cache, like posterUrl.
+ * included only when `movieId` is given and the image is already in the disk cache, like posterUrl. Cast
+ * photos are the exception: checking a dozen files per movie would slow every library request, so their
+ * URLs are always included and the page shows initials when one is missing.
  */
 export function resolveRichMovieMeta(
   entry: WebShareTmdbEntry,
@@ -235,14 +259,11 @@ export function resolveRichMovieMeta(
   const originalLanguage = typeof details?.originalLanguage === "string" && /^[a-z]{2,3}$/i.test(details.originalLanguage)
     ? details.originalLanguage.toLowerCase() : "";
   const originalTitle = cleanName(desc?.originalTitle).slice(0, 200);
-  const roles: { name: string; character?: string }[] = [];
-  for (const role of Array.isArray(details?.roles) ? details.roles : []) {
-    const name = cleanName(role?.name);
-    if (!name || roles.some((r) => r.name === name)) continue;
-    const character = cleanName(role?.character);
-    roles.push(character ? { name, character } : { name });
-    if (roles.length >= MAX_ROLES) break;
-  }
+  const roles = castFrom(desc).map(({ name, character, photo }, i): WebShareCastRole => ({
+    name,
+    ...(character ? { character } : {}),
+    ...(photo && safeId ? { photoUrl: `/api/art/${safeId}/cast-${i}` } : {}),
+  }));
   const favorite = getOverride(entry.relPath)?.favorite === true;
   const addedAt = isoDate(entry.addedAt) ?? isoDate(entry.modTime);
 
@@ -280,7 +301,7 @@ export function resetArtWarmAttempts(): void {
 }
 
 /**
- * Background-download missing backdrops, card backdrops and PNG logos into `cacheDir`. Returns at once;
+ * Background-download missing backdrops, card backdrops, PNG logos and cast photos into `cacheDir`. Returns at once;
  * the returned promise settles when the queue drains (tests await it, the host need not).
  * `isAlive()` is checked between downloads so stopping Web Sharing ends the warm-up.
  */
@@ -292,6 +313,7 @@ export function warmArtDiskCache(
 ): Promise<void> {
   const queue: string[] = [];
   const extraBackdrops: string[] = [];
+  const castPhotos: string[][] = Array.from({ length: MAX_ROLES }, () => []);
   for (const entry of entries) {
     if (queue.length >= ART_WARM_MAX_PER_SESSION) break;
     let urls: WebShareRemoteArtUrls;
@@ -311,12 +333,25 @@ export function warmArtDiskCache(
       if (!url || attemptedArtUrls.has(url)) continue;
       extraBackdrops.push(url);
     }
+    urls.cast.forEach((url, i) => {
+      if (url && !attemptedArtUrls.has(url)) castPhotos[i].push(url);
+    });
   }
   for (const url of extraBackdrops) {
     if (queue.length >= ART_WARM_MAX_PER_SESSION) break;
     if (attemptedArtUrls.has(url)) continue;
     attemptedArtUrls.add(url);
     if (!findCachedArtFile(cacheDir, url)) queue.push(url);
+  }
+  // Every movie's leads come before anyone's twelfth-billed, so a capped run still fills the visible row.
+  let castQueued = 0;
+  for (const url of castPhotos.flat()) {
+    if (castQueued >= CAST_WARM_MAX_PER_SESSION) break;
+    if (attemptedArtUrls.has(url)) continue;
+    attemptedArtUrls.add(url);
+    if (findCachedArtFile(cacheDir, url)) continue;
+    queue.push(url);
+    castQueued += 1;
   }
   if (queue.length === 0) return Promise.resolve();
 
@@ -408,7 +443,10 @@ export async function openCachedArt(
   try {
     const urls = remoteArtUrlsFor(entry);
     const idxMatch = BACKDROP_INDEX_KIND_RE.exec(kind);
-    url = idxMatch ? (urls.backdrops[Number(idxMatch[1])] || null) : urls[kind as "backdrop" | "card-backdrop" | "logo"];
+    const castMatch = CAST_KIND_RE.exec(kind);
+    url = idxMatch ? (urls.backdrops[Number(idxMatch[1])] || null)
+      : castMatch ? (urls.cast[Number(castMatch[1])] || null)
+        : urls[kind as "backdrop" | "card-backdrop" | "logo"];
   } catch {
     return null;
   }

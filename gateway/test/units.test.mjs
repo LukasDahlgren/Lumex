@@ -213,6 +213,8 @@ test("route allowlist: exact paths, methods, query keys and no ambiguous encodin
   assert.ok(ok("GET", "/assets/app-ui/app.js"));
   assert.ok(ok("GET", "/api/library"));
   assert.ok(ok("GET", "/api/art/m1/backdrop-2"));
+  assert.ok(ok("GET", "/api/art/m1/cast-0"));
+  assert.ok(ok("GET", "/api/art/m1/cast-11"));
   assert.ok(ok("POST", "/api/favorite"));
   assert.ok(ok("POST", "/api/tracks"));
   assert.ok(!ok("GET", "/api/tracks"));
@@ -235,7 +237,7 @@ test("route allowlist: exact paths, methods, query keys and no ambiguous encodin
     ["GET", "/api/movie/m%2F1"], ["GET", "/assets/../app.html"], ["GET", "//api/library"], ["GET", "/api//library"],
     ["GET", "/api/library/"], ["GET", "/assets/x\\y.js"], ["GET", "/api/movie/%2e%2e"], ["GET", "/login?next=/"],
     ["GET", `/s/${"a".repeat(32)}/hls/m1/master.m3u8?quality=a&quality=b`], ["GET", `/s/${"a".repeat(32)}/hls/m1/master.m3u8?cmd=1`],
-    ["GET", `/s/${"a".repeat(31)}/media/m1`], ["GET", "/media/m1"], ["GET", "/api/art/m1/evil"],
+    ["GET", `/s/${"a".repeat(31)}/media/m1`], ["GET", "/media/m1"], ["GET", "/api/art/m1/evil"], ["GET", "/api/art/m1/cast-12"],
   ];
   for (const [m, u] of denied) assert.equal(ok(m, u), false, `${m} ${u}`);
 });

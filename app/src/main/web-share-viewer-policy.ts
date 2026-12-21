@@ -108,6 +108,7 @@ export type ViewerRouteDecision =
 export const VIEWER_STATIC_ASSETS: readonly string[] = Object.freeze([
   "api.js",
   "append-slicer.js",
+  "app-ui/ambient.js",
   "app-ui/app.css",
   "app-ui/app.js",
   "app-ui/bridge.js",
@@ -154,7 +155,7 @@ const STREAM_TOKEN_RE = /^[A-Za-z0-9_-]{32}$/;
 /** Only unreserved characters: no percent-encoding, backslashes or other ambiguous forms. */
 const SAFE_PATH_RE = /^\/[A-Za-z0-9._~/-]*$/;
 const SAFE_QUERY_PART_RE = /^[A-Za-z0-9._~-]*$/;
-const ART_KIND_RE = /^(?:backdrop(?:-[1-4])?|card-backdrop|logo)$/;
+const ART_KIND_RE = /^(?:backdrop(?:-[1-4])?|card-backdrop|logo|cast-(?:\d|1[01]))$/;
 const HLS_PATH_RE = /^(?:master\.m3u8|(?:a\d{1,2}-(?:copy|aac|flac)|noaudio)\/(?:index\.m3u8|init\.mp4|\d{1,6}\.m4s))$/;
 /** WebVTT text subtitles and paged PGS bitmap overlays. */
 const SUBS_RE = new RegExp(`^/subs/(${MOVIE_ID})/([A-Za-z0-9_-]{1,32})\\.(vtt|pgs)$`);

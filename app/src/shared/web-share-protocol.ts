@@ -213,6 +213,8 @@ export interface WebShareMovie {
 export interface WebShareCastRole {
   name: string;
   character?: string;
+  /** /api/art/:id/cast-N when TMDB has a photo. It is a 404 until the host has cached it, so show initials then. */
+  photoUrl?: string;
 }
 
 export interface WebShareEpisode {

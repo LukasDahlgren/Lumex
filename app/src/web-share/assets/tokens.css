@@ -35,7 +35,9 @@
   --radius-md: 10px;
   --radius-sm: 7px;
   --sidebar-width: 264px;
-  --base: #000000;
+  /* What the desktop's translucent base layer comes out as over a dark wallpaper; its own #000 token looks
+     flatter and darker here, where nothing shows through. Stays below --pane-bg. */
+  --base: #090909;
   --pane-bg: var(--surface);
   --pane-inset: 10px;
   --pane-radius: 12px;
@@ -66,7 +68,7 @@
 
 html {
   color-scheme: dark;
-  background: var(--bg);
+  background: var(--base);
 }
 
 body {
@@ -79,7 +81,6 @@ body {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   -webkit-tap-highlight-color: transparent;
-  background: var(--base);
   color: var(--text);
 }
 
@@ -87,14 +88,24 @@ body {
   display: none !important;
 }
 
-/* Subtle ambient glow on the base layer (matches desktop styles.css). */
+/* Ambient glow on the base layer, the same as the desktop's (styles.css). It sits behind everything at
+   z-index -1, so it only shows while body has no background of its own. */
 .ambient-glow {
+  --ambient-1: rgb(70 110 255);
+  --ambient-2: rgb(150 80 255);
+  --ambient-3: rgb(255 100 140);
   position: fixed;
   inset: 0;
   z-index: -1;
   overflow: hidden;
   pointer-events: none;
-  opacity: 0.14;
+  opacity: 0.16;
+  transition: opacity 0.6s ease;
+}
+
+/* The movie page tints it from the artwork (app-ui/ambient.js). */
+.ambient-glow.is-artwork {
+  opacity: 0.26;
 }
 
 .ambient-glow span {
@@ -104,21 +115,45 @@ body {
   width: 600px;
   height: 600px;
   border-radius: 50%;
+  /* Eased (roughly Gaussian) falloff: a straight fade to transparent ends in a visible ring. */
+  background: radial-gradient(
+    closest-side,
+    color-mix(in srgb, var(--c) 100%, transparent) 0%,
+    color-mix(in srgb, var(--c) 95%, transparent) 12%,
+    color-mix(in srgb, var(--c) 84%, transparent) 24%,
+    color-mix(in srgb, var(--c) 68%, transparent) 36%,
+    color-mix(in srgb, var(--c) 50%, transparent) 48%,
+    color-mix(in srgb, var(--c) 33%, transparent) 60%,
+    color-mix(in srgb, var(--c) 19%, transparent) 72%,
+    color-mix(in srgb, var(--c) 8%, transparent) 84%,
+    color-mix(in srgb, var(--c) 0%, transparent) 100%
+  );
+
 }
 
 .ambient-glow span:nth-child(1) {
-  background: radial-gradient(closest-side, rgb(70 110 255) 0%, transparent 100%);
-  transform: translate(12vw, 45vh);
+  --c: var(--ambient-1);
+  transform: translate(calc(var(--sidebar-width) * 0.3), 50vh);
 }
 
 .ambient-glow span:nth-child(2) {
-  background: radial-gradient(closest-side, rgb(150 80 255) 0%, transparent 100%);
-  transform: translate(92vw, 85vh);
+  --c: var(--ambient-2);
+  transform: translate(100vw, 100vh);
 }
 
 .ambient-glow span:nth-child(3) {
-  background: radial-gradient(closest-side, rgb(255 100 140) 0%, transparent 100%);
-  transform: translate(55vw, -4vh);
+  --c: var(--ambient-3);
+  transform: translate(50vw, -2vh);
+}
+
+/* Static grain dithers the glow, which otherwise shows as color steps. app-ui/ambient.js paints the tile. */
+.ambient-grain {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-size: 128px 128px;
+  opacity: 0.012;
 }
 
 /* Reset focus rings per design.md: keyboard focus reuses hover style. */

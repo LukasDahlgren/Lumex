@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <meta name="theme-color" content="#000000" />
+  <meta name="theme-color" content="#090909" />
   <meta name="referrer" content="no-referrer" />
   <title>Lumex</title>
   <!-- Home Screen web app. iOS keeps a separate cookie jar for it, so it pairs once on its own. -->
@@ -20,7 +20,8 @@
   <script type="module" src="/assets/app-ui/app.js"></script>
 </head>
 <body class="library-home">
-<div class="ambient-glow" aria-hidden="true"><span></span><span></span><span></span></div>
+<div class="ambient-glow" id="ambientGlow" aria-hidden="true"><span></span><span></span><span></span></div>
+<div class="ambient-grain" id="ambientGrain" aria-hidden="true"></div>
 
 <!-- The desktop library's layout (src/renderer/index.html): a sidebar on the base layer and a raised pane card. -->
 <div class="app-shell">
@@ -118,12 +119,11 @@
     </button>
   </div>
 
-  <div class="main-pane" id="mainPane">
+  <div class="main-pane" id="mainPane" tabindex="-1">
     <div class="container view-grid" id="libraryView">
       <header class="library-header">
         <div class="header-status">
           <h2 class="page-title" id="pageTitle"></h2>
-          <span class="library-stats" id="statsBar"></span>
         </div>
       </header>
       <!-- Phones: the search field moves here from the sidebar while the Search tab is open. -->

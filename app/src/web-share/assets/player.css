@@ -8,6 +8,11 @@
 }
 
 /* The picture must not pan or rubber-band under a finger; taps and double-taps still reach the HUD. */
+/* Black from first paint, and over the ambient glow: the picture is about to start. */
+.player-body {
+  background: #000000;
+}
+
 .player-stage {
   touch-action: none;
 }

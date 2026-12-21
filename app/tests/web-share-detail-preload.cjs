@@ -379,6 +379,70 @@ describe("Web Sharing detail-page preload lifecycle & lease safety", () => {
     assert.equal(preloader.activeMovieId, "");
   });
 
+  test("Safari warm-only plan starts the host pipeline without keeping bytes, then hands the slot back", async () => {
+    const { createDetailPreloader, DETAIL_PRELOAD_DWELL_MS, DETAIL_PRELOAD_WARM_HOLD_MS } = await loadWebShare("assets/detail-preload.js");
+    const run = async (playDuringHold) => {
+      const clock = makeFakeClock();
+      const fetched = [];
+      const cancelled = [];
+      const released = [];
+      let tokenCalls = 0;
+      const preloader = createDetailPreloader({
+        getBufferProfile: () => ({ kind: "mobile" }),
+        capabilities: () => ({ authenticated: true, canPlay: true, isBrowser: true }),
+        resolvePlan: async (item) => ({
+          eligible: true,
+          warmOnly: true,
+          startSec: 18,
+          masterUrlForToken: (tok) => `/s/${tok}/hls/${item.id}/master.m3u8?start=18.000&aacOnly=1&quality=original`,
+        }),
+        acquireToken: async () => ({ token: `tok_${++tokenCalls}` }),
+        releaseToken: async (tok) => { released.push(tok); },
+        fetchFn: async (url) => {
+          fetched.push(url);
+          if (url.includes("master.m3u8")) return makeTextResponse(SAMPLE_MASTER, 200, url);
+          if (url.includes("index.m3u8")) return makeTextResponse(buildMediaPlaylist(10, 6), 200, url);
+          return {
+            ok: true, status: 200, url,
+            headers: { get: () => null },
+            body: { cancel: async () => { cancelled.push(url); } },
+            arrayBuffer: async () => { throw new Error("warm-only must not read bodies"); },
+          };
+        },
+        baseOrigin: ORIGIN,
+        nowFn: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer,
+      });
+      preloader.detailOpened({ id: "m1", playable: true }, () => true);
+      clock.advance(DETAIL_PRELOAD_DWELL_MS);
+      await flushMicrotasks(20);
+      assert.deepEqual(fetched, [
+        "/s/tok_1/hls/m1/master.m3u8?start=18.000&aacOnly=1&quality=original",
+        "/s/tok_1/hls/m1/a0-aac/index.m3u8",
+        "/s/tok_1/hls/m1/a0-aac/init.mp4",
+        "/s/tok_1/hls/m1/a0-aac/3.m4s",
+      ], "init and the resume segment only");
+      assert.deepEqual(cancelled, fetched.slice(2), "bodies dropped once the host answers");
+      const diag = preloader.getDiagnostics();
+      assert.equal(diag.cachedBytes, 0);
+      assert.equal(diag.warmOnly, true);
+      assert.equal(diag.warmed, true);
+      assert.deepEqual(released, [], "holds the slot so the host keeps producing ahead");
+
+      if (playDuringHold) {
+        // Nothing to hand to the player: the slot goes back now, so the host parks the pipeline for Play's token.
+        assert.equal(preloader.claimForPlay("m1", 18), null);
+        await flushMicrotasks();
+        assert.deepEqual(released, ["tok_1"]);
+      } else {
+        clock.advance(DETAIL_PRELOAD_WARM_HOLD_MS);
+        await flushMicrotasks();
+        assert.deepEqual(released, ["tok_1"]);
+      }
+    };
+    await run(false);
+    await run(true);
+  });
+
   test("Play within warm-hold grace reuses the live stream token so the host keeps its warm HLS session", async () => {
     const {
       createDetailPreloader,

@@ -237,8 +237,10 @@ describe("Web Sharing browser pages", () => {
     }
     assert.ok(player.includes("Host setting") && player.includes("15 Mbps") && player.includes("8 Mbps"));
     // Reloads the master with ?quality= next to ?audio=, keeping position, and remembers the choice.
-    assert.match(player, /params\.push\(`audio=/);
-    assert.match(player, /params\.push\(`quality=/);
+    const choice = readText(path.join(assetsDir, "hls-choice.js"));
+    assert.match(player, /function hlsUrl[\s\S]*?hlsMasterQuery\(/);
+    assert.match(choice, /params\.push\(`audio=/);
+    assert.match(choice, /params\.push\(`quality=/);
     assert.match(player, /async function switchQuality[\s\S]*?try \{\s*localStorage\.setItem\(QUALITY_KEY/);
     assert.match(player, /async function reloadHls[\s\S]*?reportedPosition\(\)[\s\S]*?resumePlaying/);
     assert.match(player, /\["audio", "quality", "subtitle"\]/);
@@ -286,7 +288,8 @@ describe("Web Sharing browser pages", () => {
 
   it("chooses H.264 when the browser can't decode the source or show its HDR", () => {
     const player = readText(path.join(assetsDir, "player.js"));
-    assert.ok(player.includes('params.push("video=h264")'), "player requests ?video=h264");
+    const choice = readText(path.join(assetsDir, "hls-choice.js"));
+    assert.ok(choice.includes('params.push("video=h264")'), "player requests ?video=h264 (hls-choice.js hlsMasterQuery)");
     assert.match(player, /fallBackToH264\(\)\)+ return;/, "decode errors retry with H.264 before failing");
 
     const probe = `
@@ -346,7 +349,8 @@ describe("Web Sharing browser pages", () => {
 
   it("asks for lossless FLAC only for lossless tracks, uncapped quality and browsers that decode it", () => {
     const player = readText(path.join(assetsDir, "player.js"));
-    assert.ok(player.includes('params.push("sound=flac")'), "player requests ?sound=flac");
+    const choice = readText(path.join(assetsDir, "hls-choice.js"));
+    assert.ok(choice.includes('params.push("sound=flac")'), "player requests ?sound=flac (hls-choice.js hlsMasterQuery)");
     assert.match(player, /fallBackFromFlac\(\) \|\| fallBackToH264\(\)\)\) return;/, "decode errors drop FLAC before H.264");
 
     const probe = `
