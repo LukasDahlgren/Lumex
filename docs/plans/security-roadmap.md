@@ -46,7 +46,7 @@ Seatbelt profiles are built in `app/src/main/sandbox.ts`. Every worker starts th
 
 ### 2. Memory watchdog resolution
 
-The kernel cap (2× each budget) stops runaway allocation, but the normal limit is still a `ps` poll every 500 ms (about 1 ms per call). A persistent `proc_pid_rusage` helper (about 10 µs per sample) would allow a 50–100 ms interval against `max(phys_footprint, rss)`; `phys_footprint` also counts compressed and IOSurface memory that `ps -o rss=` misses. Also confirm the 8 GiB player cap on a real 4K HDR remux playing from Drive.
+The kernel cap (2× each budget) stops runaway allocation, but the normal limit is still a `ps` poll every 2 s, shared by all workers (about 1 ms per call), so an over-budget worker can run for up to about 2 s. A persistent `proc_pid_rusage` helper (about 10 µs per sample) would allow a 50–100 ms interval against `max(phys_footprint, rss)`; `phys_footprint` also counts compressed and IOSurface memory that `ps -o rss=` misses. Also confirm the 8 GiB player cap on a real 4K HDR remux playing from Drive.
 
 ### 3. Player libraries still from Homebrew
 

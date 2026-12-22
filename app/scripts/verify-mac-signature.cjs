@@ -59,6 +59,17 @@ function verifyPlayerSignature(appPath) {
   }
 }
 
+/** The bundled FFmpeg tools parse untrusted movies and need no hardened-runtime exceptions. */
+function verifyMediaToolSignatures(appPath) {
+  for (const tool of ["ffmpeg", "ffprobe"]) {
+    const file = path.join(appPath, "Contents", "Resources", "bin", tool);
+    const { flags, entitlements } = codesignDetails(file);
+    if (!flags.includes("runtime")) throw new Error(`${file} must use the hardened runtime`);
+    const [key] = Object.keys(entitlements.trim() ? plist.parse(entitlements) : {});
+    if (key) throw new Error(`${file} has unexpected entitlement ${key}`);
+  }
+}
+
 module.exports = async function verifyMacSignature(context) {
   if (context.electronPlatformName !== "darwin") return;
   const appPath = path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`);
@@ -68,6 +79,8 @@ module.exports = async function verifyMacSignature(context) {
   });
   verifyNoMediaCapture(appPath);
   verifyPlayerSignature(appPath);
+  verifyMediaToolSignatures(appPath);
 };
 module.exports.verifyNoMediaCapture = verifyNoMediaCapture;
 module.exports.verifyPlayerSignature = verifyPlayerSignature;
+module.exports.verifyMediaToolSignatures = verifyMediaToolSignatures;

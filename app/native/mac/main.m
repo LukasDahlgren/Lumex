@@ -774,8 +774,8 @@ static void mpvWakeup(void *ctx);
                 time = (double)v->u.int64;
         }
         if (!isfinite(time) || time < 0) continue;
-        if (title.length > 200) title = [title substringToIndex:200];
-        [chapters addObject:@{ @"title": title, @"time": @(time) }];
+        // 256 chapters plus 128 tracks must fit in one 256 KiB message, or Lumex closes the player.
+        [chapters addObject:@{ @"title": BoundedText(title, 160), @"time": @(time) }];
     }
     return chapters;
 }
@@ -826,10 +826,10 @@ static void mpvWakeup(void *ctx);
         entry[@"selected"] = @(selected);
         entry[@"default"] = @(isDefault);
         entry[@"forced"] = @(forced);
-        if (title.length) entry[@"title"] = title.length > 4096 ? [title substringToIndex:4096] : title;
-        if (lang.length) entry[@"lang"] = lang.length > 32 ? [lang substringToIndex:32] : lang;
-        if (codec.length) entry[@"codec"] = codec.length > 48 ? [codec substringToIndex:48] : codec;
-        if (channels.length) entry[@"channels"] = channels.length > 32 ? [channels substringToIndex:32] : channels;
+        if (title.length) entry[@"title"] = BoundedText(title, 160);
+        if (lang.length) entry[@"lang"] = BoundedText(lang, 32);
+        if (codec.length) entry[@"codec"] = BoundedText(codec, 48);
+        if (channels.length) entry[@"channels"] = BoundedText(channels, 32);
         [tracks addObject:entry];
     }
     return tracks;

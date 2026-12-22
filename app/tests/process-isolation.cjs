@@ -1583,6 +1583,11 @@ test("Sandboxed ffprobe blocks external network connections and reads outside th
   assert.doesNotMatch(buildFfprobeSandboxProfile({ ffprobeBin: path.join(os.tmpdir(), "Lumex.app", "bin", "ffprobe") }),
     /homebrew/, "The bundled FFmpeg profile must not read /opt/homebrew");
   assert.match(buildFfprobeSandboxProfile({ ffprobeBin: "/opt/homebrew/bin/ffprobe" }), /\(subpath "\/opt\/homebrew"\)/);
+  // Source builds may find FFmpeg in the data folder, next to credentials: only the binary is readable.
+  const besideTool = path.join(fs.realpathSync(os.tmpdir()), "lumex-data");
+  const looseProfile = buildFfprobeSandboxProfile({ ffprobeBin: path.join(besideTool, "ffprobe") });
+  assert.ok(looseProfile.includes(`(literal "${path.join(besideTool, "ffprobe")}")`));
+  assert.ok(!looseProfile.includes(`(subpath "${besideTool}")`));
 
   // 5. Only hw.* sysctls: FFmpeg and its codecs still see the CPU count and arm64
   // feature flags (a denied query silently drops to one thread), but kern.* (process
@@ -2388,6 +2393,44 @@ test("macOS worker watchdog batches multiple PIDs into one ps call and keeps pol
   assert.equal(harness.intervals.size, 1, "timer stays active while workerB is still watched");
   disposeB();
   assert.equal(harness.intervals.size, 0, "timer is cleared once no active workers remain");
+});
+
+test("macOS worker watchdog holds the 25% probe rate and kills workers past their CPU-time limit", {
+  skip: process.platform !== "darwin",
+}, async () => {
+  let output = "601 1024 0:00.00\n";
+  const harness = loadMacWorkerLimitsHarness({
+    warn() {},
+    execFile(_bin, _args, _opts, cb) {
+      setImmediate(() => cb(null, output));
+      return { unref() {}, kill() {} };
+    },
+  });
+  // Full load on 2 CPUs for one 2 s interval needs a 6 s pause to average 25%.
+  const busy = makeFakeChild(601);
+  const pauses = [];
+  const realSetTimeout = global.setTimeout;
+  const dispose = harness.exports.watchMacWorkerMemory(busy, 768, 25);
+  await harness.flushMicrotasks();
+  output = "601 1024 0:04.00\n";
+  harness.advance(2000);
+  global.setTimeout = (fn, ms, ...rest) => { pauses.push(ms); return realSetTimeout(fn, ms, ...rest); };
+  try { await harness.tick(); } finally { global.setTimeout = realSetTimeout; }
+  assert.deepEqual(busy.signals, ["SIGSTOP"]);
+  assert.deepEqual(pauses, [6000]);
+  dispose();
+
+  // RLIMIT_CPU sends SIGXCPU, which a worker can ignore; the watchdog's SIGKILL cannot be.
+  output = "602 1024 1:59.00\n";
+  const spinner = makeFakeChild(602);
+  harness.exports.watchMacWorkerMemory(spinner, 768, undefined, { cpuLimitSec: 120 });
+  await harness.flushMicrotasks();
+  assert.deepEqual(spinner.signals, []);
+  output = "602 1024 2:00.50\n";
+  await harness.tick();
+  assert.deepEqual(spinner.signals, ["SIGKILL"]);
+  assert.equal(harness.intervals.size, 0);
+  assert.throws(() => harness.exports.watchMacWorkerMemory(makeFakeChild(603), 768, 25, { cpuLimitSec: 0 }), /CPU time budget/);
 });
 
 test("macOS worker watchdog handles missing PIDs per-entry in batched ps output", {

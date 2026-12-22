@@ -154,7 +154,9 @@ export function startWorker(launch: WorkerLaunch, kind: "probe" | "segment" | "s
     throw err;
   }
   const budget = kind === "probe" ? "probe" : "remux";
-  watchMacWorkerMemory(proc, MAC_WORKER_MEMORY_MIB[budget], MAC_WORKER_CPU_PERCENT[budget]);
+  watchMacWorkerMemory(proc, MAC_WORKER_MEMORY_MIB[budget], MAC_WORKER_CPU_PERCENT[budget], {
+    cpuLimitSec: kind === "probe" ? PROBE_CPU_LIMIT_SEC : kind === "subtitle" ? SUBTITLE_CPU_LIMIT_SEC : undefined,
+  });
   let stderr = "";
   proc.stderr?.on("data", (c: Buffer) => { stderr = (stderr + c.toString("utf8")).slice(-2048); });
   proc.stdin?.on("error", () => { /* EPIPE once FFmpeg has what it needs */ });

@@ -987,8 +987,14 @@ async function saveConvertedMovie(
   await publishDownload(stage, item, job, signal);
 }
 
-/** Marks a file as coming from the internet, so Windows warns before running anything disguised as a movie. */
+/** Marks a file as coming from the internet, so the OS checks or warns before running anything disguised as a movie. */
 async function markFromInternet(file: string): Promise<void> {
+  if (process.platform === "darwin") {
+    // Flags 0081: downloaded by an app, not yet approved by the user. Some volumes store no attributes.
+    const value = `0081;${Math.floor(Date.now() / 1000).toString(16)};Lumex;`;
+    await promisify(execFile)("/usr/bin/xattr", ["-w", "com.apple.quarantine", value, file], { timeout: 5000 }).catch(() => {});
+    return;
+  }
   if (process.platform !== "win32") return;
   // FAT and some network drives have no alternate data streams.
   await fs.promises.writeFile(`${file}:Zone.Identifier`, "[ZoneTransfer]\r\nZoneId=3\r\n").catch(() => {});

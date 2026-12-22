@@ -5,6 +5,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
 const verifyMacSignature = require("../scripts/verify-mac-signature.cjs");
+const { signMacMediaTools } = require("../scripts/after-pack.cjs");
 
 test("signature hook ignores other platforms", async () => {
   await verifyMacSignature({ electronPlatformName: "win32" });
@@ -42,6 +43,10 @@ test("signature hook accepts a sealed app and rejects modified resources", {
   const allowed = path.join(__dirname, "../scripts/mac-player-entitlements.plist");
   sign(launcher);
   sign(player, allowed);
+  const tools = ["ffmpeg", "ffprobe"].map((tool) => path.join(contents, "Resources", "bin", tool));
+  fs.mkdirSync(path.dirname(tools[0]));
+  for (const tool of tools) fs.copyFileSync("/usr/bin/true", tool);
+  signMacMediaTools(appPath);
   // Signed like Lumex.app (hardened runtime), which the hook now requires.
   execFileSync("/usr/bin/codesign", ["--force", "--sign", "-", "--options", "runtime", appPath]);
   const context = {
@@ -60,6 +65,14 @@ test("signature hook accepts a sealed app and rejects modified resources", {
     }));
     sign(player, extra);
     assert.throws(() => verifyMacSignature.verifyPlayerSignature(appPath), /unexpected entitlement/);
+  }
+  for (const tool of tools) {
+    sign(tool, extra);
+    assert.throws(() => verifyMacSignature.verifyMediaToolSignatures(appPath), /unexpected entitlement/);
+    execFileSync("/usr/bin/codesign", ["--force", "--sign", "-", tool], { stdio: "pipe" });
+    assert.throws(() => verifyMacSignature.verifyMediaToolSignatures(appPath), /hardened runtime/);
+    sign(tool);
+    verifyMacSignature.verifyMediaToolSignatures(appPath);
   }
   sign(player, allowed);
   sign(launcher, allowed);

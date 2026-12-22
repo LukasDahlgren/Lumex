@@ -18,7 +18,8 @@ export const PROBE_CPU_LIMIT_SEC = 120;
 
 const POLL_INTERVAL_MS = 2000;
 const MIN_THROTTLE_PAUSE_MS = 25;
-const MAX_THROTTLE_PAUSE_MS = 2000;
+/** Long enough to hold the 25% probe budget after a full interval at full load (2000 / 0.25 - 2000). */
+const MAX_THROTTLE_PAUSE_MS = 6000;
 const PS_MAX_BUFFER_BYTES = 16 * 1024;
 
 export interface MacWorkerWatchHandle {
@@ -28,6 +29,8 @@ export interface MacWorkerWatchHandle {
 
 export interface MacWorkerWatchOptions {
   idle?: boolean;
+  /** Total CPU seconds. Backs up RLIMIT_CPU, whose SIGXCPU a compromised worker can ignore. */
+  cpuLimitSec?: number;
 }
 
 interface PsSample {
@@ -39,6 +42,7 @@ interface WatchEntry {
   readonly child: ChildProcess;
   readonly memoryMiB: number;
   readonly maxCpuMsPerWallMs: number | undefined;
+  readonly maxCpuMs: number | undefined;
   stopped: boolean;
   idle: boolean;
   paused: boolean;
@@ -156,14 +160,14 @@ function pollAll(): void {
         if (entry.child.exitCode !== null || entry.child.signalCode !== null) continue;
 
         const stats = parsed?.get(pid);
-        if (!stats || (entry.maxCpuMsPerWallMs !== undefined && !Number.isFinite(stats.cpuMs))) {
+        if (!stats || ((entry.maxCpuMsPerWallMs !== undefined || entry.maxCpuMs !== undefined) && !Number.isFinite(stats.cpuMs))) {
           // Fail closed after transient ps failures or missing PIDs while child is alive; never silently lose protection.
           if (++entry.failures >= 3) entry.terminate();
           continue;
         }
 
         entry.failures = 0;
-        if (stats.rssKiB > entry.memoryMiB * 1024) {
+        if (stats.rssKiB > entry.memoryMiB * 1024 || (entry.maxCpuMs !== undefined && stats.cpuMs > entry.maxCpuMs)) {
           entry.terminate();
           continue;
         }
@@ -240,6 +244,10 @@ export function watchMacWorkerMemory(
   if (cpuRatePercent !== undefined && (!Number.isFinite(cpuRatePercent) || cpuRatePercent <= 0 || cpuRatePercent > 100)) {
     throw new Error("Invalid worker CPU rate budget");
   }
+  const cpuLimitSec = options?.cpuLimitSec;
+  if (cpuLimitSec !== undefined && (!Number.isFinite(cpuLimitSec) || cpuLimitSec <= 0)) {
+    throw new Error("Invalid worker CPU time budget");
+  }
   if (child.exitCode !== null || child.signalCode !== null) return createNoopHandle();
 
   const cpuCount = Math.max(1, os.cpus().length);
@@ -249,6 +257,7 @@ export function watchMacWorkerMemory(
     child,
     memoryMiB,
     maxCpuMsPerWallMs,
+    maxCpuMs: cpuLimitSec === undefined ? undefined : cpuLimitSec * 1000,
     stopped: false,
     idle: Boolean(options?.idle),
     paused: false,
@@ -311,7 +320,7 @@ export function watchMacWorkerMemory(
   };
 
   entry.terminate = () => {
-    console.warn(`[worker containment] Terminating PID ${child.pid}: RSS budget exceeded or monitoring unavailable`);
+    console.warn(`[worker containment] Terminating PID ${child.pid}: memory or CPU-time budget exceeded, or monitoring unavailable`);
     entry.paused = false;
     entry.terminatedByWatchdog = true;
     if (entry.resumeTimer) {
