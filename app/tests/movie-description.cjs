@@ -10,6 +10,8 @@ const cloud = require("../dist/main/cloud-sync");
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-description-test-"));
 let cacheFile = 0;
 // Every test gets an empty on-disk cache so one test's lookup never answers another's.
+config.getAddedShowsPath = () => path.join(root, "added-shows.json");
+config.getEpisodeTitlesPath = () => path.join(root, "episode-titles.json");
 config.getDescriptionCachePath = () => path.join(root, `description-${cacheFile}.json`);
 test.beforeEach(() => { cacheFile++; });
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -414,4 +416,58 @@ test("a cached movie description without a TMDB ID is refreshed once so More lik
   const description = await getMovieDescription("Idless Film", "2012");
   assert.equal(description.tmdbId, 4242);
   assert.ok(requests.includes("/3/search/movie"));
+});
+
+test("the show episode guide covers every regular season and skips specials", async (t) => {
+  const { getShowEpisodes } = require("../dist/main/media");
+  const appended = [];
+  t.mock.method(globalThis, "fetch", async (input) => {
+    const url = new URL(input);
+    if (url.pathname === "/3/search/tv") return Response.json({ results: [{ id: 77001, name: "Guide Show" }] });
+    if (url.pathname !== "/3/tv/77001") return new Response(null, { status: 404 });
+    const append = url.searchParams.get("append_to_response");
+    if (!append) return Response.json({ seasons: Array.from({ length: 13 }, (_, i) => ({ season_number: i })) });
+    appended.push(append);
+    return Response.json(Object.fromEntries(append.split(",").map((key) => [key, { episodes: [
+      { episode_number: 1, name: " Pilot ", air_date: "2020-01-02", runtime: 40 },
+      { episode_number: 2, name: null, air_date: null, runtime: null },
+      { episode_number: "bad" },
+    ] }])));
+  });
+  const guide = await getShowEpisodes("Guide Show");
+  assert.equal(appended.length, 2);
+  assert.equal(guide.episodes.length, 24);
+  assert.deepEqual(guide.episodes[0], { season: 1, episode: 1, title: "Pilot", airDate: "2020-01-02", runtime: 2400 });
+  assert.deepEqual(guide.episodes.at(-1), { season: 12, episode: 2, title: "", airDate: "", runtime: 0 });
+  assert.equal(await getShowEpisodes("Unknown Show"), null);
+
+  const { episodeForPath } = require("../dist/main/media-title");
+  assert.equal(episodeForPath("Guide.Show.S01E01.1080p.mkv").episodeTitle, "Pilot", "learned titles reach every surface");
+  assert.equal(episodeForPath("Guide.Show.S01E01.Real.Name.1080p.mkv").episodeTitle, "Real Name");
+  assert.equal(episodeForPath("Guide.Show.S01E02.1080p.mkv").episodeTitle, undefined);
+});
+
+test("TV search results carry the library's show key, and added shows are saved and removed", async (t) => {
+  const { searchTmdbShows } = require("../dist/main/media");
+  const { getAddedShows, setShowAdded } = require("../dist/main/added-shows");
+  t.mock.method(globalThis, "fetch", async (input) => {
+    assert.equal(new URL(input).pathname, "/3/search/tv");
+    return Response.json({ results: [
+      { id: 83867, name: "The Fixture Show", original_name: "Fixture", first_air_date: "2022-09-21", poster_path: "/p.jpg", vote_count: 900 },
+      { id: 0, name: "Broken" },
+    ] });
+  });
+  const [show, ...rest] = await searchTmdbShows("fixture show");
+  assert.equal(rest.length, 0);
+  assert.deepEqual([show.kind, show.showKey, show.year, show.wellKnown], ["show", "fixture show|2022", "2022", true]);
+
+  assert.deepEqual(getAddedShows(), []);
+  const entry = { tmdbId: show.id, title: show.title, year: show.year, posterUrl: show.posterUrl };
+  setShowAdded(entry, true);
+  setShowAdded(entry, true);
+  assert.equal(getAddedShows().length, 1);
+  assert.equal(getAddedShows()[0].showKey, show.showKey);
+  assert.throws(() => setShowAdded({ title: "No id" }, true));
+  setShowAdded(entry, false);
+  assert.deepEqual(getAddedShows(), []);
 });

@@ -19,6 +19,8 @@ const {
   refreshDeepCleanQueue,
   getDeepCleanIdleOnly,
   setDeepCleanIdleOnly,
+  getMovieCopyTempDisk,
+  setMovieCopyTempDisk,
   getIndexSearchTemplate,
   isValidIndexTemplate,
   indexSearchUrlKey,
@@ -1015,6 +1017,7 @@ if (settingsDialog) {
     renderDlnaDeviceLists(settings);
     await refreshDeepCleanQueue();
     $("deepCleanIdleOnlyCheck").checked = getDeepCleanIdleOnly();
+    $("movieCopyTempDiskCheck").checked = getMovieCopyTempDisk();
     try { highQualityVideo = (await lumex.getVideoQuality())?.high !== false; } catch { /* Keep the last known value. */ }
     $("highQualityVideoCheck").checked = highQualityVideo;
     try { savedSubtitleAppearance = (await lumex.getSubtitleAppearance()) ?? defaultSubtitleAppearance; } catch { /* Keep the last value. */ }
@@ -1154,6 +1157,12 @@ if (settingsDialog) {
         const result = await lumex.setDeepCleanIdleOnly(idleOnly);
         if (!result?.ok) throw new Error(result?.error || "Could not save the Deep Clean setting");
         setDeepCleanIdleOnly(idleOnly);
+      }
+      const tempDisk = $("movieCopyTempDiskCheck").checked;
+      if (tempDisk !== getMovieCopyTempDisk()) {
+        const result = await lumex.setMovieCopyTempDisk(tempDisk);
+        if (!result?.ok) throw new Error(result?.error || "Could not save the smaller copies setting");
+        setMovieCopyTempDisk(tempDisk);
       }
       const highQuality = $("highQualityVideoCheck").checked;
       if (highQuality !== highQualityVideo) {

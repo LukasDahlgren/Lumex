@@ -10,6 +10,7 @@ Verify exact versions and license texts for any binaries bundled in packaged rel
 - **mpv / libmpv** — GPL-2.0-or-later / LGPL-2.1-or-later depending on build configuration (https://github.com/mpv-player/mpv)
 - **FFmpeg (`ffmpeg` / `ffprobe`)** — LGPL-2.1-or-later or GPL-2.0/3.0-or-later depending on build configuration (https://ffmpeg.org)
 - **rclone** — MIT License (https://github.com/rclone/rclone)
+- **@noble/ciphers** — MIT License (https://github.com/paulmillr/noble-ciphers)
 
 ## Optional Sync Server (`server/`)
 

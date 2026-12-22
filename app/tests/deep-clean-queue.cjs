@@ -180,7 +180,7 @@ let nextId = 1; // Shared so objects from a "previous launch" never collide with
 function createWorld(t, { cloud = new Map(), dataDir } = {}) {
   dataDir ||= tempDir(t);
   const stamp = (size) => ({ ID: `id-${nextId++}`, Size: size, ModTime: "2026-01-01T00:00:00Z", MimeType: "video/x-matroska" });
-  const log = { remux: [], meta: [], deleted: [], moved: [], notifications: [] };
+  const log = { remux: [], meta: [], deleted: [], moved: [], notifications: [], reads: [] };
   const behaviors = { deep: [], clean: [] };
   const strip = (remote) => remote.replace(REMOTE, "");
 
@@ -229,6 +229,10 @@ function createWorld(t, { cloud = new Map(), dataDir } = {}) {
     return proc;
   };
 
+  const download = Buffer.from(Array.from({ length: 200 }, (_, i) => i));
+  const bytesBody = (data) => new ReadableStream({
+    start(controller) { for (let at = 0; at < data.length; at += 64) controller.enqueue(new Uint8Array(data.subarray(at, at + 64))); controller.close(); },
+  });
   const body = (bytes) => new ReadableStream({ start(controller) { controller.enqueue(new Uint8Array(bytes)); controller.close(); } });
 
   const mocks = {
@@ -242,6 +246,8 @@ function createWorld(t, { cloud = new Map(), dataDir } = {}) {
       findFreePort: async () => 50000,
       getDataDir: () => dataDir,
       getDeepCleanQueuePath: () => path.join(dataDir, "deep-clean-queue.json"),
+      getMovieCopiesPath: () => path.join(dataDir, "movie-copies.json"),
+      getCopySourcesDir: () => path.join(dataDir, "copy-sources"),
       getResolvedBins: () => ({ rclone: "rclone", ffprobe: "ffprobe", mpv: null }),
       utcNowIso: () => "2026-01-01T00:00:00.000Z",
     },
@@ -270,14 +276,14 @@ function createWorld(t, { cloud = new Map(), dataDir } = {}) {
     "./cloud-sync": { renamePlayback() {} },
     "./player": { hasActivePlayers: () => false, renameActivePlayback() {} },
     "./url-pipe": {
-      openUrlForRamPipe: async (url, filename) => ({ filename, contentLength: 200, body: body(200) }),
+      openUrlForRamPipe: async (url, filename) => ({ filename, contentLength: 200, body: bytesBody(download) }),
     },
     "./diagnostic-log": { diagnosticLog() {} },
     "./transfer-process": { setTransferProcessPaused: async () => {} },
     "./drive-activity": { recordDriveCounter() {} },
     "./remux": {
       async remuxToStream(input, consume, options) {
-        log.remux.push({ deepClean: options.deepClean === true, filename: input.filename });
+        log.remux.push({ deepClean: options.deepClean === true, filename: input.filename, ...(options.quality ? { quality: options.quality } : {}) });
         const behavior = (options.deepClean ? behaviors.deep : behaviors.clean).shift();
         await behavior?.(input, consume, options);
         if (!behavior || !behavior.consumed) await consume(body(options.deepClean ? 80 : 120), options.signal);
@@ -289,10 +295,12 @@ function createWorld(t, { cloud = new Map(), dataDir } = {}) {
   global.fetch = async (url) => {
     const rel = decodeURIComponent(String(url).split("/").pop());
     const file = cloud.get(rel);
+    log.reads.push(rel);
     return new Response(body(file ? file.Size : 0), { status: 200, headers: { "content-length": String(file?.Size ?? 0) } });
   };
   t.after(() => { global.fetch = originalFetch; });
 
+  mocks["./movie-copies"] = loadIsolatedModule(path.join(dist, "main/movie-copies.js"), mocks);
   mocks["./jobs-external"] = loadIsolatedModule(path.join(dist, "main/jobs-external.js"), mocks);
   mocks["./jobs-clean-recovery"] = loadIsolatedModule(path.join(dist, "main/jobs-clean-recovery.js"), mocks);
   const jobs = loadIsolatedModule(path.join(dist, "main/jobs.js"), mocks);
@@ -300,7 +308,7 @@ function createWorld(t, { cloud = new Map(), dataDir } = {}) {
   const queueFile = path.join(dataDir, "deep-clean-queue.json");
   const finished = async (jobId) => until(async () => ["done", "error", "cancelled"].includes((await jobs.getMergedJobs())[jobId]?.status), `job ${jobId}`);
   const stages = () => [...cloud.keys()].filter((name) => name.includes(".lumex-"));
-  return { jobs, cloud, log, behaviors, library, queueFile, dataDir, stamp, finished, stages };
+  return { download, copies: mocks["./movie-copies"], jobs, cloud, log, behaviors, library, queueFile, dataDir, stamp, finished, stages };
 }
 
 test("transfer cleans the container inline, marks Cleaned, then a queued Deep Clean swaps the movie recoverably", async (t) => {
@@ -324,6 +332,213 @@ test("transfer cleans the container inline, marks Cleaned, then a queued Deep Cl
   assert.notEqual(cloud.get("Movie.mkv").ID, containerClean.ID);
   assert.deepEqual(world.stages(), [], "the stage and the retired original are gone");
   assert.deepEqual(readQueue(world.queueFile).entries, []);
+});
+
+test("a transfer makes the smaller copy from the original before Deep Clean replaces it", async (t) => {
+  const { jobs, cloud, log, finished, copies, stages } = createWorld(t);
+  await finished(jobs.enqueueCopyUrlJob({
+    url: "https://downloads.example/Movie.mp4", filename: "Movie.mp4", dest: "Films", deepClean: true, copies: ["1080p"] }));
+  await until(() => log.remux.length === 3, "copy, then Deep Clean");
+  await until(async () => (await jobs.getDeepCleanQueueState()).items.length === 0, "queue empty");
+  assert.deepEqual(log.remux.slice(1).map((run) => run.quality), [{ resolution: "1080p", videoKbps: 5000, mp4: true }, undefined]);
+  const copy = "Films/.lumex-copy-1080p-Movie.mp4";
+  assert.deepEqual(copies.getMovieCopies("Films/Movie.mkv").map(({ kind, path: file, size }) => [kind, file, size]), [["1080p", copy, 80]]);
+  assert.deepEqual(stages(), [copy], "only the finished copy is left beside the movie");
+  assert.ok(cloud.has("Films/Movie.mkv"));
+  assert.match(jobs.enqueueMovieCopy("Films/Movie.mkv", "1080p").error, /already has/);
+});
+
+test("a movie replaced while its copy is being made gets no copy, and a failed copy can be retried", async (t) => {
+  const cloud = new Map();
+  const world = createWorld(t, { cloud });
+  const { jobs, copies, stages, behaviors } = world;
+  cloud.set("Movie.mkv", { ...world.stamp(120) });
+  behaviors.deep.push(async () => { cloud.set("Movie.mkv", { ...world.stamp(130) }); });
+  assert.equal(jobs.enqueueMovieCopy("Movie.mkv", "4k").ok, true);
+  await until(async () => (await jobs.getDeepCleanQueueState()).items[0]?.state === "failed", "failed copy");
+  const [item] = (await jobs.getDeepCleanQueueState()).items;
+  assert.equal(item.copy, "4k");
+  assert.match(item.error, /changed while/);
+  assert.deepEqual([stages(), copies.getMovieCopies("Movie.mkv")], [[], []]);
+  assert.equal(jobs.retryDeepClean(item.id).ok, true);
+  await until(() => copies.getMovieCopies("Movie.mkv").length === 1, "copy after retry");
+  assert.equal(cloud.get("Movie.mkv").Size, 130, "the movie itself is only read");
+});
+
+const gate = () => { let open; const opened = new Promise((resolve) => { open = resolve; }); return { open, opened }; };
+const readAll = async (stream) => Buffer.from(await new Response(stream).arrayBuffer());
+const tempFiles = (world) => fs.existsSync(path.join(world.dataDir, "copy-sources")) ? fs.readdirSync(path.join(world.dataDir, "copy-sources")) : [];
+const idle = (world) => until(async () => (await world.jobs.getDeepCleanQueueState()).items.length === 0, "queue empty");
+
+test("an upload makes its copies from the local file meanwhile, and only then deletes it", async (t) => {
+  const world = createWorld(t);
+  const { jobs, cloud, copies, log, behaviors, finished } = world;
+  const file = path.join(world.dataDir, "Movie.mkv");
+  fs.writeFileSync(file, world.download);
+  const uploading = gate(), copying = gate();
+  const read = [];
+  behaviors.clean.push(() => uploading.opened);
+  behaviors.deep.push(async (input) => { read.push(await readAll(input.body)); });
+  behaviors.deep.push(async (input) => { read.push(await readAll(input.body)); await copying.opened; });
+  const [jobId] = jobs.enqueueUploadFilesJobs({ paths: [file], move: true, copies: ["1080p", "4k"], deepClean: true });
+  await until(() => log.remux.length === 2 && world.stages().length === 1, "the copy is uploaded before its movie");
+  await tick(30);
+  assert.deepEqual([...cloud.keys()], world.stages(), "nothing is published before the movie");
+  const saved = readQueue(world.queueFile);
+  assert.deepEqual([saved.entries, saved.copies], [[], undefined], "a restart does not look for a movie that never arrived");
+  assert.deepEqual(saved.pendingStages, [{ path: "Movie.mkv", stage: world.stages()[0] }]);
+  uploading.open();
+  await finished(jobId);
+  assert.match((await jobs.getMergedJobs())[jobId].log, /local file is deleted after/);
+  await until(() => read.length === 2, "the second copy");
+  assert.equal(copies.getMovieCopies("Movie.mkv").length, 1);
+  assert.ok(fs.existsSync(file), "the file stays while a copy still needs it");
+  assert.equal(readQueue(world.queueFile).copies.length, 1, "the rest is remembered now");
+  copying.open();
+  await idle(world);
+  assert.equal(copies.getMovieCopies("Movie.mkv").length, 2);
+  assert.equal(fs.existsSync(file), false);
+  for (const data of read) assert.deepEqual(data, world.download);
+  assert.deepEqual(log.reads, ["Movie.mkv"], "only Deep Clean read the movie back");
+});
+
+test("a failed upload leaves no copy behind and keeps the local file", async (t) => {
+  const world = createWorld(t);
+  const file = path.join(world.dataDir, "Movie.mkv");
+  fs.writeFileSync(file, world.download);
+  const uploading = gate();
+  world.behaviors.clean.push(async () => { await uploading.opened; throw new Error("The upload broke."); });
+  const [jobId] = world.jobs.enqueueUploadFilesJobs({ paths: [file], move: true, copies: ["1080p", "4k"] });
+  await until(() => world.stages().length === 1, "the copy is waiting for its movie");
+  uploading.open();
+  await world.finished(jobId);
+  await idle(world);
+  await until(() => world.cloud.size === 0, "the copy is removed");
+  assert.deepEqual(world.copies.getMovieCopies("Movie.mkv"), []);
+  assert.ok(fs.existsSync(file));
+});
+
+test("cancelling a copy that waits for its movie leaves the upload alone", async (t) => {
+  const world = createWorld(t);
+  const file = path.join(world.dataDir, "Movie.mkv");
+  fs.writeFileSync(file, world.download);
+  const uploading = gate();
+  world.behaviors.clean.push(() => uploading.opened);
+  const [jobId] = world.jobs.enqueueUploadFilesJobs({ paths: [file], move: true, copies: ["1080p"] });
+  await until(() => world.log.remux.length === 2 && world.stages().length === 1, "the copy");
+  const [item] = (await world.jobs.getDeepCleanQueueState()).items;
+  assert.equal((await world.jobs.cancelDeepClean(item.id)).ok, true);
+  assert.deepEqual(world.stages(), []);
+  uploading.open();
+  await world.finished(jobId);
+  await until(() => !fs.existsSync(file), "the uploaded file is deleted");
+  assert.deepEqual([...world.cloud.keys()], ["Movie.mkv"], "the cancelled copy does not come back");
+});
+
+test("with temporary disk space, a download feeds its copy without a second download", async (t) => {
+  const world = createWorld(t);
+  const { jobs, log, behaviors, finished } = world;
+  const request = { url: "https://downloads.example/Movie.mp4", filename: "Movie.mp4", copies: ["1080p"] };
+  assert.equal((await jobs.getDeepCleanQueueState()).tempDisk, false, "off unless asked for");
+  jobs.setMovieCopyTempDisk(true);
+  assert.equal(readQueue(world.queueFile).tempDisk, true);
+  const uploading = gate();
+  let uploaded, copied, onDisk;
+  behaviors.clean.push(async (input) => { uploaded = await readAll(input.body); await uploading.opened; });
+  behaviors.deep.push(async (input) => {
+    copied = await readAll(input.body);
+    onDisk = fs.readFileSync(path.join(world.dataDir, "copy-sources", tempFiles(world)[0]));
+  });
+  const jobId = jobs.enqueueCopyUrlJob(request);
+  await until(() => copied && world.stages().length === 1, "the copy is made during the transfer");
+  assert.deepEqual(uploaded, world.download);
+  assert.deepEqual(copied, world.download);
+  assert.equal(onDisk.length, 200);
+  assert.equal(onDisk.includes(world.download.subarray(0, 16)), false, "the temporary file is encrypted");
+  uploading.open();
+  await finished(jobId);
+  await idle(world);
+  assert.equal(world.copies.getMovieCopies("Movie.mkv").length, 1);
+  assert.deepEqual([log.reads, tempFiles(world)], [[], []], "nothing read back, nothing left on disk");
+});
+
+test("a copy falls back to the cloud when its temporary file is incomplete", async (t) => {
+  const world = createWorld(t);
+  world.jobs.setMovieCopyTempDisk(true);
+  // Stops reading early, as a restarted download would.
+  world.behaviors.clean.push(async (input) => { await input.body.cancel(); });
+  world.behaviors.deep.push(async (input) => { await readAll(input.body); });
+  await world.finished(world.jobs.enqueueCopyUrlJob({ url: "https://downloads.example/Movie.mp4", filename: "Movie.mp4", copies: ["1080p"] }));
+  await until(() => world.copies.getMovieCopies("Movie.mkv").length === 1, "copy from the cloud");
+  assert.deepEqual([world.log.reads, tempFiles(world)], [["Movie.mkv"], []]);
+});
+
+test("quitting removes the temporary file; the next launch makes the copy from the cloud", async (t) => {
+  const cloud = new Map();
+  const dataDir = tempDir(t);
+  const first = createWorld(t, { cloud, dataDir });
+  first.jobs.setMovieCopyTempDisk(true);
+  first.behaviors.clean.push(async (input) => { await readAll(input.body); });
+  first.behaviors.deep.push((input, consume, { signal }) => new Promise((_, reject) => {
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+  }));
+  await first.finished(first.jobs.enqueueCopyUrlJob({ url: "https://downloads.example/Movie.mp4", filename: "Movie.mp4", copies: ["1080p"] }));
+  await until(() => first.log.remux.length === 2, "copy running");
+  assert.equal(tempFiles(first).length, 1);
+  first.jobs.stopAllJobs();
+  await tick(30);
+  assert.deepEqual(tempFiles(first), []);
+  assert.deepEqual(readQueue(first.queueFile).copies.map((entry) => [entry.path, entry.copy, entry.state]), [["Movie.mkv", "1080p", "queued"]]);
+
+  const leftover = path.join(dataDir, "copy-sources", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.tmp");
+  fs.writeFileSync(leftover, "left by a crash");
+  const second = createWorld(t, { cloud, dataDir });
+  second.jobs.startDeepCleanQueue();
+  assert.equal(fs.existsSync(leftover), false);
+  await until(() => second.copies.getMovieCopies("Movie.mkv").length === 1, "copy after the restart");
+  assert.deepEqual(second.log.reads, ["Movie.mkv"]);
+});
+
+test("a temporary file is followed while it grows, and refused when the drive is too full", async (t) => {
+  const { TempFileSource } = require(path.join(dist, "main/copy-sources.js"));
+  const dir = path.join(tempDir(t), "copy-sources");
+  await assert.rejects(TempFileSource.open(dir, "Movie.mkv", 2 ** 52, () => {}), /Not enough free disk space/);
+  assert.deepEqual(fs.readdirSync(dir), []);
+
+  const MiB = 1024 ** 2;
+  const total = 66 * MiB;
+  const problems = [];
+  const source = await TempFileSource.open(dir, "Movie.mkv", total, (error) => problems.push(error));
+  const block = require("node:crypto").randomBytes(MiB);
+  const rest = gate();
+  let sent = 0;
+  const passed = readAll(source.tee(new ReadableStream({
+    async pull(controller) {
+      if (sent === 65) await rest.opened;
+      if (sent === 66) return controller.close();
+      sent += 1;
+      controller.enqueue(new Uint8Array(block));
+    },
+  }, { highWaterMark: 0 })));
+  const { body, contentLength } = await source.input(new AbortController().signal);
+  assert.equal(contentLength, total);
+  const copied = readAll(body);
+  await until(() => Boolean(source.waiting()), "the reader catches up");
+  rest.open();
+  const [through, copy] = await Promise.all([passed, copied]);
+  assert.equal(through.length, total);
+  assert.ok(through.equals(copy));
+  assert.ok(copy.subarray(65 * MiB).equals(block));
+  const abort = new AbortController();
+  const again = await source.input(abort.signal);
+  abort.abort();
+  await assert.rejects(readAll(again.body));
+  assert.equal(source.usable(), true);
+  source.release();
+  source.release();
+  await assert.rejects(source.input(new AbortController().signal), /gone/);
+  await until(() => fs.readdirSync(dir).length === 0, "the file is removed");
+  assert.deepEqual(problems, []);
 });
 
 test("a failed container clean uploads nothing and queues no Deep Clean", async (t) => {

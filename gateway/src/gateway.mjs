@@ -29,7 +29,7 @@ const SINGLE_HEADERS = new Set([
 ]);
 const FORWARD_REQUEST_HEADERS = ["range", "if-range", "accept", "if-none-match", "if-modified-since"];
 const FORWARD_RESPONSE_HEADERS = [
-  "content-type", "content-length", "content-range", "accept-ranges", "etag", "last-modified",
+  "content-type", "content-length", "content-disposition", "content-range", "accept-ranges", "etag", "last-modified",
   "content-security-policy", "permissions-policy", "x-frame-options", "retry-after", "x-lumex-start-sec",
 ];
 const RANGE_RE = /^bytes=(?:\d{1,15}-\d{0,15}|-\d{1,15})$/;

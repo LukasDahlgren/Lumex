@@ -118,6 +118,10 @@ $("moviePageContent").addEventListener("click", (event) => {
       });
       return;
     }
+    if (action === "open-show") {
+      if (button.dataset.show) LumexShows.openShow(button.dataset.show);
+      return;
+    }
     if (action === "search-person") {
       searchLibraryFor(button.dataset.person || "");
       return;

@@ -34,6 +34,23 @@ async function fetchRcCounters(rcAddr: string, authorization?: string): Promise<
   }
 }
 
+/** One call to the running stream server's own control port. Undefined when it is not running or refuses. */
+export async function callStreamRc(command: string, params: object, timeoutMs = 10_000): Promise<Record<string, unknown> | undefined> {
+  const { streamRcdAddr, streamRcdAuthHeader } = streamState;
+  if (!streamRcdAddr?.startsWith("127.0.0.1:") || !streamRcdAuthHeader) return undefined;
+  try {
+    const response = await fetch(`http://${streamRcdAddr}/${command}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: streamRcdAuthHeader },
+      body: JSON.stringify(params),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    return response.ok ? await response.json() as Record<string, unknown> : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Other long-lived rclone servers that read from Drive (TV Sharing), sampled with the stream server. */
 const readSources = new Map<ChildProcess, { rcAddr: string; authorization: string }>();
 

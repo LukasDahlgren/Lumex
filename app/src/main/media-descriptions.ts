@@ -1,9 +1,10 @@
 // Movie and show descriptions (overview, art, cast) from disk, the sync server, TMDB and IMDb.
-import { MovieDescription, PosterCacheEntry } from "../shared/types";
+import { MovieDescription, PosterCacheEntry, ShowEpisodeGuide, ShowGuideEpisode } from "../shared/types";
 import { makeShowKey } from "../shared/episodes";
 import { TMDB_API_KEY } from "./config";
 import { lookupCloudDescription, saveCloudDescription } from "./cloud-sync";
 import { ART_VERSION, MAX_ROLES, readCachedDescription, sanitizeDescription, writeCachedDescription } from "./description-cache";
+import { rememberEpisodeTitles } from "./episode-titles";
 import { getPosterEntry } from "./store";
 import { episodeForPath, makePosterKey } from "./media-title";
 import { type ScoredPosterCandidate, searchImdbPosters } from "./poster-search";
@@ -307,13 +308,15 @@ const showDescriptions = new Map<string, { expires: number; result: Promise<Movi
 /**
  * Show-level TMDB TV description (overview, art, cast). Cached on disk and shared through Railway
  * under a ["tv", showKey] key, which never collides with the [title, year, poster] movie keys.
+ * persist=false is for shows the user only browses; see getMovieDescription.
  */
-export async function getShowDescription(show: string, year = ""): Promise<MovieDescription | null> {
+export async function getShowDescription(show: string, year = "", persist = true): Promise<MovieDescription | null> {
   const name = (show || "").trim().slice(0, 200);
   const showYear = /^(?:19|20)\d{2}$/.test(year) ? year : "";
   if (!name) return null;
   const key = showDescriptionKey(makeShowKey(name, showYear));
-  const cached = showDescriptions.get(key);
+  const memoryKey = persist ? key : `${key}#browse`;
+  const cached = showDescriptions.get(memoryKey);
   if (cached && cached.expires > Date.now()) return cached.result;
   while (showDescriptions.size >= 64) showDescriptions.delete(showDescriptions.keys().next().value as string);
   const result = (async () => {
@@ -321,19 +324,64 @@ export async function getShowDescription(show: string, year = ""): Promise<Movie
     if (local && (isCompleteDescription(local) || !TMDB_API_KEY)) return local;
     const shared = sanitizeDescription(await lookupCloudDescription(key));
     if (shared && (isCompleteDescription(shared) || !TMDB_API_KEY)) {
-      writeCachedDescription(key, shared);
+      if (persist) writeCachedDescription(key, shared);
       return shared;
     }
     if (!TMDB_API_KEY) return local || shared;
     const description = await lookupShowDescription(name, showYear).catch(() => null);
-    if (description) {
+    if (description && persist) {
       writeCachedDescription(key, description);
       void saveCloudDescription(key, description);
     }
     return description || local || shared;
   })().catch(() => null);
-  showDescriptions.set(key, { expires: Date.now() + 60 * 60 * 1000, result });
+  showDescriptions.set(memoryKey, { expires: Date.now() + 60 * 60 * 1000, result });
   return result;
+}
+
+/** TMDB accepts up to 20 appended requests; season payloads are large, so ask for fewer at a time. */
+const SEASONS_PER_REQUEST = 10;
+
+/**
+ * Every regular season's episodes from TMDB, so the show page can list the ones the library lacks.
+ * Specials are left out: TMDB files trailers and featurettes there. Responses are only kept in the
+ * short TMDB response cache (titles are remembered on disk), and null means the page lists just the files it has.
+ */
+export async function getShowEpisodes(show: string, year = "", persist = true): Promise<ShowEpisodeGuide | null> {
+  if (!TMDB_API_KEY || !show.trim()) return null;
+  try {
+    const match = await findTmdbShow(show.trim(), year);
+    if (!match) return null;
+    const seasons = tmdbRecords((await getTmdbJson(`tv/${match.id}`)).seasons)
+      .map((entry) => entry.season_number)
+      .filter((season): season is number => Number.isSafeInteger(season) && (season as number) > 0);
+    const chunks: number[][] = [];
+    for (let i = 0; i < seasons.length; i += SEASONS_PER_REQUEST) chunks.push(seasons.slice(i, i + SEASONS_PER_REQUEST));
+    const responses = await Promise.all(chunks.map((chunk) => getTmdbJson(`tv/${match.id}`, {
+      append_to_response: chunk.map((season) => `season/${season}`).join(","),
+    })));
+    const episodes: ShowGuideEpisode[] = [];
+    chunks.forEach((chunk, i) => {
+      for (const season of chunk) {
+        const details = responses[i][`season/${season}`] as { episodes?: unknown } | undefined;
+        for (const entry of tmdbRecords(details?.episodes)) {
+          if (!Number.isSafeInteger(entry.episode_number) || (entry.episode_number as number) < 0) continue;
+          episodes.push({
+            season,
+            episode: entry.episode_number as number,
+            title: typeof entry.name === "string" ? entry.name.trim().slice(0, 200) : "",
+            airDate: typeof entry.air_date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(entry.air_date) ? entry.air_date : "",
+            runtime: Math.max(0, tmdbNumber(entry.runtime)) * 60,
+          });
+        }
+      }
+    });
+    if (!episodes.length) return null;
+    if (persist) rememberEpisodeTitles(makeShowKey(show.trim(), year), { episodes });
+    return { episodes };
+  } catch {
+    return null;
+  }
 }
 
 /** Audio language for a play: the show's original language for episodes, the movie's otherwise. */

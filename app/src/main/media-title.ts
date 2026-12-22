@@ -1,5 +1,6 @@
 // Turns release file names into display titles, years and episode info.
 import { formatEpisodeCode, resolveEpisode, type EpisodeInfo } from "../shared/episodes";
+import { withKnownTitle } from "./episode-titles";
 import { getLocalLibraryEntry, getOverride } from "./store";
 
 const TAG_CUT_RE =
@@ -68,7 +69,8 @@ export interface ResolvedDisplay {
 export function episodeForPath(relPath: string, localPath?: string): EpisodeInfo | null {
   const clean = (relPath || "").replace(/^\/+/, "");
   const source = localPath || (clean.startsWith("@local/") ? getLocalLibraryEntry(clean)?.localPath : "") || clean;
-  return resolveEpisode(source, getOverride(clean)?.media);
+  const info = resolveEpisode(source, getOverride(clean)?.media);
+  return info && withKnownTitle(info);
 }
 
 /** "Show – S01E02 – Episode Title", used for player windows, history and TV sharing. */

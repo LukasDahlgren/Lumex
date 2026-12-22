@@ -363,6 +363,21 @@ export function openCachedRange(
 ): Readable | null {
   const covered = Math.min(end, cache.coveredTo(version, start));
   if (covered <= start) return null;
+  return joinRanges(() => cache.read(version, start, covered), start, covered, end, openUpstream, signal);
+}
+
+/**
+ * [start, end) from `read` up to `covered` and from upstream after it, which is requested at once.
+ * When `read` stops early, upstream continues at the exact byte.
+ */
+export function joinRanges(
+  read: () => AsyncIterable<Buffer>,
+  start: number,
+  covered: number,
+  end: number,
+  openUpstream: OpenUpstream,
+  signal?: AbortSignal,
+): Readable {
   const abort = new AbortController();
   const output = new PassThrough({ highWaterMark: RECORD });
   const onAbort = () => output.destroy(signal?.reason instanceof Error ? signal.reason : new Error("Aborted"));
@@ -381,7 +396,7 @@ export function openCachedRange(
 
   async function* bytes(): AsyncGenerator<Buffer> {
     let position = start;
-    for await (const chunk of cache.read(version, start, covered)) {
+    for await (const chunk of read()) {
       position += chunk.length;
       yield chunk;
     }

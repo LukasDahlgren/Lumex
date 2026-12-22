@@ -3,11 +3,13 @@ import type { Readable } from "stream";
 import { tracePlayback } from "../playback-trace";
 import { mediaCache, sharedCacheUsage, sharedUploadsSettled } from "../shared-cache";
 import { HEAD_CACHE_BYTES, MAX_CUES_CACHE_BYTES, PlaybackRangeCache, type RangeResponse } from "../playback-range-cache";
-import { type HostCache, openCachedRange } from "../web-share-host-cache";
+import { type HostCache, joinRanges, openCachedRange } from "../web-share-host-cache";
 import { prefetchMemoryPlan } from "../playback-memory";
 import { validRange } from "../playback-resume";
 import { traceDrive, isDriveTraceEnabled } from "../drive-trace";
 import { LibraryRawItem } from "../../shared/types";
+import { REMOTE_NAME } from "../config";
+import { DIRECT_LEAD_BYTES, DirectDrive } from "./direct-drive";
 import { normalizePlaybackRelPath } from "./process";
 import {
   PlaybackTarget,
@@ -40,6 +42,10 @@ let sidecarCacheBytes = 0;
 let idleCacheEvictTimer: NodeJS.Timeout | null = null;
 const prefetchAllowedUntil = new Map<string, number>();
 const pendingPlayStart = new Map<string, number>();
+// LUMEX_DIRECT_DRIVE=0 reads everything through rclone, to compare or to rule it out.
+const directDrive = process.env.LUMEX_DIRECT_DRIVE === "0" ? undefined : new DirectDrive(REMOTE_NAME);
+/** A direct read that has not started by now is left to rclone. */
+const DIRECT_FIRST_BYTES_MS = 1500;
 
 /**
  * Records the expected start offset for a pending Play and, when its start or resume window is
@@ -106,9 +112,9 @@ export async function openMovieRange(
   relPath: string,
   start: number,
   end?: number,
-  options?: { signal?: AbortSignal; timeoutMs?: number },
+  options?: { signal?: AbortSignal; timeoutMs?: number; urgent?: boolean },
 ): Promise<RangeResponse> {
-  const drive = () => openBackendRange(relPath, start, end, options);
+  const drive = () => openDriveRange(relPath, start, end, options);
   const disk = onDisk(relPath);
   if (!disk || options?.signal?.aborted || playbackBackoffError()) return drive();
   const { cache, version, item } = disk;
@@ -134,9 +140,83 @@ export async function openMovieRange(
   return asRangeResponse(body, start, stop, item);
 }
 
-function asRangeResponse(body: Readable, start: number, stop: number, item: LibraryRawItem): RangeResponse {
+/**
+ * A range from Drive. Where a wait would show, its first bytes come straight from Drive in one request
+ * (direct-drive.ts) while rclone, which needs two, opens the rest.
+ */
+async function openDriveRange(
+  relPath: string,
+  start: number,
+  end?: number,
+  options?: { signal?: AbortSignal; timeoutMs?: number; urgent?: boolean },
+): Promise<RangeResponse> {
+  const throughRclone = () => openBackendRange(relPath, start, end, options);
+  const item = libraryVersions.get(relPath);
+  if (!directDrive || !item || start <= 0 || start >= item.Size || options?.signal?.aborted || playbackBackoffError()) return throughRclone();
+  const stop = Math.min(end === undefined ? item.Size : end + 1, item.Size);
+  // A short range is one request instead of two. A long one costs an extra request, so only a waiting viewer gets it.
+  if (stop - start > DIRECT_LEAD_BYTES && !options?.urgent) return throughRclone();
+  const covered = Math.min(stop, start + DIRECT_LEAD_BYTES);
+  const abort = new AbortController();
+  const signal = options?.signal ? AbortSignal.any([options.signal, abort.signal]) : abort.signal;
+  const lead = directDrive.open(item, start, covered, signal);
+  if (!lead) {
+    // Ready for the next jump, also after the login was renewed. Titles that are only warmed are not worth the requests.
+    if (options?.urgent) void directDrive.prepare(item);
+    return throughRclone();
+  }
+
+  const openRest = async (from: number): Promise<Readable> => {
+    const response = await openBackendRange(relPath, from, end, { signal, timeoutMs: options?.timeoutMs });
+    response.on("error", () => {});
+    if (signal.aborted || validRange(response, from, item.Size) === undefined) {
+      response.destroy();
+      throw new Error(`Range not usable (HTTP ${response.statusCode})`);
+    }
+    signal.addEventListener("abort", () => response.destroy(), { once: true });
+    return response;
+  };
+  let ahead = covered < stop ? openRest(covered) : undefined;
+  ahead?.catch(() => {});
+
+  const requested = performance.now();
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("no answer in time")), DIRECT_FIRST_BYTES_MS);
+  });
+  const waiting = lead.next();
+  waiting.catch(() => {});
+  const first = await Promise.race([waiting, late]).catch((error: unknown) => {
+    tracePlayback(`direct drive: reading bytes=${start}- through rclone instead (${error instanceof Error ? error.message : "unknown error"})`);
+  });
+  clearTimeout(timer);
+  if (!first || first.done) {
+    abort.abort();
+    return throughRclone();
+  }
+  tracePlayback(`direct drive: bytes=${start}-${covered - 1} first bytes: ${Math.round(performance.now() - requested)}ms`);
+
+  async function* read(): AsyncGenerator<Buffer> {
+    yield first!.value as Buffer;
+    try {
+      yield* lead!;
+    } catch (error) {
+      if (signal.aborted) throw error;
+      tracePlayback(`direct drive: stopped early (${error instanceof Error ? error.message : "unknown error"}), rclone continues`);
+    }
+  }
+  const body = joinRanges(read, start, covered, stop, (from) => {
+    const opened = from === covered ? ahead : undefined;
+    ahead = undefined;
+    return opened ?? openRest(from);
+  }, signal);
+  body.once("close", () => abort.abort());
+  return asRangeResponse(body, start, stop, item, false);
+}
+
+function asRangeResponse(body: Readable, start: number, stop: number, item: LibraryRawItem, fromDisk = true): RangeResponse {
   return Object.assign(body, {
-    fromDisk: true,
+    fromDisk,
     statusCode: 206,
     headers: {
       "accept-ranges": "bytes",
@@ -283,6 +363,8 @@ export function allowPlaybackPrefetch(relPath: string): void {
   if (!clean) return;
   prefetchAllowedUntil.set(clean, Date.now() + PLAYBACK_PREFETCH_WINDOW_MS);
   enforceRangeCacheBudget(clean);
+  const item = libraryVersions.get(clean);
+  if (item) void directDrive?.prepare(item);
   const startSec = pendingPlayStart.get(clean);
   if (startSec !== undefined) {
     pendingPlayStart.delete(clean);

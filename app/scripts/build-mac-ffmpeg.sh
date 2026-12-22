@@ -151,6 +151,13 @@ echo "Building dav1d ${DAV1D_VERSION}..."
   ninja -C build install >/dev/null
 )
 
+# FFmpeg stretches a subtitle that is showing when a fragment closes up to the next queued one, so it
+# would stay on screen through the pause between them. Subtitles already carry their real length.
+MOVENC="${SRC}/ffmpeg-${FFMPEG_VERSION}/libavformat/movenc.c"
+sed -i '' 's/if (!track->end_reliable) {/if (!track->end_reliable \&\& track->par->codec_type != AVMEDIA_TYPE_SUBTITLE) {/' "${MOVENC}"
+[ "$(grep -c 'end_reliable && track->par->codec_type != AVMEDIA_TYPE_SUBTITLE' "${MOVENC}")" = 1 ] ||
+  { echo "ERROR: could not apply the subtitle length fix to movenc.c" >&2; exit 1; }
+
 FFMPEG_BUILD="${WORK_DIR}/build-ffmpeg"
 rm -rf "${FFMPEG_BUILD}"
 mkdir -p "${FFMPEG_BUILD}"
@@ -193,7 +200,7 @@ if ! "${SRC}/ffmpeg-${FFMPEG_VERSION}/configure" \
   --enable-demuxer=matroska,mov,avi,asf,mpegts,rawvideo \
   --enable-muxer=matroska,mp4,mpegts,rawvideo,null,srt \
   --enable-decoder=h264,hevc,libdav1d,vp9,vp8,mpeg2video,mpeg4,vc1,rawvideo,aac,ac3,eac3,dca,truehd,mlp,flac,opus,vorbis,mp3,mp2,alac,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_s32be,pcm_f32le,pcm_u8,subrip,srt,ass,ssa,webvtt,movtext,pgssub,dvdsub,dvbsub \
-  --enable-encoder=hevc_videotoolbox,libx264,libx265,rawvideo,aac,ac3,flac,subrip,srt \
+  --enable-encoder=hevc_videotoolbox,libx264,libx265,rawvideo,aac,ac3,flac,subrip,srt,movtext \
   --enable-parser=h264,hevc,av1,vp9,vp8,mpegvideo,mpeg4video,vc1,aac,aac_latm,ac3,dca,mlp,flac,opus,vorbis,mpegaudio \
   --enable-bsf=aac_adtstoasc,av1_metadata,extract_extradata,h264_mp4toannexb,hevc_mp4toannexb,vp9_superframe,vp9_superframe_split,null \
   --enable-filter=pad,fps,setparams,scale,overlay,scale_vt,format,lutrgb,colorchannelmixer,aformat,aresample,null,anull,buffersink,abuffersink,buffer,abuffer,fifo,afifo,copy,acopy; then
@@ -243,6 +250,9 @@ fi
 ./ffmpeg -hide_banner -encoders | grep -q hevc_videotoolbox || { echo "ERROR: hevc_videotoolbox is missing" >&2; exit 1; }
 # Web Sharing's lossless audio path (?sound=flac, src/main/flac-support.ts).
 ./ffmpeg -hide_banner -encoders | grep -Eq '^ *A\S* +flac ' || { echo "ERROR: flac encoder is missing" >&2; exit 1; }
+# Subtitles in the smaller MP4 copies for phones (src/main/movie-copies.ts).
+./ffmpeg -hide_banner -encoders 2>&1 | grep -E '^ *S\S* +mov_text ' >/dev/null ||
+  { echo "ERROR: mov_text encoder is missing" >&2; exit 1; }
 for decoder in h264 hevc; do
   ./ffmpeg -hide_banner -h "decoder=${decoder}" | grep 'Supported hardware devices:.*videotoolbox' >/dev/null ||
     { echo "ERROR: VideoToolbox decoding for ${decoder} is missing" >&2; exit 1; }
@@ -266,6 +276,7 @@ cp -f ffprobe "${OUT_DIR}/ffprobe"
   echo "SHA-256: ${FFMPEG_SHA256}"
   echo "License: GPL-3.0-only"
   echo "Toolchain: $(${CC} --version | head -n 1), macOS SDK $(xcrun --show-sdk-version), minimum macOS ${MACOS_MIN}"
+  echo "Changes: subtitle length fix in movenc.c (see build-mac-ffmpeg.sh)"
   echo "Hardening: stack protector, FORTIFY_SOURCE, PIE, static codec libraries"
   echo "libx264: $(pkgconf --modversion x264) (${X264_URL}, SHA-256 ${X264_SHA256})"
   echo "libx265: $(pkgconf --modversion x265) (${X265_URL}, SHA-256 ${X265_SHA256})"

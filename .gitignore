@@ -17,6 +17,8 @@ github-token
 /media-overrides.json
 /poster-cache.json
 local-library.json
+movie-copies.json
+copy-sources/
 movie-folders.json
 movie-playback-settings.json
 watch-history.json

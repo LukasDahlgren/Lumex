@@ -16,6 +16,8 @@ window.createLumexShows = (app) => {
   const UNWATCHED_ICON = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="8"/></svg>`;
   const PLAY_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.14v13.72a1 1 0 0 0 1.52.85l11.02-6.86a1 1 0 0 0 0-1.7L9.52 4.29A1 1 0 0 0 8 5.14z"/></svg>`;
 
+  const ADD_ICON = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>`;
+
   const pad = (n) => String(n).padStart(2, "0");
 
   function episodeCode(ep) {
@@ -45,6 +47,23 @@ window.createLumexShows = (app) => {
   const isEpisode = (m) => Boolean(m && m.isVideo !== false && m.episode && typeof m.episode === "object");
   const baseKey = (key) => String(key || "").split("|")[0];
 
+  /** Shows added from TMDB (added-shows.ts), and the TMDB search hit whose page is open without being added. */
+  let addedShows = [];
+  let previewShow = null;
+
+  function emptyShow({ tmdbId, showKey, title, year, posterUrl, addedAt = "" }) {
+    return {
+      key: showKey, title, year, names: new Map([[title, 100]]), episodes: [], seasons: [], daily: false,
+      poster: app.safeImageUrl(posterUrl), posterPending: false, watchedCount: 0, lastPlayedAt: "", newestAt: addedAt,
+      favorite: false, tmdb: { tmdbId, title, year, posterUrl },
+    };
+  }
+
+  function setAddedShows(shows) {
+    addedShows = Array.isArray(shows) ? shows : [];
+    invalidate();
+  }
+
   let showsCache = { source: null, version: "", shows: new Map() };
 
   /**
@@ -64,7 +83,10 @@ window.createLumexShows = (app) => {
         yeared.set(baseKey(key), list);
       }
     }
-    const shows = new Map();
+    for (const { showKey: key } of addedShows) {
+      if (key.includes("|")) yeared.set(baseKey(key), (yeared.get(baseKey(key)) || new Set()).add(key));
+    }
+    const shows = new Map(addedShows.map((added) => [added.showKey, emptyShow(added)]));
     for (const m of episodes) {
       let key = m.episode.showKey;
       if (!key.includes("|") && yeared.get(key)?.size === 1) key = [...yeared.get(key)][0];
@@ -82,14 +104,14 @@ window.createLumexShows = (app) => {
       show.title = [...show.names.entries()].sort((a, b) => b[1] - a[1])[0][0];
       show.episodes.sort(compareEpisodes);
       const withPoster = show.episodes.find((m) => app.safeImageUrl(m.poster));
-      show.poster = withPoster ? app.safeImageUrl(withPoster.poster) : "";
+      show.poster = withPoster ? app.safeImageUrl(withPoster.poster) : show.poster;
       show.posterPending = !show.poster && show.episodes.some((m) => m.posterPending);
       show.seasons = [...new Set(show.episodes.map((m) => m.episode.season))]
         .sort((a, b) => (a === 0 ? Infinity : a) - (b === 0 ? Infinity : b));
-      show.daily = show.episodes.every((m) => m.episode.airDate);
+      show.daily = show.episodes.length > 0 && show.episodes.every((m) => m.episode.airDate);
       show.watchedCount = show.episodes.filter((m) => m.progress?.watched).length;
       show.lastPlayedAt = show.episodes.reduce((acc, m) => ((m.progress?.lastPlayedAt || "") > acc ? m.progress.lastPlayedAt : acc), "");
-      show.newestAt = show.episodes.reduce((acc, m) => ((m.modTime || "") > acc ? m.modTime : acc), "");
+      show.newestAt = show.episodes.reduce((acc, m) => ((m.modTime || "") > acc ? m.modTime : acc), show.newestAt || "");
       show.favorite = show.episodes.some((m) => m.favorite);
     }
     showsCache = { source: movies, version, shows, fresh: true };
@@ -157,7 +179,46 @@ window.createLumexShows = (app) => {
   }
 
   function openShow(key) {
-    app.navigateToView(null, SHOW_PAGE_PREFIX + key);
+    // Back from a show opened out of a search returns to that search.
+    app.navigateToView(null, SHOW_PAGE_PREFIX + key, { keepSearch: true });
+  }
+
+  const isShowPage = (filter) => String(filter || "").startsWith(SHOW_PAGE_PREFIX);
+
+  /** Whether a show view still has something to show; the open preview counts. */
+  function hasView(filter) {
+    return buildShows().size > 0 || Boolean(previewShow && filter === SHOW_PAGE_PREFIX + previewShow.key);
+  }
+
+  /** The library show for a TMDB hit; first-air years may differ by one between sources. */
+  function ownedShow(item) {
+    return [...buildShows().values()].find((show) => show.key === item.showKey || (baseKey(show.key) === baseKey(item.showKey)
+      && (!show.year || !item.year || Math.abs(Number(show.year) - Number(item.year)) <= 1)));
+  }
+
+  function openTmdbShow(item) {
+    const owned = ownedShow(item);
+    if (!owned) previewShow = { ...emptyShow({ ...item, tmdbId: item.id }), preview: true };
+    openShow(owned ? owned.key : previewShow.key);
+  }
+
+  /** Library shows whose own name matches a search. */
+  function searchShows(query) {
+    const tokens = query.trim().toLowerCase().split(/\s+/);
+    return sortedShows().filter((show) => tokens.every((token) => `${show.title} ${show.year}`.toLowerCase().includes(token)));
+  }
+
+  async function setAdded(show, added) {
+    const result = await app.lumex.setShowAdded(show.tmdb, added).catch((err) => ({ ok: false, error: err.message }));
+    if (!result?.ok) {
+      app.showToast(result?.error || "Could not save the show", "err");
+      return;
+    }
+    // A removed show's page stays open as a preview, so it can be added straight back.
+    previewShow = added ? null : { ...show, preview: true };
+    setAddedShows(result.shows);
+    app.showToast(added ? `Added ${show.title} to TV Shows` : `Removed ${show.title} from TV Shows`, "ok");
+    app.renderMovies();
   }
 
   /* ---------- Sidebar and Home ---------- */
@@ -183,7 +244,8 @@ window.createLumexShows = (app) => {
 
   function showCardHtml(show) {
     const unwatched = show.episodes.length - show.watchedCount;
-    const label = `${show.title}${show.year ? ` (${show.year})` : ""}, ${show.episodes.length} ${show.episodes.length === 1 ? "episode" : "episodes"}${unwatched ? `, ${unwatched} unwatched` : ", all watched"}`;
+    const count = show.episodes.length;
+    const label = `${show.title}${show.year ? ` (${show.year})` : ""}, ${count ? `${count} ${count === 1 ? "episode" : "episodes"}${unwatched ? `, ${unwatched} unwatched` : ", all watched"}` : "no episodes downloaded"}`;
     const poster = show.poster;
     const art = poster
       ? `<img class="poster-img${app.imageLoadedClass(poster)}" src="${app.escapeHtml(poster)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" />
@@ -194,7 +256,7 @@ window.createLumexShows = (app) => {
       <button class="movie-card show-card" type="button" data-show-key="${app.escapeHtml(show.key)}" aria-label="${app.escapeHtml(label)}">
         <div class="card-poster${!poster && show.posterPending ? " is-loading" : ""}${progress > 0 && progress < 1 ? " has-progress" : ""}">
           ${art}
-          <div class="card-badges"><span class="card-pill">${unwatched ? `${unwatched} new` : "Watched"}</span></div>
+          <div class="card-badges"><span class="card-pill">${!count ? "No episodes" : unwatched ? `${unwatched} new` : "Watched"}</span></div>
           ${progress > 0 && progress < 1 ? `<div class="card-poster-progress" aria-hidden="true"><span style="width:${(progress * 100).toFixed(1)}%"></span></div>` : ""}
         </div>
       </button>`;
@@ -226,7 +288,7 @@ window.createLumexShows = (app) => {
 
   /* ---------- Views rendered into #movieList ---------- */
 
-  const pageState = { key: "", season: null, descriptions: new Map() };
+  const pageState = { key: "", season: null, descriptions: new Map(), guides: new Map() };
 
   function render(list) {
     list.classList.remove("is-home", "is-continue-page");
@@ -241,27 +303,126 @@ window.createLumexShows = (app) => {
     const shows = sortedShows().filter((show) => !q || q.split(/\s+/).every((tok) =>
       `${show.title} ${show.year} ${show.episodes.map((m) => m.searchText || "").join(" ")}`.toLowerCase().includes(tok)));
     app.updateStatsBar(shows.length);
+    if (!shows.length && q) {
+      list.innerHTML = `<p class="search-no-match">No shows in your library match "${app.escapeHtml(app.$("searchInput").value.trim())}"</p>`;
+      return;
+    }
     if (!shows.length) {
       list.innerHTML = `<div class="empty"><div class="empty-icon">${TV_ICON}</div><strong>No TV shows yet</strong>
-        <span>Episodes named like Show.S01E02 or kept in Show/Season 1 folders appear here. You can also mark any file as an episode from its menu.</span></div>`;
+        <span>Episodes named like Show.S01E02 or kept in Show/Season 1 folders appear here. You can also search for a show to add it, or mark any file as an episode from its menu.</span></div>`;
       return;
     }
     list.innerHTML = shows.map(showCardHtml).join("");
   }
 
+  // A previewed show's lookups are not saved, so adding it looks it up again; its preview data shows meanwhile.
+  const lookupKey = (show) => (show.preview ? `${show.key}#browse` : show.key);
+
   function describe(show) {
-    const cached = pageState.descriptions.get(show.key);
+    const cached = pageState.descriptions.get(lookupKey(show));
     if (cached) return cached;
-    const entry = { status: "pending", description: null };
-    pageState.descriptions.set(show.key, entry);
-    Promise.resolve(app.lumex.getShowDescription?.(show.title, show.year))
+    const entry = { status: "pending", description: pageState.descriptions.get(`${show.key}#browse`)?.description || null };
+    pageState.descriptions.set(lookupKey(show), entry);
+    Promise.resolve(app.lumex.getShowDescription?.(show.title, show.year, Boolean(show.preview)))
       .catch(() => null)
       .then((description) => {
         entry.status = "ready";
-        entry.description = description || null;
+        entry.description = description || entry.description;
         if (app.activeFilter === SHOW_PAGE_PREFIX + show.key && !app.moviePage) app.renderMovies();
       });
     return entry;
+  }
+
+  const GUIDE_TTL_MS = 6 * 60 * 60 * 1000;
+  const GUIDE_RETRY_MS = 5 * 60 * 1000;
+
+  /** TMDB's episode list for the show, or null until it arrives. A refresh keeps the old list meanwhile. */
+  function episodeGuide(show) {
+    // Date-numbered files use the year as their season, which TMDB's seasons cannot be matched to.
+    if (show.daily) return null;
+    let entry = pageState.guides.get(lookupKey(show));
+    if (!entry) {
+      entry = { episodes: pageState.guides.get(`${show.key}#browse`)?.episodes || null, expires: 0, loaded: false };
+      pageState.guides.set(lookupKey(show), entry);
+    }
+    if (entry.expires > Date.now()) return entry.episodes;
+    entry.expires = Date.now() + GUIDE_RETRY_MS;
+    Promise.resolve(app.lumex.getShowEpisodes?.(show.title, show.year, Boolean(show.preview)))
+      .catch(() => null)
+      .then((guide) => {
+        const firstAnswer = !entry.loaded;
+        entry.loaded = true;
+        if (guide?.episodes?.length) {
+          entry.episodes = guide.episodes;
+          entry.expires = Date.now() + GUIDE_TTL_MS;
+        } else if (!firstAnswer) return;
+        const current = buildShows().get(show.key);
+        if (current) applyGuideTitles(current, entry.episodes);
+        // An open episode page shows the title too; renderMovies refreshes it along with the list.
+        if (app.moviePage || app.activeFilter === SHOW_PAGE_PREFIX + show.key) app.renderMovies();
+      });
+    return entry.episodes;
+  }
+
+  /** "Episode 6" carries nothing the number does not. Mirrors isPlaceholderTitle in episode-titles.ts. */
+  const isPlaceholderTitle = (title) => !title?.trim() || /^(?:episode|ep|avsnitt|folge|part)\.?\s*\d+$/i.test(title.trim());
+
+  /** Gives files without a real title TMDB's one. The main process does the same on the next library load. */
+  function applyGuideTitles(show, guide) {
+    if (!guide) return;
+    const titles = new Map(guide.map((g) => [`${g.season}:${g.episode}`, g.title]));
+    for (const m of show.episodes) {
+      const ep = m.episode;
+      if (ep.airDate || ep.episodeEnd || !isPlaceholderTitle(ep.episodeTitle)) continue;
+      const title = titles.get(`${ep.season}:${ep.episode}`);
+      if (isPlaceholderTitle(title)) continue;
+      ep.episodeTitle = title;
+      m._parsed = app.resolveDisplay(m);
+    }
+  }
+
+  /** Guide episodes no file covers. A multi-episode file covers its whole range. */
+  function missingEpisodes(show, guide) {
+    const owned = new Set();
+    for (const { episode: ep } of show.episodes) {
+      if (ep.airDate) owned.add(ep.airDate);
+      else for (let n = ep.episode; n <= (ep.episodeEnd || ep.episode); n++) owned.add(`${ep.season}:${n}`);
+    }
+    return (guide || []).filter((g) => !owned.has(`${g.season}:${g.episode}`) && !(g.airDate && owned.has(g.airDate)));
+  }
+
+  const hasAired = (g) => Boolean(g.airDate) && g.airDate <= new Date().toISOString().slice(0, 10);
+
+  /** An episode without a file: no index, so row clicks, menus and arrow keys pass it by. */
+  function missingRowHtml(g) {
+    const code = episodeCode({ season: g.season, episode: g.episode });
+    const title = g.title || `Episode ${g.episode}`;
+    const status = hasAired(g) ? "Not downloaded" : g.airDate ? `Airs ${g.airDate}` : "No air date yet";
+    const details = [code, g.runtime ? app.formatDuration(g.runtime) : ""].filter(Boolean).join(" · ");
+    return `
+      <div class="episode-row is-missing" role="listitem" aria-label="${app.escapeHtml(`${code} ${title}, ${status}`)}">
+        <span class="episode-num" aria-hidden="true">${g.episode}</span>
+        <div class="episode-main">
+          <span class="episode-title">${app.escapeHtml(title)}</span>
+          <span class="episode-sub">${app.escapeHtml(details)}</span>
+        </div>
+        <span class="episode-status">${app.escapeHtml(status)}</span>
+        <button class="btn btn-icon episode-btn" type="button" data-show-action="add-file" data-season="${g.season}" data-episode="${g.episode}" aria-label="Add a file as ${code}" title="Add a file as ${code}">${ADD_ICON}</button>
+      </div>`;
+  }
+
+  /** The episode's own name: the user's, the file's or TMDB's, else its number. */
+  function episodeName(m) {
+    const ep = m.episode;
+    return m.override?.title?.trim() || ep.episodeTitle || ep.airDate
+      || `Episode ${ep.episode}${ep.episodeEnd ? `–${ep.episodeEnd}` : ""}`;
+  }
+
+  /** What an episode's page is headed with. Looks the title up when the file does not carry one. */
+  function episodeHeading(m) {
+    const show = showForMovie(m);
+    if (show && !m.override?.title?.trim() && isPlaceholderTitle(m.episode.episodeTitle)) applyGuideTitles(show, episodeGuide(show));
+    return { title: episodeName(m), show: show?.title || m.episode.show, code: episodeCode(m.episode), showKey: show?.key || "" };
   }
 
   function episodeRowHtml(m, idx) {
@@ -271,7 +432,7 @@ window.createLumexShows = (app) => {
     const progress = resume && total > resume ? resume / total : 0;
     const watched = Boolean(m.progress?.watched);
     const number = ep.airDate ? ep.airDate.slice(5) : (ep.episodeEnd ? `${ep.episode}–${ep.episodeEnd}` : String(ep.episode));
-    const title = m.override?.title?.trim() || ep.episodeTitle || (ep.airDate ? ep.airDate : `Episode ${ep.episode}${ep.episodeEnd ? `–${ep.episodeEnd}` : ""}`);
+    const title = episodeName(m);
     const details = [episodeCode(ep), total ? app.formatDuration(total) : "", progress ? `${app.formatDuration(Math.max(60, total - resume))} left` : ""]
       .filter(Boolean).join(" · ");
     const code = episodeCode(ep);
@@ -296,8 +457,22 @@ window.createLumexShows = (app) => {
     return { label: show.lastPlayedAt ? `Play ${code}` : `Start ${code}`, movie: next.movie, resume: false };
   }
 
+  const pageShow = (key) => buildShows().get(key) || (previewShow?.key === key ? previewShow : null);
+
+  function showActionsHtml(show, seasonEpisodes, seasonWatched) {
+    if (!show.episodes.length) {
+      return show.preview
+        ? `<button class="btn btn-primary" type="button" data-show-action="add-show">${ADD_ICON}<span>Add to TV Shows</span></button>`
+        : `<button class="btn" type="button" data-show-action="remove-show">Remove from TV Shows</button>`;
+    }
+    return `
+                <button class="btn btn-primary" type="button" data-show-action="continue">${PLAY_ICON}<span>${app.escapeHtml(continueLabel(show).label)}</span></button>
+                ${seasonEpisodes.length ? `<button class="btn" type="button" data-show-action="season-watched" aria-pressed="${seasonWatched}">${seasonWatched ? "Mark season unwatched" : "Mark season watched"}</button>` : ""}
+                <button class="btn" type="button" data-show-action="edit">Edit show</button>`;
+  }
+
   function renderShowPage(list, key) {
-    const show = buildShows().get(key);
+    const show = pageShow(key);
     list.classList.add("is-show-page");
     if (!show) {
       window._renderedMovies = [];
@@ -311,32 +486,45 @@ window.createLumexShows = (app) => {
       const next = nextEpisode(show);
       pageState.season = next ? next.movie.episode.season : show.seasons[0];
     }
-    if (!show.seasons.includes(pageState.season)) pageState.season = show.seasons[0];
+    const guide = episodeGuide(show);
+    applyGuideTitles(show, guide);
+    const missing = missingEpisodes(show, guide);
+    const seasons = [...new Set([...show.seasons, ...missing.map((g) => g.season)])]
+      .sort((a, b) => (a === 0 ? Infinity : a) - (b === 0 ? Infinity : b));
+    if (!seasons.includes(pageState.season)) pageState.season = show.seasons[0] ?? seasons[0];
     const info = describe(show);
     const description = info.description;
     const backdrop = app.safeImageUrl(description?.backdropUrls?.[0] || description?.backdropUrl);
     const seasonEpisodes = show.episodes.filter((m) => m.episode.season === pageState.season);
+    // Only files get an index, matching _renderedMovies; missing episodes slot in between by number.
+    const rows = [
+      ...seasonEpisodes.map((m, idx) => ({ number: m.episode.episode, html: episodeRowHtml(m, idx) })),
+      ...missing.filter((g) => g.season === pageState.season).map((g) => ({ number: g.episode, html: missingRowHtml(g) })),
+    ].sort((a, b) => a.number - b.number);
+    const missingAired = missing.filter(hasAired).length;
     window._renderedMovies = seasonEpisodes;
     app.updateStatsBar(show.episodes.length);
-    const regularSeasons = show.seasons.filter((s) => s !== 0).length;
+    const regularSeasons = seasons.filter((s) => s !== 0).length;
     const meta = [
       description?.year || show.year,
       show.daily ? "" : regularSeasons ? `${regularSeasons} ${regularSeasons === 1 ? "season" : "seasons"}` : "",
-      `${show.episodes.length} ${show.episodes.length === 1 ? "episode" : "episodes"}`,
+      ...(show.episodes.length ? [
+        `${show.episodes.length} ${show.episodes.length === 1 ? "episode" : "episodes"}${missingAired ? " downloaded" : ""}`,
+        missingAired ? `${missingAired} missing` : "",
+      ] : missing.length ? [`${missing.length} ${missing.length === 1 ? "episode" : "episodes"}, none downloaded`] : []),
       show.watchedCount ? `${show.watchedCount} watched` : "",
       ...(description?.genres || []).slice(0, 2),
     ].filter(Boolean).join(" · ");
-    const action = continueLabel(show);
     const poster = show.poster;
-    const seasonTabs = show.seasons.length > 1 ? `
+    const seasonTabs = seasons.length > 1 ? `
       <div class="show-season-tabs" role="tablist" aria-label="Seasons">
-        ${show.seasons.map((season) => {
+        ${seasons.map((season) => {
           const selected = season === pageState.season;
           const count = show.episodes.filter((m) => m.episode.season === season).length;
           const watched = show.episodes.filter((m) => m.episode.season === season && m.progress?.watched).length;
-          return `<button class="show-season-tab${selected ? " active" : ""}" type="button" role="tab" aria-selected="${selected}" tabindex="${selected ? 0 : -1}" data-show-season="${season}" title="${watched}/${count} watched">${app.escapeHtml(seasonLabel(season, show.daily))}</button>`;
+          return `<button class="show-season-tab${selected ? " active" : ""}${count ? "" : " is-missing"}" type="button" role="tab" aria-selected="${selected}" tabindex="${selected ? 0 : -1}" data-show-season="${season}" title="${count ? `${watched}/${count} watched` : "No episodes downloaded"}">${app.escapeHtml(seasonLabel(season, show.daily))}</button>`;
         }).join("")}
-      </div>` : `<h3 class="show-season-heading">${app.escapeHtml(seasonLabel(pageState.season, show.daily))}</h3>`;
+      </div>` : !seasons.length ? "" : `<h3 class="show-season-heading">${app.escapeHtml(seasonLabel(pageState.season, show.daily))}</h3>`;
     const seasonWatched = seasonEpisodes.length > 0 && seasonEpisodes.every((m) => m.progress?.watched);
     list.innerHTML = `
       <section class="show-page" aria-labelledby="showPageTitle">
@@ -350,18 +538,14 @@ window.createLumexShows = (app) => {
               <h2 class="show-title" id="showPageTitle" tabindex="-1">${app.escapeHtml(show.title)}</h2>
               ${meta ? `<p class="show-meta">${app.escapeHtml(meta)}</p>` : ""}
               ${description?.overview ? `<p class="show-overview">${app.escapeHtml(description.overview)}</p>` : ""}
-              <div class="show-actions">
-                <button class="btn btn-primary" type="button" data-show-action="continue">${PLAY_ICON}<span>${app.escapeHtml(action.label)}</span></button>
-                <button class="btn" type="button" data-show-action="season-watched" aria-pressed="${seasonWatched}">${seasonWatched ? "Mark season unwatched" : "Mark season watched"}</button>
-                <button class="btn" type="button" data-show-action="edit">Edit show</button>
-              </div>
+              <div class="show-actions">${showActionsHtml(show, seasonEpisodes, seasonWatched)}</div>
             </div>
           </div>
         </header>
         ${seasonTabs}
-        <div class="episode-list" role="list" aria-label="${app.escapeHtml(seasonLabel(pageState.season, show.daily))}">
-          ${seasonEpisodes.map(episodeRowHtml).join("")}
-        </div>
+        ${rows.length ? `<div class="episode-list" role="list" aria-label="${app.escapeHtml(seasonLabel(pageState.season, show.daily))}">
+          ${rows.map((row) => row.html).join("")}
+        </div>` : `<p class="show-meta">${pageState.guides.get(lookupKey(show))?.loaded ? "TMDB has no episode list for this show right now." : "Loading episodes…"}</p>`}
       </section>`;
   }
 
@@ -409,14 +593,18 @@ window.createLumexShows = (app) => {
     if (!actionBtn) return false;
     const action = actionBtn.dataset.showAction;
     if (action === "all-shows") { app.navigateToView(null, SHOW_FILTER); return true; }
-    const show = buildShows().get(pageState.key);
+    const show = pageShow(pageState.key);
     if (!show) return true;
-    if (action === "continue") {
+    if (action === "add-show" || action === "remove-show") {
+      setAdded(show, action === "add-show");
+    } else if (action === "continue") {
       const next = continueLabel(show);
       if (next.movie && !app.focusLivePlayback(next.movie)) app.playMovie(next.movie, actionBtn, next.resume ? { resume: true } : {});
     } else if (action === "season-watched") {
       const season = show.episodes.filter((m) => m.episode.season === pageState.season);
       setWatchedMany(season, !season.every((m) => m.progress?.watched));
+    } else if (action === "add-file") {
+      openEpisodeFileDialog(show, Number(actionBtn.dataset.season), Number(actionBtn.dataset.episode));
     } else if (action === "edit") {
       openClassifyDialog(show.episodes, { showMode: true });
     }
@@ -656,6 +844,90 @@ window.createLumexShows = (app) => {
     }
   }
 
+  /* ---------- Add a file as a specific episode ---------- */
+
+  const MAX_FILE_CHOICES = 100;
+  let episodeSlot = null;
+  let fileChoices = [];
+
+  function openEpisodeFileDialog(show, season, episode) {
+    const known = episodeGuide(show)?.find((g) => g.season === season && g.episode === episode);
+    const title = isPlaceholderTitle(known?.title) ? "" : known.title;
+    episodeSlot = { showKey: show.key, media: {
+      kind: "episode", show: show.title, ...(show.year ? { showYear: show.year } : {}), season, episode,
+      ...(title ? { episodeTitle: title } : {}),
+    } };
+    const code = episodeCode({ season, episode });
+    app.$("episodeFileHeading").textContent = `Add ${code}`;
+    app.$("episodeFileHint").textContent = `Choose the file for ${[show.title, code, title].filter(Boolean).join(" – ")}. The file itself is not renamed or moved.`;
+    app.$("episodeFileError").textContent = "";
+    app.$("episodeFileSearch").value = "";
+    renderFileChoices();
+    app.$("episodeFileDialog").showModal();
+    app.$("episodeFileSearch").focus();
+  }
+
+  /** Library videos matching the search: files that look like this show first, then movies, then other episodes. */
+  function renderFileChoices() {
+    const tokens = app.$("episodeFileSearch").value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const showWords = episodeSlot.media.show.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+    const rank = (m) => (showWords.every((word) => m.path.toLowerCase().includes(word)) ? 0 : isEpisode(m) ? 2 : 1);
+    const matches = app.allMovies
+      .filter((m) => m.isVideo !== false && !m.archived)
+      .filter((m) => { const text = `${m.path} ${m.name}`.toLowerCase(); return tokens.every((token) => text.includes(token)); })
+      .sort((a, b) => rank(a) - rank(b) || naturalByName(a, b));
+    fileChoices = matches.slice(0, MAX_FILE_CHOICES);
+    app.$("episodeFileChoices").innerHTML = fileChoices.map((m, i) => `
+      <button class="episode-file-choice" type="button" data-file-choice="${i}">
+        <span>${app.escapeHtml(m.name)}</span>
+        <small>${app.escapeHtml(isEpisode(m) ? `Now ${m.episode.show} ${episodeCode(m.episode)}` : "Now a movie")}</small>
+      </button>`).join("")
+      + (matches.length > fileChoices.length ? `<p class="folder-hint">Search to see the other ${matches.length - fileChoices.length} files.</p>` : "")
+      || `<p class="folder-hint">No files match.</p>`;
+  }
+
+  async function assignEpisodeFile(movie) {
+    const { media } = episodeSlot;
+    const previous = [{ path: movie.path, media: movie.override?.media || null }];
+    await applyEntries([{ path: movie.path, media }]);
+    app.$("episodeFileDialog").close();
+    app.showUndoToast(`Added as ${episodeCode(media)}`, () => applyEntries(previous).then(() => app.showToast("Restored", "ok")));
+  }
+
+  async function runFileDialog(work) {
+    if (dialogBusy) return;
+    dialogBusy = true;
+    app.$("episodeFileError").textContent = "";
+    try {
+      await work();
+    } catch (err) {
+      app.$("episodeFileError").textContent = err.message || "Could not add the file";
+    } finally {
+      dialogBusy = false;
+    }
+  }
+
+  async function pickEpisodeFile() {
+    const paths = await app.lumex.pickLocalFiles();
+    if (!paths?.length) return;
+    if (paths.length > 1) throw new Error("Choose one file for this episode.");
+    const added = await app.lumex.addLocalMovies({ paths });
+    if (!added?.ok || !added.files?.length) throw new Error(added?.error || "Could not add the file");
+    await assignEpisodeFile(added.files[0]);
+  }
+
+  function wireEpisodeFileDialog() {
+    const dialog = app.$("episodeFileDialog");
+    dialog.querySelectorAll("[data-close-episode-file]").forEach((button) => button.addEventListener("click", () => { if (!dialogBusy) dialog.close(); }));
+    dialog.addEventListener("cancel", (event) => { if (dialogBusy) event.preventDefault(); });
+    app.$("episodeFileSearch").addEventListener("input", renderFileChoices);
+    app.$("episodeFileChoices").addEventListener("click", (event) => {
+      const movie = fileChoices[Number(event.target.closest("[data-file-choice]")?.dataset.fileChoice)];
+      if (movie) runFileDialog(() => assignEpisodeFile(movie));
+    });
+    app.$("episodeFilePickBtn").addEventListener("click", () => runFileDialog(pickEpisodeFile));
+  }
+
   function wire() {
     const dialog = app.$("classifyDialog");
     if (!dialog || dialog.dataset.wired) return;
@@ -664,6 +936,13 @@ window.createLumexShows = (app) => {
     dialog.querySelectorAll("[data-close-classify]").forEach((button) => button.addEventListener("click", () => { if (!dialogBusy) dialog.close(); }));
     dialog.addEventListener("cancel", (event) => { if (dialogBusy) event.preventDefault(); });
     app.$("classifyForm").addEventListener("submit", saveClassifyDialog);
+    wireEpisodeFileDialog();
+    Promise.resolve(app.lumex.getAddedShows?.()).catch(() => []).then((shows) => {
+      if (!shows?.length) return;
+      setAddedShows(shows);
+      // Before the library has loaded, its own first render picks them up.
+      if (app.allMovies.length) app.renderMovies();
+    });
     app.$("folderShowBtn")?.addEventListener("click", () => {
       openClassifyDialog(app.folderMovies().filter((m) => m.isVideo !== false && !m.archived));
     });
@@ -675,6 +954,7 @@ window.createLumexShows = (app) => {
     isEpisode,
     episodeCode,
     episodeDisplayTitle,
+    episodeHeading,
     buildShows,
     invalidate,
     showForMovie,
@@ -682,7 +962,13 @@ window.createLumexShows = (app) => {
     continueWatching,
     listsEpisode,
     isShowView,
+    isShowPage,
+    hasView,
     openShow,
+    openTmdbShow,
+    ownedShow,
+    searchShows,
+    showCardHtml,
     sidebarItemHtml,
     homeRowHtml,
     landscapeMetaHtml,

@@ -52,6 +52,7 @@ export interface RawProbeStream {
   channels?: number;
   disposition?: { attached_pic?: number };
   tags?: { language?: string };
+  side_data_list?: Array<{ dv_profile?: number; dv_bl_signal_compatibility_id?: number }>;
 }
 
 interface MediaTrack {
@@ -70,6 +71,8 @@ interface VideoTrack extends MediaTrack {
   colorTransfer?: string;
   colorSpace?: string;
   colorRange?: string;
+  /** Dolby Vision profile 5: without its metadata, which encoding drops, the picture is green and purple. */
+  dolbyVisionOnly?: boolean;
 }
 
 interface AudioTrack extends MediaTrack {
@@ -299,6 +302,8 @@ export function validateRemuxStreams(rawStreams: unknown): ValidatedRemuxStreams
         colorTransfer: item.color_transfer,
         colorSpace: item.color_space,
         colorRange: item.color_range,
+        ...(Array.isArray(item.side_data_list) && item.side_data_list.some((data) =>
+          data?.dv_profile === 5 || data?.dv_bl_signal_compatibility_id === 0) ? { dolbyVisionOnly: true } : {}),
       });
       if (video.length > MAX_VIDEO_STREAMS) {
         throw new Error("Video blocked: too many video tracks.");
@@ -346,7 +351,7 @@ export async function probeRemuxStreams(
     "-max_streams", String(MAX_TOTAL_STREAMS),
     "-format_whitelist", REMUX_FORMATS, "-probesize", String(PROBE_PREFIX_BYTES),
     "-analyzeduration", "2000000",
-    "-show_entries", "format=duration:stream=codec_type,codec_name,width,height,avg_frame_rate,sample_aspect_ratio,pix_fmt,color_primaries,color_transfer,color_space,color_range,channels:stream_disposition=attached_pic:stream_tags=language",
+    "-show_entries", "format=duration:stream=codec_type,codec_name,width,height,avg_frame_rate,sample_aspect_ratio,pix_fmt,color_primaries,color_transfer,color_space,color_range,channels:stream_disposition=attached_pic:stream_tags=language:stream_side_data=dv_profile,dv_bl_signal_compatibility_id",
     "-of", "json",
     "-i", buffered ? "pipe:0" : "fd:",
   ];

@@ -20,6 +20,7 @@ import type {
   RenameResponse,
   SkipMarkers,
   TmdbMovieResult,
+  TmdbShowResult,
 } from "../../shared/types";
 import { getProgress, renamePlayback } from "../cloud-sync";
 import { getResolvedBins, REMOTE } from "../config";
@@ -32,13 +33,16 @@ import {
   getPendingProbeCount,
   getPendingProbeKeys,
   getShowDescription,
+  getShowEpisodes,
   getTmdbImdbId,
   resolveMoviePoster,
   scheduleLocalProbe,
   scheduleProbe,
   searchPosters,
   searchTmdbMovies,
+  searchTmdbShows,
 } from "../media";
+import { getAddedShows, setShowAdded } from "../added-shows";
 import { assertVideoFilename } from "../media-safety";
 import { scheduleContinueWatchingPrefetch } from "../playback-prefetch";
 import { refreshPlaybackMarkers, renameActivePlayback } from "../player";
@@ -236,13 +240,25 @@ export function registerLibraryIpcHandlers(ctx: IpcContext): void {
     }
     return getMovieDescription(title.trim(), releaseYear, posterUrl, browseOnly !== true);
   });
-  handleTrusted("lumex:getShowDescription", async (_event, show: unknown, year: unknown) => {
+  handleTrusted("lumex:getShowDescription", async (_event, show: unknown, year: unknown, browseOnly: unknown) => {
     if (typeof show !== "string" || !show.trim() || show.length > 240) return null;
     if (isRemoteHostEnabled?.()) {
       const remoteDesc = getRemoteShowDescription?.(show.trim());
       if (remoteDesc) return remoteDesc;
     }
-    return getShowDescription(show.trim(), typeof year === "string" && /^\d{4}$/.test(year) ? year : "");
+    return getShowDescription(show.trim(), typeof year === "string" && /^\d{4}$/.test(year) ? year : "", browseOnly !== true);
+  });
+  handleTrusted("lumex:getShowEpisodes", async (_event, show: unknown, year: unknown, browseOnly: unknown) => {
+    if (typeof show !== "string" || !show.trim() || show.length > 240) return null;
+    return getShowEpisodes(show.trim(), typeof year === "string" && /^\d{4}$/.test(year) ? year : "", browseOnly !== true);
+  });
+  handleTrusted("lumex:getAddedShows", () => getAddedShows());
+  handleTrusted("lumex:setShowAdded", (_event, show: unknown, added: unknown) => {
+    try {
+      return { ok: true, shows: setShowAdded(show, added === true) };
+    } catch (err) {
+      return { ok: false, error: errorMessage(err) };
+    }
   });
   handleTrusted("lumex:setMediaClassification", async (_event, entries: unknown): Promise<MediaClassificationResponse> => {
     try {
@@ -310,6 +326,16 @@ export function registerLibraryIpcHandlers(ctx: IpcContext): void {
       }
     },
   );
+
+  handleTrusted("lumex:searchTmdbShows", async (_event, query: unknown): Promise<{ results: TmdbShowResult[]; error?: string }> => {
+    const cleanQuery = typeof query === "string" ? query.trim() : "";
+    if (!cleanQuery || cleanQuery.length > 200) return { results: [] };
+    try {
+      return { results: await searchTmdbShows(cleanQuery) };
+    } catch (err) {
+      return { results: [], error: errorMessage(err) };
+    }
+  });
 
   handleTrusted("lumex:getTmdbImdbId", async (_event, tmdbId: unknown): Promise<string> => {
     if (typeof tmdbId !== "number") return "";

@@ -28,6 +28,14 @@ export function traceDrivePlayConfirmed(): void {
   if (isDriveRequestTraceEnabled()) writeEvent({ event: "play-confirmed" });
 }
 
+/** Counts a media request Lumex sends to Drive itself (rclone/direct-drive.ts). Call the result with its outcome. */
+export function traceDirectDriveRequest(range: string): (status: number | "transport-error") => void {
+  if (!isDriveRequestTraceEnabled()) return () => {};
+  const attempt = ++nextAttempt;
+  writeEvent({ event: "request", attempt, kind: "media", range });
+  return (status) => writeEvent({ event: "result", attempt, status });
+}
+
 export function createDriveRequestTrace(onLog: (line: string) => void): DriveRequestTrace {
   return new DriveRequestTrace(onLog, writeEvent, () => ++nextAttempt);
 }

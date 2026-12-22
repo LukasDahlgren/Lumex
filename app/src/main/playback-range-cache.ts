@@ -67,7 +67,8 @@ export type RangeResponse = IncomingMessage & { fromDisk?: boolean };
 export type OpenUpstreamRange = (
   start: number,
   end?: number,
-  options?: { signal?: AbortSignal; timeoutMs?: number },
+  /** `urgent`: a viewer waits for these bytes, so an extra request to get them sooner is worth it. */
+  options?: { signal?: AbortSignal; timeoutMs?: number; urgent?: boolean },
 ) => Promise<RangeResponse>;
 
 /** A paused upstream range response, held until a player request reaches its offset. */
@@ -1018,7 +1019,7 @@ export class PlaybackRangeCache {
     };
     if (bounded) armTimer();
     const requestedEnd = bounded ? start + clampedCapacity - 1 : undefined;
-    const openOpts = bounded ? { signal: abort?.signal, timeoutMs: PREFETCH_RANGE_TIMEOUT_MS } : undefined;
+    const openOpts = bounded ? { signal: abort?.signal, timeoutMs: PREFETCH_RANGE_TIMEOUT_MS } : { urgent: true };
     tracePlayback(`stream cache: prefetching ${kind} window (${Math.round((clampedCapacity - previousLength) / (1024 * 1024))} MiB) at byte ${from}`);
     fill.ready = this.open(from, requestedEnd, openOpts).then((response) => {
       response.on("error", () => {});

@@ -1,7 +1,9 @@
 import { subtitleBurnInFilterGraph } from "./subtitle-burn";
 import { DOWNLOAD_PROGRESS_ARGS, watchDownloadProgress, type ConversionListener } from "./download-progress";
 import type { DownloadQuality, TransferJob } from "../shared/types";
-import { canDecodeDownloadInHardware, downloadAudioLanguages, downloadDimensions, downloadFilter } from "./download-quality";
+import {
+  canDecodeDownloadInHardware, downloadAudioArgs, downloadAudioLanguages, downloadDimensions, downloadFilter, MP4_CODEC_ARGS, MP4_PIPE_ARGS,
+} from "./download-quality";
 import { spawn, type ChildProcess } from "node:child_process";
 import { Readable, Transform, type Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -12,6 +14,7 @@ import { launchNvdecTool, launchRemuxTool, PROBE_PREFIX_BYTES, REMUX_ALLOCATION_
 import { inspectVideoStream, ENCODED_HEADER_TIMEOUT_MS } from "./media-safety";
 import { pumpStreamWithRamBuffer } from "./url-pipe";
 import { REMUX_STALL_MS } from "./remux-resources";
+import { diagnosticLog } from "./diagnostic-log";
 
 const nvencChecks = new Map<string, Promise<boolean>>();
 let gpuTail: Promise<void> = Promise.resolve();
@@ -44,11 +47,18 @@ export interface GpuGeometry {
 }
 
 /** Sizes the raw-frame broker and the NVENC worker accept. */
-export function gpuGeometryFor(width: number, height: number, fps: number, is10Bit: boolean, rate = String(fps)): GpuGeometry | null {
+export function gpuGeometryFor(width: number, height: number, fps: number, is10Bit: boolean, rate: string): GpuGeometry | null {
   if (!Number.isFinite(fps) || width < 256 || height < 128 || width > 4096 || height > 4096 || width % 2 || height % 2 ||
       fps > 60 || fps <= 0 || !/^\d{1,6}(?:\/\d{1,6})?$/.test(rate)) return null;
   const frameBytes = width * height * (is10Bit ? 3 : 1.5);
   return { width, height, fps, rate, pixelFormat: is10Bit ? "p010le" : "nv12", frameBytes };
+}
+
+/** An exact rate for FFmpeg. 23.976 and 29.97 fps are really 24000/1001 and 30000/1001. */
+function rationalFrameRate(fps: number): string {
+  const whole = Math.round(fps * 1.001);
+  if (Math.abs(fps - whole / 1.001) < 0.0005) return `${whole * 1000}/1001`;
+  return Number.isInteger(fps) ? String(fps) : `${Math.round(fps * 1000)}/1000`;
 }
 
 export function gpuVideoGeometry(streams: ValidatedRemuxStreams, quality?: DownloadQuality) {
@@ -56,7 +66,7 @@ export function gpuVideoGeometry(streams: ValidatedRemuxStreams, quality?: Downl
   if (!v || !v.width || !v.height || !v.frameRate || !streams.duration) return null;
   if (v.sampleAspectRatio !== undefined && v.sampleAspectRatio !== 1) return null;
   const { width, height } = downloadDimensions(v.width, v.height, quality);
-  return gpuGeometryFor(width, height, v.frameRate, v.is10Bit);
+  return gpuGeometryFor(width, height, v.frameRate, v.is10Bit, rationalFrameRate(v.frameRate));
 }
 
 function assertNvdecInput(streams: ValidatedRemuxStreams, quality: DownloadQuality | undefined, local: boolean) {
@@ -348,6 +358,8 @@ export interface GpuPipeline {
   failure(): unknown;
   /** The GPU worker exited with its own non-zero code (not one we killed). */
   encoderCrashed(): boolean;
+  /** The first worker that exited with its own non-zero code. */
+  crashed(): GpuRole | undefined;
   progress: { demuxed: number; decoded: number; encoded: number; sidecar: number; muxed: number };
   /** Last 2 KiB of a worker's diagnostics. */
   stderr(role: GpuRole): string;
@@ -368,6 +380,7 @@ export function startGpuPipeline(spec: GpuPipelineSpec): GpuPipeline {
   const operations: Promise<unknown>[] = [];
   let failure: unknown;
   let encoderCrashed = false;
+  let crashed: GpuRole | undefined;
   let disposed = false;
   const fail = (error: unknown) => { if (!failure && !spec.signal.aborted) failure = error; guard.abort(error); };
   const protect = async (operation: Promise<unknown>) => { try { await operation; } catch (error) { fail(error); throw error; } };
@@ -403,7 +416,10 @@ export function startGpuPipeline(spec: GpuPipelineSpec): GpuPipeline {
     proc.on("error", error => fail(error));
     const failed = () => gpu ? new GpuEncodeError(`${role} failed.`) : new Error(`${role} failed.`);
     proc.once("exit", (code, exitSignal) => {
-      if (gpu && code !== null && code !== 0 && exitSignal === null) encoderCrashed = true;
+      if (code !== null && code !== 0 && exitSignal === null) {
+        crashed ??= role;
+        if (gpu) encoderCrashed = true;
+      }
       if (code !== 0 && !signal.aborted) fail(failed());
     });
     const exited = new Promise<void>(resolve => proc.once("close", code => {
@@ -452,6 +468,7 @@ export function startGpuPipeline(spec: GpuPipelineSpec): GpuPipeline {
       fail,
       failure: () => failure,
       encoderCrashed: () => encoderCrashed,
+      crashed: () => crashed,
       progress,
       stderr: role => (tails.get(role) ?? "").replace(/pipe:\d/g, "pipe").trim(),
       exitCode: role => codes.get(role),
@@ -507,7 +524,7 @@ export function gpuColorArgs(v: { colorPrimaries?: string; colorTransfer?: strin
 async function runGpuPipeline(opts: Parameters<typeof encodeWithGpu>[0]): Promise<number> {
   const geometry = gpuVideoGeometry(opts.streams, opts.quality);
   if (!geometry) throw new GpuEncodeError("Video dimensions or frame rate are not supported by the GPU broker.");
-  const { width, height, fps, pixelFormat, frameBytes } = geometry;
+  const { width, height, fps, rate, pixelFormat, frameBytes } = geometry;
   const { streams } = opts;
   const sidecar = streams.audio.length + streams.subtitles.length > 0;
   const v = streams.video[0];
@@ -533,6 +550,11 @@ async function runGpuPipeline(opts: Parameters<typeof encodeWithGpu>[0]): Promis
     // but let the final container derive DTS: FFmpeg's cross-input scheduler
     // otherwise chokes video while waiting for the first packet of sparse tracks.
     const inputArgs = ["-fflags", "+igndts+nofillin", "-probesize", "32768", "-analyzeduration", "1", "-fpsprobesize", "0", "-protocol_whitelist", "pipe", "-format_whitelist", "matroska"];
+    // The derived DTS repeats for an AAC track whose first packet was not probed, which MP4 refuses. Read on
+    // until every audio track is known: a track can start later than the others.
+    const sidecarInputArgs = opts.quality?.mp4
+      ? inputArgs.map((arg, i) => inputArgs[i - 1] === "-probesize" ? "1000000" : inputArgs[i - 1] === "-analyzeduration" ? "5000000" : arg)
+      : inputArgs;
     gpu = startGpuPipeline({
       bin: opts.bin, signal: opts.signal, local: opts.local, frameBytes, maxFrames,
       decoder: nvdec ? "nvdec" : "cpu",
@@ -543,12 +565,12 @@ async function runGpuPipeline(opts: Parameters<typeof encodeWithGpu>[0]): Promis
       nvdecArgs: nvdec ? [...windowsVideoDecodeArgs(streams, opts.quality, false, true), "pipe:1"] : undefined,
       sidecarArgs: sidecar ? [...streams.audio.flatMap(a => ["-map", `0:a:${a.ordinal}`]),
         ...streams.subtitles.flatMap(s => ["-map", `0:s:${s.ordinal}`]),
-        "-c:a", "aac", "-b:a", streams.audio.some(a => (a.channels ?? 2) >= 6) ? "512k" : "192k", "-c:s", "srt",
+        ...downloadAudioArgs(streams, opts.quality), "-c:s", "srt",
         "-map_metadata", "-1", "-map_chapters", "-1", ...languages,
         "-max_interleave_delta", "100000",
         "-cluster_time_limit", "100", "-flush_packets", "1", "-f", "matroska", "pipe:3"] : undefined,
       encoderArgs: [...sideCommon, "-protocol_whitelist", "pipe", "-format_whitelist", "rawvideo",
-        "-f", "rawvideo", "-pixel_format", pixelFormat, "-video_size", `${width}x${height}`, "-framerate", String(fps), "-i", "pipe:0",
+        "-f", "rawvideo", "-pixel_format", pixelFormat, "-video_size", `${width}x${height}`, "-framerate", rate, "-i", "pipe:0",
         "-map", "0:v:0", "-c:v", "hevc_nvenc", "-preset", opts.quality?.prioritizeSpeed ? "p2" : "p4", "-tune", "hq", "-rc", "vbr",
         ...(opts.quality ? ["-b:v", `${opts.quality.videoKbps}k`] : ["-cq", "22", "-b:v", "0"]),
         ...colorFilter,
@@ -556,11 +578,11 @@ async function runGpuPipeline(opts: Parameters<typeof encodeWithGpu>[0]): Promis
         ...color, "-map_metadata", "-1", "-metadata", `DURATION=${streams.duration!.toFixed(9)}`,
         "-cluster_time_limit", "100", "-flush_packets", "1", "-f", "matroska", "pipe:1"],
       muxerArgs: [...sideCommon, ...inputArgs, "-i", "pipe:0",
-        ...(sidecar ? [...inputArgs, "-i", "pipe:3"] : []), "-map", "0:v:0",
+        ...(sidecar ? [...sidecarInputArgs, "-i", "pipe:3"] : []), "-map", "0:v:0",
         ...(sidecar ? [...streams.audio.flatMap((_a, i) => ["-map", `1:a:${i}`]), ...streams.subtitles.flatMap((_s, i) => ["-map", `1:s:${i}`])] : []),
-        "-c", "copy", "-map_metadata", "-1", "-map_metadata:s", "-1", "-map_chapters", "-1", ...languages,
-        "-metadata", `DURATION=${streams.duration!.toFixed(9)}`, "-max_interleave_delta", "100000", "-cluster_time_limit", "1000", "-flush_packets", "1",
-        "-f", "matroska", "pipe:1"],
+        "-c", "copy", ...(opts.quality?.mp4 ? MP4_CODEC_ARGS : []), "-map_metadata", "-1", "-map_metadata:s", "-1", "-map_chapters", "-1", ...languages,
+        "-metadata", `DURATION=${streams.duration!.toFixed(9)}`, "-max_interleave_delta", "100000",
+        ...(opts.quality?.mp4 ? MP4_PIPE_ARGS : ["-cluster_time_limit", "1000", "-flush_packets", "1", "-f", "matroska"]), "pipe:1"],
     });
     const { protect, operations, signal } = gpu;
     if (opts.body) operations.push(protect(opts.inputBytes
@@ -574,7 +596,7 @@ async function runGpuPipeline(opts: Parameters<typeof encodeWithGpu>[0]): Promis
     timer.unref();
     const muxOutput = gpu.output;
     operations.push(protect((async () => {
-      const checked = await inspectVideoStream(Readable.toWeb(muxOutput) as ReadableStream<Uint8Array>, "clean.mkv", signal,
+      const checked = await inspectVideoStream(Readable.toWeb(muxOutput) as ReadableStream<Uint8Array>, opts.quality?.mp4 ? "copy.mp4" : "clean.mkv", signal,
         { timeoutMs: ENCODED_HEADER_TIMEOUT_MS, stage: "GPU Deep Clean output" });
       let drained = false;
       const bounded = checked.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
@@ -594,6 +616,8 @@ async function runGpuPipeline(opts: Parameters<typeof encodeWithGpu>[0]): Promis
     opts.signal.throwIfAborted();
     const failure = gpu.failure();
     const { progress } = gpu;
+    const crashed = gpu.crashed();
+    if (failure && crashed) diagnosticLog("app", `[GPU] ${crashed} exited with code ${gpu.exitCode(crashed)}: ${gpu.stderr(crashed).slice(-600)}`);
     if (failure instanceof Error && failure.message === "GPU Deep Clean output header check timed out.") {
       throw new Error(`${failure.message} Pipeline bytes: demuxed=${progress.demuxed}, decoded=${progress.decoded}, encoded=${progress.encoded}, audio/subtitles=${progress.sidecar}, muxed=${progress.muxed}.`);
     }
@@ -601,6 +625,9 @@ async function runGpuPipeline(opts: Parameters<typeof encodeWithGpu>[0]): Promis
     // (EPIPE, or EOF on Windows), which wins the race to fail(). Report the cause.
     if (failure && gpu.encoderCrashed() && !(failure instanceof GpuEncodeError) && isBrokenPipe(failure)) {
       throw new GpuEncodeError("GPU encoder failed.", { cause: failure });
+    }
+    if (failure && crashed && isBrokenPipe(failure)) {
+      throw new Error("The video converter stopped unexpectedly. Try again.", { cause: failure });
     }
     if (failure) throw failure;
     if (!outputBytes) throw new Error("GPU cleaning produced no movie.");

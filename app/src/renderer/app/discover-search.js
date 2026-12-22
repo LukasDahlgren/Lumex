@@ -8,7 +8,9 @@
 "use strict";
 
 function initDiscoverSearch(host) {
-const { $, lumex, ICONS, escapeHtml, imageLoadedClass, safeImageUrl, showToast, openMoviePage } = host;
+const {
+  $, lumex, ICONS, LumexShows, escapeHtml, imageLoadedClass, safeImageUrl, showToast, openMoviePage, renderMovies, isLibrarySearch,
+} = host;
 
 /* Index search: the user's index search URL (Settings → Movie search), opened in the default browser.
    The user grabs the download link there and pastes it into Add Movie → Direct URL; nothing is scraped. */
@@ -60,7 +62,34 @@ async function openMovieOnIndex(item) {
   window.open(url, "_blank", "noopener");
 }
 
-/* Library search → "Not in your library": TMDB results for the same query, minus movies the user owns.
+/* The All / Movies / Shows switch above a library search. It covers library and TMDB results alike and
+   goes back to All when the search is cleared. */
+let searchType = "all";
+
+/** What the current search covers; searching the TV Shows page is always about shows. */
+function getSearchType() {
+  return host.activeFilter === LumexShows.SHOW_FILTER ? "shows" : searchType;
+}
+
+function syncSearchTypeFilter() {
+  const filter = $("searchTypeFilter");
+  if (!discoverQuery()) searchType = "all";
+  filter.hidden = !isLibrarySearch();
+  for (const button of filter.querySelectorAll("[data-search-type]")) {
+    const active = button.dataset.searchType === searchType;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-pressed", String(active));
+  }
+}
+
+$("searchTypeFilter").addEventListener("click", (e) => {
+  const type = e.target.closest("[data-search-type]")?.dataset.searchType;
+  if (!type || type === searchType) return;
+  searchType = type;
+  renderMovies();
+});
+
+/* Library search → "Not in your library": TMDB results for the same query, minus titles the user owns.
    `var` because renderMovies can run before this part of the script has executed. */
 // showAll reveals the lesser-known hits (few votes, little interest) for the current query only.
 var discoverState = { query: "", items: [], seq: 0, timer: 0, showAll: false };
@@ -68,7 +97,8 @@ const DISCOVER_MIN_CHARS = 2;
 const DISCOVER_DELAY_MS = 300;
 
 function discoverEnabled() {
-  return Boolean(host.appInfo?.hasTmdbKey) && !host.activeFolder && host.activeFilter === "all";
+  return Boolean(host.appInfo?.hasTmdbKey) && !host.activeFolder
+    && (host.activeFilter === "all" || LumexShows.isShowView(host.activeFilter));
 }
 
 function discoverQuery() {
@@ -93,6 +123,7 @@ function isOwnedTmdbMovie(item) {
 
 /** Hides the section whenever it no longer matches the search; called from renderMovies on every render. */
 function syncDiscoverVisibility() {
+  syncSearchTypeFilter();
   const section = document.getElementById("discoverResults");
   if (!section) return;
   const query = discoverQuery();
@@ -106,7 +137,11 @@ function syncDiscoverVisibility() {
 
 function renderDiscoverResults() {
   const section = $("discoverResults");
-  const unowned = discoverState.items.filter((item) => !isOwnedTmdbMovie(item));
+  const unowned = discoverState.items.filter((item) => {
+    const isShow = item.kind === "show";
+    if (getSearchType() !== "all" && isShow !== (getSearchType() === "shows")) return false;
+    return isShow ? !LumexShows.ownedShow(item) : !isOwnedTmdbMovie(item);
+  });
   if (!unowned.length) {
     section.hidden = true;
     return;
@@ -122,12 +157,12 @@ function renderDiscoverResults() {
     const poster = safeImageUrl(item.posterUrl || "");
     const label = [item.title, item.year].filter(Boolean).join(" (") + (item.year ? ")" : "");
     return `
-      <button class="movie-card discover-card" type="button" data-discover-index="${index}" title="${escapeHtml(label)}" aria-label="${escapeHtml(`${label}, not in your library`)}">
+      <button class="movie-card discover-card" type="button" data-discover-index="${index}" title="${escapeHtml(label)}" aria-label="${escapeHtml(`${label}${item.kind === "show" ? ", TV show" : ""}, not in your library`)}">
         <div class="card-poster">
           ${poster
             ? `<img class="poster-img${imageLoadedClass(poster)}" src="${escapeHtml(poster)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" />`
-            : `<div class="poster-fallback">${ICONS.film}<span class="poster-fallback-title">${escapeHtml(label)}</span></div>`}
-          <span class="discover-card-badge">Not added</span>
+            : `<div class="poster-fallback">${item.kind === "show" ? LumexShows.TV_ICON : ICONS.film}<span class="poster-fallback-title">${escapeHtml(label)}</span></div>`}
+          <span class="discover-card-badge">${item.kind === "show" ? "TV show" : "Not added"}</span>
         </div>
       </button>`;
   }).join("");
@@ -141,6 +176,18 @@ function renderDiscoverResults() {
   section.hidden = false;
 }
 
+/** Alternates the two relevance-ordered lists, with exact title matches first. */
+function mergeResults(movies, shows, query) {
+  const merged = [];
+  for (let i = 0; i < Math.max(movies.length, shows.length); i++) {
+    if (movies[i]) merged.push(movies[i]);
+    if (shows[i]) merged.push(shows[i]);
+  }
+  const wanted = normalizeOwnedTitle(query);
+  const exact = (item) => Number(item.wellKnown !== false && normalizeOwnedTitle(item.title) === wanted);
+  return merged.sort((a, b) => exact(b) - exact(a));
+}
+
 async function runDiscoverSearch() {
   const query = discoverQuery();
   if (!discoverEnabled() || query.length < DISCOVER_MIN_CHARS) {
@@ -150,16 +197,13 @@ async function runDiscoverSearch() {
   }
   if (query === discoverState.query) return syncDiscoverVisibility();
   const seq = ++discoverState.seq;
-  let results = [];
-  try {
-    results = (await lumex.searchTmdbMovies(query))?.results || [];
-  } catch {
-    results = [];
-  }
+  // Both kinds are fetched whatever the switch says, so flipping it never waits.
+  const [movies, shows] = await Promise.all([lumex.searchTmdbMovies(query), lumex.searchTmdbShows(query)]
+    .map((request) => request.then((response) => response?.results || [], () => [])));
   // A newer keystroke or a cleared search wins over this response.
   if (seq !== discoverState.seq || query !== discoverQuery()) return;
   discoverState.query = query;
-  discoverState.items = results;
+  discoverState.items = mergeResults(movies, shows, query);
   discoverState.showAll = false;
   syncDiscoverVisibility();
 }
@@ -179,7 +223,8 @@ $("discoverResults").addEventListener("click", (e) => {
   }
   const card = e.target.closest(".discover-card[data-discover-index]");
   const item = card && discoverState.items[Number(card.dataset.discoverIndex)];
-  if (item) openDiscoverMoviePage(item);
+  if (item?.kind === "show") LumexShows.openTmdbShow(item);
+  else if (item) openDiscoverMoviePage(item);
 });
 
 /** A stand-in library entry for a movie the user does not own; the movie page shows it in "discover" mode. */
@@ -206,6 +251,7 @@ return {
   getIndexSearchTemplate,
   isValidIndexTemplate,
   openMovieOnIndex,
+  getSearchType,
   syncDiscoverVisibility,
   discoverMovieFor,
   openDiscoverMoviePage,

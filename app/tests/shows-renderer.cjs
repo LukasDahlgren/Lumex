@@ -31,9 +31,10 @@ function load(movies, extra = {}) {
     showToast: (msg, tone, options) => toasts.push({ msg, options }), showUndoToast() {},
     currentMovie: (p) => movies.find((m) => m.path === p) || null,
     refreshCloudState() {}, loadLibrary() {}, folderMovies: () => movies,
+    resolveDisplay: (m) => ({ title: m.episode?.episodeTitle || m.name }),
     ...extra,
   };
-  return { shows: context.window.createLumexShows(app), toasts };
+  return { shows: context.window.createLumexShows(app), toasts, app };
 }
 
 let n = 0;
@@ -179,6 +180,155 @@ test("episode rows expose direct Resume and generic Play as separate actions", (
   assert.match(list.innerHTML, /data-action="play" data-idx="1" aria-label="Play S01E02"/);
 });
 
+test("the show page lists TMDB episodes the library lacks, without making them playable", async () => {
+  const movies = [ep("Andor", 1, 1), ep("Andor", 1, 3, null, {}), ep("Andor", 1, 5)];
+  movies[1].episode.episodeEnd = 4;
+  const guide = [1, 2, 3, 4, 5].map((n) => ({ season: 1, episode: n, title: `Title ${n}`, airDate: "2022-09-21", runtime: 2400 }));
+  guide.push({ season: 2, episode: 1, title: "<b>Later</b>", airDate: "2999-01-01", runtime: 0 });
+  let renders = 0;
+  const { shows } = load(movies, {
+    activeFilter: "show:andor",
+    lumex: { getShowEpisodes: async () => ({ episodes: guide }) },
+    renderMovies: () => { renders++; },
+    $: () => ({ querySelector: () => null }),
+  });
+  const list = { classList: { add() {}, remove() {} }, innerHTML: "" };
+  shows.render(list);
+  assert.doesNotMatch(list.innerHTML, /is-missing/, "only files until the guide arrives");
+  await new Promise(setImmediate);
+  assert.ok(renders > 0);
+  shows.render(list);
+  const missing = list.innerHTML.match(/episode-row is-missing/g);
+  assert.equal(missing.length, 1, "a multi-episode file covers its range");
+  assert.match(list.innerHTML, /aria-label="S01E02 Title 2, Not downloaded"/);
+  assert.match(list.innerHTML, /3 episodes downloaded · 1 missing/);
+  assert.match(list.innerHTML, />Title 1</, "files without a title use TMDB's");
+  assert.ok(list.innerHTML.indexOf("Title 1<") < list.innerHTML.indexOf("Title 2<") && list.innerHTML.indexOf("Title 2<") < list.innerHTML.indexOf("Title 5<"));
+  assert.match(list.innerHTML, /data-action="play" data-idx="2" aria-label="Play S01E05"/, "indexes still count files only");
+
+  shows.handleListClick({ target: { closest: (s) => s === "[data-show-season]" ? { dataset: { showSeason: "2" } } : null } });
+  shows.render(list);
+  assert.match(list.innerHTML, /S02E01 &#60;b&#62;Later&#60;\/b&#62;, Airs 2999-01-01/);
+  assert.doesNotMatch(list.innerHTML, /season-watched|data-idx/);
+});
+
+test("a TMDB show opens as a preview, can be added without files, and later takes in its episodes", async () => {
+  const movies = [];
+  const lookups = [];
+  const { shows, app } = load(movies, {
+    lumex: {
+      getShowEpisodes: async (_title, _year, browseOnly) => {
+        lookups.push(browseOnly);
+        return { episodes: [{ season: 1, episode: 1, title: "Kassa", airDate: "2022-09-21", runtime: 0 }] };
+      },
+      setShowAdded: async (show, added) => ({ ok: true, shows: added ? [{ ...show, showKey: "andor|2022", addedAt: "2026-01-01" }] : [] }),
+    },
+  });
+  const list = { classList: { add() {}, remove() {} }, innerHTML: "" };
+  const item = { kind: "show", id: 83867, showKey: "andor|2022", title: "Andor", year: "2022", posterUrl: "" };
+  const act = async (action) => {
+    shows.handleListClick({ target: { closest: (s) => s === "[data-show-action]" ? { dataset: { showAction: action } } : null } });
+    await new Promise(setImmediate);
+  };
+  const render = async () => { shows.render(list); await new Promise(setImmediate); shows.render(list); };
+
+  shows.openTmdbShow(item);
+  app.activeFilter = "show:andor|2022";
+  assert.equal(shows.hasView(app.activeFilter), true);
+  await render();
+  assert.match(list.innerHTML, /Add to TV Shows/);
+  assert.match(list.innerHTML, /S01E01 Kassa, Not downloaded/);
+  assert.equal(shows.buildShows().size, 0, "a preview is not in the library");
+
+  await act("add-show");
+  await render();
+  assert.match(list.innerHTML, /Remove from TV Shows/);
+  assert.doesNotMatch(list.innerHTML, /data-show-action="(?:continue|edit)"/);
+  assert.deepEqual(lookups, [true, false], "only an added show's lookups are saved");
+  assert.equal(shows.ownedShow(item).key, "andor|2022");
+  assert.equal(shows.searchShows("and").length, 1);
+  assert.match(shows.homeRowHtml(), /No episodes/);
+  assert.equal(shows.continueWatching(movies).length, 0);
+
+  movies.push(ep("Andor", 1, 1));
+  shows.invalidate();
+  assert.equal(shows.buildShows().size, 1, "files without a year join the added show");
+  await render();
+  assert.match(list.innerHTML, /data-show-action="continue"/);
+
+  movies.length = 0;
+  shows.invalidate();
+  await act("remove-show");
+  await render();
+  assert.match(list.innerHTML, /Add to TV Shows/);
+  assert.equal(shows.buildShows().size, 0);
+});
+
+test("a file named only by number gets TMDB's title, and real titles are kept", async () => {
+  const movies = [ep("Andor", 1, 6), ep("Andor", 1, 7), ep("Andor", 1, 8)];
+  movies[0].episode.episodeTitle = "Episode 6";
+  movies[1].episode.episodeTitle = "My Own Title";
+  const guide = [6, 7].map((n) => ({ season: 1, episode: n, title: n === 6 ? "The Eye" : "Announcement", airDate: "2022-10-12", runtime: 0 }));
+  guide.push({ season: 1, episode: 8, title: "Episode 8", airDate: "", runtime: 0 });
+  const { shows } = load(movies, { activeFilter: "show:andor", lumex: { getShowEpisodes: async () => ({ episodes: guide }) } });
+  const list = { classList: { add() {}, remove() {} }, innerHTML: "" };
+  shows.render(list);
+  await new Promise(setImmediate);
+  shows.render(list);
+  assert.deepEqual(movies.map((m) => m.episode.episodeTitle), ["The Eye", "My Own Title", undefined]);
+  assert.equal(movies[0]._parsed.title, "The Eye");
+});
+
+test("a missing episode can be filled with a library file or one from this computer", async () => {
+  const movies = [ep("Andor", 1, 1), { path: "odd-name.mkv", name: "odd-name.mkv", isVideo: true, episode: null }];
+  const nodes = new Map();
+  const $ = (id) => {
+    if (!nodes.has(id)) nodes.set(id, { id, dataset: {}, value: "", listeners: {}, open: false, focus() {},
+      querySelectorAll: () => [], addEventListener(type, fn) { this.listeners[type] = fn; },
+      showModal() { this.open = true; }, close() { this.open = false; } });
+    return nodes.get(id);
+  };
+  const saved = [];
+  let picked = ["C:/a.mkv", "C:/b.mkv"];
+  const { shows } = load(movies, {
+    $, activeFilter: "show:andor",
+    lumex: {
+      getShowEpisodes: async () => ({ episodes: [{ season: 1, episode: 2, title: "That Would Be Me", airDate: "2022-09-21", runtime: 0 }] }),
+      setMediaClassification: async (entries) => { saved.push(...plain(entries)); return { ok: true }; },
+      pickLocalFiles: async () => picked,
+      addLocalMovies: async () => ({ ok: true, files: [{ path: "@local/a/a.mkv" }] }),
+    },
+  });
+  shows.wire();
+  const list = { classList: { add() {}, remove() {} }, innerHTML: "" };
+  shows.render(list);
+  await new Promise(setImmediate);
+  shows.render(list);
+  const open = () => shows.handleListClick({ target: { closest: (s) => s === "[data-show-action]"
+    ? { dataset: { showAction: "add-file", season: "1", episode: "2" } } : null } });
+  const media = { kind: "episode", show: "Andor", season: 1, episode: 2, episodeTitle: "That Would Be Me" };
+
+  open();
+  assert.equal($("episodeFileDialog").open, true);
+  $("episodeFileSearch").value = "odd";
+  $("episodeFileSearch").listeners.input();
+  assert.match($("episodeFileChoices").innerHTML, /odd-name\.mkv/);
+  $("episodeFileChoices").listeners.click({ target: { closest: () => ({ dataset: { fileChoice: "0" } }) } });
+  await new Promise(setImmediate);
+  assert.deepEqual(saved.splice(0), [{ path: "odd-name.mkv", media }]);
+  assert.equal($("episodeFileDialog").open, false);
+
+  open();
+  $("episodeFilePickBtn").listeners.click();
+  await new Promise(setImmediate);
+  assert.match($("episodeFileError").textContent, /one file/);
+  assert.equal(saved.length, 0);
+  picked = ["C:/a.mkv"];
+  $("episodeFilePickBtn").listeners.click();
+  await new Promise(setImmediate);
+  assert.deepEqual(saved, [{ path: "@local/a/a.mkv", media }]);
+});
+
 test("movie page and explicit Resume actions request direct playback while generic Play can prompt", () => {
   const nodes = new Map();
   const node = () => ({
@@ -219,4 +369,65 @@ test("movie page and explicit Resume actions request direct playback while gener
   clickMoviePage();
 
   assert.deepEqual(launches, [true, true, undefined, undefined]);
+});
+
+test("the search switch filters TMDB results by kind, hides owned shows and opens show pages", async () => {
+  const nodes = new Map();
+  const node = () => ({
+    value: "", hidden: true, dataset: {}, innerHTML: "", listeners: {},
+    addEventListener(type, fn) { this.listeners[type] = fn; }, querySelector: () => null, querySelectorAll: () => [],
+  });
+  const $ = (id) => { if (!nodes.has(id)) nodes.set(id, node()); return nodes.get(id); };
+  const context = vm.createContext({ window: {}, document: { getElementById: $ }, setTimeout: (fn) => { fn(); return 1; }, clearTimeout() {} });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/renderer/app/discover-search.js"), "utf8"), context);
+  const opened = [];
+  const hit = (id, title, extra) => ({ id, title, originalTitle: title, year: "2022", posterUrl: "", wellKnown: true, ...extra });
+  const host = {
+    $, ICONS: { film: "" }, escapeHtml: String, imageLoadedClass: () => "", safeImageUrl: () => "",
+    LumexShows: {
+      SHOW_FILTER: "shows", TV_ICON: "", isShowView: (f) => f === "shows",
+      ownedShow: (item) => item.title === "Owned Show", openTmdbShow: (item) => opened.push(item.title),
+    },
+    lumex: {
+      searchTmdbMovies: async () => ({ results: [hit(1, "Andor Movie")] }),
+      searchTmdbShows: async () => ({ results: [hit(2, "Andor", { kind: "show" }), hit(3, "Owned Show", { kind: "show" })] }),
+    },
+    activeFilter: "all", activeFolder: null, allMovies: [], appInfo: { hasTmdbKey: true }, isLibrarySearch: () => true,
+  };
+  let search;
+  host.renderMovies = () => search.syncDiscoverVisibility();
+  search = context.window.LumexDiscoverSearch.init(host);
+  const results = $("discoverResults");
+  const titles = () => [...results.innerHTML.matchAll(/title="([^"]+) \(2022\)"/g)].map((m) => m[1]);
+  const pick = (type) => $("searchTypeFilter").listeners.click({ target: { closest: () => ({ dataset: { searchType: type } }) } });
+
+  $("searchInput").value = "andor";
+  $("searchInput").listeners.input();
+  await new Promise(setImmediate);
+  assert.deepEqual(titles(), ["Andor", "Andor Movie"], "the exact title leads");
+  pick("movies");
+  assert.deepEqual(titles(), ["Andor Movie"]);
+  pick("shows");
+  assert.deepEqual(titles(), ["Andor"]);
+  const index = /data-discover-index="(\d+)"/.exec(results.innerHTML)[1];
+  results.listeners.click({ target: { closest: (s) => s.startsWith(".discover-card") ? { dataset: { discoverIndex: index } } : null } });
+  assert.deepEqual(opened, ["Andor"]);
+  $("searchInput").value = "";
+  search.syncDiscoverVisibility();
+  assert.equal(search.getSearchType(), "all", "clearing the search resets the switch");
+});
+
+test("an episode page is headed by the episode's name and learns it from TMDB when the file lacks one", async () => {
+  const movie = ep("Andor", 1, 6);
+  let renders = 0;
+  const { shows } = load([movie], {
+    moviePage: { path: movie.path }, renderMovies: () => { renders++; },
+    lumex: { getShowEpisodes: async () => ({ episodes: [{ season: 1, episode: 6, title: "The Eye", airDate: "2022-10-12", runtime: 0 }] }) },
+  });
+  assert.deepEqual(plain(shows.episodeHeading(movie)), { title: "Episode 6", show: "Andor", code: "S01E06", showKey: "andor" });
+  await new Promise(setImmediate);
+  assert.equal(renders, 1);
+  assert.equal(shows.episodeHeading(movie).title, "The Eye");
+  movie.override = { title: "Mine" };
+  assert.equal(shows.episodeHeading(movie).title, "Mine");
 });

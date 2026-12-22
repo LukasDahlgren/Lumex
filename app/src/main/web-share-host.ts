@@ -8,7 +8,7 @@ import { createPlaybackLimiters, PLAYBACK_CHUNK_BYTES, throttlePlayback } from "
 import fs from "node:fs";
 import path from "node:path";
 import type { Readable } from "node:stream";
-import type { BrowserViewerActivity, BrowserViewerStream, DlnaSettings, LibraryFacets, MediaMeta, MovieProgress, TransferJob } from "../shared/types";
+import type { BrowserViewerActivity, BrowserViewerStream, DlnaSettings, LibraryFacets, MediaMeta, MovieCopyKind, MovieProgress, TransferJob } from "../shared/types";
 import { WEB_SHARE_BROWSER_DEFAULTS } from "../shared/web-share-browser";
 import {
   PAIR_LINK_PARAM,
@@ -24,6 +24,7 @@ import { qrSvgFor } from "./qr-code";
 import { recordPlayback, savePlaybackProgress, getPreferences, getProgress, notifyCloudChange, type CloudChange } from "./cloud-sync";
 import { getResumePoint } from "./resume-position";
 import { getDataDir } from "./config";
+import { getMovieCopies, MOVIE_COPY_LABELS } from "./movie-copies";
 import { readMoviePlaybackSettings, saveMoviePlaybackSettings, type TrackChoice } from "./movie-playback-settings";
 import { readCachedDescription } from "./description-cache";
 import { diagnosticLog } from "./diagnostic-log";
@@ -92,7 +93,7 @@ import { isRfc1918Ipv4, startWebShareMdns, type WebShareMdnsHandle } from "./web
 import { lanAddressFromUrls, syncCloudflareARecord } from "./web-share-dns";
 import type { WebShareTrustData, WebShareTrustStore } from "./web-share-pairing";
 import { WebShareViewerLists, type ViewerListsData } from "./web-share-viewer-lists";
-import type { WebShareViewerCatalog, WebShareViewerStreaming } from "./web-share-viewer";
+import type { WebShareViewerCatalog, WebShareViewerDownload, WebShareViewerStreaming } from "./web-share-viewer";
 import { profileSourceBytes } from "./web-share-profile";
 import { hasActivePlayers } from "./player";
 import { sharingActivity } from "./sharing-activity";
@@ -1030,6 +1031,30 @@ const viewerStreaming: WebShareViewerStreaming = Object.freeze({
  * streaming. No progress writes, track memory, prefetch, owner lists, Drive mutation, job or
  * transfer callback is reachable from it. Viewer lists live in createWebShareViewerLists().
  */
+/** Finished smaller copies of a shared movie. Files on this computer have none. */
+function cloudCopies(movieId: string) {
+  const entry = sharedEntry(movieId);
+  return entry && !entry.localPath ? getMovieCopies(entry.relPath) : [];
+}
+
+async function openCopy(movieId: string, kind: MovieCopyKind): Promise<WebShareViewerDownload | null> {
+  const relPath = sharedEntry(movieId)?.relPath;
+  const copy = cloudCopies(movieId).find((entry) => entry.kind === kind);
+  if (!relPath || !copy) return null;
+  const { size } = copy;
+  return {
+    size,
+    contentType: "video/mp4",
+    filename: `${path.posix.parse(relPath).name} (${MOVIE_COPY_LABELS[kind]}).mp4`,
+    version: `${kind}|${size}|${copy.modTime}`,
+    async createStream(start, end, signal) {
+      const serve = await ensureStreamServer("", 300);
+      if (!serve.ok) throw new Error(serve.error || "Stream server unavailable");
+      return openPlaybackRangeStream(copy.path, start, end, { size, signal, readOnlyCache: true });
+    },
+  };
+}
+
 export function createWebShareViewerCatalog(streaming: WebShareViewerStreaming = viewerStreaming): WebShareViewerCatalog {
   return Object.freeze({
     library: () => buildViewerCatalog(streaming instanceof WebShareHls ? streaming : null, true),
@@ -1039,6 +1064,8 @@ export function createWebShareViewerCatalog(streaming: WebShareViewerStreaming =
     openOriginal: openViewerOriginal,
     openPoster,
     openArt,
+    copies: (movieId: string) => cloudCopies(movieId).map(({ kind, size }) => ({ kind, size })),
+    openCopy,
     streaming,
   });
 }

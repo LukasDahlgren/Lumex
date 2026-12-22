@@ -14,6 +14,7 @@ const {
   humanSize,
   showToast,
   selectedAddFolderId,
+  selectedMovieCopies,
   getRemoteName,
   setAddMovieDialog,
   pollJobs,
@@ -199,7 +200,7 @@ async function startCloudImport() {
   const btn = $("startCloudImportBtn");
   btn.disabled = true;
   try {
-    const res = await lumex.importFromCloud({ sourceRemote, paths, dest, removeSource, deepClean, folderId: selectedAddFolderId() });
+    const res = await lumex.importFromCloud({ sourceRemote, paths, dest, removeSource, deepClean, copies: selectedMovieCopies("cloud"), folderId: selectedAddFolderId() });
     if (!res?.ok) throw new Error(res?.error || "Could not start cloud import");
     showToast(`Queued ${paths.length} ${paths.length === 1 ? "video" : "videos"} to encrypt into ${getRemoteName()}`, "ok");
     cloudImportFiles = cloudImportFiles.filter((f) => !cloudImportSelected.has(f.path));

@@ -66,6 +66,8 @@ test("viewer route allowlist admits only the browser player's routes, with the r
     ["HEAD", `/s/${TOKEN}/media/${ID}`, "media", "play"],
     ["GET", `/s/${TOKEN}/file/${ID}`, "file", "play"],
     ["HEAD", `/s/${TOKEN}/file/${ID}`, "file", "play"],
+    ["GET", `/api/download/${ID}/1080p`, "download", "play"],
+    ["HEAD", `/api/download/${ID}/4k`, "download", "play"],
     ["GET", `/s/${TOKEN}/hls/${ID}/master.m3u8`, "hls", "play"],
     ["GET", `/s/${TOKEN}/hls/${ID}/master.m3u8?video=h264&videoReason=capabilities`, "hls", "play"],
     ["GET", `/s/${TOKEN}/hls/${ID}/master.m3u8?start=12.345&aacOnly=1&audio=a1&quality=1080p&video=h264&sound=flac`, "hls", "play"],
@@ -478,6 +480,8 @@ function fakeCatalog(shared = ["m1", "m2"]) {
     openOriginal: async () => rec("openOriginal")(),
     openPoster: async () => rec("openPoster")(),
     openArt: async () => rec("openArt")(),
+    copies: (id) => (id === "m1" ? [{ kind: "1080p", size: 5, path: "private.mp4" }] : []),
+    openCopy: async () => rec("openCopy")(),
     streaming: {
       async movieInfo(id, call) {
         calls.push(["movieInfo", id, call.client]);
@@ -545,6 +549,7 @@ test("viewer service: session, library and list writes work with synced writers 
   const info = await svc.movieInfo(SESSION, "m1");
   assert.equal("remembered" in info, false, "the catalog's own remembered field never passes through");
   assert.deepEqual(catalog.calls.find((c) => Array.isArray(c) && c[0] === "movieInfo"), ["movieInfo", "m1", SESSION.sessionId]);
+  assert.deepEqual(info.downloads, [{ kind: "1080p", size: 5 }], "the cloud path stays on the host");
   await assert.rejects(svc.movieInfo(SESSION, "m2"), (e) => e.status === 404);
   await assert.rejects(svc.movieInfo(SESSION, "../x"), (e) => e.status === 404);
 

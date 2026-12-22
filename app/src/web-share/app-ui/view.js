@@ -33,6 +33,7 @@ const ICON_PATHS = Object.freeze({
   chevronRight: { sw: 2.2, d: ["m9 18 6-6-6-6"] },
   sectionChevron: { sw: 2, d: ["m9 18 6-6-6-6"] },
   back: { sw: 2, d: ["m15 18-6-6 6-6"] },
+  download: { sw: 1.9, d: ["M12 3v12", "m7 10 5 5 5-5", "M4 21h16"] },
   tv: { sw: 1.9, d: ["M4 7h16a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z", "m17 2-5 5-5-5"] },
   restart: { sw: 2, d: ["M3 12a9 9 0 1 0 3-6.7L3 8", "M3 3v5h5"] },
   close: { sw: 2, d: ["M18 6 6 18", "M6 6l12 12"] },
@@ -799,6 +800,9 @@ export function buildMoviePage(doc, item, ctx = {}) {
     const label = on ? "Remove from Watchlist" : "Add to Watchlist";
     actions.append(heroToggle(doc, "watchlist", on, { label, title: label, iconName: on ? "bookmarkFill" : "bookmark", caption: "Watchlist" }));
   }
+  if (ctx.downloads?.length) {
+    actions.append(heroIconButton(doc, "download", "Download to this device", "download", "Download"));
+  }
   if (ctx.role === "remote") {
     actions.append(heroIconButton(doc, "choose-screen", ctx.screen?.name ? `Play on ${ctx.screen.name}` : "Choose a screen", "tv", "Screen"));
   }
@@ -826,6 +830,26 @@ export function buildMoviePage(doc, item, ctx = {}) {
 }
 
 // ---------- Dialogs and transfers ----------
+
+const DOWNLOAD_LABELS = Object.freeze({ "1080p": ["1080p", "Best for a phone"], "4k": ["4K", "Lower bitrate than the original"] });
+
+/** The well-formed smaller copies in /api/movie/:id. */
+export function movieDownloads(info) {
+  return (Array.isArray(info?.downloads) ? info.downloads : [])
+    .filter((copy) => Object.hasOwn(DOWNLOAD_LABELS, copy?.kind) && Number(copy.size) > 0);
+}
+
+/** A plain link, so the browser's own download manager saves the file and can pause it. */
+export function buildDownloadChoice(doc, movieId, copy) {
+  const [label, hint] = DOWNLOAD_LABELS[copy.kind];
+  const link = el(doc, "a", "screen-choice download-choice");
+  link.href = `/api/download/${movieId}/${copy.kind}`;
+  link.setAttribute("download", "");
+  const text = el(doc, "span", "screen-choice-text");
+  text.append(el(doc, "strong", "", label), el(doc, "small", "", `${formatBytes(copy.size)} · ${hint}`));
+  link.append(icon(doc, "download", 17), text);
+  return link;
+}
 
 export function buildScreenChoice(doc, screen, selected) {
   const label = el(doc, "label", "screen-choice");

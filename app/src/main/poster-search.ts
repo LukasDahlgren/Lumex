@@ -1,5 +1,6 @@
 // Poster and movie search across TMDB, IMDb suggestions and iTunes, with candidate scoring.
-import { PosterCacheEntry, PosterSearchResult, TmdbMovieResult } from "../shared/types";
+import { PosterCacheEntry, PosterSearchResult, TmdbMovieResult, TmdbShowResult } from "../shared/types";
+import { makeShowKey } from "../shared/episodes";
 import { TMDB_API_KEY } from "./config";
 import { normTitle } from "./media-title";
 import { getTmdbJson, httpGetJson, tmdbImagePath, tmdbNumber, tmdbRecords } from "./tmdb-client";
@@ -329,6 +330,21 @@ export async function searchTmdbMovies(query: string, limit = 20): Promise<TmdbM
     records = [...suggested, ...records.filter((item) => !seen.has(tmdbNumber(item.id)))];
   }
   return records.slice(0, limit).map(toTmdbMovieResult).filter((item) => item.id > 0 && item.title);
+}
+
+/** TMDB TV search for the same row. A trailing year narrows it when that finds something. */
+export async function searchTmdbShows(query: string, limit = 20): Promise<TmdbShowResult[]> {
+  if (!TMDB_API_KEY || !query.trim()) return [];
+  const search = async (name: string, year = "") => tmdbRecords((await getTmdbJson("search/tv", {
+    query: name, include_adult: "false", ...(year ? { first_air_date_year: year } : {}),
+  })).results);
+  const match = query.trim().match(/^(.*?\S)[\s(]+((?:19|20)\d{2})\)?$/);
+  let records = match ? await search(match[1], match[2]) : [];
+  if (!records.length) records = await search(query.trim());
+  return records.slice(0, limit).map((item): TmdbShowResult => {
+    const result = toTmdbMovieResult({ ...item, title: item.name, original_title: item.original_name, release_date: item.first_air_date });
+    return { ...result, kind: "show", showKey: makeShowKey(result.title, result.year) };
+  }).filter((item) => item.id > 0 && item.title);
 }
 
 /** The IMDb id (tt…) for a TMDB movie id, or "" when TMDB has none. */

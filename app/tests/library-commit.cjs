@@ -17,14 +17,17 @@ function appFixture(files) {
   const makeNode = () => {
     const classes = new Set();
     return {
-      value: "", open: false, checked: false, style: {}, dataset: {}, textContent: "", innerHTML: "",
+      value: "", open: false, checked: false, style: { setProperty() {}, removeProperty() {} }, dataset: {}, textContent: "", innerHTML: "",
       classList: {
         add: (...names) => names.forEach((name) => classes.add(name)),
         remove: (...names) => names.forEach((name) => classes.delete(name)),
         contains: (name) => classes.has(name),
         toggle: (name, on = !classes.has(name)) => on ? classes.add(name) : classes.delete(name),
       },
-      addEventListener() {}, setAttribute() {}, focus() {}, select() {},
+      listeners: {},
+      addEventListener(type, fn, capture) { if (!capture) (this.listeners[type] ||= []).push(fn); },
+      dispatchEvent(event) { for (const fn of this.listeners[event.type] || []) fn(event); },
+      setAttribute() {}, focus() {}, select() {}, blur() {}, scrollTo() {}, matches: () => false,
       append() {}, after() {}, appendChild(child) { child.parentElement = this; return child; },
       showModal() { this.open = true; }, close() { this.open = false; },
       contains: () => false, querySelector: () => null, querySelectorAll: () => [],
@@ -32,7 +35,7 @@ function appFixture(files) {
   };
   for (const match of html.matchAll(/id="([^"]+)"/g)) nodes.set(match[1], makeNode());
   const rendered = new Set([...appSource().matchAll(/id="([A-Za-z][\w-]*)"/g)].map((match) => match[1]));
-  const generic = { classList: { add() {}, remove() {}, toggle() {}, contains: () => false }, addEventListener() {}, style: {} };
+  const generic = { classList: { add() {}, remove() {}, toggle() {}, contains: () => false }, addEventListener() {}, scrollTo() {}, style: {} };
   const bridge = {
     getLibrary: async () => ({ files, hasMpv: true }),
     getSpace: async () => ({}),
@@ -47,10 +50,11 @@ function appFixture(files) {
         assert.ok(nodes.has(id), `Missing HTML element: ${id}`);
         return nodes.get(id);
       },
-      querySelector: () => generic, querySelectorAll: () => [],
+      querySelector: (selector) => (selector.startsWith("dialog[open]") ? null : generic), querySelectorAll: () => [],
     },
     localStorage: { getItem: () => null, setItem() {} },
-    setTimeout: () => 0, clearTimeout() {}, requestAnimationFrame: () => 0, queueMicrotask, URL,
+    setTimeout: () => 0, clearTimeout() {}, requestAnimationFrame: () => 0, queueMicrotask, URL, performance,
+    Event: class { constructor(type) { this.type = type; } },
     window: {
       lumex: bridge, addEventListener() {},
       matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
@@ -67,9 +71,9 @@ function appFixture(files) {
   loadAppModules(context);
   const source = fs.readFileSync(path.join(rendererDir, "app.js"), "utf8");
   vm.runInContext(source.slice(0, source.indexOf("/* Boot */")) + `
-    window.testApi = { loadLibrary, renderMovies };
+    window.testApi = { loadLibrary, renderMovies, navigateBack, openMoviePage, movies: () => allMovies };
   })();`, context);
-  return { api: context.window.testApi, list: nodes.get("movieList") };
+  return { api: context.window.testApi, list: nodes.get("movieList"), nodes, bridge };
 }
 
 test("Home renders Continue Watching, generated shelves and All Movies as markup", async () => {
@@ -85,6 +89,63 @@ test("Home renders Continue Watching, generated shelves and All Movies as markup
   assert.match(list.innerHTML, /data-home-row="shelf-picks"/);
   assert.match(list.innerHTML, /data-home-row="all"/);
   assert.match(list.innerHTML, /class="movie-card/);
+});
+
+test("library search shows one card per matching show, filters by kind, and Back from a show returns to it", async () => {
+  const episode = (n) => ({ path: `Andor/S01E0${n}.mkv`, name: `Andor.S01E0${n}.mkv`, size: 1, isVideo: true,
+    episode: { show: "Andor", showKey: "andor", showYear: "", season: 1, episode: n, episodeTitle: `Title ${n}`, source: "auto" } });
+  const { api, list, nodes } = appFixture([
+    episode(1), episode(2), { path: "Andor.Making.Of.2023.mkv", name: "Andor.Making.Of.2023.mkv", size: 2, isVideo: true },
+  ]);
+  const input = nodes.get("searchInput");
+  const search = (text) => { input.value = text; input.dispatchEvent({ type: "input" }); };
+  const pick = (type) => nodes.get("searchTypeFilter").dispatchEvent({ type: "click", target: { closest: () => ({ dataset: { searchType: type } }) } });
+  const count = (pattern) => (list.innerHTML.match(pattern) || []).length;
+  const shows = /data-show-key="andor"/g;
+  const files = /data-idx="/g;
+  await api.loadLibrary(false);
+
+  search("andor");
+  assert.equal(nodes.get("searchTypeFilter").hidden, false);
+  assert.deepEqual([count(shows), count(files) > 0], [1, true]);
+  assert.doesNotMatch(list.innerHTML, /Title 1/);
+  pick("shows");
+  assert.deepEqual([count(shows), count(files)], [1, 0]);
+  pick("movies");
+  assert.deepEqual([count(shows), count(files) > 0], [0, true]);
+  search("zzz");
+  assert.match(list.innerHTML, /No movies in your library match "zzz"/);
+
+  search("andor");
+  pick("shows");
+  list.dispatchEvent({ type: "click", target: { closest: (s) => s === "[data-show-key]" ? { dataset: { showKey: "andor" } } : null } });
+  assert.match(list.innerHTML, /class="show-page"/);
+  assert.equal(input.value, "");
+  search("making");
+  assert.match(list.innerHTML, /Making/, "typing on a show page searches the library");
+  search("");
+  assert.match(list.innerHTML, /class="show-page"/);
+  api.navigateBack();
+  assert.equal(input.value, "andor");
+  assert.equal(count(shows), 1);
+});
+
+test("an episode page leads with the episode, not the show, before and after the show's description arrives", async () => {
+  const { api, nodes, bridge } = appFixture([{ path: "Andor/S01E06.mkv", name: "Andor.S01E06.mkv", size: 1, isVideo: true,
+    episode: { show: "Andor", showKey: "andor", showYear: "", season: 1, episode: 6, episodeTitle: "The Eye", source: "auto" } }]);
+  bridge.getShowDescription = async () => ({ originalTitle: "Andor", overview: "Series text", year: "2022", genres: [], cast: ["Diego Luna"], backdropUrls: [], details: {} });
+  await api.loadLibrary(false);
+  const movie = api.movies()[0];
+  api.openMoviePage(movie);
+  const html = () => nodes.get("moviePageContent").innerHTML;
+  for (let i = 0; i < 2; i++) {
+    assert.match(html(), /<h1 id="moviePageTitle" tabindex="-1">The Eye<\/h1>/);
+    assert.match(html(), /data-page-action="open-show" data-show="andor"[^>]*>Andor<\/button> · S01E06/);
+    await new Promise(setImmediate);
+  }
+  assert.match(html(), /Series text/);
+  assert.match(html(), /About the show/);
+  assert.equal(movie.originalTitle || "", "", "the show's name does not become the episode's");
 });
 
 /* commitLibraryList against a small DOM that understands the markup used below. */

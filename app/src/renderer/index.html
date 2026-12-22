@@ -71,7 +71,7 @@
       <span class="search-icon" aria-hidden="true">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
       </span>
-      <input id="searchInput" type="text" placeholder="Search" aria-label="Search movies" title="Search titles, formats, and folders (/)" autocomplete="off" spellcheck="false" />
+      <input id="searchInput" type="text" placeholder="Search" aria-label="Search movies and shows" title="Search titles, formats, and folders (/)" autocomplete="off" spellcheck="false" />
       <div class="search-right">
         <button class="clear-btn" id="clearSearchBtn" type="button" aria-label="Clear search" title="Clear (Esc)">
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
@@ -250,6 +250,11 @@
     </div>
   </div>
 
+  <div class="show-season-tabs search-type-filter" id="searchTypeFilter" role="group" aria-label="Search in" hidden>
+    <button class="show-season-tab active" type="button" data-search-type="all" aria-pressed="true">All</button>
+    <button class="show-season-tab" type="button" data-search-type="movies" aria-pressed="false">Movies</button>
+    <button class="show-season-tab" type="button" data-search-type="shows" aria-pressed="false">Shows</button>
+  </div>
   <main class="movie-sheet is-grid" id="movieList" aria-live="polite"></main>
   <section class="discover-results" id="discoverResults" aria-labelledby="discoverResultsTitle" hidden></section>
   <section class="dw-page" id="discoverPage" aria-label="Discover movies" hidden></section>
@@ -689,14 +694,21 @@
         <section class="settings-pane" id="settingsPaneDeepClean" role="tabpanel" aria-labelledby="settingsTabDeepClean" data-settings-pane="deep-clean" hidden>
           <div class="settings-pane-head">
             <h4>Deep Clean</h4>
-            <p>When queued re-encodes are allowed to run.</p>
+            <p>How queued re-encodes and smaller copies run.</p>
           </div>
           <div class="settings-card">
             <label class="settings-check-row settings-card-row">
               <input id="deepCleanIdleOnlyCheck" type="checkbox" />
               <span class="settings-check-text">
                 <strong>Only start when nothing is playing</strong>
-                <span class="folder-hint">Queued Deep Cleans wait until playback stops before they begin.</span>
+                <span class="folder-hint">Queued Deep Cleans and smaller copies wait until playback stops before they begin.</span>
+              </span>
+            </label>
+            <label class="settings-check-row settings-card-row">
+              <input id="movieCopyTempDiskCheck" type="checkbox" />
+              <span class="settings-check-text">
+                <strong>Use temporary disk space for faster copies</strong>
+                <span class="folder-hint">Smaller copies of URL and cloud imports are made during the download instead of downloading the movie again. This needs free space for the whole movie on this computer until its copies are done.</span>
               </span>
             </label>
           </div>
@@ -962,6 +974,11 @@
         <div class="settings-range-head"><span>Estimated time</span><output id="downloadTime" for="downloadMode downloadCloudSpeed downloadPrioritizeSpeed"></output></div>
       </div>
       <p class="folder-hint" id="downloadHint"></p>
+      <section class="download-copies" id="downloadCopies" aria-labelledby="downloadCopiesHeading">
+        <h4 id="downloadCopiesHeading">Smaller copies</h4>
+        <p class="folder-hint">MP4s kept next to the movie in your cloud, so a phone can download them right away. They are made in the background and never change the movie.</p>
+        <div id="downloadCopyRows"></div>
+      </section>
     </div>
     <div class="modal-foot">
       <button class="btn" type="button" id="downloadCancel">Cancel</button>
@@ -1231,6 +1248,17 @@
     </div>
     <div class="modal-foot"><button class="btn" type="button" data-close-classify>Cancel</button><button class="btn btn-primary" id="classifySaveBtn" type="submit">Save</button></div>
   </form>
+</dialog>
+
+<dialog class="folder-dialog" id="episodeFileDialog" aria-labelledby="episodeFileHeading" aria-describedby="episodeFileHint">
+  <div class="modal-head"><h3 id="episodeFileHeading">Add episode</h3><button class="btn" type="button" data-close-episode-file aria-label="Close">Close</button></div>
+  <div class="modal-body">
+    <p class="folder-hint" id="episodeFileHint"></p>
+    <input id="episodeFileSearch" class="folder-search" type="search" placeholder="Search your library…" aria-label="Search library files" autocomplete="off" />
+    <div class="folder-choices" id="episodeFileChoices"></div>
+    <p class="folder-error" id="episodeFileError" role="alert"></p>
+  </div>
+  <div class="modal-foot"><button class="btn" type="button" data-close-episode-file>Cancel</button><button class="btn" id="episodeFilePickBtn" type="button">Choose from this computer…</button></div>
 </dialog>
 
 <div class="modal-backdrop" id="editModalBackdrop" aria-hidden="true" inert>
@@ -1522,6 +1550,11 @@
                 <input id="urlDeepCleanCheck" type="checkbox" />
                 <span>Deep clean (clean the container at full speed, then re-encode in the background — maximum safety, may drop Dolby Vision / Atmos)</span>
               </label>
+              <div class="confirm-copies deep-clean-check" role="group" aria-label="Smaller copies" data-copy-checks="url">
+                <span>Also keep a smaller MP4 copy for downloading to a phone, made in the background</span>
+                <label class="confirm-check upload-move-check"><input type="checkbox" value="1080p" /><span>1080p (about 2.3 GB per hour)</span></label>
+                <label class="confirm-check upload-move-check"><input type="checkbox" value="4k" /><span>4K at a lower bitrate, for 4K movies (about 7 GB per hour)</span></label>
+              </div>
             </div>
             </div>
           </div>
@@ -1606,6 +1639,11 @@
               <input id="uploadDeepCleanCheck" type="checkbox" />
               <span>Deep clean (clean the container at full speed, then re-encode in the background — maximum safety, may drop Dolby Vision / Atmos)</span>
             </label>
+            <div class="confirm-copies deep-clean-check" role="group" aria-label="Smaller copies" data-copy-checks="upload">
+              <span>Also keep a smaller MP4 copy for downloading to a phone, made in the background</span>
+              <label class="confirm-check upload-move-check"><input type="checkbox" value="1080p" /><span>1080p (about 2.3 GB per hour)</span></label>
+              <label class="confirm-check upload-move-check"><input type="checkbox" value="4k" /><span>4K at a lower bitrate, for 4K movies (about 7 GB per hour)</span></label>
+            </div>
           </div>
           </div>
           </div>
@@ -1685,6 +1723,11 @@
               <input id="cloudImportDeepCleanCheck" type="checkbox" />
               <span>Deep clean (clean the container at full speed, then re-encode in the background — maximum safety, may drop Dolby Vision / Atmos)</span>
             </label>
+            <div class="confirm-copies deep-clean-check" role="group" aria-label="Smaller copies" data-copy-checks="cloud">
+              <span>Also keep a smaller MP4 copy for downloading to a phone, made in the background</span>
+              <label class="confirm-check upload-move-check"><input type="checkbox" value="1080p" /><span>1080p (about 2.3 GB per hour)</span></label>
+              <label class="confirm-check upload-move-check"><input type="checkbox" value="4k" /><span>4K at a lower bitrate, for 4K movies (about 7 GB per hour)</span></label>
+            </div>
           </div>
           </div>
           </div>

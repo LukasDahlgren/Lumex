@@ -75,7 +75,7 @@ const LumexShows = window.createLumexShows({
   get ICONS() { return ICONS; },
   $, escapeHtml, safeImageUrl, imageLoadedClass, hasResumeTimestamp, resumePosition, isPlaybackFinished, formatDuration,
   navigateToView, renderMovies, updateStatsBar, showToast, showUndoToast,
-  currentMovie, refreshCloudState, loadLibrary, folderMovies,
+  currentMovie, refreshCloudState, loadLibrary, folderMovies, resolveDisplay,
   // playback.js is initialized further down, so these resolve when shows.js calls them.
   playMovie: (...args) => playMovie(...args),
   focusLivePlayback: (movie) => focusLivePlayback(movie),
@@ -734,13 +734,16 @@ function showLibraryView(folder, filter, scrollTop = 0) {
   if (mainPane) mainPane.scrollTop = scrollTop;
 }
 
-function navigateToView(folder, filter) {
+function navigateToView(folder, filter, { keepSearch = false } = {}) {
   folder = folder || null;
   if (!folder && filter === "all") return navigateHome();
   lastBack.at = -Infinity;
   const sameView = activeFolder === folder && activeFilter === filter;
   const scrollTop = libraryScrollTop();
-  if (!sameView) viewHistory.push({ folder: activeFolder, filter: activeFilter, scrollTop });
+  if (!sameView) {
+    const search = keepSearch ? $("searchInput").value.trim() : "";
+    viewHistory.push({ folder: activeFolder, filter: activeFilter, scrollTop, search });
+  }
   showLibraryView(folder, filter, sameView ? scrollTop : 0);
 }
 
@@ -757,7 +760,12 @@ function navigateViewBack() {
     return false;
   }
   const previous = viewHistory.pop() || { folder: null, filter: "all", scrollTop: 0 };
-  showLibraryView(previous.folder, previous.filter, previous.scrollTop);
+  showLibraryView(previous.folder, previous.filter, previous.search ? 0 : previous.scrollTop);
+  if (previous.search) {
+    $("searchInput").value = previous.search;
+    $("searchInput").dispatchEvent(new Event("input"));
+    if (mainPane) mainPane.scrollTop = previous.scrollTop;
+  }
   return true;
 }
 
@@ -800,7 +808,7 @@ function validateLibrarySelection() {
     if (activeFilter === "watchlist" || (activeFilter === "discover" && window.LumexDiscoverWatchlist?.isDiscoverEnabled?.())) {
       validIds.push(activeFilter);
     }
-    if (LumexShows.isShowView(activeFilter) && LumexShows.buildShows(activeMovies).size > 0) validIds.push(activeFilter);
+    if (LumexShows.isShowView(activeFilter) && LumexShows.hasView(activeFilter)) validIds.push(activeFilter);
   }
   if (!validIds.includes(activeFilter)) activeFilter = "all";
 }
@@ -851,6 +859,17 @@ function setHtmlIfChanged(el, html) {
   lastHtmlWrites.set(el, { html, first: el.firstChild, count: el.childNodes?.length });
 }
 
+/** A search of the whole library, where the All / Movies / Shows switch applies. */
+function isLibrarySearch() {
+  return !activeFolder && Boolean($("searchInput").value.trim()) && (activeFilter === "all" || LumexShows.isShowPage(activeFilter));
+}
+
+/** Shows whose name matches the library search; each gets one card in place of its episodes. */
+function matchingShows() {
+  if (!isLibrarySearch() || getSearchType() === "movies" || ($("homeFilterSelect")?.value || "all") !== "all") return [];
+  return LumexShows.searchShows($("searchInput").value);
+}
+
 function getFilteredMovies(now) {
   const q = $("searchInput").value.trim().toLowerCase();
   const sortBy = $("sortSelect").value;
@@ -859,8 +878,13 @@ function getFilteredMovies(now) {
   const continuePaths = activeFilter === "continue"
     ? new Set(LumexShows.continueWatching(allMovies.filter((m) => !m.archived)).map((m) => m.path)) : null;
 
+  const searchType = isLibrarySearch() ? getSearchType() : "all";
+  const showEpisodes = new Set(matchingShows().flatMap((show) => show.episodes));
+
   const filtered = folderMovies().filter((m) => {
     if (!listsEpisodes && LumexShows.isEpisode(m)) return false;
+    if (searchType !== "all" && LumexShows.isEpisode(m) !== (searchType === "shows")) return false;
+    if (showEpisodes.has(m)) return false;
     if (activeFilter === "archived") {
       if (!m.archived) return false;
     } else {
@@ -1627,7 +1651,7 @@ function renderMovies(opts = {}) {
   window.LumexDiscoverWatchlist?.renderView(null);
   const isHome = !activeFolder && activeFilter === "all" && !hasSearch;
 
-  if (!activeFolder && LumexShows.isShowView(activeFilter)) {
+  if (!activeFolder && LumexShows.isShowView(activeFilter) && !isLibrarySearch()) {
     libraryCommit = null;
     const isShowPage = activeFilter !== LumexShows.SHOW_FILTER;
     if (isShowPage) topStrip.hidden = true;
@@ -1739,13 +1763,14 @@ function renderMovies(opts = {}) {
   if (restoreControlFocus) $(focusedControlId)?.focus({ preventScroll: true });
 
   const filtered = getFilteredMovies(now);
+  const showCards = matchingShows().map((show) => LumexShows.showCardHtml(show));
   window._renderedMovies = filtered;
   renderMoviePage();
-  updateStatsBar(filtered.length);
+  updateStatsBar(filtered.length + showCards.length);
 
   if (selectedIdx >= filtered.length) selectedIdx = filtered.length - 1;
 
-  if (!filtered.length) {
+  if (!filtered.length && !showCards.length) {
     libraryCommit = null;
     if (keepContextMenu) movieActions.movieContextTarget = null;
     if (activeFilter === "favorites" && !hasSearch) {
@@ -1756,8 +1781,9 @@ function renderMovies(opts = {}) {
     const isFiltered = hasSearch || activeFilter !== "all" || hasHomeFilter;
     // A plain search that misses is an answer ("you don't have it"), not a filter problem:
     // one quiet line, with the "Not in your library" row right below it.
-    if (hasSearch && !activeFolder && activeFilter === "all" && !hasHomeFilter) {
-      list.innerHTML = `<p class="search-no-match">No movies in your library match "${escapeHtml($("searchInput").value.trim())}"</p>`;
+    if (isLibrarySearch() && !hasHomeFilter) {
+      const missed = { all: "Nothing in your library matches", movies: "No movies in your library match", shows: "No shows in your library match" }[getSearchType()];
+      list.innerHTML = `<p class="search-no-match">${missed} "${escapeHtml($("searchInput").value.trim())}"</p>`;
       return;
     }
     const clearLabel = hasSearch && (hasHomeFilter || activeFilter !== "all") ? "Clear filters" : "Clear filter";
@@ -1788,7 +1814,7 @@ function renderMovies(opts = {}) {
     return;
   }
 
-  commitLibraryList(list, [libraryUnit("", filtered.map((m, idx) => renderMovieCard(m, idx, { landscape: isContinuePage })))], "grid");
+  commitLibraryList(list, [libraryUnit("", [...showCards, ...filtered.map((m, idx) => renderMovieCard(m, idx, { landscape: isContinuePage }))])], "grid");
   if (keepContextMenu) {
     movieActions.movieContextTarget = selectedIdx >= 0
       ? list.querySelector(`.movie-card[data-idx="${selectedIdx}"], .movie-row[data-idx="${selectedIdx}"]`)
@@ -1840,7 +1866,7 @@ const addMovie = window.LumexAddMovie.init({
 });
 const {
   summarizeUrl, setAddMode, setAddMovieDialog, addLocalMovies, addPathsToUploadQueue,
-  pickLocalMovies, pickUploadFiles, renderUploadQueue, startLocalUpload,
+  pickLocalMovies, pickUploadFiles, renderUploadQueue, selectedMovieCopies, startLocalUpload,
 } = addMovie;
 /* Edit movie dialog (app/edit-modal.js) */
 const editModal = window.LumexEditModal.init({
@@ -2208,7 +2234,9 @@ const {
 const { downloadMovie, copyUrl } = window.LumexDownloadDialog.init({
   $, lumex, ICONS,
   getMetaVideoCodec, humanSize, isLocalMovie, movieAverageBitrate, movieLocation,
-  pollJobs, refreshDriveThroughput, renderFooterStatus, showToast,
+  escapeHtml, isRemoteMovie, loadLibrary, pollJobs, refreshDriveThroughput, renderFooterStatus, showToast,
+  get allMovies() { return allMovies; },
+  get queueItems() { return transfers.deepCleanItems; },
   get appInfo() { return appInfo; },
   get driveThroughput() { return moviePageUi.driveThroughput; },
   set streamBase(value) { streamBase = value; },
@@ -2362,7 +2390,7 @@ window.addEventListener("drop", async (e) => {
   const move = uploadPaneActive ? $("uploadMoveCheck").checked : false;
   const deepClean = uploadPaneActive ? Boolean($("uploadDeepCleanCheck")?.checked) : false;
 
-  const ok = await startLocalUpload(videoPaths, dest, move, deepClean);
+  const ok = await startLocalUpload(videoPaths, dest, move, deepClean, uploadPaneActive ? selectedMovieCopies("upload") : []);
   if (ok && skipped > 0) {
     showToast(`Queued ${videoPaths.length} video(s) (${skipped} non-video skipped)`, "ok");
   }
@@ -2577,9 +2605,9 @@ document.querySelector(".main-pane")?.addEventListener("scroll", () => closeCust
 /* Index search and "Not in your library" results (app/discover-search.js) */
 const {
   indexSearchUrlKey, getIndexSearchTemplate, isValidIndexTemplate, openMovieOnIndex,
-  syncDiscoverVisibility, discoverMovieFor, openDiscoverMoviePage,
+  syncDiscoverVisibility, discoverMovieFor, openDiscoverMoviePage, getSearchType,
 } = window.LumexDiscoverSearch.init({
-  $, lumex, ICONS, escapeHtml, imageLoadedClass, safeImageUrl, showToast, openMoviePage,
+  $, lumex, ICONS, LumexShows, escapeHtml, imageLoadedClass, safeImageUrl, showToast, openMoviePage, renderMovies, isLibrarySearch,
   get activeFilter() { return activeFilter; },
   get activeFolder() { return activeFolder; },
   get allMovies() { return allMovies; },
@@ -2588,7 +2616,7 @@ const {
 
 /* Keyboard Shortcuts */
 document.addEventListener("keydown", (e) => {
-  if ($("hdrDialog").open || $("downloadDialog").open) return;
+  if ($("hdrDialog").open || $("downloadDialog").open || $("classifyDialog").open || $("episodeFileDialog").open) return;
   if ($("folderEditor").open || $("folderPicker").open || $("settingsDialog")?.open) return;
   const tag = document.activeElement ? document.activeElement.tagName : "";
   const inInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
@@ -2771,6 +2799,8 @@ const { shareMovieToTv, toggleTvPickMovie } = window.LumexTvSettings.init({
   refreshDeepCleanQueue,
   getDeepCleanIdleOnly: () => transfers.deepCleanIdleOnly,
   setDeepCleanIdleOnly: (value) => { transfers.deepCleanIdleOnly = value; },
+  getMovieCopyTempDisk: () => transfers.movieCopyTempDisk,
+  setMovieCopyTempDisk: (value) => { transfers.movieCopyTempDisk = value; },
   getIndexSearchTemplate,
   isValidIndexTemplate,
   indexSearchUrlKey,

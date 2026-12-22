@@ -191,6 +191,7 @@ const { loadCloudImportRemotes, scanCloudImportRemote, startCloudImport, remotes
   humanSize,
   showToast,
   selectedAddFolderId,
+  selectedMovieCopies,
   getRemoteName: () => host.remoteName,
   setAddMovieDialog,
   pollJobs,
@@ -326,13 +327,18 @@ async function pickUploadFiles() {
   }
 }
 
-async function startLocalUpload(paths, dest = "", move = false, deepClean = false) {
+/** The smaller copies ticked in one Add Movie pane ("url", "upload" or "cloud"). */
+function selectedMovieCopies(pane) {
+  return Array.from(document.querySelectorAll(`[data-copy-checks="${pane}"] input:checked`), (input) => input.value);
+}
+
+async function startLocalUpload(paths, dest = "", move = false, deepClean = false, copies = []) {
   if (!paths || !paths.length) {
     showToast("Select at least one video file first", "err");
     return false;
   }
   try {
-    const data = await lumex.uploadFiles({ paths, dest, move, deepClean, folderId: selectedAddFolderId() });
+    const data = await lumex.uploadFiles({ paths, dest, move, deepClean, copies, folderId: selectedAddFolderId() });
     if (!data || !data.ok) {
       throw new Error((data && data.error) || "Failed to start upload");
     }
@@ -421,7 +427,7 @@ $("startUploadBtn").addEventListener("click", async () => {
   const btn = $("startUploadBtn");
   btn.disabled = true;
   try {
-    const ok = await startLocalUpload([...queuedUploadPaths], dest, move, deepClean);
+    const ok = await startLocalUpload([...queuedUploadPaths], dest, move, deepClean, selectedMovieCopies("upload"));
     if (ok) {
       queuedUploadPaths = [];
       renderUploadQueue();
@@ -464,6 +470,7 @@ $("startCopyBtn").addEventListener("click", async () => {
     folderId: selectedAddFolderId(),
     cookie: $("cookieInput").value.trim(),
     deepClean: Boolean($("urlDeepCleanCheck")?.checked),
+    copies: selectedMovieCopies("url"),
   };
   $("cookieInput").value = "";
   try {
@@ -502,6 +509,7 @@ return {
   pickLocalMovies,
   pickUploadFiles,
   renderUploadQueue,
+  selectedMovieCopies,
   startLocalUpload,
 };
 }

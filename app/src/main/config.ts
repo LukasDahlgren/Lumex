@@ -204,6 +204,14 @@ export function getDescriptionCachePath(): string {
   return path.join(getDataDir(), "movie-description-cache.json");
 }
 
+export function getAddedShowsPath(): string {
+  return path.join(getDataDir(), "added-shows.json");
+}
+
+export function getEpisodeTitlesPath(): string {
+  return path.join(getDataDir(), "episode-titles.json");
+}
+
 export function getDiscoverCachePath(): string {
   return path.join(getDataDir(), "discover-cache.json");
 }
@@ -230,6 +238,15 @@ export function getDlnaSettingsPath(): string {
 
 export function getDeepCleanQueuePath(): string {
   return path.join(getDataDir(), "deep-clean-queue.json");
+}
+
+export function getMovieCopiesPath(): string {
+  return path.join(getDataDir(), "movie-copies.json");
+}
+
+/** Temporary movies that smaller copies are made from. Emptied on every launch. */
+export function getCopySourcesDir(): string {
+  return path.join(getDataDir(), "copy-sources");
 }
 
 export function getWindowStatePath(): string {

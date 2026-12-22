@@ -12,6 +12,7 @@ import type {
   DownloadQuality,
   DeepCleanQueueState,
   LibraryRawItem,
+  MovieCopyKind,
   CopyUrlRequest,
   ImportCloudRequest,
   TransferJob,
@@ -21,6 +22,7 @@ import {
   createRcloneEnv,
   findFfmpeg,
   findFreePort,
+  getCopySourcesDir,
   getDeepCleanQueuePath,
   getResolvedBins,
   REMOTE,
@@ -56,7 +58,9 @@ import {
   scanExternalTransfers as scanExternalRcloneTransfers,
   stopExternalTransfer as stopExternalRcloneTransfer,
 } from "./jobs-external";
+import { clearTempSources, localFileSource, TempFileSource, type CopySource } from "./copy-sources";
 import { createDeepCleanQueue, isCleanStageFor, type DeepCleanOutcome, type DeepCleanQueue } from "./deep-clean-queue";
+import { addMovieCopy, getMovieCopies, MOVIE_COPY_LABELS, movieCopyPath, movieCopyQuality, parseMovieCopyKinds } from "./movie-copies";
 import { cleanJournalDir, cleanRecovery, pendingCleanPaths, recoverCleanSwap, writeCleanJournal } from "./jobs-clean-recovery";
 
 export {
@@ -77,6 +81,7 @@ type QueueItem =
       dest: string;
       cookie: string;
       deepClean?: boolean;
+      copies?: MovieCopyKind[];
       folderId?: string;
     }
   | {
@@ -87,6 +92,7 @@ type QueueItem =
       dest: string;
       move: boolean;
       deepClean?: boolean;
+      copies?: MovieCopyKind[];
       folderId?: string;
     }
   | {
@@ -98,6 +104,7 @@ type QueueItem =
       dest: string;
       removeSource: boolean;
       deepClean?: boolean;
+      copies?: MovieCopyKind[];
       folderId?: string;
     }
   | {
@@ -118,7 +125,17 @@ type QueueItem =
       /** Set for runs started by the background Deep Clean queue. */
       queueId?: string;
       onStage?: (stage: string | undefined) => void;
+    }
+  | {
+      kind: "movie-copy";
+      jobId: string;
+      relPath: string;
+      copy: MovieCopyKind;
+      queueId: string;
+      onStage: (stage: string | undefined) => void;
     };
+
+type BackgroundRun = { queueId: string; onStage: (stage: string | undefined) => void };
 
 const jobs = new Map<string, TransferJob>();
 const jobProcs = new Map<string, ChildProcess>();
@@ -230,6 +247,7 @@ function notifyJobsChanged(): void {
 // --- Background Deep Clean queue -------------------------------------------------
 // Transfers run Clean container inline at network speed. Deep Clean is a separate,
 // persistent, one-at-a-time background step that reuses the cloud cleaner below.
+// Smaller copies wait in the same queue, since both need the video encoder.
 
 const cleanWaiters = new Map<string, (outcome: DeepCleanOutcome) => void>();
 let shuttingDown = false;
@@ -246,7 +264,9 @@ function getDeepQueue(): DeepCleanQueue {
   deepQueue ??= createDeepCleanQueue({
     file: getDeepCleanQueuePath(),
     start: (entry, hooks) => {
-      const jobId = enqueueCleanMovieJob(entry.path, true, { queueId: entry.id, onStage: hooks.onStage });
+      const background = { queueId: entry.id, onStage: hooks.onStage };
+      const jobId = entry.copy ? enqueueMovieCopyJob(entry.path, entry.copy, background)
+        : enqueueCleanMovieJob(entry.path, true, background);
       const done = new Promise<DeepCleanOutcome>((resolve) => cleanWaiters.set(jobId, resolve));
       return { jobId, done, cancel: async () => {
         const result = await cancelJob(jobId);
@@ -254,9 +274,57 @@ function getDeepQueue(): DeepCleanQueue {
       } };
     },
     canStart: () => !hasActivePlayers(),
-    isAlreadyDone: (relPath) => getSanitizedDrivePaths(true).includes(relPath),
+    isAlreadyDone: (relPath, copy) => copy ? getMovieCopies(relPath).some((done) => done.kind === copy)
+      : getSanitizedDrivePaths(true).includes(relPath),
+    onChange: releaseCopySources,
   });
   return deepQueue;
+}
+
+/** A movie being added whose smaller copies are made from local data instead of the cloud. */
+interface CopySourceRun {
+  source: CopySource;
+  /** The uploaded movie, or undefined when its transfer failed. */
+  done: Promise<LibraryRawItem | undefined>;
+  resolve: (published: LibraryRawItem | undefined) => void;
+  settled: boolean;
+  published?: LibraryRawItem;
+  /** "Delete after upload", which waits for the copies. */
+  deleteOriginal?: () => void;
+}
+
+const copySources = new Map<string, CopySourceRun>();
+
+/** Drops local data that no waiting or running copy needs. */
+function releaseCopySources(): void {
+  for (const [relPath, run] of [...copySources]) {
+    if (deepQueue?.hasLocal(relPath)) continue;
+    run.source.release();
+    if (!run.settled) continue;
+    copySources.delete(relPath);
+    if (run.published) run.deleteOriginal?.();
+  }
+}
+
+function startCopySource(relPath: string, copies: MovieCopyKind[], source: CopySource): CopySourceRun {
+  let resolve!: CopySourceRun["resolve"];
+  const done = new Promise<LibraryRawItem | undefined>((settle) => { resolve = settle; });
+  const run: CopySourceRun = { source, done, resolve, settled: false };
+  copySources.set(relPath, run);
+  getDeepQueue().enqueueLocal(relPath, copies);
+  return run;
+}
+
+function settleCopySource(relPath: string, run: CopySourceRun, published: LibraryRawItem | undefined): void {
+  run.settled = true;
+  run.published = published;
+  run.resolve(published);
+  if (!published || shuttingDown) {
+    copySources.delete(relPath);
+    run.source.release();
+    if (published) run.deleteOriginal?.();
+  }
+  getDeepQueue().settleLocal(relPath, Boolean(published));
 }
 
 export function enqueueDeepClean(relPath: string): { ok: boolean; queueId?: string; error?: string } {
@@ -268,8 +336,15 @@ export function enqueueDeepClean(relPath: string): { ok: boolean; queueId?: stri
   return { ok: result.ok, queueId: result.entry?.id, error: result.error };
 }
 
+export function enqueueMovieCopy(relPath: string, copy: MovieCopyKind): { ok: boolean; error?: string } {
+  if (getMovieCopies(relPath).some((done) => done.kind === copy)) return { ok: false, error: "This movie already has that copy." };
+  const { ok, error } = getDeepQueue().enqueue(relPath, copy);
+  return { ok, error };
+}
+
 /** Load the persisted queue after swap recovery, clear orphaned staging objects, then start. */
 export function startDeepCleanQueue(): void {
+  clearTempSources(getCopySourcesDir());
   void (async () => {
     await cleanRecovery;
     const queue = getDeepQueue();
@@ -295,9 +370,11 @@ export async function getDeepCleanQueueState(): Promise<DeepCleanQueueState> {
   const live = snapshot.entries.some((entry) => entry.jobId) ? await getLocalJobs() : {};
   return {
     idleOnly: snapshot.idleOnly,
+    tempDisk: snapshot.tempDisk,
     items: snapshot.entries.map((entry) => ({
       id: entry.id,
       path: entry.path,
+      ...(entry.copy ? { copy: entry.copy } : {}),
       state: entry.state,
       ...(entry.error ? { error: entry.error } : {}),
       ...(entry.jobId && live[entry.jobId] ? { job: live[entry.jobId] } : {}),
@@ -310,8 +387,21 @@ export const retryDeepClean = (id: string) => getDeepQueue().retry(String(id || 
 export const moveDeepClean = (id: string, direction: "up" | "down" | "top") =>
   getDeepQueue().move(String(id || ""), direction === "up" || direction === "top" ? direction : "down");
 export function setDeepCleanIdleOnly(idleOnly: boolean): void { getDeepQueue().setIdleOnly(idleOnly === true); }
-export function followDeepCleanRename(oldPath: string, newPath: string): void { deepQueue?.renamePath(oldPath, newPath); }
-export function dropDeepCleanMovie(relPath: string): void { deepQueue?.removePath(relPath); }
+export function setMovieCopyTempDisk(tempDisk: boolean): void { getDeepQueue().setTempDisk(tempDisk === true); }
+export function followDeepCleanRename(oldPath: string, newPath: string): void {
+  const run = copySources.get(oldPath);
+  if (run?.settled) {
+    copySources.delete(oldPath);
+    copySources.set(newPath, run);
+  }
+  deepQueue?.renamePath(oldPath, newPath);
+}
+export function dropDeepCleanMovie(relPath: string): void {
+  // The cloud movie is gone, so the user's own file stays.
+  const run = copySources.get(relPath);
+  if (run) run.deleteOriginal = undefined;
+  deepQueue?.removePath(relPath);
+}
 
 function showDesktopNotification(title: string, body: string): void {
   try {
@@ -361,6 +451,7 @@ export function enqueueCopyUrlJob(req: CopyUrlRequest): string {
   const dest = cleanSubdir(req.dest);
   const cookie = String(req.cookie || "").trim();
   const deepClean = Boolean(req.deepClean);
+  const copies = parseMovieCopyKinds(req.copies);
   const folderId = typeof req.folderId === "string" && req.folderId ? req.folderId : undefined;
 
   const jobId = crypto.randomBytes(4).toString("hex");
@@ -384,6 +475,7 @@ export function enqueueCopyUrlJob(req: CopyUrlRequest): string {
     dest,
     cookie,
     deepClean,
+    copies,
     folderId,
   });
 
@@ -392,8 +484,13 @@ export function enqueueCopyUrlJob(req: CopyUrlRequest): string {
   return jobId;
 }
 
-/** Only the local copy is converted when a custom bitrate is requested. */
-export function enqueueDownloadJob(relPath: string, localPath: string, sourceBytes?: number, quality?: DownloadQuality): string {
+/**
+ * Only the local copy is converted when a custom bitrate is requested. `moviePath` names the movie when
+ * `relPath` is one of its smaller copies.
+ */
+export function enqueueDownloadJob(
+  relPath: string, localPath: string, sourceBytes?: number, quality?: DownloadQuality, moviePath?: string,
+): string {
   const cleanPath = String(relPath || "").trim().replace(/^\/+/, "");
   const target = String(localPath || "");
   if (!cleanPath || cleanPath.includes("\0") || cleanPath.split("/").includes("..")) throw new Error("Invalid movie path.");
@@ -407,7 +504,7 @@ export function enqueueDownloadJob(relPath: string, localPath: string, sourceByt
     id: jobId,
     url: cleanPath,
     // The remote name lets the sidebar find the movie's poster and title.
-    filename: path.posix.basename(cleanPath),
+    filename: path.posix.basename(moviePath ?? cleanPath),
     dest: target,
     kind: "download",
     status: "queued",
@@ -427,6 +524,7 @@ export function enqueueImportCloudJobs(req: ImportCloudRequest): string[] {
   const dest = cleanSubdir(req.dest);
   const removeSource = Boolean(req.removeSource);
   const deepClean = Boolean(req.deepClean);
+  const copies = parseMovieCopyKinds(req.copies);
   const folderId = typeof req.folderId === "string" && req.folderId ? req.folderId : undefined;
   const baseRemote = dest ? `${REMOTE}${dest}/` : REMOTE;
   const jobIds: string[] = [];
@@ -455,6 +553,7 @@ export function enqueueImportCloudJobs(req: ImportCloudRequest): string[] {
       dest,
       removeSource,
       deepClean,
+      copies,
       folderId,
     });
     jobIds.push(jobId);
@@ -472,6 +571,7 @@ export function enqueueUploadFilesJobs(req: UploadFilesRequest): string[] {
   const dest = cleanSubdir(req.dest);
   const move = Boolean(req.move);
   const deepClean = Boolean(req.deepClean);
+  const copies = parseMovieCopyKinds(req.copies);
   const folderId = typeof req.folderId === "string" && req.folderId ? req.folderId : undefined;
   const baseRemote = dest ? `${REMOTE}${dest}/` : REMOTE;
   const jobIds: string[] = [];
@@ -509,6 +609,7 @@ export function enqueueUploadFilesJobs(req: UploadFilesRequest): string[] {
       dest,
       move,
       deepClean,
+      copies,
       folderId,
     });
     jobIds.push(jobId);
@@ -524,7 +625,7 @@ export function enqueueUploadFilesJobs(req: UploadFilesRequest): string[] {
 export function enqueueCleanMovieJob(
   relPath: string,
   deepClean = false,
-  background?: { queueId: string; onStage?: (stage: string | undefined) => void },
+  background?: BackgroundRun,
 ): string {
   const cleanPath = String(relPath || "").trim().replace(/^\/+/, "");
   if (!cleanPath) throw new Error("Invalid movie path.");
@@ -535,10 +636,27 @@ export function enqueueCleanMovieJob(
       throw new Error("This movie is already queued for cleaning.");
     }
   }
+  const jobId = addMovieJob(cleanPath, background?.queueId);
+  jobQueue.push({ kind: "clean", jobId, relPath: cleanPath, deepClean, queueId: background?.queueId, onStage: background?.onStage });
+  notifyJobsChanged();
+  void drainQueue();
+  return jobId;
+}
+
+function enqueueMovieCopyJob(relPath: string, copy: MovieCopyKind, { queueId, onStage }: BackgroundRun): string {
+  assertVideoFilename(path.posix.basename(relPath));
+  const jobId = addMovieJob(relPath, queueId);
+  jobQueue.push({ kind: "movie-copy", jobId, relPath, copy, queueId, onStage });
+  notifyJobsChanged();
+  void drainQueue();
+  return jobId;
+}
+
+/** The visible job for work on a movie that is already in the cloud. */
+function addMovieJob(relPath: string, queueId?: string): string {
   const jobId = crypto.randomBytes(4).toString("hex");
-  const dir = path.posix.dirname(cleanPath);
-  const dest = dir === "." ? REMOTE : `${REMOTE}${dir}/`;
-  if (background) {
+  const dir = path.posix.dirname(relPath);
+  if (queueId) {
     // Background runs live in the Deep Clean queue; drop the finished ones.
     for (const [id, old] of jobs) {
       if (old.queueId && old.status !== "queued" && old.status !== "running" && old.status !== "paused") jobs.delete(id);
@@ -546,17 +664,14 @@ export function enqueueCleanMovieJob(
   }
   jobs.set(jobId, {
     id: jobId,
-    url: cleanPath,
-    filename: path.posix.basename(cleanPath),
-    dest,
+    url: relPath,
+    filename: path.posix.basename(relPath),
+    dest: dir === "." ? REMOTE : `${REMOTE}${dir}/`,
     kind: "clean",
     status: "queued",
-    log: background ? "Waiting for a free transfer slot..." : "Waiting in queue...",
-    ...(background ? { queueId: background.queueId } : {}),
+    log: queueId ? "Waiting for a free transfer slot..." : "Waiting in queue...",
+    ...(queueId ? { queueId } : {}),
   });
-  jobQueue.push({ kind: "clean", jobId, relPath: cleanPath, deepClean, queueId: background?.queueId, onStage: background?.onStage });
-  notifyJobsChanged();
-  void drainQueue();
   return jobId;
 }
 
@@ -566,8 +681,8 @@ export function triggerJobQueue(): void {
 
 function drainQueue(): void {
   while (activeWorkers < MAX_TRANSFER_WORKERS && jobQueue.length > 0) {
-    // Background Deep Cleans never take a slot ahead of a transfer the user is waiting for.
-    const foreground = jobQueue.findIndex((candidate) => !(candidate.kind === "clean" && candidate.queueId));
+    // The background queue never takes a slot ahead of a transfer the user is waiting for.
+    const foreground = jobQueue.findIndex((candidate) => !("queueId" in candidate && candidate.queueId));
     const item = jobQueue.splice(foreground >= 0 ? foreground : 0, 1)[0];
     if (!item) continue;
     const job = jobs.get(item.jobId);
@@ -577,6 +692,7 @@ function drainQueue(): void {
     }
     activeWorkers += 1;
     const runner = item.kind === "clean" ? runCleanJob(item)
+      : item.kind === "movie-copy" ? runCopyJob(item)
       : item.kind === "download" ? runDownloadJob(item) : runIngestJob(item);
     void runner.finally(() => {
       activeWorkers -= 1;
@@ -670,10 +786,13 @@ async function streamRemuxToStage(
   stage: string,
   signal: AbortSignal,
   deepClean = false,
+  quality?: DownloadQuality,
+  /** Set while the input waits for a download, which must not count as a stalled conversion. */
+  waitForInput?: () => Promise<void> | undefined,
 ): Promise<number> {
   job.sourceBytes = "fileHandle" in input && input.fileHandle
     ? (await input.fileHandle.stat()).size : ("contentLength" in input ? input.contentLength : undefined);
-  job.log = deepClean ? "Deep-cleaning and uploading..." : "Remuxing and uploading...";
+  job.log = quality ? "Converting and uploading..." : deepClean ? "Deep-cleaning and uploading..." : "Remuxing and uploading...";
   let outputBytes = 0;
   const consume: RemuxStreamConsumer = async (body, attemptSignal) => {
     // Each encoder attempt gets a fresh upload. A failed hardware attempt is
@@ -740,14 +859,18 @@ async function streamRemuxToStage(
   };
   if (!ffmpegBin || !ffprobeBin) throw new Error("Install FFmpeg and ffprobe to clean movies.");
   await remuxToStream(input, consume, {
-    ffmpegBin, ffprobeBin, signal, deepClean,
-    onEncoder: encoder => { job.log = `Deep-cleaning with ${encoder.startsWith("hevc_") ? "GPU" : "CPU"} and uploading...`; },
+    ffmpegBin, ffprobeBin, signal, deepClean, quality,
+    ...(quality ? {
+      onConversion: (progress) => { if (!signal.aborted) job.conversion = progress; },
+      onDownloadDecoder: (decoder) => { if (!signal.aborted) job.downloadDecoder = decoder; },
+    } : {}),
+    onEncoder: encoder => { if (!quality) job.log = `Deep-cleaning with ${encoder.startsWith("hevc_") ? "GPU" : "CPU"} and uploading...`; },
     onIndex: (outcome) => {
       // The reserved Cues position is a conservative bound; an overrun means it needs widening.
       if (outcome === "appended") diagnosticLog("app", "Streamed upload outgrew its reserved seek index; appended the Cues instead.");
     },
     sourceOptions: {
-      waitWhilePaused: () => pausedSources.get(jobId)?.wait,
+      waitWhilePaused: () => pausedSources.get(jobId)?.wait ?? waitForInput?.(),
       onSample: (sample) => { if (job.status === "running") job.sourceStats = sample; },
     },
   });
@@ -791,6 +914,185 @@ async function openMovieBody(relPath: string, expectedBytes: number, readSignal:
   }
   // Yield to playback the way imports do.
   return prioritizePlayback(response.body, readSignal);
+}
+
+/** The movie's cloud stream, reopened for a retry only while the file is unchanged. */
+async function openCloudMovie(relPath: string, info: LibraryRawItem, signal: AbortSignal) {
+  return {
+    filename: path.posix.basename(relPath),
+    body: await openMovieBody(relPath, info.Size, signal),
+    contentLength: info.Size,
+    async reopen(retrySignal: AbortSignal) {
+      const current = await verifyRemoteFile(relPath);
+      retrySignal.throwIfAborted();
+      if (current.status !== "ok" || !isSameCloudFile(current.info, info)) {
+        throw new Error("The cloud video changed before the conversion could retry.");
+      }
+      return openMovieBody(relPath, info.Size, retrySignal);
+    },
+  };
+}
+
+function isSameCloudFile(current: LibraryRawItem | null | undefined, before: LibraryRawItem): boolean {
+  return Boolean(current) && current!.ID === before.ID && current!.Size === before.Size && current!.ModTime === before.ModTime;
+}
+
+/** Gives a verified upload its final name, never replacing a file that is already there. */
+async function publishStage(rcloneBin: string, stage: string, staged: LibraryRawItem, target: string): Promise<LibraryRawItem> {
+  let publishError: unknown;
+  try {
+    await execFileAsync(rcloneBin, ["moveto", REMOTE + stage, REMOTE + target, "--immutable", "--ignore-existing"],
+      { windowsHide: true, env: createRcloneEnv(), timeout: 60_000 });
+  } catch (error) {
+    publishError = error;
+  }
+  const remaining = await verifyRemoteFile(stage);
+  if (remaining.status === "ok") {
+    throw publishError ?? new Error("A movie with this name already exists in cloud storage.");
+  }
+  if (remaining.status !== "missing") throw new Error("Could not confirm cloud storage published the movie.");
+  const published = (await verifyRemoteFile(target)).info;
+  if (!published || published.Size !== staged.Size || published.ModTime !== staged.ModTime) {
+    throw publishError ?? new Error("Could not verify the published movie in cloud storage.");
+  }
+  return published;
+}
+
+/**
+ * Makes a smaller copy next to a cloud movie. The movie itself is only read. While the movie is still being
+ * uploaded, the copy is made from the same local data and published only after the movie.
+ */
+async function runCopyJob(item: Extract<QueueItem, { kind: "movie-copy" }>): Promise<void> {
+  const { jobId, relPath, copy } = item;
+  const job = jobs.get(jobId);
+  if (!job || job.status !== "queued") {
+    settleCleanJob(jobId, { status: shuttingDown ? "interrupted" : "cancelled" });
+    return;
+  }
+  let outcome: DeepCleanOutcome = { status: "cancelled" };
+  const { rclone: rcloneBin, ffprobe: ffprobeBin } = getResolvedBins();
+  const controller = new AbortController();
+  const { signal } = controller;
+  jobAborts.set(jobId, () => controller.abort());
+  const target = movieCopyPath(relPath, copy);
+  const name = path.posix.parse(relPath).name;
+  const run = copySources.get(relPath);
+  let input: Parameters<typeof remuxToStream>[0] | undefined;
+  let original: LibraryRawItem | undefined;
+  let stagedPath: string | undefined;
+  const owned: string[] = [];
+  const claim = (used: string): void => {
+    if (pendingCleanPaths.has(used) || ingestPaths.has(used)) throw new Error("Another transfer is already using this movie.");
+    ingestPaths.add(used);
+    owned.push(used);
+  };
+  /** Takes over the movie once its transfer has finished with it. */
+  const claimMovie = async (): Promise<LibraryRawItem> => {
+    if (original) return original;
+    if (run && !run.settled) {
+      signal.throwIfAborted();
+      job.log = "Waiting for the movie to finish uploading...";
+      await new Promise<void>((resolve, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        void run.done.then(() => resolve());
+      });
+    }
+    signal.throwIfAborted();
+    claim(relPath);
+    const found = await verifyRemoteFile(relPath);
+    if (found.status === "missing") throw new Error("Movie was not found in cloud storage.");
+    if (found.status !== "ok" || !found.info) throw new Error(found.error || "Could not check movie in cloud storage.");
+    original = found.info;
+    return original;
+  };
+  // Without its movie there is nothing to copy.
+  void run?.done.then((published) => { if (!published) controller.abort(); });
+  try {
+    if (!rcloneBin) throw new Error("rclone was not found. Install rclone and configure movies-crypt:.");
+    job.status = "running";
+    job.startedAt = Date.now() / 1000;
+    job.log = "Checking movie in cloud storage...";
+    notifyJobsChanged();
+
+    await cleanRecovery;
+    signal.throwIfAborted();
+    claim(target);
+    if (!run || run.settled) await claimMovie();
+    const existing = await verifyRemoteFile(target);
+    if (existing.status !== "ok" && existing.status !== "missing") {
+      throw new Error(existing.error || "Could not check destination in cloud storage.");
+    }
+    // Another computer can have made this copy already.
+    let finished = existing.status === "ok" ? existing.info : undefined;
+    if (!finished) {
+      signal.throwIfAborted();
+      const stage = path.posix.join(path.posix.dirname(relPath), `.lumex-copy-${crypto.randomUUID()}.stage.mp4`);
+      stagedPath = stage;
+      item.onStage(stage);
+      const convert = (from: typeof input & {}, waitForInput?: () => Promise<void> | undefined) => {
+        input = from;
+        return streamRemuxToStage(jobId, job, rcloneBin, findFfmpeg(), ffprobeBin, from, stage, signal, true,
+          movieCopyQuality(copy), waitForInput);
+      };
+      let outputBytes: number | undefined;
+      // The movie can have been cleaned or replaced since it was added.
+      if (run?.source.usable() && (!original || (run.published && isSameCloudFile(original, run.published)))) {
+        const { source } = run;
+        try {
+          outputBytes = await convert(await source.input(signal), () => source.waiting());
+        } catch (error) {
+          signal.throwIfAborted();
+          if (source.usable()) throw error;
+        }
+        if (!source.usable()) {
+          diagnosticLog("app", `Reading ${relPath} back from the cloud for its smaller copy: the local data is no longer available.`);
+          outputBytes = undefined;
+        }
+      }
+      if (outputBytes === undefined) {
+        const info = await claimMovie();
+        outputBytes = await convert(await openCloudMovie(relPath, info, signal));
+      }
+      job.log = "Verifying the copy in cloud storage...";
+      const staged = (await verifyRemoteFile(stage)).info;
+      if (!staged?.Size || staged.Size !== outputBytes || !staged.ModTime) {
+        throw new Error("Could not verify the smaller copy in cloud storage.");
+      }
+      // A movie renamed or replaced meanwhile must not get a copy it does not match.
+      const movie = await claimMovie();
+      if (!isSameCloudFile((await verifyRemoteFile(relPath)).info, movie)) {
+        throw new Error("The movie changed while its copy was being made. Try again.");
+      }
+      signal.throwIfAborted();
+      publishingJobs.add(jobId);
+      finished = await publishStage(rcloneBin, stage, staged, target);
+      stagedPath = undefined;
+    }
+    await claimMovie();
+    addMovieCopy({ path: target, size: finished.Size, modTime: finished.ModTime });
+    markStreamDirty(target);
+    job.status = "done";
+    job.exitCode = 0;
+    job.log = "The smaller copy is ready to download.";
+    outcome = { status: "done" };
+    showDesktopNotification("Smaller Copy Ready", `The ${MOVIE_COPY_LABELS[copy]} copy of ${name} is ready to download.`);
+  } catch (error) {
+    if (!signal.aborted) {
+      job.status = "error";
+      job.log = error instanceof Error ? error.message : String(error);
+      outcome = { status: "failed", error: job.log };
+      showDesktopNotification("Smaller Copy Failed", `${name}: ${job.log}`);
+    }
+  } finally {
+    controller.abort();
+    if (input && "body" in input && !input.body.locked) void input.body.cancel().catch(() => {});
+    await cleanupStagedRemoteFile(rcloneBin, stagedPath);
+    item.onStage(undefined);
+    publishingJobs.delete(jobId);
+    for (const used of owned) ingestPaths.delete(used);
+    jobAborts.delete(jobId);
+    settleCleanJob(jobId, outcome.status === "cancelled" && shuttingDown ? { status: "interrupted" } : outcome);
+  }
 }
 
 async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise<void> {
@@ -855,20 +1157,7 @@ async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise
 
     signal.throwIfAborted();
     job.log = "Connecting to cloud stream...";
-    input = {
-      filename: fileName,
-      body: await openMovieBody(relPath, originalInfo.Size, signal),
-      contentLength: originalInfo.Size,
-      async reopen(retrySignal) {
-        const current = await verifyRemoteFile(relPath);
-        retrySignal.throwIfAborted();
-        if (current.status !== "ok" || !current.info || current.info.ID !== originalInfo.ID ||
-            current.info.Size !== originalInfo.Size || current.info.ModTime !== originalInfo.ModTime) {
-          throw new Error("The cloud video changed before Deep Clean could retry.");
-        }
-        return openMovieBody(relPath, originalInfo.Size, retrySignal);
-      },
-    };
+    input = await openCloudMovie(relPath, originalInfo, signal);
 
     const swapId = crypto.randomUUID();
     const stage = `${prefix}.lumex-clean-${swapId}.stage.mkv`;
@@ -923,6 +1212,8 @@ async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise
     pendingCleanPaths.delete(relPath);
     pendingCleanPaths.delete(target);
     if (!published) throw new Error("Could not publish the cleaned movie. The original was preserved.");
+    // Cleaning can change the extension; other queued work on this movie follows it.
+    if (target !== relPath) deepQueue?.renamePath(relPath, target);
 
     job.filename = finalName;
     job.status = "done";
@@ -1093,7 +1384,7 @@ async function runDownloadJob(item: Extract<QueueItem, { kind: "download" }>): P
   }
 }
 
-async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" | "download" }>): Promise<void> {
+async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" | "movie-copy" | "download" }>): Promise<void> {
   const { jobId, dest } = item;
   const job = jobs.get(jobId);
   if (!job || job.status !== "queued") return;
@@ -1110,7 +1401,10 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" | "download
   let input: Parameters<typeof remuxToStream>[0] | undefined;
   let ownedPath: string | undefined;
   let stagedPath: string | undefined;
-  let deepCleanAfter: string | undefined;
+  let publishedPath: string | undefined;
+  let publishedInfo: LibraryRawItem | undefined;
+  let copyRun: CopySourceRun | undefined;
+  let copyNote = "";
   try {
     if (!rcloneBin) throw new Error("rclone was not found. Install rclone and configure movies-crypt:.");
     if (!ffmpegBin || !ffprobeBin) throw new Error("Install FFmpeg and ffprobe to clean movies.");
@@ -1201,6 +1495,33 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" | "download
     if (existing.status === "ok") throw new Error("A movie with this name already exists in cloud storage.");
     if (existing.status !== "missing") throw new Error(existing.error || "Could not check the upload destination.");
 
+    // Smaller copies are made alongside the upload when their source is on this computer.
+    if (item.copies?.length && item.kind === "upload") {
+      const { localPath } = item;
+      const stat = localStat!;
+      copyRun = startCopySource(target, item.copies,
+        localFileSource(localPath, input.filename, stat.size, () => isSameLocalFile(localPath, stat)));
+    } else if (item.copies?.length && "body" in input && input.contentLength && getDeepQueue().snapshot().tempDisk) {
+      try {
+        const source = await TempFileSource.open(getCopySourcesDir(), input.filename, input.contentLength,
+          (error) => { if (!signal.aborted) diagnosticLog("app", `Stopped using temporary disk space for ${target}: ${String(error)}`); });
+        const { body, reopen } = input;
+        input = {
+          ...input,
+          body: source.tee(body),
+          reopen: reopen && ((retrySignal) => {
+            source.fail(new Error("The download started over."));
+            return reopen(retrySignal);
+          }),
+        };
+        copyRun = startCopySource(target, item.copies, source);
+      } catch (error) {
+        copyNote = " Temporary disk space was not available, so the movie is read back from Drive.";
+        diagnosticLog("app", `No temporary disk space for ${target}: ${String(error)}`);
+      }
+      signal.throwIfAborted();
+    }
+
     // Deep Clean never runs inline: it would hold the download to encoder speed.
     // The transfer cleans the container at network speed, and Deep Clean follows in the background.
     job.log = "Remuxing and uploading to cloud storage...";
@@ -1223,23 +1544,9 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" | "download
     // Once the rename starts, the complete object can become visible even if the request times out.
     publishingJobs.add(jobId);
     job.log = "Publishing verified movie...";
-    const rcloneOptions = { windowsHide: true, env: createRcloneEnv(), timeout: 60_000 };
-    let publishError: unknown;
-    try {
-      await execFileAsync(rcloneBin, ["moveto", REMOTE + stage, REMOTE + target, "--immutable", "--ignore-existing"], rcloneOptions);
-    } catch (error) {
-      publishError = error;
-    }
-    const remaining = await verifyRemoteFile(stage);
-    if (remaining.status === "ok") {
-      throw publishError ?? new Error("A movie with this name already exists in cloud storage.");
-    }
-    if (remaining.status !== "missing") throw new Error("Could not confirm cloud storage published the movie.");
+    const published = await publishStage(rcloneBin, stage, staged, target);
     stagedPath = undefined;
-    const published = (await verifyRemoteFile(target)).info;
-    if (!published || published.Size !== staged.Size || published.ModTime !== staged.ModTime) {
-      throw publishError ?? new Error("Could not verify the published movie in cloud storage.");
-    }
+    publishedInfo = published;
 
     const file = upsertLibraryItem(target, { size: published.Size, modTime: published.ModTime, mimeType: published.MimeType });
     const cacheKey = `${file.Path}|${file.Size}|${file.ModTime}`;
@@ -1253,8 +1560,16 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" | "download
     }
 
 
-    if (item.kind === "upload" && item.move && localStat && isSameLocalFile(item.localPath, localStat)) {
-      try { fs.unlinkSync(item.localPath); } catch { /* The published movie remains available. */ }
+    if (item.kind === "upload" && item.move) {
+      const { localPath } = item;
+      const deleteOriginal = () => {
+        if (!localStat || !isSameLocalFile(localPath, localStat)) return;
+        try { fs.unlinkSync(localPath); } catch { /* The published movie remains available. */ }
+      };
+      if (copyRun) {
+        copyRun.deleteOriginal = deleteOriginal;
+        copyNote = " The local file is deleted after that.";
+      } else deleteOriginal();
     } else if (item.kind === "import-cloud" && item.removeSource && sourceCloudStat) {
       const recheck = await statSourceRemoteFile(item.sourceRemote, item.sourcePath);
       if (
@@ -1264,7 +1579,8 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" | "download
         recheck.info.ModTime === sourceCloudStat.ModTime
       ) {
         try {
-          await execFileAsync(rcloneBin, ["deletefile", `${item.sourceRemote}${item.sourcePath}`], rcloneOptions);
+          await execFileAsync(rcloneBin, ["deletefile", `${item.sourceRemote}${item.sourcePath}`],
+            { windowsHide: true, env: createRcloneEnv(), timeout: 60_000 });
         } catch {
           diagnosticLog("app", `Published encrypted copy, but could not remove source ${item.sourceRemote}${item.sourcePath}`);
         }
@@ -1272,8 +1588,12 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" | "download
     }
     job.status = "done";
     job.exitCode = 0;
-    job.log = item.deepClean ? "Movie ready in cloud storage. Deep Clean queued." : "Movie ready in cloud storage.";
-    if (item.deepClean) deepCleanAfter = target;
+    const queued = [
+      ...(item.copies?.length ? [item.copies.length > 1 ? "Smaller copies" : "Smaller copy"] : []),
+      ...(item.deepClean ? ["Deep Clean"] : []),
+    ].join(" and ");
+    job.log = `Movie ready in cloud storage.${queued ? ` ${queued} queued.${copyNote}` : ""}`;
+    publishedPath = target;
     showDesktopNotification("Transfer Complete", `${finalName} is now ready in ${REMOTE}`);
   } catch (error) {
     if (!signal.aborted) {
@@ -1294,9 +1614,15 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" | "download
     jobRcAddrs.delete(jobId);
     jobRcAuths.delete(jobId);
     // Queue only after the transfer has released the movie path, so the cleaner can claim it.
-    if (deepCleanAfter) {
-      try { getDeepQueue().enqueue(deepCleanAfter); }
-      catch (error) { diagnosticLog("app", `Could not queue Deep Clean: ${String(error)}`); }
+    // Copies go first, so they are made from the original quality.
+    if (copyRun && ownedPath) settleCopySource(ownedPath, copyRun, publishedPath ? publishedInfo : undefined);
+    if (publishedPath) {
+      try {
+        if (!copyRun) for (const copy of item.copies ?? []) getDeepQueue().enqueue(publishedPath, copy);
+        if (item.deepClean) getDeepQueue().enqueue(publishedPath);
+      } catch (error) {
+        diagnosticLog("app", `Could not queue background work: ${String(error)}`);
+      }
     }
   }
 }
@@ -1414,6 +1740,12 @@ export function stopAllJobs(): void {
   deepQueue?.shutdown();
   for (const queued of jobQueue) settleCleanJob(queued.jobId, { status: "interrupted" });
   jobQueue.length = 0;
+  for (const [relPath, run] of [...copySources]) {
+    run.source.release();
+    if (!run.settled) continue;
+    copySources.delete(relPath);
+    if (run.published) run.deleteOriginal?.();
+  }
   const aborts = Array.from(jobAborts.values());
   for (const [jobId, proc] of jobProcs) {
     terminateChildProcess(proc, jobs.get(jobId)?.status === "paused" || changingPause.has(jobId));

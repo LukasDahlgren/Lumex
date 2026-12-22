@@ -118,6 +118,7 @@ const api: LumexBridge = {
   searchPosters: (query: string, year?: string) =>
     ipcRenderer.invoke("lumex:searchPosters", query, year),
   searchTmdbMovies: (query: string) => ipcRenderer.invoke("lumex:searchTmdbMovies", query),
+  searchTmdbShows: (query: string) => ipcRenderer.invoke("lumex:searchTmdbShows", query),
   getTmdbImdbId: (tmdbId: number) => ipcRenderer.invoke("lumex:getTmdbImdbId", tmdbId),
   getDiscoverSettings: () => ipcRenderer.invoke("lumex:getDiscoverSettings"),
   updateDiscoverSettings: (patch: { enabled?: boolean }) =>
@@ -136,7 +137,10 @@ const api: LumexBridge = {
   reorderWatchlist: (orderedIds: string[]) => ipcRenderer.invoke("lumex:reorderWatchlist", orderedIds),
   getMovieDescription: (title, year, poster, browseOnly, moviePath) =>
     ipcRenderer.invoke("lumex:getMovieDescription", title, year, poster, browseOnly === true, typeof moviePath === "string" ? moviePath : undefined),
-  getShowDescription: (show, year) => ipcRenderer.invoke("lumex:getShowDescription", show, year),
+  getShowDescription: (show, year, browseOnly) => ipcRenderer.invoke("lumex:getShowDescription", show, year, browseOnly === true),
+  getShowEpisodes: (show, year, browseOnly) => ipcRenderer.invoke("lumex:getShowEpisodes", show, year, browseOnly === true),
+  getAddedShows: () => ipcRenderer.invoke("lumex:getAddedShows"),
+  setShowAdded: (show, added) => ipcRenderer.invoke("lumex:setShowAdded", show, added === true),
   setMediaClassification: (entries) => ipcRenderer.invoke("lumex:setMediaClassification", entries),
   getImdbRating: (titleId, browseOnly) => ipcRenderer.invoke("lumex:getImdbRating", titleId, browseOnly === true),
   getSpace: (refresh?: boolean) => ipcRenderer.invoke("lumex:getSpace", Boolean(refresh)),
@@ -180,13 +184,16 @@ const api: LumexBridge = {
   retryDeepClean: (id: string) => ipcRenderer.invoke("lumex:retryDeepClean", id),
   moveDeepClean: (id: string, direction: "up" | "down" | "top") => ipcRenderer.invoke("lumex:moveDeepClean", id, direction),
   setDeepCleanIdleOnly: (idleOnly: boolean) => ipcRenderer.invoke("lumex:setDeepCleanIdleOnly", idleOnly),
+  setMovieCopyTempDisk: (tempDisk: boolean) => ipcRenderer.invoke("lumex:setMovieCopyTempDisk", tempDisk),
   getSubtitleAppearance: () => ipcRenderer.invoke("lumex:getSubtitleAppearance"),
   setSubtitleAppearance: (value: { scale: number; yellow: boolean; background: boolean }) =>
     ipcRenderer.invoke("lumex:setSubtitleAppearance", value),
   getVideoQuality: () => ipcRenderer.invoke("lumex:getVideoQuality"),
   setVideoQuality: (high: boolean) => ipcRenderer.invoke("lumex:setVideoQuality", high),
   copyUrl: (req: CopyUrlRequest) => ipcRenderer.invoke("lumex:copyUrl", req),
-  downloadMovie: (relPath, quality) => ipcRenderer.invoke("lumex:downloadMovie", relPath, quality),
+  makeMovieCopy: (relPath, kind) => ipcRenderer.invoke("lumex:makeMovieCopy", relPath, kind),
+  deleteMovieCopy: (relPath, kind) => ipcRenderer.invoke("lumex:deleteMovieCopy", relPath, kind),
+  downloadMovie: (relPath, choice) => ipcRenderer.invoke("lumex:downloadMovie", relPath, choice),
   uploadFiles: (req: UploadFilesRequest) => ipcRenderer.invoke("lumex:uploadFiles", req),
   listSourceRemotes: () => ipcRenderer.invoke("lumex:listSourceRemotes"),
   getSetupState: () => ipcRenderer.invoke("lumex:getSetupState"),

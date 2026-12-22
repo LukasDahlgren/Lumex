@@ -1,9 +1,11 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import type { MovieCopyKind } from "../shared/types";
+import { isMovieCopyKind } from "./movie-copies";
 
 /**
- * Persistent, one-at-a-time queue of background Deep Cleans.
+ * Persistent, one-at-a-time queue of background Deep Cleans and smaller copies.
  *
  * The queue only decides *what runs next* and remembers it across restarts. The
  * actual work (stream the cloud original through the sandbox, verify, swap
@@ -15,6 +17,8 @@ export type DeepCleanState = "queued" | "running" | "failed";
 export interface DeepCleanEntry {
   id: string;
   path: string;
+  /** Makes a smaller copy of the movie instead of deep cleaning it. */
+  copy?: MovieCopyKind;
   state: DeepCleanState;
   addedAt: number;
   attempts: number;
@@ -23,6 +27,11 @@ export interface DeepCleanEntry {
   stage?: string;
   /** Live transfer job for the running entry. Never persisted. */
   jobId?: string;
+  /**
+   * This copy can be made without reading the movie back from the cloud, for as long as this process
+   * runs. "pending" also means the movie is still being uploaded, so the entry is not saved yet.
+   */
+  local?: "pending" | "ready";
 }
 
 export type DeepCleanOutcome =
@@ -45,23 +54,34 @@ export interface DeepCleanQueueOptions {
   /** Extra gate evaluated before every start, e.g. "nothing is playing". */
   canStart?: () => boolean;
   /** Skip movies that no longer need cleaning. */
-  isAlreadyDone?: (relPath: string) => boolean;
+  isAlreadyDone?: (relPath: string, copy?: MovieCopyKind) => boolean;
   onChange?: () => void;
 }
 
 export interface DeepCleanQueueSnapshot {
   idleOnly: boolean;
+  tempDisk: boolean;
   entries: DeepCleanEntry[];
 }
+
+type StoredEntry = Pick<DeepCleanEntry, "id" | "path" | "state" | "addedAt" | "attempts" | "error" | "stage">;
 
 interface Stored {
   version: 1;
   idleOnly: boolean;
-  entries: Array<Pick<DeepCleanEntry, "id" | "path" | "state" | "addedAt" | "attempts" | "error" | "stage">>;
+  tempDisk?: boolean;
+  entries: StoredEntry[];
+  /**
+   * Smaller copies, with their place in the whole queue. They are kept apart because an older Lumex
+   * ignores `copy` and would deep clean the original instead.
+   */
+  copies?: Array<StoredEntry & { copy: MovieCopyKind; at: number }>;
+  /** Unfinished uploads of copies whose movie has not arrived yet, to remove after a crash. */
+  pendingStages?: Array<{ path: string; stage: string }>;
 }
 
 const MAX_ENTRIES = 500;
-const STAGE_NAME = /^\.lumex-clean-[0-9a-f-]{36}\.stage\.mkv$/i;
+const STAGE_NAME = /^\.lumex-(?:clean-[0-9a-f-]{36}\.stage\.mkv|copy-[0-9a-f-]{36}\.stage\.mp4)$/i;
 
 /**
  * True only for a hidden cleaner staging object that belongs next to `moviePath`.
@@ -97,6 +117,7 @@ function sanitizeEntry(raw: unknown): DeepCleanEntry | null {
 export class DeepCleanQueue {
   private entries: DeepCleanEntry[] = [];
   private idleOnly = false;
+  private tempDisk = false;
   private current: { entry: DeepCleanEntry; run: DeepCleanRun; cancelRequested: boolean } | undefined;
   private starting = false;
   private closing = false;
@@ -119,27 +140,46 @@ export class DeepCleanQueue {
       return;
     }
     this.idleOnly = parsed.idleOnly === true;
-    const seen = new Set<string>();
-    for (const raw of Array.isArray(parsed.entries) ? parsed.entries : []) {
+    this.tempDisk = parsed.tempDisk === true;
+    for (const raw of Array.isArray(parsed.pendingStages) ? parsed.pendingStages : []) {
       const entry = sanitizeEntry(raw);
-      if (!entry || seen.has(entry.path) || this.entries.length >= MAX_ENTRIES) continue;
-      seen.add(entry.path);
+      if (entry?.stage) this.orphanStages.push({ path: entry.path, stage: entry.stage });
+    }
+    const add = (raw: unknown, copy?: MovieCopyKind, at = this.entries.length): void => {
+      const entry = sanitizeEntry(raw);
+      if (!entry || this.find(entry.path, copy) || this.entries.length >= MAX_ENTRIES) return;
+      if (copy) entry.copy = copy;
       if (entry.stage) {
         this.orphanStages.push({ path: entry.path, stage: entry.stage });
         delete entry.stage;
       }
-      this.entries.push(entry);
+      this.entries.splice(at, 0, entry);
+    };
+    for (const raw of Array.isArray(parsed.entries) ? parsed.entries : []) add(raw);
+    for (const raw of Array.isArray(parsed.copies) ? parsed.copies : []) {
+      if (isMovieCopyKind(raw?.copy)) add(raw, raw.copy, Number.isSafeInteger(raw.at) && raw.at >= 0 ? raw.at : undefined);
     }
   }
 
+  private find(relPath: string, copy?: MovieCopyKind): DeepCleanEntry | undefined {
+    return this.entries.find((entry) => entry.path === relPath && entry.copy === copy);
+  }
+
   private save(): void {
+    const stored = ({ id, path: p, state, addedAt, attempts, error, stage }: DeepCleanEntry): StoredEntry => ({
+      id, path: p, state: state === "running" ? "queued" : state, addedAt, attempts,
+      ...(error ? { error } : {}), ...(stage ? { stage } : {}),
+    });
+    const saved = this.entries.filter((entry) => entry.local !== "pending");
+    const pendingStages = this.entries.flatMap(({ local, path: p, stage }) => local === "pending" && stage ? [{ path: p, stage }] : []);
+    const copies = saved.flatMap((entry, at) => entry.copy ? [{ ...stored(entry), copy: entry.copy, at }] : []);
     const data: Stored = {
       version: 1,
       idleOnly: this.idleOnly,
-      entries: this.entries.map(({ id, path: p, state, addedAt, attempts, error, stage }) => ({
-        id, path: p, state: state === "running" ? "queued" : state, addedAt, attempts,
-        ...(error ? { error } : {}), ...(stage ? { stage } : {}),
-      })),
+      ...(this.tempDisk ? { tempDisk: true } : {}),
+      entries: saved.filter((entry) => !entry.copy).map(stored),
+      ...(copies.length ? { copies } : {}),
+      ...(pendingStages.length ? { pendingStages } : {}),
     };
     const tmp = `${this.options.file}.${process.pid}.tmp`;
     try {
@@ -157,29 +197,61 @@ export class DeepCleanQueue {
   }
 
   snapshot(): DeepCleanQueueSnapshot {
-    return { idleOnly: this.idleOnly, entries: this.entries.map((entry) => ({ ...entry })) };
+    return { idleOnly: this.idleOnly, tempDisk: this.tempDisk, entries: this.entries.map((entry) => ({ ...entry })) };
   }
 
   has(relPath: string): boolean {
     return this.entries.some((entry) => entry.path === relPath);
   }
 
-  enqueue(relPath: string): { ok: boolean; entry?: DeepCleanEntry; error?: string } {
+  enqueue(relPath: string, copy?: MovieCopyKind): { ok: boolean; entry?: DeepCleanEntry; error?: string } {
     const cleanPath = String(relPath || "").replace(/\\/g, "/").replace(/^\/+/, "");
     if (!cleanPath || cleanPath.includes("\0") || cleanPath.split("/").includes("..")) return { ok: false, error: "Invalid movie path." };
-    const existing = this.entries.find((entry) => entry.path === cleanPath);
+    const existing = this.find(cleanPath, copy);
     if (existing) return { ok: true, entry: { ...existing } };
-    if (this.entries.length >= MAX_ENTRIES) return { ok: false, error: "The Deep Clean queue is full." };
-    const entry: DeepCleanEntry = { id: crypto.randomBytes(6).toString("hex"), path: cleanPath, state: "queued", addedAt: Date.now(), attempts: 0 };
+    if (this.entries.length >= MAX_ENTRIES) return { ok: false, error: "The background queue is full." };
+    const entry: DeepCleanEntry = { id: crypto.randomBytes(6).toString("hex"), path: cleanPath, ...(copy ? { copy } : {}), state: "queued", addedAt: Date.now(), attempts: 0 };
     this.entries.push(entry);
     this.changed();
     this.pump();
     return { ok: true, entry: { ...entry } };
   }
 
+  /**
+   * Queues copies of a movie that is still being uploaded, ahead of other waiting work so that its
+   * temporary data is not held for longer than needed. settleLocal must follow.
+   */
+  enqueueLocal(relPath: string, copies: readonly MovieCopyKind[]): void {
+    for (const copy of copies) {
+      const existing = this.find(relPath, copy);
+      if (existing?.state === "running") continue;
+      // The movie is new, so an older entry with its name is out of date.
+      if (existing) this.entries = this.entries.filter((entry) => entry !== existing);
+      if (this.entries.length >= MAX_ENTRIES) break;
+      const next = this.entries.findIndex((entry) => entry.state === "queued" && !entry.local);
+      this.entries.splice(next < 0 ? this.entries.length : next, 0,
+        { id: crypto.randomBytes(6).toString("hex"), path: relPath, copy, state: "queued", addedAt: Date.now(), attempts: 0, local: "pending" });
+    }
+    this.changed();
+    this.pump();
+  }
+
+  /** Keeps the copies of a movie whose upload succeeded, and drops them otherwise. A running one ends by itself. */
+  settleLocal(relPath: string, uploaded: boolean): void {
+    const pending = this.entries.filter((entry) => entry.path === relPath && entry.local === "pending");
+    if (uploaded) for (const entry of pending) entry.local = "ready";
+    else this.entries = this.entries.filter((entry) => !pending.includes(entry) || entry.state === "running");
+    this.changed();
+  }
+
+  /** True while a waiting or running copy can still use the movie's local data. */
+  hasLocal(relPath: string): boolean {
+    return this.entries.some((entry) => entry.path === relPath && entry.local && entry.state !== "failed");
+  }
+
   async cancel(id: string): Promise<{ ok: boolean; error?: string }> {
     const entry = this.entries.find((candidate) => candidate.id === id);
-    if (!entry) return { ok: false, error: "That Deep Clean is no longer in the queue." };
+    if (!entry) return { ok: false, error: "That item is no longer in the queue." };
     if (entry.state === "running" && this.current?.entry !== entry) {
       this.earlyCancels.add(entry.id);
       await this.settled;
@@ -202,7 +274,7 @@ export class DeepCleanQueue {
 
   retry(id: string): { ok: boolean; error?: string } {
     const entry = this.entries.find((candidate) => candidate.id === id);
-    if (!entry || entry.state !== "failed") return { ok: false, error: "Only failed Deep Cleans can be retried." };
+    if (!entry || entry.state !== "failed") return { ok: false, error: "Only failed items can be retried." };
     entry.state = "queued";
     delete entry.error;
     this.changed();
@@ -214,7 +286,7 @@ export class DeepCleanQueue {
   move(id: string, direction: "up" | "down" | "top"): { ok: boolean; error?: string } {
     const waiting = this.entries.filter((entry) => entry.state === "queued");
     const entry = waiting.find((candidate) => candidate.id === id);
-    if (!entry) return { ok: false, error: "Only waiting Deep Cleans can be reordered." };
+    if (!entry) return { ok: false, error: "Only waiting items can be reordered." };
     const at = waiting.indexOf(entry);
     const to = direction === "top" ? 0 : direction === "up" ? at - 1 : at + 1;
     if (to < 0 || to >= waiting.length || to === at) return { ok: true };
@@ -234,19 +306,26 @@ export class DeepCleanQueue {
     this.pump();
   }
 
+  /** Whether downloads may keep a temporary file to make their copies from. */
+  setTempDisk(value: boolean): void {
+    if (this.tempDisk === value) return;
+    this.tempDisk = value;
+    this.changed();
+  }
+
   /** Follow a library rename so a queued movie is still found. */
   renamePath(oldPath: string, newPath: string): void {
-    const entry = this.entries.find((candidate) => candidate.path === oldPath);
-    if (!entry || this.entries.some((candidate) => candidate.path === newPath)) return;
-    entry.path = newPath;
+    const moved = this.entries.filter((entry) => entry.path === oldPath && !this.find(newPath, entry.copy));
+    if (!moved.length) return;
+    for (const entry of moved) entry.path = newPath;
     this.changed();
   }
 
   /** Called for every library removal so the queue never points at a deleted movie. */
   removePath(relPath: string): void {
-    const entry = this.entries.find((candidate) => candidate.path === relPath && candidate !== this.current?.entry);
-    if (!entry) return;
-    this.entries = this.entries.filter((candidate) => candidate !== entry);
+    const kept = this.entries.filter((entry) => entry.path !== relPath || entry === this.current?.entry);
+    if (kept.length === this.entries.length) return;
+    this.entries = kept;
     this.changed();
   }
 
@@ -276,8 +355,8 @@ export class DeepCleanQueue {
 
   pump(): void {
     if (this.closing || this.current || this.starting) return;
-    // Entries that were deep cleaned elsewhere (e.g. through the movie dialog) are dropped.
-    const dropped = this.entries.filter((entry) => entry.state === "queued" && this.options.isAlreadyDone?.(entry.path));
+    // Entries that were finished elsewhere (e.g. deep cleaned through the movie dialog) are dropped.
+    const dropped = this.entries.filter((entry) => entry.state === "queued" && this.options.isAlreadyDone?.(entry.path, entry.copy));
     if (dropped.length) {
       this.entries = this.entries.filter((entry) => !dropped.includes(entry));
       this.changed();
@@ -329,7 +408,7 @@ export class DeepCleanQueue {
       entry.attempts = Math.max(0, entry.attempts - 1);
     } else {
       entry.state = "failed";
-      entry.error = (outcome.status === "failed" ? outcome.error : "Deep Clean failed.").slice(0, 300);
+      entry.error = (outcome.status === "failed" ? outcome.error : "The background job failed.").slice(0, 300);
     }
     this.changed();
   }

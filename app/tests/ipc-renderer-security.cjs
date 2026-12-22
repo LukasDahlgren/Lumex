@@ -158,7 +158,14 @@ function createIpcFixture({ getMainWindow } = {}) {
       openReleasePage: async () => { calls.push(["openReleasePage"]); return { ok: true }; },
     },
     "./download-quality": loadPlainTsModule("src/main/download-quality.ts"),
+    "./movie-copies": {
+      MOVIE_COPY_LABELS: { "1080p": "1080p", "4k": "4K" },
+      isMovieCopyKind: (kind) => kind === "1080p" || kind === "4k",
+      parseMovieCopyKinds: (kinds) => (Array.isArray(kinds) ? ["1080p", "4k"].filter((kind) => kinds.includes(kind)) : []),
+      getMovieCopies: (p) => (p === item.Path ? [{ kind: "1080p", size: 77, path: ".lumex-copy-1080p-Film.mp4", modTime: "x" }] : []),
+    },
     "./jobs": {
+      enqueueMovieCopy: (p, kind) => { calls.push(["enqueueMovieCopy", p, kind]); return { ok: true }; },
       enqueueDownloadJob: (...args) => { calls.push(["download", ...args]); return "download-1"; },
       cancelJob: async (id) => { calls.push(["cancelJob", id]); return { ok: true }; },
       dismissJob: (id) => { calls.push(["dismissJob", id]); return { ok: true }; },
@@ -169,6 +176,7 @@ function createIpcFixture({ getMainWindow } = {}) {
       retryDeepClean: (id) => { calls.push(["retryDeepClean", id]); return { ok: true }; },
       moveDeepClean: (id, direction) => { calls.push(["moveDeepClean", id, direction]); return { ok: true }; },
       setDeepCleanIdleOnly: (value) => calls.push(["setDeepCleanIdleOnly", value]),
+      setMovieCopyTempDisk: (value) => calls.push(["setMovieCopyTempDisk", value]),
       getDeepCleanQueueState: async () => ({ idleOnly: false, items: storage.deepQueue }),
       dropDeepCleanMovie: (relPath) => calls.push(["dropDeepCleanMovie", relPath]),
       followDeepCleanRename: (from, to) => calls.push(["followDeepCleanRename", from, to]),
@@ -381,6 +389,21 @@ test("Movie downloads validate quality before opening Save and use only the chos
     ["download", item.Path, path.join(appRoot, item.Name), item.Size, undefined],
     ["download", item.Path, path.join(appRoot, "Film (1080p max, 4.3 Mbps).mkv"), item.Size, valid],
   ]);
+  // Smaller copies: the renderer names a kind, and the main process looks the file up.
+  calls.length = 0;
+  assert.equal((await download({ copy: "4k" })).ok, false, "no such copy");
+  assert.equal((await download({ copy: "../../secret" })).ok, false);
+  await download({ copy: "1080p" });
+  const [call] = calls.filter(([name]) => name === "download");
+  assert.deepEqual([call[1], call[3], call[4], call[5]], [".lumex-copy-1080p-Film.mp4", 77, undefined, item.Path]);
+  const invoke = (name, ...args) => handlers.get(name)(trusted, ...args);
+  assert.equal((await invoke("lumex:makeMovieCopy", item.Path, "8k")).ok, false);
+  assert.equal((await invoke("lumex:makeMovieCopy", "Other.mkv", "4k")).ok, false);
+  assert.equal((await invoke("lumex:makeMovieCopy", item.Path, "4k")).ok, true);
+  assert.equal((await invoke("lumex:deleteMovieCopy", item.Path, "4k")).ok, true, "already gone");
+  assert.equal((await invoke("lumex:deleteMovieCopy", item.Path, "1080p")).ok, true);
+  assert.deepEqual(calls.filter(([name]) => name === "enqueueMovieCopy" || name === "deleteRemoteMovie").map((entry) => entry.slice(0, 3)),
+    [["enqueueMovieCopy", item.Path, "4k"], ["deleteRemoteMovie", ".lumex-copy-1080p-Film.mp4", undefined]]);
 });
 
 test("IPC path, destination, filename, and non-string/NUL-byte sanitization blocks traversal and unsafe inputs", async () => {
@@ -504,6 +527,7 @@ test("IPC path, destination, filename, and non-string/NUL-byte sanitization bloc
     dest: "4K/Sci-Fi",
     cookie: "sid=abc",
     deepClean: false,
+    copies: [],
     folderId: "",
   });
 
@@ -1090,6 +1114,9 @@ test("lumex:cleanMovie validates Drive paths and renderer exposes Phase 3 cleane
   assert.equal((await handlers.get("lumex:setDeepCleanIdleOnly")(trusted, "yes")).ok, false);
   assert.equal((await handlers.get("lumex:moveDeepClean")(trusted, "abc", "down")).ok, true);
   assert.equal((await handlers.get("lumex:setDeepCleanIdleOnly")(trusted, true)).ok, true);
+  assert.equal((await handlers.get("lumex:setMovieCopyTempDisk")(trusted, 1)).ok, false);
+  assert.equal((await handlers.get("lumex:setMovieCopyTempDisk")(trusted, true)).ok, true);
+  assert.deepEqual(calls.filter(([name]) => name === "setMovieCopyTempDisk"), [["setMovieCopyTempDisk", true]]);
   assert.deepEqual(await handlers.get("lumex:getVideoQuality")(trusted), { high: true });
   assert.equal((await handlers.get("lumex:setVideoQuality")(trusted, "no")).ok, false);
   assert.equal((await handlers.get("lumex:setVideoQuality")(trusted, false)).ok, true);

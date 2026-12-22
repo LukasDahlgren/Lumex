@@ -1,6 +1,11 @@
 import { DOWNLOAD_PROGRESS_ARGS, watchDownloadProgress, type ConversionListener } from "./download-progress";
 import type { DownloadQuality } from "../shared/types";
-import { canScaleWithVideoToolbox, downloadAudioLanguages, downloadDimensions, downloadFilter, downloadOutputBudget } from "./download-quality";
+import {
+  canScaleWithVideoToolbox, downloadAudioArgs, downloadAudioLanguages, downloadDimensions, downloadFilter, downloadOutputBudget,
+  MP4_CODEC_ARGS, MP4_PIPE_ARGS,
+} from "./download-quality";
+import { fitMovieCopyQuality } from "./movie-copies";
+import { flattenFragmentedMp4 } from "./mp4-flatten";
 import { matroskaIndexLayout, patchMatroskaIndex } from "./matroska";
 import { MatroskaStreamIndexer, appendMatroskaIndex, reserveMatroskaIndex, type ReservedIndexOutcome } from "./matroska-index";
 import { watchMacWorkerMemory, MAC_WORKER_MEMORY_MIB, MAC_WORKER_CPU_PERCENT } from "./mac-worker-limits";
@@ -95,6 +100,7 @@ function indexedConsumer(
   inputBytes: number | undefined,
   options: RemuxOptions,
 ): RemuxStreamConsumer {
+  if (options.quality?.mp4) return (body, signal) => consume(flattenFragmentedMp4(body), signal);
   // Deep Clean re-encodes, so its output size has nothing to do with the source.
   const cuesAt = !options.deepClean && inputBytes !== undefined ? reservedCuesOffset(streams, inputBytes) : undefined;
   if (cuesAt === undefined) {
@@ -185,12 +191,12 @@ export function buildRemuxArgs(opts: {
     if (!isHardwareEncoder(encoder)) codecArgs.push("-threads:v", process.platform === "win32" && is10Bit ? "1" : "4");
 
     if (streams.audio.length > 0) {
-      const maxChannels = streams.audio.reduce((max, track) => Math.max(max, track.channels ?? 2), 2);
-      codecArgs.push("-c:a", "aac", "-b:a", maxChannels >= 6 ? "512k" : "192k");
+      codecArgs.push(...downloadAudioArgs(streams, opts.quality));
     }
     if (streams.subtitles.length > 0) {
       codecArgs.push("-c:s", "srt");
     }
+    if (opts.quality?.mp4) codecArgs.push(...MP4_CODEC_ARGS);
   }
 
   return [
@@ -207,6 +213,7 @@ export function buildRemuxArgs(opts: {
     "-max_muxing_queue_size", "512", "-muxing_queue_data_threshold", String(16 * 1024 * 1024),
     "-fs", String(toolLimit),
     ...(opts.videoToolboxScale === "trial" ? ["-frames:v", "1", "-f", "null", "pipe:1"]
+      : opts.streamOutput && opts.quality?.mp4 ? [...MP4_PIPE_ARGS, "pipe:1"]
       : opts.streamOutput ? ["-cluster_time_limit", "1000", "-flush_packets", "1", "-f", "matroska", "pipe:1"]
       : ["-fd", "1", "-f", "matroska", "fd:"]),
   ];
@@ -409,6 +416,10 @@ async function remuxAttempt(
         source = Readable.fromWeb(bounded as NodeReadableStream<Uint8Array>);
       }
     }
+    if ((options.deepClean || options.quality) && streams.video.some((track) => track.dolbyVisionOnly)) {
+      throw new Error("This movie's Dolby Vision format (profile 5) cannot be converted without ruining its colors. The original movie is unchanged.");
+    }
+    if (options.quality?.mp4) options = { ...options, quality: fitMovieCopyQuality(options.quality, streams, inputBytes) };
     // A compact 4K source can still take hours to decode. Allow for runtime as well as network speed.
     const deadline = Math.max(remuxDeadlineMs(inputBytes),
       options.quality && streams.duration ? Math.min(12 * 3600_000, Math.ceil(streams.duration * 2000)) : 0);
@@ -470,7 +481,7 @@ async function remuxAttempt(
     }
 
     if (windows && options.quality) {
-      throw new Error("Custom downloads need a compatible NVIDIA encoder and video. Try Original file.");
+      throw new Error(`Converting needs a compatible NVIDIA encoder and video.${options.quality.mp4 ? "" : " Try Original file."}`);
     }
 
     // File consumers retain a seekable descriptor for final Duration/Cues updates.
@@ -480,7 +491,7 @@ async function remuxAttempt(
     const toolLimit = outputLimit + 1024 * 1024;
     const encoder = options.deepClean && !forceSoftware ? await detectLiveVideoEncoder(ffmpeg) : undefined;
     if (options.quality && encoder !== "hevc_videotoolbox") {
-      throw new Error("Custom downloads need an available VideoToolbox encoder. Try Original file.");
+      throw new Error(`Converting needs an available VideoToolbox encoder.${options.quality.mp4 ? "" : " Try Original file."}`);
     }
     if (options.deepClean && !isHardwareEncoder(encoder) && !options.softwareEncoderFallback) {
       throw new Error(DEEP_CLEAN_NEEDS_HARDWARE);
@@ -563,7 +574,7 @@ async function remuxAttempt(
     };
     let outputFailure: unknown;
     const streamedOutput = typeof outputPath === "function" ? stopOnFailure((async () => {
-      const body = await inspectVideoStream(Readable.toWeb(proc.stdout!) as ReadableStream<Uint8Array>, "clean.mkv", pipeSignal,
+      const body = await inspectVideoStream(Readable.toWeb(proc.stdout!) as ReadableStream<Uint8Array>, options.quality?.mp4 ? "copy.mp4" : "clean.mkv", pipeSignal,
         { timeoutMs: ENCODED_HEADER_TIMEOUT_MS, stage: options.deepClean ? "Deep Clean output" : "Remux output" });
       let drained = false;
       const bounded = body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({

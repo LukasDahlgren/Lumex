@@ -255,11 +255,11 @@ function renderMovieAboutParts(description, imdbRating, { studiosExpanded = fals
   };
 }
 
-function renderMovieAbout(description, imdbRating, reveal = "", { castExpanded = false, studiosExpanded = false } = {}, { includeLoadedClass = true } = {}) {
+function renderMovieAbout(description, imdbRating, reveal = "", { castExpanded = false, studiosExpanded = false, aboutShow = false } = {}, { includeLoadedClass = true } = {}) {
   const { castRoles, factsHtml, attributionHtml } = renderMovieAboutParts(description, imdbRating, { studiosExpanded });
   if (!castRoles.length && !factsHtml) return "";
   return `<section class="movie-page-about movie-page-detail-section${reveal}" aria-labelledby="moviePageAboutTitle">
-    <div class="movie-page-detail-heading"><h2 id="moviePageAboutTitle">About the movie</h2></div>
+    <div class="movie-page-detail-heading"><h2 id="moviePageAboutTitle">About the ${aboutShow ? "show" : "movie"}</h2></div>
     ${castRoles.length ? renderMovieCast(castRoles, castExpanded, { includeLoadedClass }) : ""}
     ${factsHtml}
     ${attributionHtml}
@@ -523,12 +523,13 @@ function renderMoviePage() {
   const movie = host.moviePageMovie(page);
   if (!movie) return moviePageBack();
   const transfer = movie.transfer || null;
+  const heading = LumexShows.isEpisode(movie) ? LumexShows.episodeHeading(movie) : null;
   const { title, year } = movie._parsed;
   const poster = safeImageUrl(movie.poster);
-  const episodeKey = LumexShows.isEpisode(movie)
-    ? ["episode", movie.episode.show, movie.episode.showYear || ""]
-    : ["movie"];
-  const metadataKey = JSON.stringify([title, year, poster, ...episodeKey]);
+  // An episode's metadata is its show's, so learning the episode's title does not reload it.
+  const metadataKey = JSON.stringify(heading
+    ? ["episode", movie.episode.show, movie.episode.showYear || "", poster]
+    : ["movie", title, year, poster]);
   if (page.metadataKey !== metadataKey) {
     page.metadataKey = metadataKey;
     page.description = null;
@@ -579,7 +580,7 @@ function renderMoviePage() {
         ].filter(Boolean).join(" ").toLowerCase();
         if (nextSearchText) currentMovie.searchText = nextSearchText;
       }
-      if (currentMovie && description?.originalTitle && currentMovie.originalTitle !== description.originalTitle) {
+      if (currentMovie && !LumexShows.isEpisode(currentMovie) && description?.originalTitle && currentMovie.originalTitle !== description.originalTitle) {
         currentMovie.originalTitle = description.originalTitle;
         renderMovies();
       } else {
@@ -594,6 +595,7 @@ function renderMoviePage() {
       }
     }).catch(() => {});
   }
+  page.aboutShow = Boolean(heading);
   const description = page.description;
   const backdrops = page.backdrops;
   // Fade the description in on the one render where it arrives; later renders show it at rest.
@@ -639,6 +641,7 @@ function renderMoviePage() {
   const fileDetailsHtml = page.discover ? "" : renderMovieFileDetails(movie, page.fileDetailsExpanded, action);
   const bandwidthHtml = shouldShowBandwidthWarning(page, movie) ? renderBandwidthWarning(movie) : "";
   const similarHtml = renderSimilarMovies(page.similar);
+  const pageTitle = heading ? heading.title : description?.originalTitle || movie.originalTitle || title;
   const baseKey = JSON.stringify([
     useBackdropLayout,
     Boolean(page.descriptionPending),
@@ -648,7 +651,8 @@ function renderMoviePage() {
     options.map(([name, label]) => [name, label]),
     played,
     poster,
-    description?.originalTitle || movie.originalTitle || title,
+    pageTitle,
+    heading,
     genres || "",
     overview,
     Boolean(page.synopsisExpanded),
@@ -696,7 +700,8 @@ function renderMoviePage() {
         ${poster ? `<img class="movie-page-poster${imageLoadedClass(poster)}" src="${escapeHtml(poster)}" alt="" referrerpolicy="no-referrer">` : ""}
         <div class="movie-page-copy">
           <div class="movie-page-summary">
-            <h1 id="moviePageTitle" tabindex="-1">${escapeHtml(description?.originalTitle || movie.originalTitle || title)}</h1>
+            ${heading ? `<p class="movie-page-show"><button type="button" data-page-action="open-show" data-show="${escapeHtml(heading.showKey)}" title="Open ${escapeHtml(heading.show)}">${escapeHtml(heading.show)}</button> · ${escapeHtml(heading.code)}</p>` : ""}
+            <h1 id="moviePageTitle" tabindex="-1">${escapeHtml(pageTitle)}</h1>
             ${pendingCopy}
             ${genres ? `<p class="movie-page-genres${reveal}">${escapeHtml(genres)}</p>` : ""}
             ${facts ? `<p class="movie-page-facts">${facts}</p>` : ""}

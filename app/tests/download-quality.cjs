@@ -128,7 +128,7 @@ test("Conversion ETA follows output time, ignoring diagnostics, duplicates, jump
 
 test("Transfer progress includes encoding after the network finishes and hides stale estimates", () => {
   const js = moduleSource("transfers.js");
-  const details = vm.runInNewContext(js.slice(js.indexOf("function sidebarJobDetails("), js.indexOf("function sidebarJobActions(")) + "\nsidebarJobDetails",
+  const details = vm.runInNewContext(js.slice(js.indexOf("function conversionDetails("), js.indexOf("function sidebarJobActions(")) + "\nsidebarJobDetails",
     { humanSize: String, formatTimeShort: s => s + "s", describeSourceTransfer: () => "", Date: { now: () => 25000 } });
   const job = { kind: "download", sourceBytes: 123, sourceStats: { complete: true, bytesRead: 123 },
     conversion: { fraction: 0.8, eta: 10, updatedAt: 24000 } };
@@ -140,18 +140,45 @@ test("Transfer progress includes encoding after the network finishes and hides s
     job.downloadDecoder = decoder;
     assert.equal(display().note, `${label} decoding · NVENC encoding`);
   }
+  // A smaller copy in the background queue shows the same progress, not Deep Clean's share of bytes read.
+  const copy = details({ source: "dc", state: "running", item: { copy: "1080p" }, type: { label: "1080p copy" },
+    job: { ...job, status: "running", sourceStats: { bytesRead: 10 } } });
+  assert.equal(copy.pct, 80);
+  assert.equal(copy.right, "~10s left");
   job.conversion.updatedAt = 0;
   assert.equal(display().right, "");
 });
 
+function fakeOption(value, textContent = "") {
+  const option = { value, textContent, dataset: {} };
+  option.remove = () => { option.list.splice(option.list.indexOf(option), 1); };
+  option.after = (next) => { next.list = option.list; option.list.splice(option.list.indexOf(option) + 1, 0, next); };
+  return option;
+}
+
+function fakeSelect(values) {
+  const options = values.map((value) => fakeOption(value));
+  for (const option of options) option.list = options;
+  let chosen = options[0];
+  return {
+    options, dataset: {},
+    get selectedIndex() { return options.indexOf(chosen); },
+    get value() { return options.includes(chosen) ? chosen.value : ""; },
+    set value(value) { chosen = options.find((option) => option.value === value); },
+    querySelectorAll: () => options.filter((option) => "copy" in option.dataset),
+  };
+}
+
 test("Download dialog updates size, synchronizes precise input and slider, and resets to original", () => {
-  const controls = {};
-  const $ = id => controls[id] ??= { classList: { remove() {}, toggle() {} }, setAttribute() {},
+  const controls = { downloadMode: fakeSelect(["original", "source", "1080p"]) };
+  const $ = id => controls[id] ??= { classList: { remove() {}, toggle() {} }, setAttribute() {}, dataset: {}, contains: () => false,
     get valueAsNumber() { return Number(this.value); }, get validity() { return { valid: this.valueAsNumber >= 0.5 && this.valueAsNumber <= 200 }; },
     showModal() {}, close() {} };
   const sent = [];
-  const host = { appInfo: { platform: "darwin" }, driveThroughput: null };
-  const context = { $, host, humanSize: String, movieAverageBitrate: () => 80e6,
+  const host = { appInfo: { platform: "darwin" }, driveThroughput: null, allMovies: [], queueItems: [] };
+  let tick;
+  const context = { $, host, escapeHtml: String, isRemoteMovie: () => false, document: {}, humanSize: String,
+    Option: function (text, value) { return fakeOption(value, text); }, setInterval: fn => { tick = fn; return 1; }, clearInterval() {}, movieAverageBitrate: () => 80e6,
     getMetaVideoCodec: meta => meta.vcodec, refreshDriveThroughput() {}, startMovieDownload: (p, q) => sent.push([p, q]) };
   const js = moduleSource("download-dialog.js");
   const open = vm.runInNewContext(js.slice(js.indexOf("function downloadTimeEstimate("), js.indexOf("async function startMovieDownload(")) + "\ndownloadMovie",
@@ -205,6 +232,26 @@ test("Download dialog updates size, synchronizes precise input and slider, and r
   open(movie); submit();
   assert.ok(priority.disabled && !priority.checked);
   assert.deepEqual(sent[2], [movie.path, undefined]);
+  // A copy that finishes while the dialog is open can be chosen right away.
+  open({ ...movie, meta: { ...movie.meta, width: 3840, height: 2160 } });
+  const rows = $("downloadCopyRows"), values = () => mode.options.map((option) => option.value);
+  assert.match(rows.innerHTML, /data-copy-action="make" data-copy-kind="1080p"[^]*data-copy-kind="4k"/);
+  host.queueItems = [{ id: "q", path: movie.path, copy: "1080p", state: "running", job: { conversion: { fraction: 0.42 } } }];
+  $("downloadDialog").open = true; tick();
+  assert.match(rows.innerHTML, /Converting · 42%[^]*data-copy-action="cancel" data-copy-kind="1080p"/);
+  host.queueItems = [];
+  host.allMovies = [{ ...movie, copies: [{ kind: "1080p", size: 4e9 }] }];
+  tick();
+  assert.deepEqual(values(), ["original", "copy:1080p", "source", "1080p"]);
+  mode.value = "copy:1080p"; mode.onchange();
+  assert.equal($("downloadControls").hidden, true);
+  assert.equal($("downloadEstimate").textContent, "4000000000");
+  submit();
+  assert.deepEqual(JSON.parse(JSON.stringify(sent.pop())), [movie.path, { copy: "1080p" }]);
+  host.allMovies = []; tick();
+  assert.equal(mode.value, "original", "a deleted copy is no longer chosen");
+  open({ ...movie, meta: { ...movie.meta, width: 1920, height: 1080 } });
+  assert.doesNotMatch(rows.innerHTML, /data-copy-kind="4k"/);
   open({ ...movie, meta: {} });
   mode.value = "source"; mode.onchange();
   assert.match($("downloadEstimate").textContent, /per hour/);

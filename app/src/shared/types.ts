@@ -113,6 +113,21 @@ export interface PosterCacheEntry {
   ts?: number;
 }
 
+/** One episode as TMDB lists it, whether or not the library has a file for it. */
+export interface ShowGuideEpisode {
+  season: number;
+  episode: number;
+  title: string;
+  /** YYYY-MM-DD, or "" when TMDB has no date. */
+  airDate: string;
+  /** Seconds; 0 when unknown. */
+  runtime: number;
+}
+
+export interface ShowEpisodeGuide {
+  episodes: ShowGuideEpisode[];
+}
+
 export interface MovieDescription {
   source: "TMDB" | "IMDb";
   tmdbId?: number;
@@ -168,6 +183,22 @@ export interface TmdbMovieResult {
   voteAverage?: number;
   /** False for obscure titles (few votes, little current interest); the row hides them behind "Show all". */
   wellKnown: boolean;
+}
+
+/** A TMDB TV search hit. `showKey` is the key the library groups this show's episodes under. */
+export interface TmdbShowResult extends TmdbMovieResult {
+  kind: "show";
+  showKey: string;
+}
+
+/** A show the user added from TMDB; it stays in TV Shows without any episode files. */
+export interface AddedShow {
+  tmdbId: number;
+  showKey: string;
+  title: string;
+  year: string;
+  posterUrl: string;
+  addedAt: string;
 }
 
 export interface DiscoverSeedReason {
@@ -396,6 +427,8 @@ export interface LibraryFilePayload {
   missingOnDisk?: boolean;
   /** Set when the file is a TV episode (manual classification, else detection); null for movies. */
   episode?: EpisodeInfo | null;
+  /** Finished smaller copies of this cloud movie. */
+  copies?: MovieCopy[];
 }
 
 export interface LibraryResponse {
@@ -456,6 +489,17 @@ export interface DownloadQuality {
   resolution: "source" | "1080p";
   videoKbps: number;
   prioritizeSpeed?: boolean;
+  /** Main process only: an MP4 with stereo audio that phones play, instead of Matroska. */
+  mp4?: boolean;
+}
+
+/** Smaller copies Lumex can keep beside a cloud movie, for example to download to a phone. */
+export const MOVIE_COPY_KINDS = ["1080p", "4k"] as const;
+export type MovieCopyKind = (typeof MOVIE_COPY_KINDS)[number];
+
+export interface MovieCopy {
+  kind: MovieCopyKind;
+  size: number;
 }
 
 export interface TransferJob {
@@ -495,6 +539,8 @@ export interface TransferJob {
 export interface DeepCleanQueueItem {
   id: string;
   path: string;
+  /** Set when this entry makes a smaller copy. Otherwise it is a Deep Clean. */
+  copy?: MovieCopyKind;
   state: "queued" | "running" | "failed";
   error?: string;
   /** Running items only: the live transfer job, with progress and speed. */
@@ -503,6 +549,8 @@ export interface DeepCleanQueueItem {
 
 export interface DeepCleanQueueState {
   idleOnly: boolean;
+  /** Downloads may keep a temporary file to make their smaller copies from. */
+  tempDisk: boolean;
   items: DeepCleanQueueItem[];
 }
 
@@ -628,6 +676,8 @@ export interface CopyUrlRequest {
   dest?: string;
   cookie?: string;
   deepClean?: boolean;
+  /** Smaller copies to make in the background afterwards. */
+  copies?: MovieCopyKind[];
   /** App library folder (sidebar collection) to add the finished movie to. */
   folderId?: string;
 }
@@ -637,6 +687,7 @@ export interface UploadFilesRequest {
   dest?: string;
   move?: boolean;
   deepClean?: boolean;
+  copies?: MovieCopyKind[];
   folderId?: string;
 }
 
@@ -653,6 +704,7 @@ export interface ImportCloudRequest {
   dest?: string;
   removeSource?: boolean;
   deepClean?: boolean;
+  copies?: MovieCopyKind[];
   folderId?: string;
 }
 
@@ -1100,6 +1152,7 @@ export interface LumexBridge {
   getPosters: () => Promise<PostersResponse>;
   searchPosters: (query: string, year?: string) => Promise<{ results: PosterSearchResult[]; error?: string }>;
   searchTmdbMovies: (query: string) => Promise<{ results: TmdbMovieResult[]; error?: string }>;
+  searchTmdbShows: (query: string) => Promise<{ results: TmdbShowResult[]; error?: string }>;
   getTmdbImdbId: (tmdbId: number) => Promise<string>;
   getDiscoverSettings: () => Promise<DiscoverSettings>;
   updateDiscoverSettings: (patch: { enabled?: boolean }) => Promise<{ ok: boolean; settings?: DiscoverSettings; error?: string }>;
@@ -1115,7 +1168,12 @@ export interface LumexBridge {
   /** browseOnly: a movie the user does not own; its description is never saved to disk or the shared cache. */
   getMovieDescription: (title: string, year: string, posterUrl?: string, browseOnly?: boolean, moviePath?: string) => Promise<MovieDescription | null>;
   /** TMDB TV description and art for a show page; null when unknown or without a TMDB key. */
-  getShowDescription: (show: string, year?: string) => Promise<MovieDescription | null>;
+  getShowDescription: (show: string, year?: string, browseOnly?: boolean) => Promise<MovieDescription | null>;
+  /** Every regular season and episode TMDB lists for a show; null when unknown, offline or without a TMDB key. */
+  getShowEpisodes: (show: string, year?: string, browseOnly?: boolean) => Promise<ShowEpisodeGuide | null>;
+  /** Shows added from TMDB on this device, with or without episode files. */
+  getAddedShows: () => Promise<AddedShow[]>;
+  setShowAdded: (show: Pick<AddedShow, "tmdbId" | "title" | "year" | "posterUrl">, added: boolean) => Promise<{ ok: boolean; shows?: AddedShow[]; error?: string }>;
   /** Sets or clears the manual movie/episode classification for up to 2000 files at once. */
   setMediaClassification: (entries: MediaClassificationEntry[]) => Promise<MediaClassificationResponse>;
   getImdbRating: (titleId: string, browseOnly?: boolean) => Promise<number | null>;
@@ -1150,12 +1208,16 @@ export interface LumexBridge {
   retryDeepClean: (id: string) => Promise<{ ok: boolean; error?: string }>;
   moveDeepClean: (id: string, direction: "up" | "down" | "top") => Promise<{ ok: boolean; error?: string }>;
   setDeepCleanIdleOnly: (idleOnly: boolean) => Promise<{ ok: boolean; error?: string }>;
+  setMovieCopyTempDisk: (tempDisk: boolean) => Promise<{ ok: boolean; error?: string }>;
   getSubtitleAppearance: () => Promise<{ scale: number; yellow: boolean; background: boolean } | undefined>;
   setSubtitleAppearance: (value: { scale: number; yellow: boolean; background: boolean }) => Promise<{ ok: boolean; error?: string }>;
   getVideoQuality: () => Promise<{ high: boolean }>;
   setVideoQuality: (high: boolean) => Promise<{ ok: boolean; error?: string }>;
   copyUrl: (req: CopyUrlRequest) => Promise<{ ok: boolean; jobId?: string; error?: string }>;
-  downloadMovie: (relPath: string, quality?: DownloadQuality) => Promise<{ ok: boolean; cancelled?: boolean; jobId?: string; error?: string }>;
+  /** Queues a smaller copy of a cloud movie. */
+  makeMovieCopy: (relPath: string, kind: MovieCopyKind) => Promise<{ ok: boolean; error?: string }>;
+  deleteMovieCopy: (relPath: string, kind: MovieCopyKind) => Promise<{ ok: boolean; error?: string }>;
+  downloadMovie: (relPath: string, choice?: DownloadQuality | { copy: MovieCopyKind }) => Promise<{ ok: boolean; cancelled?: boolean; jobId?: string; error?: string }>;
   uploadFiles: (req: UploadFilesRequest) => Promise<{ ok: boolean; jobIds?: string[]; error?: string }>;
   listSourceRemotes: () => Promise<{ ok: boolean; remotes?: string[]; error?: string }>;
   listSourceRemoteVideos: (sourceRemote: string, subpath?: string) => Promise<{ ok: boolean; files?: SourceRemoteFile[]; error?: string }>;

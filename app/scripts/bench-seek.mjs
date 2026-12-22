@@ -9,6 +9,7 @@
 //   node scripts/bench-seek.mjs [--movies 3] [--at 0.4] [--trace]
 //   node scripts/bench-seek.mjs --host https://lumex.example.com
 //   node scripts/bench-seek.mjs --separate-skips
+//   LUMEX_DIRECT_DRIVE=0 node scripts/bench-seek.mjs    (every read through rclone, to compare)
 //
 // Quick 10 s skips are joined the way the players do it (native/skip-join.h). --separate-skips sends
 // every one to mpv, to compare. Times count from the last press.
@@ -249,7 +250,10 @@ async function benchMovie(movie, index, at) {
 /** Drive movies read directly, from the installed app's library list. */
 function openLocalSource() {
   const library = opt("library", path.join(process.env.APPDATA || path.join(os.homedir(), "Library", "Application Support"), "Lumex", "library-cache.json"));
-  const movies = JSON.parse(fs.readFileSync(library, "utf8")).files
+  const { files } = JSON.parse(fs.readFileSync(library, "utf8"));
+  // The app knows its library here too; jumps read their first bytes straight from Drive only then.
+  rclone.updatePrefetchPriorities(new Set(), new Set(), files);
+  const movies = files
     .filter((f) => /\.mkv$/i.test(f.Name) && f.Size >= minBytes)
     .map((f) => ({
       keepWarm: () => rclone.allowPlaybackPrefetch(f.Path),

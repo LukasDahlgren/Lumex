@@ -45,6 +45,9 @@ async function stack(t) {
       library: async () => ({ movies: [movie], continueWatching: [movie.id] }),
       isShared: id => id === movie.id, isMoviePlayable: () => true,
       openMedia: open, openOriginal: open,
+      copies: () => [{ kind: "1080p", size: media.length }],
+      openCopy: async (id, kind) => kind === "1080p"
+        ? { ...await open(), filename: 'Léon "The" Pro (1080p).mp4', version: "v1" } : null,
       streaming: {
         hls: async () => ({ contentType: "application/vnd.apple.mpegurl", body: Buffer.from("#EXTM3U") }),
         subtitle: async () => ({ contentType: "text/vtt", body: Buffer.from("WEBVTT") }),
@@ -74,6 +77,30 @@ async function login(send) {
   assert.equal(result.status, 200, result.body);
   return { origin: ORIGIN, "x-lumex-csrf": result.json.session.csrfToken };
 }
+
+test("a phone downloads a smaller copy through the gateway and can continue a paused download", async t => {
+  const { port } = await stack(t);
+  const jar = new Map();
+  const send = (options) => request(port, { jar, path: "/api/download/fixture/1080p", ...options });
+  assert.equal((await send({})).status, 401);
+  await login(options => request(port, { jar, ...options }));
+  // What a tapped link sends: a browser navigation.
+  const whole = await send({ headers: { "sec-fetch-dest": "document" } });
+  assert.deepEqual([whole.status, whole.body, whole.headers["content-type"]], [200, media.toString(), "video/mp4"]);
+  assert.equal(whole.headers["content-disposition"],
+    `attachment; filename="L_on _The_ Pro (1080p).mp4"; filename*=UTF-8''L%C3%A9on%20%22The%22%20Pro%20%281080p%29.mp4`);
+  const { etag } = whole.headers;
+  const rest = await send({ headers: { range: "bytes=4-", "if-range": etag } });
+  assert.deepEqual([rest.status, rest.body, rest.headers["content-range"]], [206, "456789", "bytes 4-9/10"]);
+  const replaced = await send({ headers: { range: "bytes=4-", "if-range": '"older"' } });
+  assert.deepEqual([replaced.status, replaced.body], [200, media.toString()], "another version starts over");
+  assert.equal((await send({ headers: { range: "bytes=99-" } })).status, 416);
+  const head = await send({ method: "HEAD" });
+  assert.deepEqual([head.status, head.headers["content-length"], head.body], [200, "10", ""]);
+  assert.equal((await send({ path: "/api/download/fixture/4k" })).status, 404);
+  assert.equal((await send({ path: "/api/download/other/1080p" })).status, 404);
+  assert.equal((await send({ path: "/api/download/fixture/original" })).status, 404);
+});
 
 test("gateway, management and host enforce viewer ownership and revoke active playback", async t => {
   const { host, port, management, cancelled, handedOff, progress } = await stack(t);

@@ -1,3 +1,6 @@
+import { posix } from "node:path";
+import { diagnosticLog } from "../diagnostic-log";
+import { addMovieCopy, forgetMovieCopy, getMovieCopies, isMovieCopyPath, movieCopyPath, sameMovieKey, setMovieCopies } from "../movie-copies";
 import { queueSync } from "../sync-events";
 import {
   LibraryCacheFile,
@@ -103,13 +106,19 @@ async function readLibraryFromDrive(): Promise<LibraryCacheFile> {
 
   const rawItems = JSON.parse(res.stdout || "[]") as unknown;
   const normalized: LibraryRawItem[] = [];
+  const copies: { path: string; size: number; modTime: string }[] = [];
   if (Array.isArray(rawItems)) {
     for (const raw of rawItems) {
+      if (isMovieCopyPath(String(raw?.Path ?? ""))) {
+        copies.push({ path: raw.Path, size: Number(raw.Size), modTime: String(raw.ModTime ?? "") });
+        continue;
+      }
       const norm = normalizeLibraryItem(raw);
       if (norm) normalized.push(norm);
     }
   }
 
+  setMovieCopies(copies);
   return setLibrarySnapshot(normalized, space, utcNowIso());
 }
 
@@ -260,8 +269,31 @@ export async function renameRemoteMovie(
   markStreamDirty(cleanOld);
   migrateMetaCachePath(cleanOld, targetPath);
   renameOverridePath(cleanOld, targetPath);
+  await renameMovieCopies(rcloneBin, cleanOld, targetPath);
 
   return { ok: true, targetPath, targetName: trimmedNew };
+}
+
+/** True while another file has the movie's name with a different extension, and so uses the same copies. */
+function copiesStillUsed(moviePath: string): boolean {
+  return getLibrarySnapshot().files.some((file) => file.Path !== moviePath &&
+    VIDEO_EXTS.has(posix.extname(file.Path).toLowerCase()) && sameMovieKey(file.Path, moviePath));
+}
+
+/** Copies carry their movie's name. One that cannot follow is only logged: the movie is already renamed. */
+async function renameMovieCopies(rcloneBin: string, oldPath: string, newPath: string): Promise<void> {
+  if (sameMovieKey(oldPath, newPath) || copiesStillUsed(oldPath)) return;
+  for (const copy of getMovieCopies(oldPath)) {
+    const target = movieCopyPath(newPath, copy.kind);
+    const res = await runProcess(rcloneBin, ["moveto", `${REMOTE}${copy.path}`, `${REMOTE}${target}`], 60_000).catch(() => null);
+    if (!res || res.timedOut || res.code !== 0) {
+      diagnosticLog("app", `Could not rename the ${copy.kind} copy of ${newPath}`);
+      continue;
+    }
+    forgetMovieCopy(copy.path);
+    addMovieCopy({ path: target, size: copy.size, modTime: copy.modTime });
+    markStreamDirty(copy.path);
+  }
 }
 
 export interface DeleteRemoteMovieResult {
@@ -316,12 +348,25 @@ export async function deleteRemoteMovie(
 
   forgetRemoteFile(cleanPath);
 
+  // The copies are hidden, so nothing else would ever remove them.
+  if (!copiesStillUsed(cleanPath)) {
+    for (const copy of getMovieCopies(cleanPath)) {
+      const removed = await deleteRemoteMovie(copy.path, permanent);
+      if (!removed.ok) diagnosticLog("app", `Could not delete the ${copy.kind} copy of ${cleanPath}: ${removed.error}`);
+    }
+  }
+
   return { ok: true, alreadyMissing, error: null };
 }
 
 /** Drops every trace of a file that no longer exists in cloud storage. */
 export function forgetRemoteFile(relPath: string): void {
   const cleanPath = relPath.replace(/^\/+/, "");
+  if (isMovieCopyPath(cleanPath)) {
+    forgetMovieCopy(cleanPath);
+    markStreamDirty(cleanPath);
+    return;
+  }
   removeLibraryItem(cleanPath);
   removeMetaCachePath(cleanPath);
   removeOverridePath(cleanPath);
