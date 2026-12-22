@@ -23,9 +23,10 @@ test("one shared profile, shared history without public exposure, and aggregate 
   assert.ok(Object.isFrozen(defaults));
   assert.equal(defaults.publicAccessEnabled, false);
   assert.equal(defaults.historyEnabled, true);
-  assert.equal(defaults.maxStreams, 2);
+  assert.equal(defaults.maxStreams, 4);
   assert.equal(defaults.maxTranscodes, 1);
-  assert.equal(defaults.aggregateMbps, 300);
+  assert.equal(defaults.aggregateMbps, 500);
+  assert.equal(defaults.sourceMbps, 500);
 });
 
 test("browser timeouts use milliseconds and login budgets use one-minute windows", () => {

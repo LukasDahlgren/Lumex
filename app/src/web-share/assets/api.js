@@ -168,8 +168,8 @@ export function classifyPlaybackError(err, fallbackTitle = "Playback error", fal
       kind: "busy",
       title: "All playback slots are busy",
       message: retryAfterSec > 0
-        ? `Two streams are already playing right now. Try again in ${formatRetryWait(retryAfterSec)}.`
-        : "Two streams are already playing right now. Try again in a moment.",
+        ? `Too many streams are playing right now. Try again in ${formatRetryWait(retryAfterSec)}.`
+        : "Too many streams are playing right now. Try again in a moment.",
       retryAfterSec,
     };
   }

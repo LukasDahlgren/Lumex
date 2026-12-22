@@ -72,8 +72,9 @@ function session(id, clock, extra = {}) {
   return { sessionId: id, profileId: "shared", role: "viewer", expiresAtMs: clock.now() + HOUR, ...extra };
 }
 
+// Two slots keep the busy cases short; the shipped default has its own test.
 function admission(clock, opts = {}) {
-  return new WebSharePlaybackAdmission({ now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer, ...opts });
+  return new WebSharePlaybackAdmission({ now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer, config: { maxStreams: 2 }, ...opts });
 }
 
 /** Lazily generated source that records how many bytes were actually read from it. */
@@ -107,6 +108,17 @@ const tick = () => new Promise((r) => setImmediate(r));
 // ---------- admission ----------
 
 describe("playback admission", () => {
+  test("by default four playbacks fit, one of them transcoding; a fifth is busy", () => {
+    const clock = fakeClock();
+    const a = admission(clock, { config: undefined });
+    const acquire = (id, transcode) => a.tryAcquire(session(id, clock), "m", transcode);
+    assert.equal(acquire("s1", true).ok, true);
+    assert.equal(acquire("s2", true).error, "busy", "only one transcode");
+    for (const id of ["s2", "s3", "s4"]) assert.equal(acquire(id, false).ok, true);
+    assert.equal(acquire("s5", false).error, "busy");
+    a.close();
+  });
+
   test("two playbacks on the shared profile succeed; a third is busy and does not interrupt them", async () => {
     const clock = fakeClock();
     const a = admission(clock);
@@ -325,9 +337,9 @@ describe("playback admission", () => {
 // ---------- bandwidth ----------
 
 describe("aggregate bandwidth", () => {
-  test("Mbps conversion matches the 300 Mbps default", () => {
-    assert.equal(mbpsToBytesPerSecond(300), 37_500_000);
-    assert.equal(createPlaybackLimiters().egress.bytesPerSecond, 37_500_000);
+  test("Mbps conversion matches the 500 Mbps default", () => {
+    assert.equal(mbpsToBytesPerSecond(500), 62_500_000);
+    assert.equal(createPlaybackLimiters().egress.bytesPerSecond, 62_500_000);
     assert.equal(createPlaybackLimiters().source, undefined);
     assert.equal(createPlaybackLimiters({ sourceMbps: 80 }).source.bytesPerSecond, 10_000_000);
   });

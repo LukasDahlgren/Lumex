@@ -1,5 +1,5 @@
 // Aggregate bandwidth limits for public Web Share playback. One shared bucket caps public egress
-// across every browser playback (300 Mbps by default); an optional second bucket caps source
+// across every browser playback (500 Mbps by default); an optional second bucket caps source
 // (Drive) reads. Throttling never forces a transcode. Reads are pull-based: the source is not
 // read ahead of the bucket, so a slow or paused client holds at most a few chunks in memory.
 import { Readable } from "node:stream";

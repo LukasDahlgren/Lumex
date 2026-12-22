@@ -636,7 +636,7 @@ function initSharingPage(host) {
       requests: 0,
       rejectedBusy: 0,
     };
-    const limits = browser?.limits || { maxStreams: 2, maxTranscodes: 1 };
+    const limits = browser?.limits || { maxStreams: 4, maxTranscodes: 1 };
     // Preloads hold a stream slot too, so the slot count includes them.
     const preloads = (browser?.streams || []).filter((s) => s.preloading).length;
     const sessions = Array.isArray(state?.sessions) ? state.sessions : [];

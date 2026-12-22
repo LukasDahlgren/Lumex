@@ -1148,12 +1148,16 @@ export function setWebShareViewerEnabled(enabled: boolean): Promise<void> {
     const keyFile = viewerKeyFile();
     if (!keyFile) throw new Error("Configure the local Web Share gateway service key first.");
     const key = (await fs.promises.readFile(keyFile, "utf8")).replace(/^\uFEFF/, "").trim();
-    const limiters = createPlaybackLimiters({ sourceMbps: 300 });
+    const limiters = createPlaybackLimiters({ sourceMbps: WEB_SHARE_BROWSER_DEFAULTS.sourceMbps });
     // Set once the listener exists: HLS input bytes count toward its Drive totals.
     let recordSourceBytes = (_n: number) => {};
     const hls = new WebShareHls({
-      // Probes and init segments get their own pool so a third viewer browsing never evicts a stream.
-      maxConcurrentWorkers: 2, maxWorkersPerMovie: 2, maxShortWorkers: 2, listSidecarSubtitles,
+      // One worker per stream plus two spare, so a track or quality switch can keep its old worker
+      // while the new one starts. Everyone may watch the same movie, so the per-movie cap matches.
+      // Probes and init segments get their own pool so another viewer browsing never evicts a stream.
+      maxConcurrentWorkers: WEB_SHARE_BROWSER_DEFAULTS.maxStreams + 2,
+      maxWorkersPerMovie: WEB_SHARE_BROWSER_DEFAULTS.maxStreams + 2,
+      maxShortWorkers: 2, listSidecarSubtitles,
       async openSource(id) {
         // Viewer reads use the same RAM read-ahead as desktop and TV playback: Web Share is for the
         // owner only, and a single sequential Drive read is too slow for high-bitrate 4K remuxes.

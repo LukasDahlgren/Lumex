@@ -49,7 +49,7 @@ Start Lumex with `--profile-web-share` (or `LUMEX_PROFILE_WEB_SHARE=1`). For an 
 
 - `seg-produced`: FFmpeg finished a segment. `speedX` is segment duration divided by production time, not counting time held by backpressure (`pausedMs`). Below 1 means the source (Drive), or the encoder, cannot keep up with playback.
 - `seg-request`: the player asked for a segment. `state` is `complete` (sent from RAM), `partial` (still being produced, so it streams at production speed) or `waited`. `ahead` is the producing index minus the requested one.
-- `send`: one browser response. `readyMs` is the wait before the body opened. `sendMs`/`sendMbps` cover writing the body. `limiterMs` is time held by the 300 Mbps egress and Drive caps.
+- `send`: one browser response. `readyMs` is the wait before the body opened. `sendMs`/`sendMbps` cover writing the body. `limiterMs` is time held by the 500 Mbps egress and Drive caps.
 - `session-start`, `session-claim`, `session-drop` (`reason`: `seek-to-N`, `variant`, `quality`, `other-movie` …), `session-end`. A drop during steady playback without a seek is a pipeline restart.
 - `tick` (every 2 s while streaming): `egressMbps`, `sourceMbps` (Drive reads), main-process CPU, and event-loop lag (`loopP99Ms`, `loopMaxMs`). Per session it also logs requested and producing indexes and the RAM buffer.
 
@@ -63,7 +63,7 @@ Off by default. **Sharing → Browser access → Host cache** gives a host 10–
 - The first play of a movie also stores its ffprobe output and init segments, so later plays skip both workers, even after a restart. Their names hash the FFmpeg build, the exact worker arguments and the NVENC driver, so an update makes them again.
 - `web-share-host-cache-fill.ts` writes all movie bytes. It checks once a minute while sharing runs, reads Drive at up to 100 Mbps, and stops for any playback or preload, battery power, or a Drive refusal. Resume points come first, then every index, then openings (favorites, then newest).
 - Openings are evicted first and indexes last. The cache always leaves 10 GB free on its disk.
-- Cached bytes do not count toward "Drive read" or the 300 Mbps source limit. To measure a start, compare `master ... ms=` and `first-segment ... via=new waitMs=` in `diagnostics/app.log` with the cache on and off. `node scripts/bench-web-share-start.mjs` (after `npm run build:ts`) times cold starts of real Drive movies without the cache, with cached bytes only, and with everything. It reads about 140 MB per movie into a temporary cache and deletes it.
+- Cached bytes do not count toward "Drive read" or the 500 Mbps source limit. To measure a start, compare `master ... ms=` and `first-segment ... via=new waitMs=` in `diagnostics/app.log` with the cache on and off. `node scripts/bench-web-share-start.mjs` (after `npm run build:ts`) times cold starts of real Drive movies without the cache, with cached bytes only, and with everything. It reads about 140 MB per movie into a temporary cache and deletes it.
 
 ## Playback behavior
 

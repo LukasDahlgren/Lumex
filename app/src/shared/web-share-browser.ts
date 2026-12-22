@@ -129,7 +129,10 @@ export interface WebShareBrowserConfig {
   readonly historyEnabled: true;
   readonly maxStreams: number;
   readonly maxTranscodes: number;
+  /** Cap on bytes sent to all browser playbacks together. */
   readonly aggregateMbps: number;
+  /** Cap on Drive reads for all browser playbacks together. */
+  readonly sourceMbps: number;
   readonly idleTimeoutMs: number;
   readonly absoluteTimeoutMs: number;
   readonly rememberDeviceMs: number;
@@ -144,9 +147,11 @@ export const WEB_SHARE_BROWSER_DEFAULTS = Object.freeze({
   publicAccessEnabled: false,
   adminEnabled: false,
   historyEnabled: true,
-  maxStreams: 2,
+  maxStreams: 4,
   maxTranscodes: 1,
-  aggregateMbps: 300,
+  // The host line is 600/600 Mbps: leave headroom for everything else on it.
+  aggregateMbps: 500,
+  sourceMbps: 500,
   idleTimeoutMs: 30 * minute,
   absoluteTimeoutMs: 12 * 60 * minute,
   rememberDeviceMs: 30 * 24 * 60 * minute,

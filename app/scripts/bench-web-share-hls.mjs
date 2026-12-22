@@ -10,7 +10,7 @@
 //
 // --mbps 0 removes the egress cap. --sink skips HTTP and drains into memory.
 // --drive reads the movie the way a Drive title is read: through Lumex's rclone playback proxy
-// (openPlaybackRangeStream) and the 300 Mbps source limiter, with a fake `rclone serve http` child
+// (openPlaybackRangeStream) and the 500 Mbps source limiter, with a fake `rclone serve http` child
 // serving the file. The child's CPU is not counted, just like rclone's.
 // FFmpeg CPU is not counted either (it is a child process). Without --sandbox it runs unsandboxed.
 import childProcess from "node:child_process";
@@ -87,7 +87,7 @@ const streamQuery = () => new URLSearchParams(quality ? { quality } : {});
 
 const size = fs.statSync(file).size;
 const relPath = path.basename(file);
-const sourceLimiter = createPlaybackLimiters({ sourceMbps: 300 }).source;
+const sourceLimiter = createPlaybackLimiters({ sourceMbps: 500 }).source;
 if (driveMode) {
   const ensured = await rclone.ensureStreamServer(relPath, 300);
   if (!ensured.ok) throw new Error(`stream server: ${ensured.error}`);
