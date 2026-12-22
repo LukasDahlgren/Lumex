@@ -111,9 +111,13 @@ function relaunchViaInteractiveTaskIfSession0(exePath, launchArgs) {
     "$ErrorActionPreference = 'Stop'",
     "if ((Get-Process -Id $PID).SessionId -ne 0) { Write-Output 'LOCAL'; exit 0 }",
     "$user = (Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue).UserName",
+    // UserName only covers the physical console. After Remote Desktop use the session is on RDP or
+    // disconnected, but still signed in: look for this account's own desktop shell instead.
     "if (-not $user) {",
-    "  foreach ($line in (& quser 2>$null)) {",
-    "    if ($line -match '^\\s*>?(\\S+)\\s+console\\s+\\d+\\s+Active') { $user = $Matches[1]; break }",
+    "  $me = [Security.Principal.WindowsIdentity]::GetCurrent()",
+    "  foreach ($shell in (Get-CimInstance Win32_Process -Filter \"Name='explorer.exe' AND SessionId<>0\")) {",
+    "    $owner = Invoke-CimMethod -InputObject $shell -MethodName GetOwnerSid -ErrorAction SilentlyContinue",
+    "    if ($owner.Sid -eq $me.User.Value) { $user = $me.Name; break }",
     "  }",
     "}",
     "if (-not $user) { Write-Output 'NO_USER'; exit 0 }",
@@ -166,6 +170,15 @@ function waitUntilLumexExits(ms) {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
   }
   return !isLumexRunning();
+}
+
+function waitUntilLumexStarts(ms) {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    if (isLumexRunning()) return true;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
+  }
+  return isLumexRunning();
 }
 
 function stopRunningLumex() {
@@ -275,6 +288,7 @@ if (useFast) {
 
 updateGatewayIfInstalled();
 
+let relaunchProblem = "";
 if (!noLaunch) {
   if (existsSync(installedExe)) {
     if (!resumeBrowserShare && isAutoHostTaskEnabled()) {
@@ -289,11 +303,15 @@ if (!noLaunch) {
     );
     const relayed = relaunchViaInteractiveTaskIfSession0(installedExe, launchArgs);
     if (relayed.status === "launched") {
-      console.log("[update:win] Launched Lumex in the active desktop session.");
+      if (waitUntilLumexStarts(10000)) {
+        console.log("[update:win] Launched Lumex in the signed-in desktop session.");
+      } else {
+        relaunchProblem = "the launch task ran, but Lumex did not start";
+      }
     } else if (relayed.status === "no-user") {
-      console.warn("[update:win] No active desktop session found; skipping relaunch from Session 0.");
+      relaunchProblem = "nobody is signed in to the Windows desktop";
     } else if (relayed.status === "error") {
-      console.warn(`[update:win] Could not relaunch in the desktop session (${relayed.detail || "unknown error"}); skipping relaunch.`);
+      relaunchProblem = `could not launch it in the desktop session (${relayed.detail || "unknown error"})`;
     } else {
       const launchEnv = { ...process.env };
       delete launchEnv.ELECTRON_RUN_AS_NODE;
@@ -306,8 +324,12 @@ if (!noLaunch) {
       child.unref();
     }
   } else {
-    console.warn(`[update:win] Installed executable not found at ${installedExe}; skipping relaunch.`);
+    relaunchProblem = `installed executable not found at ${installedExe}`;
   }
 }
 
-console.log("[update:win] Done! Installed Lumex updated in place.");
+if (relaunchProblem) {
+  console.warn(`[update:win] Updated, but Lumex was NOT restarted: ${relaunchProblem}.`);
+} else {
+  console.log("[update:win] Done! Installed Lumex updated in place.");
+}
