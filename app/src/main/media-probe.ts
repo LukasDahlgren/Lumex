@@ -342,7 +342,7 @@ export async function runFfprobe(
       if (localInput !== undefined) closeSync(localInput);
     }
 
-    watchMacWorkerMemory(proc, MAC_WORKER_MEMORY_MIB.probe, MAC_WORKER_CPU_PERCENT.probe);
+    watchMacWorkerMemory(proc, MAC_WORKER_MEMORY_MIB.probe, MAC_WORKER_CPU_PERCENT.probe, { cpuLimitSec: PROBE_CPU_LIMIT_SEC });
     let stderr = Buffer.alloc(0);
     proc.stderr?.on("data", (chunk: Buffer) => {
       if (stderr.length < 4096) stderr = Buffer.concat([stderr, chunk.subarray(0, 4096 - stderr.length)]);

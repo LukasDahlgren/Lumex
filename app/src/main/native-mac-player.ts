@@ -22,6 +22,7 @@ import {
   createSanitizedEnv,
   extractLoopbackPort,
   isLoopbackHttpUrl,
+  sbplQuote,
   wrapMacSandbox,
 } from "./sandbox";
 import { focusPlayerWindow } from "./player-focus";
@@ -528,8 +529,10 @@ export class NativePlayerSession extends EventEmitter {
     const isLoopback = isLoopbackHttpUrl(url);
     const loopbackPort = extractLoopbackPort(url);
     if (isLoopback && !loopbackPort) throw new Error("Invalid playback proxy port");
-    this.sandboxTempDir = createSandboxTempDir("lumex-player-home-");
     const localFilePath = !isLoopback && path.isAbsolute(url) ? canonicalizePath(url) : undefined;
+    // Refuse a path the sandbox profile cannot express before creating anything on disk.
+    if (localFilePath) sbplQuote(localFilePath);
+    this.sandboxTempDir = createSandboxTempDir("lumex-player-home-");
     this.sandboxScope = isLoopback
       ? { kind: "loopback", port: loopbackPort }
       : { kind: "local", canonicalPath: localFilePath || url };

@@ -228,7 +228,7 @@ async function tryVideoToolboxScale(bin: string, prefix: Buffer, streams: Valida
       stdio: ["pipe", "ignore", "ignore"], env: launch.env, windowsHide: true,
       signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]), killSignal: "SIGKILL",
     });
-    watchMacWorkerMemory(proc, MAC_WORKER_MEMORY_MIB.remux, MAC_WORKER_CPU_PERCENT.remux);
+    watchMacWorkerMemory(proc, MAC_WORKER_MEMORY_MIB.remux, MAC_WORKER_CPU_PERCENT.remux, { cpuLimitSec: 10 });
     const exited = new Promise<boolean>(resolve => {
       let failed = false;
       proc.on("error", () => { failed = true; });
@@ -504,7 +504,8 @@ async function remuxAttempt(
       streamOutput: typeof outputPath === "function",
     });
     if (options.onConversion) args.unshift(...DOWNLOAD_PROGRESS_ARGS);
-    launch = launchRemuxTool(ffmpeg, args, toolLimit, options.deepClean ? 21_600 : 1800);
+    const cpuLimitSec = options.deepClean ? 21_600 : 1800;
+    launch = launchRemuxTool(ffmpeg, args, toolLimit, cpuLimitSec);
     const proc = spawn(launch.command, launch.args, {
       stdio: [local?.fd ?? "pipe", outputHandle?.fd ?? "pipe", "pipe"],
       env: launch.env,
@@ -513,7 +514,7 @@ async function remuxAttempt(
       killSignal: "SIGKILL",
     });
 
-    watchMacWorkerMemory(proc, MAC_WORKER_MEMORY_MIB.remux, MAC_WORKER_CPU_PERCENT.remux);
+    watchMacWorkerMemory(proc, MAC_WORKER_MEMORY_MIB.remux, MAC_WORKER_CPU_PERCENT.remux, { cpuLimitSec });
     const pipeAbort = new AbortController();
     const pipeSignal = AbortSignal.any([signal, pipeAbort.signal]);
     let spawnError: Error | undefined;

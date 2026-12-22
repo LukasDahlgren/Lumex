@@ -360,7 +360,7 @@ export async function probeRemuxStreams(
       signal,
       killSignal: "SIGKILL",
     });
-    watchMacWorkerMemory(proc, MAC_WORKER_MEMORY_MIB.probe, MAC_WORKER_CPU_PERCENT.probe);
+    watchMacWorkerMemory(proc, MAC_WORKER_MEMORY_MIB.probe, MAC_WORKER_CPU_PERCENT.probe, { cpuLimitSec: PROBE_CPU_LIMIT_SEC });
     const chunks: Buffer[] = [];
     let length = 0;
     let failed = false;

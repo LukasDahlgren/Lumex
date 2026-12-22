@@ -54,7 +54,10 @@ mac:
   # Seal the complete bundle even without a paid Developer ID certificate.
   identity: "-"
   # build-mac-player.mjs seals the native bundle without Electron's JIT permissions.
-  signIgnore: '/Contents/Helpers/Lumex Player\.app(/|$)'
+  # after-pack.cjs signs FFmpeg the same way: these parse untrusted movies.
+  signIgnore:
+    - '/Contents/Helpers/Lumex Player\.app(/|$)'
+    - '/Contents/Resources/bin/(ffmpeg|ffprobe)$'
   notarize: false
   category: public.app-category.video
   icon: build/icons/icon-mac.png

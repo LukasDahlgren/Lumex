@@ -450,6 +450,9 @@ test("Original downloads are checked, marked as from the internet and never repl
   assert.equal(saved.status, "done", saved.log);
   assert.deepEqual(fs.readFileSync(target), good);
   if (process.platform === "win32") assert.match(fs.readFileSync(target + ":Zone.Identifier", "utf8"), /ZoneId=3/);
+  if (process.platform === "darwin") {
+    assert.match(execFileSync("/usr/bin/xattr", ["-p", "com.apple.quarantine", target], { encoding: "utf8" }), /^0081;[0-9a-f]+;Lumex;/);
+  }
   assert.deepEqual(fs.readdirSync(out), ["movie.mkv"], "no partial files remain");
 
   assert.throws(() => jobs.enqueueDownloadJob("movie.mkv.exe", path.join(out, "a.mkv")), /File blocked/);

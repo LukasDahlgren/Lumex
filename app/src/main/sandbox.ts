@@ -388,7 +388,7 @@ export function buildPlayerSandboxProfile(options: PlayerSandboxOptions): string
 export interface FfprobeSandboxOptions {
   allowVideoEncoding?: boolean;
   allowVideoDecoding?: boolean;
-  /** The FFmpeg tool sandbox-exec will start; its directory is readable and it is the only exec allowed. */
+  /** The FFmpeg tool sandbox-exec will start; the only exec allowed. Its folder stays unreadable unless it is Homebrew's. */
   ffprobeBin?: string;
   /** Overrides the exec allowance (tests run node under the profile); defaults to ffprobeBin. */
   executable?: string;
@@ -396,20 +396,19 @@ export interface FfprobeSandboxOptions {
 }
 
 export function buildFfprobeSandboxProfile(options: FfprobeSandboxOptions): string {
-  const binDir = options.ffprobeBin && path.isAbsolute(options.ffprobeBin)
-    ? path.dirname(canonicalizePath(options.ffprobeBin))
+  const toolBin = options.ffprobeBin && path.isAbsolute(options.ffprobeBin)
+    ? canonicalizePath(options.ffprobeBin)
     : undefined;
 
   // The bundled FFmpeg (build-mac-ffmpeg.sh) links only system libraries, so it
   // gets no Homebrew access and /usr excludes /usr/local. A Homebrew or custom
   // FFmpeg (source builds) needs its prefix for dylibs and data files.
-  const bundledFfmpeg = binDir !== undefined && !homebrewPrefixOf(options.ffprobeBin);
+  const bundledFfmpeg = toolBin !== undefined && !homebrewPrefixOf(options.ffprobeBin);
   const readSubpaths = uniqueCanonicalPaths([
     "/usr",
     "/System",
     "/Library/Frameworks",
     ...(bundledFfmpeg ? [] : HOMEBREW_PREFIXES),
-    binDir,
   ]);
 
   const readLiterals = [
@@ -419,6 +418,7 @@ export function buildFfprobeSandboxProfile(options: FfprobeSandboxOptions): stri
     "/dev/urandom",
     "/dev/random",
   ];
+  if (toolBin) readLiterals.push(toolBin);
   if (options.localFilePath) {
     readLiterals.push(canonicalizePath(options.localFilePath));
   }
