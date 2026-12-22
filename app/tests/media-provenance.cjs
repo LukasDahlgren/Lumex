@@ -478,3 +478,25 @@ test("macOS player library pins are read from the build scripts and checked upst
   assert.match(result.markdown, /LIBASS_VERSION.*LIBASS_SHA256.*app\/scripts\/build-mac-libmpv\.sh/);
   assert.match(result.markdown, /### Upstream checks that failed\n\n- dav1d: HTTP 502/);
 });
+
+test("the update check covers the Web Share player's hls.js", async () => {
+  const { checkUpstreamMediaVersions, readPinnedMediaVersions, FFMPEG_TAGS_URL, LIBMPV_LATEST_RELEASE_URL, HLS_JS_LATEST_RELEASE_URL } =
+    await import("../scripts/media-provenance.mjs");
+  assert.match(readPinnedMediaVersions().hlsJs.version, /^\d+\.\d+\.\d+$/, "pinned to an exact version");
+  const run = (hls) => checkUpstreamMediaVersions({
+    fetchImpl: async (url) => {
+      const body = {
+        [FFMPEG_TAGS_URL]: [{ name: "n9.1" }],
+        [LIBMPV_LATEST_RELEASE_URL]: { tag_name: "20261111", assets: [{ name: "mpv-dev-x86_64-20261111-git-bcde6b93cc.7z" }] },
+        [HLS_JS_LATEST_RELEASE_URL]: hls,
+      }[url];
+      return { ok: Boolean(body), status: body ? 200 : 502, async json() { return body; } };
+    },
+    pinned: { ffmpeg: { version: "9.1" }, libmpv: { tag: "20261111" }, hlsJs: { version: "1.7.5" } },
+  });
+  assert.equal((await run({ tag_name: "v1.7.5" })).hasUpdates, false);
+  const newer = await run({ tag_name: "v1.7.6" });
+  assert.equal(newer.hasUpdates, true);
+  assert.match(newer.markdown, /hls\.js 1\.7\.5 → 1\.7\.6/);
+  assert.deepEqual((await run(null)).checkErrors, [`hls.js: HTTP 502 fetching ${HLS_JS_LATEST_RELEASE_URL}`]);
+});

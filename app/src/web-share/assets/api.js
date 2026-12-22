@@ -452,8 +452,20 @@ export async function logoutSession() {
   }
 }
 
+/** Movies the host only has as an original file (MP4/M4V) are never opened in a browser. */
+export const ORIGINAL_ONLY_REASON =
+  "MP4 files must be cleaned before they play in a browser. On the host, upload the file if it is local, then choose Clean movie.";
+
+/** Desktop and TV apps play original files, so the host lists them as playable; a browser must not. */
+export function forBrowser(movie) {
+  return movie && movie.playable === true && movie.delivery === "original"
+    ? { ...movie, playable: false, unplayableReason: ORIGINAL_ONLY_REASON }
+    : movie;
+}
+
 export async function getLibrary() {
-  return apiFetch("/api/library");
+  const library = await apiFetch("/api/library");
+  return library && Array.isArray(library.movies) ? { ...library, movies: library.movies.map(forBrowser) } : library;
 }
 
 /** Pass 2: tracks + playback info for one movie. Cached per page load; the host may probe on first call. */

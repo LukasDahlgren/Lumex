@@ -136,7 +136,7 @@ describe("Web Sharing browser pages", () => {
       assert.ok(apiCode.includes(`"${sseEvent}"`), `api.js should handle SSE event "${sseEvent}"`);
     }
 
-    assert.ok(playerCode.includes('streamUrl("media"'), "player.js should load streams from /s/:token/media/:movieId");
+    assert.ok(playerCode.includes('streamUrl("hls"'), "player.js should load streams from /s/:token/hls/:movieId");
     assert.ok(playerCode.includes("getStreamToken"), "player.js should fetch a per-stream token before attaching a source");
     assert.ok(apiCode.includes("/api/stream/"), "api.js should request stream tokens");
     assert.ok(playerCode.includes("sessionSeq"), "player.js should track monotonic sessionSeq");
@@ -166,7 +166,7 @@ describe("Web Sharing browser pages", () => {
     assert.ok(!fs.existsSync(path.join(assetsDir, "vendor")), "hls.js is copied from node_modules at build time, not committed under src/");
   });
 
-  it("player.js plays HLS and original delivery, with audio, subtitle and info support", () => {
+  it("player.js plays HLS delivery only, with audio, subtitle and info support", () => {
     const player = readText(path.join(assetsDir, "player.js"));
     for (const needle of [
       'streamUrl("hls"',
@@ -191,7 +191,7 @@ describe("Web Sharing browser pages", () => {
         : needle === "Not available in browser" || needle === "localStorage" ? player : player;
       assert.ok(haystack.includes(needle), `player.js should contain ${needle}`);
     }
-    assert.ok(player.includes('streamUrl("media"'), "original delivery must stay on /s/:token/media/:id");
+    assert.doesNotMatch(player, /streamUrl\("(?:media|file)"/, "browsers never open original files");
     // Overlay (not native) rendering and the stage (not <video>) going fullscreen, or the home page's
     // frame when Play was pressed on this device (it is not the top document then).
     assert.match(player, /const fullscreenTarget = hostFrame \|\| stage;/);
@@ -472,23 +472,10 @@ it("starts from the matching frame movie and looks up other movies on demand", a
   }
 });
 
-it("browser file and Dolby probes require explicit support and preserve HLS constraints", async () => {
-  const { canPlayOriginalFile, canCopyDolby } = await import(require("node:url").pathToFileURL(path.join(assetsDir, "audio-format.js")).href);
+it("Dolby copies need explicit browser support", async () => {
+  const { canCopyDolby } = await import(require("node:url").pathToFileURL(path.join(assetsDir, "audio-format.js")).href);
   const audio = { id: "a0", codec: "AC-3", delivered: "copy" };
-  const info = { delivery: "hls", playback: { mode: "compatible", container: "MKV" },
-    sourceVideo: { codec: "h264" }, audioTracks: [audio] };
-  const env = { canPlayType: () => "probably", MediaSource: { isTypeSupported: t => t.includes('"ac-3"') } };
-  const direct = (changes = {}, quality = "auto", video = "auto", probe = env) =>
-    canPlayOriginalFile({ ...info, ...changes }, quality, video, "a0", probe);
-  assert.equal(direct(), true);
-  assert.equal(direct({}, "original"), true);
-  assert.equal(direct({}, "720p"), false);
-  assert.equal(direct({}, "auto", "h264"), false);
-  assert.equal(direct({}, "auto", "auto", { canPlayType: () => "maybe" }), false);
-  assert.equal(direct({ playback: { ...info.playback, capped: { maxBitrateMbps: 5 } } }), false);
-  assert.equal(direct({ audioTracks: [audio, { ...audio, id: "a1" }] }), false);
-  assert.equal(direct({ audioTracks: [{ ...audio, codec: "TrueHD" }] }), false);
-  assert.equal(direct({ sourceVideo: { codec: "hevc", range: "PQ" } }), false);
+  const env = { MediaSource: { isTypeSupported: t => t.includes('"ac-3"') } };
   assert.equal(canCopyDolby(audio, env), true);
   assert.equal(canCopyDolby({ ...audio, codec: "E-AC-3 Atmos" }, env), false);
   assert.equal(canCopyDolby({ ...audio, delivered: "aac" }, env), false);

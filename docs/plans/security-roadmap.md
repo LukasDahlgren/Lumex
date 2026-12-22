@@ -8,7 +8,7 @@ Status as of 2026-12-21.
 
 ### 1. Routine media binary updates
 
-`.github/workflows/check-media-binaries.yml` checks upstream FFmpeg, `shinchiro/mpv-winbuild-cmake`, and the macOS player's source pins (mpv, libass, FreeType, HarfBuzz, FriBidi, libunibreak and uchardet in `app/scripts/build-mac-libmpv.sh`, dav1d in `app/scripts/build-mac-ffmpeg.sh`) weekly and opens a tracking issue. The job fails if a library's upstream can't be reached, so a dead endpoint doesn't pass silently. Bump the pins when it does. The FFmpeg pin in `app/scripts/build-windows-ffmpeg.sh` also drives both macOS builds (the `ffmpeg`/`ffprobe` workers and the FFmpeg linked into libmpv). Release notes list only the Windows binaries; the macOS `FFMPEG-PROVENANCE.txt` and `MPV-PROVENANCE.txt` ship inside the app.
+`.github/workflows/check-media-binaries.yml` checks upstream FFmpeg, `shinchiro/mpv-winbuild-cmake`, and the macOS player's source pins (mpv, libass, FreeType, HarfBuzz, FriBidi, libunibreak and uchardet in `app/scripts/build-mac-libmpv.sh`, dav1d in `app/scripts/build-mac-ffmpeg.sh`) weekly, along with the Web Share player's `hls.js`, and opens a tracking issue. The job fails if a library's upstream can't be reached, so a dead endpoint doesn't pass silently. Bump the pins when it does. The FFmpeg pin in `app/scripts/build-windows-ffmpeg.sh` also drives both macOS builds (the `ffmpeg`/`ffprobe` workers and the FFmpeg linked into libmpv). Release notes list only the Windows binaries; the macOS `FFMPEG-PROVENANCE.txt` and `MPV-PROVENANCE.txt` ship inside the app.
 
 ### 2. Windows player mitigations
 
@@ -31,6 +31,11 @@ The strict capability-free worker cannot load `nvcuda.dll`, so NVDEC decoding ha
 ### 5. Player access to the desktop
 
 A compromised player could copy the screen, because its window needs the user's desktop (see [media-safety.md](../reference/media-safety.md#windows-workers-with-win32k-access)). It has no network access. Closing this means moving window ownership to the parent process and decoding in a worker on a private desktop, as the GPU workers now do.
+
+## Browser player
+
+- **Strip optional NAL units from copied video:** the bundled FFmpeg has no `filter_units` bitstream filter. Adding it to both FFmpeg builds would let copied H.264/HEVC lose unneeded SEI and reserved NAL units without re-encoding. HDR10, HDR10+ and Dolby Vision data must be kept; compare HDR output in Safari, Edge and Chrome before enabling it.
+- **Separate movie scope:** "Cleaned only" and "Deep Cleaned only" are shared with TV Sharing. Browser sharing could have its own switch.
 
 ## macOS
 

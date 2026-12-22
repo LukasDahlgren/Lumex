@@ -5,7 +5,7 @@
  * early (web-share-hls.ts prewarmHls). If the two ever disagreed the host would discard the prewarm
  * and start cold, so both sides must use these helpers.
  */
-import { canCopyDolby, canPlayOriginalFile, chooseAudioFormat } from "./audio-format.js";
+import { canCopyDolby, chooseAudioFormat } from "./audio-format.js";
 import { isNativeHlsPreferred } from "./hls-loader.js";
 import { chooseVideoFormat } from "./video-format.js";
 
@@ -212,7 +212,6 @@ export async function planHlsPreload(info, {
     videoFormat = "auto";
   }
 
-  if (isBrowser && canPlayOriginalFile(info, quality, videoFormat, audioTrackId, env)) return null;
   const copyDolby = isBrowser && canCopyDolby(audioTrack, env);
 
   let audioFormat = "auto";

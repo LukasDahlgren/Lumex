@@ -24,6 +24,7 @@ import {
   getSession,
   getSessionCapabilities,
   getStreamToken,
+  forBrowser,
   isBrowserSession,
   logoutSession,
   onUnpaired,
@@ -1974,7 +1975,7 @@ function bindEvents() {
 async function loadLibrary() {
   try {
     const data = await lumex.getLibrary();
-    state.items = data.files;
+    state.items = data.files.map(forBrowser);
     state.continueIds = state.capabilities.allowHistory ? data.continueWatching : [];
     state.watchlistIds = data.watchlist;
     state.homeShelves = Array.isArray(data.homeShelves) ? data.homeShelves : [];

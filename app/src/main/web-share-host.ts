@@ -900,15 +900,18 @@ function openThroughHostCache(
 ): Readable | Promise<Readable> {
   const cache = activeHostCache();
   const version = hostCacheVersion(entry);
+  // driveMovieReady does not wait for the backend when the header was cached, so every Drive read does.
+  const openWhenReady = async (from: number, to: number | undefined, upstreamSignal?: AbortSignal) => {
+    const serve = await ensureStreamServer("", 300);
+    if (!serve.ok) throw new Error(serve.error || "Stream server unavailable");
+    upstreamSignal?.throwIfAborted();
+    return openDrive(from, to, upstreamSignal);
+  };
   const cached = cache && version
-    ? openCachedRange(cache, version, start, end === undefined ? entry.size : end + 1, async (from, to, upstreamSignal) => {
-      // driveMovieReady does not wait for the backend when the header was cached.
-      const serve = await ensureStreamServer("", 300);
-      if (!serve.ok) throw new Error(serve.error || "Stream server unavailable");
-      return openDrive(from, end === undefined ? undefined : to - 1, upstreamSignal);
-    }, signal)
+    ? openCachedRange(cache, version, start, end === undefined ? entry.size : end + 1,
+      (from, to, upstreamSignal) => openWhenReady(from, end === undefined ? undefined : to - 1, upstreamSignal), signal)
     : null;
-  return cached ?? openDrive(start, end, signal);
+  return cached ?? openWhenReady(start, end, signal);
 }
 
 /**

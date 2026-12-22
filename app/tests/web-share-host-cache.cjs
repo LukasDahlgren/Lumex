@@ -450,7 +450,8 @@ test("the HLS source starts from disk without waiting for the Drive backend, and
   t.mock.method(store, "getDlnaSettings", () => ({}));
   t.mock.method(store, "getOverride", () => null);
   let backendUp;
-  t.mock.method(load("rclone/stream-server.js"), "ensureStreamServer", () => new Promise((resolve) => { backendUp ??= () => resolve({ ok: true }); }));
+  const backend = new Promise((resolve) => { backendUp = () => resolve({ ok: true }); });
+  t.mock.method(load("rclone/stream-server.js"), "ensureStreamServer", () => backend);
   t.mock.method(load("rclone/prefetch.js"), "allowPlaybackPrefetch", () => {});
   const drive = t.mock.method(load("rclone/proxy.js"), "openPlaybackRangeStream", async (_p, start, end) =>
     Readable.from(pieces(movie.subarray(start, end === undefined ? undefined : end + 1))));
@@ -464,6 +465,20 @@ test("the HLS source starts from disk without waiting for the Drive backend, and
   assert.ok((await collect(await source.createStream(0, 4095))).equals(movie.subarray(0, 4096)));
   assert.equal(drive.mock.callCount(), 0);
   assert.equal(metered, 0);
+
+  // A first read past the cached opening (the tail, or a play from the middle) must wait for the backend.
+  const middle = Promise.resolve(source.createStream(2 * MIB, movie.length - 1));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(drive.mock.callCount(), 0, "Drive is not read before the backend runs");
+  backendUp();
+  assert.ok((await collect(await middle)).equals(movie.subarray(2 * MIB)));
+  assert.equal(metered, 1);
+  drive.mock.resetCalls();
+  metered = 0;
+
+  t.mock.method(load("rclone/stream-server.js"), "ensureStreamServer", async () => ({ ok: false, error: "rclone was not found" }));
+  await assert.rejects(async () => source.createStream(2 * MIB, movie.length - 1), /rclone was not found/);
+  assert.equal(drive.mock.callCount(), 0);
 
   t.mock.method(load("rclone/stream-server.js"), "ensureStreamServer", async () => ({ ok: true }));
   assert.ok((await collect(await source.createStream(500, movie.length - 1))).equals(movie.subarray(500)));

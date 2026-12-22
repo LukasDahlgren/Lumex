@@ -7,6 +7,18 @@
 const HLS_SRC = "/assets/vendor/hls.min.js";
 let loading = null;
 
+/** The page's CSP requires Trusted Types; this policy allows the vendored script and nothing else. */
+function hlsScriptUrl() {
+  if (!window.trustedTypes) return HLS_SRC;
+  return window.trustedTypes.createPolicy("lumex-hls", {
+    createScriptURL: (url) => {
+      if (url !== HLS_SRC) throw new TypeError("Blocked script URL");
+      return url;
+    },
+  }).createScriptURL(HLS_SRC);
+}
+let scriptUrl = null;
+
 export function isNativeHlsPreferred(video) {
   const ua = navigator.userAgent || "";
   // A Home Screen web app on iOS drops "Safari" from its user agent; navigator.standalone exists only on iOS.
@@ -24,7 +36,7 @@ export function loadHls() {
   if (loading) return loading;
   loading = new Promise((resolve, reject) => {
     const script = document.createElement("script");
-    script.src = HLS_SRC;
+    script.src = scriptUrl ??= hlsScriptUrl();
     script.async = true;
     script.addEventListener("load", () => {
       if (window.Hls) resolve(window.Hls);

@@ -959,6 +959,9 @@ class WebShareServer {
     const { res, req } = ctx;
     if (!MOVIE_ID_RE.test(movieId)) return sendJson(res, 404, { error: "not_found" });
     this.requireStreamToken(ctx, device, movieId);
+    // Original files are for app clients with their own player. A browser (cookie credential) only gets
+    // HLS, whose container our sandboxed FFmpeg wrote.
+    if (ctx.credential !== undefined && !ctx.bearer) throw new HttpError(403, { error: "forbidden" });
     // Access is rechecked on every request: the integrator decides whether the movie is still shared.
     const open = original ? this.opts.openOriginal : this.opts.openMedia;
     if (!open) return sendJson(res, 404, { error: "not_found" });

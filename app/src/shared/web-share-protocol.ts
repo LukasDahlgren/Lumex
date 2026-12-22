@@ -52,7 +52,7 @@ export type WebShareRole = "player" | "remote";
 // GET  /api/stream/:movieId        -> WebShareStreamToken (player role). The token is bound to this device
 //        and movie and to the current sharing session. It expires after 10 idle minutes unless the
 //        player's event stream stays connected, and after 12 hours at most.
-// GET  /s/:token/media/:movieId     byte-range video (player role only; Original mode, MP4/M4V only in pass 1)
+// GET  /s/:token/media/:movieId     byte-range video (app clients only, never a browser; MP4/M4V)
 //
 //
 // ---- Pass 2 additions ----
@@ -169,7 +169,7 @@ export interface WebShareMovie {
   posterUrl?: string; // host-relative, e.g. /api/poster/:id (optional in pass 1)
   durationSec?: number;
   resumeSec?: number;
-  /** Whether the browser can play it in some mode (Original or HLS). */
+  /** Whether a client can play it. Browsers play only delivery "hls". */
   playable: boolean;
   /** Pass 2. "original" -> /media/:id byte ranges; "hls" -> /hls/:id/master.m3u8. Absent = "original" when playable. */
   delivery?: WebShareDelivery;
@@ -268,7 +268,7 @@ export interface WebShareAudioTrack extends WebShareTrack {
   channels?: number;
   /** "copy" when passed through, "aac" etc. when converted for the browser. */
   delivered: string;
-  /** The source is lossless (TrueHD, DTS-HD MA, FLAC, ALAC, PCM) and the host can send it as FLAC (`?sound=flac`). */
+  /** The source is lossless (TrueHD, DTS-HD MA, FLAC, ALAC, PCM), or Opus, and the host can send it as FLAC (`?sound=flac`). */
   lossless?: boolean;
 }
 

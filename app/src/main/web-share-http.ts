@@ -15,8 +15,6 @@ export const WEB_SHARE_CSP = [
   "style-src 'self'",
   "img-src 'self' data: blob:",
   "media-src 'self' blob:",
-  // hls.js starts its transmux Web Worker from a blob: URL; MSE playback itself is media-src blob:.
-  "worker-src 'self' blob:",
   "connect-src 'self'",
   "font-src 'self'",
   "manifest-src 'self'",
@@ -25,7 +23,16 @@ export const WEB_SHARE_CSP = [
   // The home page opens /player in a frame (see WEB_SHARE_PLAYER_CSP).
   "frame-src 'self'",
   "frame-ancestors 'none'",
+  // No HTML or script sinks. The one policy loads the vendored hls.js (assets/hls-loader.js).
+  "require-trusted-types-for 'script'",
+  "trusted-types lumex-hls",
 ].join("; ");
+
+/** Browser features no Lumex page uses. Fullscreen, autoplay, picture-in-picture and wake lock stay allowed. */
+const WEB_SHARE_PERMISSIONS_POLICY = [
+  "camera", "microphone", "geolocation", "payment", "usb", "serial", "hid", "bluetooth", "midi",
+  "display-capture", "accelerometer", "gyroscope", "magnetometer", "publickey-credentials-get",
+].map((feature) => `${feature}=()`).join(", ");
 
 /** Tailscale's tailnet range (CGNAT 100.64.0.0/10). Web Sharing only; DLNA stays RFC 1918. */
 export function isTailnetIpv4(raw: string | undefined): boolean {
@@ -166,7 +173,7 @@ export function setSecurityHeaders(res: http.ServerResponse): void {
   res.setHeader("X-Frame-Options", "DENY");
   res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
   res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
-  res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()");
+  res.setHeader("Permissions-Policy", WEB_SHARE_PERMISSIONS_POLICY);
 }
 
 export function sendJson(res: http.ServerResponse, status: number, body: unknown): void {

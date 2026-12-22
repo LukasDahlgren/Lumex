@@ -16,6 +16,7 @@
 #import <mpv/client.h>
 #import "track-labels.h"
 #import "startup-buffer.h"
+#import "../skip-join.h"
 
 // Cocoa's video output dispatches window work to the main queue. Never wait for
 // the mpv core from that queue: it may itself be waiting for Cocoa.
@@ -224,6 +225,7 @@ static void disableScriptOption(mpv_handle *mpv, const char *option, const char 
 @property BOOL seekUncached;                 // the target is outside what is already buffered
 @property double seekTarget;                 // NAN when unknown (relative key seeks, refresh seeks)
 @property NSArray<NSArray<NSNumber *> *> *cachedRanges; // demuxer seekable-ranges, [start, end]
+@property SkipJoin skipJoin;                 // quick repeated skips (native/skip-join.h)
 @property (readonly) BOOL seekLoading;
 @property NSInteger bufferPercent;
 @property double subScale;
@@ -341,6 +343,45 @@ static void mpvWakeup(void *ctx);
 }
 - (void)clearPendingSeek {
     self.seekPendingSince = 0; self.seekStarted = NO; self.seekUncached = NO; self.seekTarget = NAN;
+}
+- (void)dropWaitingSkip {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(sendJoinedSkip) object:nil];
+    _skipJoin.waiting = false;
+}
+// Joins quick skips. NO means the caller sends this one itself, as a relative seek.
+- (BOOL)joinSkip:(double)delta {
+    double base = [self relativeSeekBase];
+    if (!self.hosted || self.startupTransition) {
+        [self anticipateSeekTo:base + delta uncached:NO];
+        return NO;
+    }
+    double target = skipJoinTarget(&_skipJoin, base, delta, self.duration);
+    BOOL loading = self.seekPendingSince > 0 && self.seekUncached;
+    SkipAction action = skipJoinPress(&_skipJoin, NSProcessInfo.processInfo.systemUptime, target, [self isBuffered:target], loading);
+    // The clock and ring show the new spot at once, also while the skip waits.
+    [self anticipateSeekTo:target uncached:NO];
+    if (action == SkipWait) {
+        [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(sendJoinedSkip) object:nil];
+        [self performSelector:@selector(sendJoinedSkip) withObject:nil afterDelay:SKIP_JOIN_SECONDS inModes:@[NSRunLoopCommonModes]];
+    } else if (action == SkipSendTarget) [self sendJoinedSkip];
+    return action != SkipSendRelative;
+}
+- (void)sendJoinedSkip {
+    [self dropWaitingSkip];
+    if (!self.mpv || self.stopping || !isfinite(_skipJoin.target)) return;
+    [self anticipateSeekTo:_skipJoin.target uncached:NO];
+    NSString *target = [NSString stringWithFormat:@"%.3f", _skipJoin.target];
+    // Keyframe seeks, like a single skip and a timeline click here.
+    const char *args[] = { "seek", target.UTF8String, "absolute+keyframes", NULL };
+    if (mpv_command_async(self.mpv, 0, args) < 0) [self clearPendingSeek];
+}
+// mpv shows a frame again. While a newer seek is still to come, the clock stays on its target.
+- (void)seekFinished {
+    if (_skipJoin.waiting || (isfinite(self.seekTarget) && !self.seekStarted)) return;
+    // time-pos follows a moment later; a quick skip must not count from the old position.
+    if (isfinite(self.seekTarget)) self.position = self.seekTarget;
+    [self clearPendingSeek];
+    [self sendStatusForce:YES];
 }
 - (BOOL)seekLoading {
     if (self.seekPendingSince <= 0) return NO;
@@ -1190,6 +1231,7 @@ static void mpvWakeup(void *ctx);
             return;
         }
         NSString *posStr = [NSString stringWithFormat:@"%g", target];
+        [self dropWaitingSkip];
         [self anticipateSeekTo:target uncached:NO];
         const char *args[] = { "seek", posStr.UTF8String, "absolute", NULL };
         int res = mpv_command_async(self.mpv, 0, args);
@@ -1412,8 +1454,11 @@ static void mpvWakeup(void *ctx);
             [self sendRpcError:requestId code:-32602 message:@"Invalid deltaSec"];
             return;
         }
+        if ([self joinSkip:delta]) {
+            [self sendRpcResult:requestId result:@{ @"ok": @YES }];
+            return;
+        }
         NSString *deltaStr = [NSString stringWithFormat:@"%g", delta];
-        [self anticipateSeekTo:[self relativeSeekBase] + delta uncached:NO];
         const char *args[] = { "seek", deltaStr.UTF8String, "relative", NULL };
         int res = mpv_command_async(self.mpv, 0, args);
         if (res < 0) [self sendRpcError:requestId code:-32000 message:[NSString stringWithUTF8String:mpv_error_string(res)]];
@@ -1827,8 +1872,13 @@ static void mpvWakeup(void *ctx);
     if (!self.mpv || self.stopping) return;
     if (arguments.count >= 2 && [arguments[0] isEqualToString:@"seek"]) {
         BOOL relative = arguments.count < 3 || [arguments[2] hasPrefix:@"relative"];
-        double base = relative ? [self relativeSeekBase] : 0;
-        [self anticipateSeekTo:base + arguments[1].doubleValue uncached:NO];
+        double value = arguments[1].doubleValue;
+        if (relative) {
+            if ([self joinSkip:value]) return;
+        } else {
+            [self dropWaitingSkip];
+            [self anticipateSeekTo:value uncached:NO];
+        }
     }
     const char **args = calloc(arguments.count + 1, sizeof(char *));
     for (NSUInteger i = 0; i < arguments.count; i++) args[i] = arguments[i].UTF8String;
@@ -2057,6 +2107,8 @@ static BOOL isClosePlayerShortcut(NSEvent *event) {
         }
         if (weakKeySelf.hosted && ([key isEqualToString:@"LEFT"] || [key isEqualToString:@"RIGHT"])) {
             [weakKeySelf.hud flashSeekDirection:[key isEqualToString:@"LEFT"] ? -1 : 1];
+            // mpv's own bindings skip 5 s for a key press; joined ones must match.
+            if ([weakKeySelf joinSkip:[key isEqualToString:@"LEFT"] ? -5 : 5]) return nil;
         }
         if (key.length) {
             [weakKeySelf command:@[@"keypress", key]];
@@ -2315,6 +2367,7 @@ static BOOL isClosePlayerShortcut(NSEvent *event) {
             self.collectingStats = nil;
         }
         if (self.hosted && event->event_id == MPV_EVENT_START_FILE) {
+            [self dropWaitingSkip];
             [self clearPendingSeek];
             self.upNextArmedForEof = NO;
             [self.hud hideUpNext];
@@ -2400,10 +2453,7 @@ static BOOL isClosePlayerShortcut(NSEvent *event) {
             if (self.seekPendingSince <= 0) [self anticipateSeekTo:NAN uncached:NO];
             self.seekStarted = YES;
         }
-        if (self.hosted && event->event_id == MPV_EVENT_PLAYBACK_RESTART && self.seekPendingSince > 0) {
-            [self clearPendingSeek];
-            [self sendStatusForce:YES];
-        }
+        if (self.hosted && event->event_id == MPV_EVENT_PLAYBACK_RESTART && self.seekPendingSince > 0) [self seekFinished];
         // A seek during the hold (restoring an audio track) brings a new first frame to draw.
         if (self.hosted && event->event_id == MPV_EVENT_SEEK && self.startupTransition) {
             self.holdFrameReady = NO;

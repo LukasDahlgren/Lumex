@@ -42,6 +42,27 @@ export const CONSTRAINED_BUFFER_PROFILE = Object.freeze({
 export const STARTUP_BUFFER_SEC = 3;
 export const STARTUP_HOLD_TIMEOUT_MS = 8000;
 
+// After a seek, playing at once is fine when the next segment arrives before the rest of this one runs
+// out. On a slower connection the player waits for just that much buffer, and never longer than
+// SEEK_HOLD_MAX_MS after the picture at the new position is ready.
+export const SEEK_HOLD_MAX_MS = 2000;
+const SEEK_HOLD_MIN_SEC = 0.5;
+const SEEK_HOLD_MARGIN = 1.2;
+const SEEK_HOLD_SAMPLES = 4;
+
+/**
+ * Seconds of buffer a seek needs so playback doesn't freeze waiting for the next segment; 0 = play at
+ * once. `rates` are the loaded segments, oldest first ({ start, end, xferMs }). Transfer time against
+ * segment duration covers a slow connection and a slow transcode, whatever the bitrate.
+ */
+export function seekHoldBufferSec(rates) {
+  const recent = (rates || []).filter((r) => r.xferMs > 0 && r.end > r.start).slice(-SEEK_HOLD_SAMPLES);
+  if (!recent.length) return 0;
+  const nextLoadSec = recent.reduce((sum, r) => sum + r.xferMs, 0) / 1000 / recent.length;
+  const need = nextLoadSec * SEEK_HOLD_MARGIN;
+  return need < SEEK_HOLD_MIN_SEC ? 0 : Math.min(STARTUP_BUFFER_SEC, need);
+}
+
 const HAVE_CURRENT_DATA = 2;
 const SHORT_TAIL_TOLERANCE_SEC = 0.25;
 const RESUME_POS_TOLERANCE_SEC = 1.5;

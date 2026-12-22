@@ -30,7 +30,7 @@ const SINGLE_HEADERS = new Set([
 const FORWARD_REQUEST_HEADERS = ["range", "if-range", "accept", "if-none-match", "if-modified-since"];
 const FORWARD_RESPONSE_HEADERS = [
   "content-type", "content-length", "content-range", "accept-ranges", "etag", "last-modified",
-  "content-security-policy", "x-frame-options", "retry-after", "x-lumex-start-sec",
+  "content-security-policy", "permissions-policy", "x-frame-options", "retry-after", "x-lumex-start-sec",
 ];
 const RANGE_RE = /^bytes=(?:\d{1,15}-\d{0,15}|-\d{1,15})$/;
 const LOCATION_RE = /^\/(?!\/)[A-Za-z0-9._~\/?=&-]{0,512}$/;
@@ -560,6 +560,11 @@ export function createGateway({ config, now = () => Date.now(), logger = () => {
     if (!c.ok) {
       if (c.allow) res.setHeader("Allow", c.allow.join(", "));
       return sendJson(res, c.status, { ok: false, error: c.error });
+    }
+    // Browsers always send Sec-Fetch-Dest over HTTPS and page scripts cannot remove it; the Lumex desktop
+    // app does not send it. Original files are for that app: a browser only gets the host's HLS.
+    if (req.headers["sec-fetch-dest"] !== undefined && /^\/s\/[^/]+\/(?:file|media)\//.test(c.path)) {
+      return sendJson(res, 403, { ok: false, error: "forbidden" });
     }
     const kind = c.route.kind;
     const bodyAllowed = kind === "login" || kind === "api-post";

@@ -161,6 +161,10 @@ export function createStreamStats(video) {
       push({ ev, pos: r1(video.currentTime), buf: r1(bufferAheadOf(video)), rs: video.readyState, ...sinceTap() });
     }
   }
+  /** A seek stopped waiting for extra buffer: "ready" or "timeout". */
+  function seekHoldEvent(reason) {
+    if (meta.active) push({ ev: "seek-hold-end", reason, pos: r1(video.currentTime), buf: r1(bufferAheadOf(video)) });
+  }
   const onPlaying = () => {
     startupEvent("playing");
     playedOnce = true;
@@ -416,6 +420,7 @@ export function createStreamStats(video) {
   return {
     start,
     startupEvent,
+    seekHoldEvent,
     stop,
     attachHls,
     attachPrefetch,

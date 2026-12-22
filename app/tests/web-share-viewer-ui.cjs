@@ -1201,8 +1201,8 @@ test("app.js viewer session: shared lists work, transfers/private calls suppress
 test("app.js gives each screen an address: Back/Forward, reload and deep links work", async () => {
   const library = () => makeJsonResponse(200, {
     movies: [
-      { id: "m1", title: "Arrival", year: 2016, playable: true, delivery: "original", favorite: true },
-      { id: "m2", title: "Blade Runner", year: 1982, playable: true, delivery: "original" },
+      { id: "m1", title: "Arrival", year: 2016, playable: true, delivery: "hls", favorite: true },
+      { id: "m2", title: "Blade Runner", year: 1982, playable: true, delivery: "hls" },
     ],
     watchlist: [],
   });
@@ -1597,18 +1597,20 @@ async function runPlayerScenario(runId, { search = "?movieId=m1", fetchHandler, 
   };
 }
 
-test("player.js viewer playback starts original stream without SSE, /api/state, or localStorage writes", async () => {
+test("player.js viewer playback starts HLS without SSE, /api/state, or localStorage writes", async () => {
   const h = await runPlayerScenario("player-viewer-ok-1", {
-    hostFrame: { lumexInitialMovie: { id: "m1", title: "Arrival", year: 2016, durationSec: 6960, delivery: "original" } },
+    userAgent: "Safari",
+    canPlayType: () => "probably",
+    hostFrame: { lumexInitialMovie: { id: "m1", title: "Arrival", year: 2016, durationSec: 6960, delivery: "hls" } },
     fetchHandler: (url) => {
       if (url === "/api/session") return makeJsonResponse(200, VIEWER_SESSION);
       if (url === "/api/movie/m1") {
         return makeJsonResponse(200, {
           movieId: "m1",
-          delivery: "original",
+          delivery: "hls",
           audioTracks: [{ id: "a1", label: "English", codec: "aac", delivered: "copy", default: true }],
           subtitleTracks: [{ id: "s1", label: "English", available: true }],
-          playback: { mode: "original", container: "MP4", videoCodec: "H.264" },
+          playback: { mode: "compatible", container: "MKV", videoCodec: "H.264" },
         });
       }
       if (url === "/api/stream/m1") {
@@ -1622,7 +1624,7 @@ test("player.js viewer playback starts original stream without SSE, /api/state, 
     assert.equal(h.byId.get("roleMismatchView").hidden, true, "viewer role is accepted by player");
     assert.equal(h.byId.get("playerStage").hidden, false);
     assert.equal(h.byId.get("hudMovieTitle").textContent, "Arrival");
-    assert.equal(h.byId.get("videoEl").src, "/s/stream-tok-xyz/media/m1");
+    assert.match(h.byId.get("videoEl").src, /^\/s\/stream-tok-xyz\/hls\/m1\/master\.m3u8\?/);
     assert.equal(h.byId.get("errorOverlay").hidden, true);
 
     // Opening subtitle settings switches the popup to Size/Height/Brightness and disables HUD subtitle lift.
@@ -1669,16 +1671,18 @@ test("player.js viewer playback starts original stream without SSE, /api/state, 
 
 test("player.js shows clear busy state with retry guidance when all playback slots are busy", async () => {
   const h = await runPlayerScenario("player-viewer-busy-1", {
-    hostFrame: { lumexInitialMovie: { id: "m1", title: "Heat", year: 1995, delivery: "original" } },
+    userAgent: "Safari",
+    canPlayType: () => "probably",
+    hostFrame: { lumexInitialMovie: { id: "m1", title: "Heat", year: 1995, delivery: "hls" } },
     fetchHandler: (url) => {
       if (url === "/api/session") return makeJsonResponse(200, VIEWER_SESSION);
       if (url === "/api/movie/m1") {
         return makeJsonResponse(200, {
           movieId: "m1",
-          delivery: "original",
+          delivery: "hls",
           audioTracks: [],
           subtitleTracks: [],
-          playback: { mode: "original", container: "MP4", videoCodec: "H.264" },
+          playback: { mode: "compatible", container: "MKV", videoCodec: "H.264" },
         });
       }
       if (url === "/api/stream/m1") {
@@ -1701,6 +1705,8 @@ test("player.js shows clear busy state with retry guidance when all playback slo
 test("player.js stops playback, clears view, and returns to /login on session expiry", async () => {
   let expired = false;
   const h = await runPlayerScenario("player-viewer-expired-1", {
+    userAgent: "Safari",
+    canPlayType: () => "probably",
     fetchHandler: (url) => {
       if (url === "/api/session") {
         return expired
@@ -1708,15 +1714,15 @@ test("player.js stops playback, clears view, and returns to /login on session ex
           : makeJsonResponse(200, VIEWER_SESSION);
       }
       if (url === "/api/library") {
-        return makeJsonResponse(200, { movies: [{ id: "m1", title: "Dune", delivery: "original", playable: true }], watchlist: [] });
+        return makeJsonResponse(200, { movies: [{ id: "m1", title: "Dune", delivery: "hls", playable: true }], watchlist: [] });
       }
       if (url === "/api/movie/m1") {
         return makeJsonResponse(200, {
           movieId: "m1",
-          delivery: "original",
+          delivery: "hls",
           audioTracks: [],
           subtitleTracks: [],
-          playback: { mode: "original", container: "MP4", videoCodec: "H.264" },
+          playback: { mode: "compatible", container: "MKV", videoCodec: "H.264" },
         });
       }
       if (url === "/api/stream/m1") {
@@ -1727,7 +1733,7 @@ test("player.js stops playback, clears view, and returns to /login on session ex
   });
 
   try {
-    assert.equal(h.byId.get("videoEl").src, "/s/stream-tok-exp/media/m1");
+    assert.match(h.byId.get("videoEl").src, /^\/s\/stream-tok-exp\/hls\/m1\/master\.m3u8\?/);
     assert.equal(h.byId.get("playerStage").hidden, false);
 
     // Mid-playback media error when session has expired -> stop media, clear stage/title, redirect to /login.
@@ -1755,7 +1761,7 @@ test("app.js handles embedded player expiry, unavailable library retry, and lega
       if (url === "/api/library") {
         if (libraryDown) return makeJsonResponse(503, { ok: false, error: "unavailable" });
         return makeJsonResponse(200, {
-          movies: [{ id: "m1", title: "Arrival", year: 2016, playable: true, delivery: "original" }],
+          movies: [{ id: "m1", title: "Arrival", year: 2016, playable: true, delivery: "hls" }],
           watchlist: [],
         });
       }
@@ -1832,16 +1838,18 @@ test("app.js handles embedded player expiry, unavailable library retry, and lega
 test("player.js handles 401/503/404 during embedded playback and on initial session check", async () => {
   // Embedded player receiving 401 on GET /api/stream/:id notifies parent with lumex-player-expired.
   const exp = await runPlayerScenario("player-embedded-expired-1", {
-    hostFrame: { lumexInitialMovie: { id: "m1", title: "Arrival", delivery: "original" } },
+    userAgent: "Safari",
+    canPlayType: () => "probably",
+    hostFrame: { lumexInitialMovie: { id: "m1", title: "Arrival", delivery: "hls" } },
     fetchHandler: (url) => {
       if (url === "/api/session") return makeJsonResponse(200, VIEWER_SESSION);
       if (url === "/api/movie/m1") {
         return makeJsonResponse(200, {
           movieId: "m1",
-          delivery: "original",
+          delivery: "hls",
           audioTracks: [],
           subtitleTracks: [],
-          playback: { mode: "original", container: "MP4", videoCodec: "H.264" },
+          playback: { mode: "compatible", container: "MKV", videoCodec: "H.264" },
         });
       }
       if (url === "/api/stream/m1") {
@@ -1859,6 +1867,8 @@ test("player.js handles 401/503/404 during embedded playback and on initial sess
 
   // Standalone player receiving 503 unavailable on GET /api/session shows clean error instead of legacy pairing redirect.
   const down = await runPlayerScenario("player-unavailable-1", {
+    userAgent: "Safari",
+    canPlayType: () => "probably",
     fetchHandler: () => makeJsonResponse(503, { ok: false, error: "unavailable" }),
   });
   try {
@@ -1868,6 +1878,32 @@ test("player.js handles 401/503/404 during embedded playback and on initial sess
     assert.equal(down.navigated.length, 0);
   } finally {
     down.cleanup();
+  }
+});
+
+test("original-only (MP4) movies are listed as needing a clean and never opened by the player", async () => {
+  const movie = { id: "m1", title: "Clip", playable: true, delivery: "original" };
+  const api = await loadWebShare("assets/api.js", "?run=original-only");
+  const h = await runPlayerScenario("player-original-only", {
+    userAgent: "Safari",
+    canPlayType: () => "probably",
+    hostFrame: { lumexInitialMovie: movie },
+    fetchHandler: (url) => {
+      if (url === "/api/session") return makeJsonResponse(200, VIEWER_SESSION);
+      if (url === "/api/library") return makeJsonResponse(200, { movies: [movie, { id: "m2", title: "Ok", playable: true, delivery: "hls" }] });
+      if (url === "/api/movie/m1") return makeJsonResponse(200, { movieId: "m1", delivery: "original", audioTracks: [], subtitleTracks: [] });
+      return makeJsonResponse(404, { ok: false, error: "not_found" });
+    },
+  });
+  try {
+    assert.equal(h.byId.get("errorTitle").textContent, "Clean this movie first");
+    assert.ok(!h.byId.get("videoEl").src);
+    assert.equal(h.mockFetch.calls.some((c) => c.url.startsWith("/api/stream/")), false, "no playback slot is taken");
+    const { movies } = await api.getLibrary();
+    assert.deepEqual(movies.map((m) => m.playable), [false, true]);
+    assert.equal(movies[0].unplayableReason, api.ORIGINAL_ONLY_REASON);
+  } finally {
+    h.cleanup();
   }
 });
 
@@ -1912,16 +1948,18 @@ test("player.js fetches paged WebVTT subtitles, renders active cues, and loads n
     json: async () => { throw new Error("not json"); },
   });
   const env = await runPlayerScenario("player-paged-subs-1", {
-    hostFrame: { lumexInitialMovie: { id: "m1", title: "Arrival", delivery: "original" } },
+    userAgent: "Safari",
+    canPlayType: () => "probably",
+    hostFrame: { lumexInitialMovie: { id: "m1", title: "Arrival", delivery: "hls" } },
     fetchHandler: (url) => {
       if (url === "/api/session") return makeJsonResponse(200, VIEWER_SESSION);
       if (url === "/api/movie/m1") {
         return makeJsonResponse(200, {
           movieId: "m1",
-          delivery: "original",
+          delivery: "hls",
           audioTracks: [],
           subtitleTracks: [{ id: "s0", label: "English", available: true, language: "eng", pageSeconds: 30 }],
-          playback: { mode: "original", container: "MKV", videoCodec: "H.264" },
+          playback: { mode: "compatible", container: "MKV", videoCodec: "H.264" },
         });
       }
       if (url === "/api/stream/m1") return makeJsonResponse(200, { token, idleTimeoutSec: 30 });
@@ -1982,8 +2020,8 @@ test("player.js fetches paged WebVTT subtitles, renders active cues, and loads n
   }
 });
 
-test("viewer retries direct bytes through native HLS then AAC, preserving position and admission", async () => {
-  const h = await runPlayerScenario("viewer-file-retry", {
+test("viewer retries a rejected Dolby copy as AAC, preserving position and admission", async () => {
+  const h = await runPlayerScenario("viewer-dolby-retry", {
     userAgent: "Safari",
     canPlayType: () => "probably",
     hostFrame: { lumexInitialMovie: { id: "m1", title: "Movie", delivery: "hls" } },
@@ -2000,11 +2038,13 @@ test("viewer retries direct bytes through native HLS then AAC, preserving positi
   });
   try {
     const video = h.byId.get("videoEl");
-    assert.equal(video.src, "/s/same/file/m1");
+    const first = new URL(video.src, "https://lumex.example");
+    assert.equal(first.pathname, "/s/same/hls/m1/master.m3u8");
+    assert.equal(first.searchParams.has("aacOnly"), false);
     assert.equal(h.byId.get("qualityWrap").hidden, false);
     video.dispatchEvent({ type: "loadedmetadata" });
     video.currentTime = 42;
-    for (const aac of [false, true]) {
+    for (const aac of [true]) {
       video.error = { code: 3 };
       video.dispatchEvent({ type: "error" });
       await flushMicrotasks();
@@ -2200,16 +2240,18 @@ test("player.js viewer starts on the host's remembered tracks and saves a new pi
 
 test("player.js loads the remembered subtitle track once the source is ready", async () => {
   const h = await runPlayerScenario("player-remembered-subs-1", {
-    hostFrame: { lumexInitialMovie: { id: "m1", title: "Arrival", delivery: "original" } },
+    userAgent: "Safari",
+    canPlayType: () => "probably",
+    hostFrame: { lumexInitialMovie: { id: "m1", title: "Arrival", delivery: "hls" } },
     fetchHandler: (url) => {
       if (url === "/api/session") return makeJsonResponse(200, VIEWER_SESSION);
       if (url === "/api/movie/m1") {
         return makeJsonResponse(200, {
           movieId: "m1",
-          delivery: "original",
+          delivery: "hls",
           audioTracks: [],
           subtitleTracks: [{ id: "s0", label: "English", available: true }, { id: "s1", label: "Swedish", available: true }],
-          playback: { mode: "original", container: "MKV", videoCodec: "H.264" },
+          playback: { mode: "compatible", container: "MKV", videoCodec: "H.264" },
           remembered: { subtitleTrackId: "s1" },
         });
       }

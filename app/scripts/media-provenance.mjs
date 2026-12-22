@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 export const FFMPEG_TAGS_URL = "https://api.github.com/repos/FFmpeg/FFmpeg/tags?per_page=100";
 export const LIBMPV_LATEST_RELEASE_URL =
   "https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest";
+export const HLS_JS_LATEST_RELEASE_URL = "https://api.github.com/repos/video-dev/hls.js/releases/latest";
 export const MPV_LATEST_RELEASE_URL = "https://api.github.com/repos/mpv-player/mpv/releases/latest";
 
 const FFMPEG_STATIC_LIBS = ["libx264", "libx265", "libdav1d", "zlib", "ffnvcodec"];
@@ -385,7 +386,10 @@ export function readPinnedMediaVersions({
     "build-mac-libmpv.sh": mpvScriptText,
     "build-mac-ffmpeg.sh": fs.readFileSync(macFfmpegPath, "utf8"),
   });
-  return { ffmpeg, libmpv, macMpv, macLibraries };
+  // hls.js parses the media playlists and fMP4 segments inside the Web Share player page.
+  const appPackage = JSON.parse(fs.readFileSync(path.join(repoRoot, "app", "package.json"), "utf8"));
+  const hlsJs = { version: appPackage.dependencies["hls.js"] };
+  return { ffmpeg, libmpv, macMpv, macLibraries, hlsJs };
 }
 
 /**
@@ -569,6 +573,11 @@ export function selectLibmpvRelease(releaseData) {
  * Parse a stable `vX.Y.Z` release from the mpv-player/mpv latest-release payload.
  * Returns null when there is no payload or the tag is not a stable release.
  */
+export function selectHlsJsRelease(releaseData) {
+  const match = /^v(\d+\.\d+\.\d+)$/.exec(String(releaseData?.tag_name ?? "").trim());
+  return match ? { version: match[1], url: releaseData.html_url || null } : null;
+}
+
 export function selectMpvRelease(releaseData) {
   if (!releaseData) return null;
   if (typeof releaseData !== "object" || !releaseData.tag_name) {
@@ -654,6 +663,7 @@ export function compareMediaVersions({
   latestLibmpv,
   latestMpv,
   latestLibraries = {},
+  latestHlsJs,
 }) {
   if (!pinned?.ffmpeg?.version) {
     throw new Error("pinned.ffmpeg.version is required");
@@ -714,14 +724,29 @@ export function compareMediaVersions({
     .filter((lib) => lib.error)
     .map((lib) => `${lib.name}: ${lib.error}`);
 
+  // The Web Share player's hls.js (npm pin). `latestHlsJs` is `{ release }` or `{ error }`.
+  let hlsJs = null;
+  if (pinned.hlsJs?.version) {
+    const latest = latestHlsJs?.release?.version ?? null;
+    hlsJs = {
+      current: pinned.hlsJs.version,
+      latest,
+      outdated: latest !== null && compareSemver(pinned.hlsJs.version, latest) < 0,
+      latestUrl: latestHlsJs?.release?.url ?? null,
+    };
+    if (latestHlsJs?.error) checkErrors.push(`hls.js: ${latestHlsJs.error}`);
+  }
+
   return {
     hasUpdates:
       ffmpegOutdated ||
       libmpvOutdated ||
       Boolean(macMpv?.outdated) ||
+      Boolean(hlsJs?.outdated) ||
       macLibraries.some((lib) => lib.outdated),
     macMpv,
     macLibraries,
+    hlsJs,
     checkErrors,
     ffmpeg: {
       current: pinned.ffmpeg.version,
@@ -769,6 +794,11 @@ export function formatUpdateReport(comparison, { checkedAt } = {}) {
       `| mpv (macOS player) | \`${comparison.macMpv.current}\` | \`${comparison.macMpv.latest || "unknown"}\` | ${status} |`,
     );
   }
+  if (comparison.hlsJs) {
+    const { current, latest, outdated } = comparison.hlsJs;
+    const status = !latest ? "Check failed" : outdated ? "Update available" : "Up to date";
+    lines.push(`| hls.js (Web Share player) | \`${current}\` | \`${latest || "unknown"}\` | ${status} |`);
+  }
   for (const lib of comparison.macLibraries || []) {
     const status = lib.error ? "Check failed" : lib.outdated ? "Update available" : "Up to date";
     lines.push(
@@ -797,6 +827,11 @@ export function formatUpdateReport(comparison, { checkedAt } = {}) {
     if (comparison.macMpv?.outdated) {
       lines.push(
         `- **mpv ${comparison.macMpv.current} → ${comparison.macMpv.latest}** (macOS Lumex Player): download \`https://github.com/mpv-player/mpv/archive/refs/tags/v${comparison.macMpv.latest}.tar.gz\`, verify its SHA-256, update \`MPV_VERSION\` and \`MPV_SHA256\` in \`app/scripts/build-mac-libmpv.sh\`, and run \`npm run build:mac-libmpv\` and \`npm run test:mac-player\`.`,
+      );
+    }
+    if (comparison.hlsJs?.outdated) {
+      lines.push(
+        `- **hls.js ${comparison.hlsJs.current} → ${comparison.hlsJs.latest}** (Web Share player): run \`npm install --save-exact hls.js@${comparison.hlsJs.latest}\` in \`app\`, then \`npm run test:sharing\`.`,
       );
     }
     for (const lib of comparison.macLibraries || []) {
@@ -898,8 +933,19 @@ export async function checkUpstreamMediaVersions({
     }),
   );
 
+  let latestHlsJs = null;
+  if (resolvedPinned.hlsJs) {
+    try {
+      const release = selectHlsJsRelease(await fetchJson(fetchImpl, HLS_JS_LATEST_RELEASE_URL, headers));
+      latestHlsJs = release ? { release } : { error: "no stable release tag found upstream" };
+    } catch (err) {
+      latestHlsJs = { error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
   const comparison = compareMediaVersions({
     pinned: resolvedPinned,
+    latestHlsJs,
     latestFfmpeg,
     latestLibmpv,
     latestMpv,
@@ -923,6 +969,7 @@ export async function checkUpstreamMediaVersions({
     libmpv: comparison.libmpv,
     macMpv: comparison.macMpv,
     macLibraries: comparison.macLibraries,
+    hlsJs: comparison.hlsJs,
     markdown,
   };
 }

@@ -940,9 +940,11 @@ export class WebShareHls implements WebShareStreaming {
       if (own.some((s) => s.matches(client, movieId, entryKey, variantName(variant), tc.capKey) && s.canServe(seg.index))) {
         return this.discardHlsPrewarm(pw, "playing", undefined, true); // A reload: the running pipeline serves it.
       }
-      // The player has left its previous quality or movie: that pipeline gives way if slots are short.
+      // The player has left its previous quality or movie. A transcode always stops first: a scaled
+      // GPU worker started beside another one hung for 15-40 s in a third of the switches measured on
+      // an RTX 3070 (2026-12-22). A stream copy gives way only if slots are short.
       for (const session of own) {
-        if (this.global.hasAvailable() && this.semaphoreFor(movieId).hasAvailable()) break;
+        if (session.capKey === "copy" && this.global.hasAvailable() && this.semaphoreFor(movieId).hasAvailable()) continue;
         this.dropSession(session, "quality");
       }
     }
@@ -2357,7 +2359,7 @@ export class WebShareHls implements WebShareStreaming {
           continue;
         }
         if (roomForSwitch && !keptAlternate && !existing.isPrewarm && existing.entryKey === entryKey
-          && (capKey !== "copy" || existing.capKey === "copy")
+          && existing.capKey === "copy" // Never two transcodes for one viewer (see runHlsPrewarm).
           && (existing.variant !== vName || existing.capKey !== capKey) && existing.canServe(seg.index)) {
           // A player can alternate between nearby rendition requests during ABR. Keep one
           // previous worker when slots permit, and let its outstanding responses drain.

@@ -55,6 +55,15 @@ Web Sharing and TV Sharing read Matroska headers and seek indexes, SRT/WebVTT/AS
 - **Hardened `mpv` / `libmpv`**: Disables user configs, automatic scripts, `yt-dlp`, external media references, unsafe playlists, and automatic subtitle, audio, or cover-art sidecars. Bundled Lumex controls and embedded tracks remain enabled.
 - **Pinned macOS playback FFmpeg and subtitle stack**: Lumex Player on macOS uses libmpv built from pinned mpv and FFmpeg sources, with FFmpeg linked in and limited to the containers, codecs and subtitle formats Lumex plays. Its only network protocol is plain HTTP for the loopback stream (no TLS; the Seatbelt profile pins the port), and Lua, JavaScript, archive, Blu-ray, DVD and libcurl support are left out. The libraries that read subtitles and embedded fonts (libass with FreeType, HarfBuzz, FriBidi and libunibreak, and uchardet) are also built from pinned sources and linked in, with fonts found through CoreText and no PNG, brotli or bzip2 font support (HVF system fonts go through macOS's own `libhvf`). Only the video rendering libraries (libplacebo, Vulkan/MoltenVK, lcms2, zimg) still come from Homebrew.
 
+## Browser playback (Web Sharing)
+
+Lumex cannot sandbox the viewer's browser; it controls what the browser receives.
+
+- **No original files**: browsers only get HLS, whose container the sandboxed FFmpeg writes. The LAN listener refuses `/media` and `/file` to cookie clients, and the gateway refuses them to any request with `Sec-Fetch-Dest`, which browsers send over HTTPS and page scripts cannot remove. The desktop and TV apps still stream originals into their own players.
+- **Stream limits**: movies above the upload limits (8192×4320, 240 fps, 16 audio channels) are not playable in Web Sharing.
+- **Page policy**: the CSP allows no inline or third-party script and no workers, and requires Trusted Types, with one policy that can load only the vendored `hls.js`. `Permissions-Policy` turns off device access and screen capture.
+- **What remains**: compressed video is copied unchanged, so a crafted bitstream still reaches the browser's decoder. The browser's own sandbox and its updates are the protection there. Deep Clean replaces that bitstream.
+
 ## Hardened TV Sharing (DLNA)
 
 - TV Sharing runs `rclone serve dlna` bound strictly to loopback (`127.0.0.1`) behind a hardened Node HTTP reverse proxy and SSDP responder.

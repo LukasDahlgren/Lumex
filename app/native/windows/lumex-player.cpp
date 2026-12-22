@@ -20,6 +20,7 @@
 #include <string>
 #include <thread>
 #include "../../resources-libmpv/include/mpv/client.h"
+#include "../skip-join.h"
 #include "player-glass.h"
 #include "player-caption.h"
 #include "player-hud.h"
@@ -120,6 +121,7 @@ constexpr uint64_t subSlotCommand = 52;
 constexpr uint64_t subTracksReply = 53;
 constexpr UINT_PTR inspectorTimer = 1;
 constexpr UINT_PTR controlsTimer = 2;
+constexpr UINT_PTR skipTimer = 3; // quick skips have stopped: seek to where they lead
 // The controls timer polls the pointer and drives the holds and loading spinner. It runs at
 // 16 ms only while something on screen depends on it, 250 ms during plain playback with the
 // controls hidden, and not at all in a hidden player with no movie (the prewarmed one).
@@ -374,6 +376,7 @@ struct Player {
     bool seekUncached = false;                 // the target is outside what is already buffered
     double seekTarget = NAN;                   // NAN when unknown (seeks Lumex sends over IPC)
     std::vector<std::pair<double, double>> cachedRanges; // demuxer seekable-ranges
+    SkipJoin skipJoin{};                       // quick repeated skips (native/skip-join.h)
     bool transportLoading = false;             // the HUD shows the loading spinner
     ULONGLONG loadingSeenAt = 0;
     bool resizing = false;
@@ -885,7 +888,7 @@ struct Player {
             // The startup hold owns pause until the movie starts.
             if (startupHold && shortcut.key == VK_SPACE) return true;
             if (message.message == WM_KEYDOWN && (shortcut.repeats || !(message.lParam & (1L << 30)))) {
-                if (shortcut.seekBy != 0 && loaded) anticipateSeek(relativeSeekBase() + shortcut.seekBy, false);
+                if (shortcut.seekBy != 0 && loaded && joinSkip(shortcut.seekBy)) return true;
                 const char* args[] = {"keypress", shortcut.mpvKey, nullptr};
                 mpv.command(handle, 0, args);
             }
@@ -1161,6 +1164,46 @@ struct Player {
         seekStarted = false;
         seekUncached = false;
         seekTarget = NAN;
+    }
+
+    void dropWaitingSkip() {
+        KillTimer(window, skipTimer);
+        skipJoin.waiting = false;
+    }
+
+    // Joins quick skips. False means the caller sends this one itself, as a relative seek.
+    bool joinSkip(double delta) {
+        const double base = relativeSeekBase();
+        if (startupHold) {
+            anticipateSeek(base + delta, false);
+            return false;
+        }
+        const double target = skipJoinTarget(&skipJoin, base, delta, duration);
+        const bool loading = seekPendingSince && seekUncached;
+        const auto action = skipJoinPress(&skipJoin, GetTickCount64() / 1000.0, target, isBuffered(target), loading);
+        // The clock and spinner show the new spot at once, also while the skip waits.
+        anticipateSeek(target, false);
+        if (action == SkipWait) SetTimer(window, skipTimer, static_cast<UINT>(SKIP_JOIN_SECONDS * 1000), nullptr);
+        else if (action == SkipSendTarget) sendJoinedSkip();
+        return action != SkipSendRelative;
+    }
+
+    void sendJoinedSkip() {
+        dropWaitingSkip();
+        if (!handle || !loaded) return;
+        char val[32]{};
+        std::snprintf(val, sizeof(val), "%.3f", skipJoin.target);
+        anticipateSeek(skipJoin.target, false);
+        const char* args[] = {"seek", val, "absolute+exact", nullptr};
+        if (mpv.command(handle, seekCommand, args) < 0) clearPendingSeek();
+    }
+
+    // mpv shows a frame again. While a newer seek is still to come, the clock stays on its target.
+    void seekFinished() {
+        if (skipJoin.waiting || (seekPendingSince && std::isfinite(seekTarget) && !seekStarted)) return;
+        // time-pos follows a moment later; a quick skip must not count from the old position.
+        if (seekPendingSince && std::isfinite(seekTarget)) position = seekTarget;
+        clearPendingSeek();
     }
 
     bool seekLoading() {
@@ -1472,6 +1515,7 @@ struct Player {
         for (auto event = mpv.wait(handle, 0); event->event_id != MPV_EVENT_NONE; event = mpv.wait(handle, 0)) {
             if (event->event_id == MPV_EVENT_START_FILE) {
                 if (!startupLoading) showLoadingScreen(true);
+                dropWaitingSkip();
                 clearPendingSeek();
                 cachedRanges.clear();
                 beginStartupHold();
@@ -1752,7 +1796,7 @@ struct Player {
                 tickHolds();
             } else if (event->event_id == MPV_EVENT_PLAYBACK_RESTART) {
                 seekPending = false;
-                clearPendingSeek();
+                seekFinished();
                 if (startupHold && loaded) {
                     if (!firstFrameAt) firstFrameAt = GetTickCount64();
                     holdVideoReady = true;
@@ -1858,6 +1902,7 @@ struct Player {
         loaded = false;
         KillTimer(window, inspectorTimer);
         KillTimer(window, controlsTimer);
+        dropWaitingSkip();
         setCursorHidden(false);
         mpv.wakeup(handle, nullptr, nullptr);
         auto* closingHandle = handle;
@@ -1997,6 +2042,7 @@ LRESULT CALLBACK windowProc(HWND window, UINT msg, WPARAM wParam, LPARAM lParam)
         break;
     case WM_TIMER:
         if (wParam == inspectorTimer) player->sampleInspector();
+        if (wParam == skipTimer) player->sendJoinedSkip();
         if (wParam == controlsTimer) {
             player->noteUiTick();
             if (player->startupHold || player->resizeHold) player->tickHolds();
@@ -2265,9 +2311,9 @@ int wmain(int argc, wchar_t** argv) {
     };
     player.hud.callbacks.onSeekRelative = [&](double delta) {
         if (!player.handle || !player.loaded) return;
+        if (player.joinSkip(delta)) return;
         char val[32]{};
         std::snprintf(val, sizeof(val), "%.3f", delta);
-        player.anticipateSeek(player.relativeSeekBase() + delta, false);
         const char* args[] = {"seek", val, "relative+exact", nullptr};
         if (player.mpv.command(player.handle, seekCommand, args) < 0) player.clearPendingSeek();
     };
@@ -2275,6 +2321,7 @@ int wmain(int argc, wchar_t** argv) {
         if (!player.handle || !player.loaded) return;
         char val[32]{};
         std::snprintf(val, sizeof(val), "%.3f", target);
+        player.dropWaitingSkip();
         player.anticipateSeek(target, false);
         // Timeline clicks land on the nearest keyframe to avoid decoding a full GOP over Drive;
         // relative arrow/button skips stay exact.

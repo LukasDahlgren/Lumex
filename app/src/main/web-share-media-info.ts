@@ -3,13 +3,15 @@
  * information panel. Pure functions over ffprobe JSON or the library's cached MediaMeta; no I/O.
  *
  * Delivery:
- *  - "original": MP4/M4V with H.264/HEVC/AV1, served as byte ranges (/media).
+ *  - "original": MP4/M4V with H.264/HEVC/AV1, served as byte ranges (/media) to app clients only.
+ *    Browser pages refuse it, so an untrusted container never reaches a browser.
  *  - "hls": Matroska with H.264/HEVC/AV1, repackaged (video copied) into fMP4 HLS segments.
  *  - not playable: other video codecs or containers (transcoding is out of scope).
  * HDR and Dolby Vision are read from the stream's color fields and side data, never guessed.
  */
 import { hdr10MetadataFromProbe, type Hdr10Metadata } from "./hdr10-metadata";
 import path from "node:path";
+import { MAX_AUDIO_CHANNELS, MAX_VIDEO_FPS, MAX_VIDEO_HEIGHT, MAX_VIDEO_WIDTH } from "./remux-input";
 import type {
   WebShareAudioTrack,
   WebShareDelivery,
@@ -232,7 +234,7 @@ export interface AudioPlan extends WebShareAudioTrack {
   variants: Array<"copy" | "aac">;
   /** Channels of the AAC variant. */
   aacChannels: number;
-  /** Source is lossless, so `?sound=flac` may send it as FLAC (see WebShareAudioTrack.lossless). */
+  /** Source is lossless (or Opus), so `?sound=flac` may send it as FLAC (see WebShareAudioTrack.lossless). */
   lossless?: boolean;
 }
 
@@ -291,7 +293,8 @@ export function buildAudioTracks(streams: ProbeStream[]): AudioPlan[] {
     if (lang && /^[a-z]{2,3}$/.test(lang) && lang !== "und") track.language = lang;
     if (channels) track.channels = channels;
     if (s.disposition?.default === 1) track.default = true;
-    if (isLosslessAudio(s)) track.lossless = true;
+    // Browsers get no Opus copy, so decoded Opus goes out as FLAC rather than being re-encoded lossily to AAC.
+    if (isLosslessAudio(s) || codec === "opus") track.lossless = true;
     out.push(track);
   }
   if (out.length && !out.some((t) => t.default)) out[0].default = true;
@@ -347,6 +350,18 @@ export interface WebShareClassification {
 
 const HLS_CONTAINERS = new Set([".mkv", ".webm"]);
 const ORIGINAL_CONTAINERS = new Set([".mp4", ".m4v"]);
+
+/**
+ * Why a stream is outside the limits uploads already enforce (remux-input.ts), or undefined. A copied
+ * stream reaches the browser's decoder as it is, so implausible headers are refused before playback.
+ */
+function streamLimitReason(streams: ProbeStream[], video: ProbeStream): string | undefined {
+  if ((num(video.width) ?? 0) > MAX_VIDEO_WIDTH || (num(video.height) ?? 0) > MAX_VIDEO_HEIGHT) return "Video resolution is too large";
+  const [a, b] = String(video.avg_frame_rate || "").split("/").map(Number);
+  if (b > 0 && a / b > MAX_VIDEO_FPS) return "Video frame rate is too high";
+  if (streams.some((s) => s.codec_type === "audio" && (num(s.channels) ?? 0) > MAX_AUDIO_CHANNELS)) return "Audio has too many channels";
+  return undefined;
+}
 
 /** The subset of the library's cached MediaMeta that classification reads. */
 export interface CachedMetaLike {
@@ -487,6 +502,12 @@ export function buildMoviePlan(
   let video: MoviePlan["video"];
   const classification: WebShareClassification = { ...decided, badges: [] };
   if (v) {
+    const limit = streamLimitReason(streams, v);
+    if (limit && classification.playable) {
+      classification.playable = false;
+      delete classification.delivery;
+      classification.unplayableReason = limit;
+    }
     const dv = dolbyVision(v);
     const hdr = hdrLabel(v);
     let note: string | undefined;

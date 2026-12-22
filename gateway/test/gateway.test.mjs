@@ -181,6 +181,10 @@ test("proxy sends a signed context, strips credentials and filters response head
 
 test("media: ranges, 416 and HEAD pass through without a body", () => withHarness({}, async (h) => {
   const { jar } = await h.login();
+  // Original files are for the desktop app; anything that identifies itself as a browser is refused.
+  for (const dest of ["video", "document", "empty"]) for (const kind of ["media", "file"]) {
+    assert.equal((await h.request({ path: `/s/${TOKEN}/${kind}/m1`, jar, headers: { "sec-fetch-dest": dest } })).status, 403);
+  }
   const ranged = await h.request({ path: `/s/${TOKEN}/media/m1`, jar, headers: { range: "bytes=10-19" } });
   assert.equal(ranged.status, 206);
   assert.equal(ranged.headers["content-range"], "bytes 10-19/1000");

@@ -1480,11 +1480,12 @@ describe("Web Sharing player.js integration & stream log diagnostics", () => {
       await constrained.cleanup();
     }
 
-    // Direct ("original") playback does not instantiate hls.js or prefetch.
+    // Original-only (MP4) movies are refused before anything loads: they do not instantiate hls.js or prefetch.
     const direct = await runPlayerHarness("pf-player-direct", { delivery: "original", withHls: false });
     try {
       assert.equal(direct.hlsInstances.length, 0);
       assert.equal(direct.segmentRequests.length, 0);
+      assert.ok(!direct.video.src);
     } finally {
       await direct.cleanup();
     }

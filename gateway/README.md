@@ -76,7 +76,7 @@ Paths may contain only unreserved characters. Percent-encoding, backslashes, dot
 | `POST /api/playback` | Exact origin and session CSRF. Send `{token, stop}` to renew or release without extending login idle time. Include `positionSec`, `durationSec` and `status` together to update shared progress for the movie bound to this session’s token. |
 | `POST /api/favorite`, `POST /api/watchlist` | Exact `Origin`, session CSRF, and exactly `{movieId, on}`, re-serialized before forwarding. |
 | `POST /api/tracks` | Exact `Origin`, session CSRF, and exactly `{movieId, audioTrackId}` or `{movieId, subtitleTrackId}` (`null` = subtitles off), re-serialized before forwarding. The host saves the choice to the per-movie track memory the desktop player uses. |
-| `GET`/`HEAD /s/:token/media/:id`, `/s/:token/file/:id` | Proxied media. Allows one `Range` only. Status 200, 206 and 416 and the length and range headers pass through. HEAD sends no body. |
+| `GET`/`HEAD /s/:token/media/:id`, `/s/:token/file/:id` | Proxied original files for the Lumex desktop app. A request with `Sec-Fetch-Dest` (any browser) gets 403. Allows one `Range` only. Status 200, 206 and 416 and the length and range headers pass through. HEAD sends no body. |
 | `GET /s/:token/hls/:id/<host HLS path>` | Proxies `quality`, `video`, `sound`, `audio`, `aacOnly` and `start`. Only the master playlist accepts `videoReason`, advertised by `supportsVideoReason` in the session. |
 | `GET /s/:token/subs/:id/:track.vtt` | Browser WebVTT subtitles only. |
 | Everything else | 404 or 405, including `/remote`, `/api/events`, `/api/transfers`, `/api/screens`, `/i/…`, `/s/*/live/…`, `OPTIONS` and HEAD on non-media routes. |
@@ -91,7 +91,7 @@ The gateway returns errors using the strings from `BrowserLoginResponse` and `Br
 
 The gateway clears a legacy `lumex_device` cookie whenever it sees one, and never forwards or honours it.
 
-**Response headers.** Every response carries `Cache-Control: no-store`, `nosniff`, `no-referrer` and COOP/CORP `same-origin`. Gateway pages use a strict CSP with `frame-ancestors 'none'`. Proxied HTML keeps the host's CSP and `X-Frame-Options`. Other proxied responses receive `default-src 'none'` when the host sends no CSP. Of the upstream response headers, only these pass: content-type, length, range, accept-ranges, etag, last-modified, CSP, X-Frame-Options, Retry-After and `X-Lumex-Start-Sec`, plus a relative `Location`. The host's `Set-Cookie` is always dropped.
+**Response headers.** Every response carries `Cache-Control: no-store`, `nosniff`, `no-referrer` and COOP/CORP `same-origin`. Gateway pages use a strict CSP with `frame-ancestors 'none'`. Proxied HTML keeps the host's CSP and `X-Frame-Options`. Other proxied responses receive `default-src 'none'` when the host sends no CSP. Of the upstream response headers, only these pass: content-type, length, range, accept-ranges, etag, last-modified, CSP, Permissions-Policy, X-Frame-Options, Retry-After and `X-Lumex-Start-Sec`, plus a relative `Location`. The host's `Set-Cookie` is always dropped.
 
 ## Sessions
 

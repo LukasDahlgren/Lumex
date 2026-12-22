@@ -375,14 +375,27 @@ describe("lossless audio (?sound=flac)", () => {
   const valueOf = (args, flag) => args[args.indexOf(flag) + 1];
   const plan = (streams) => info.buildMoviePlan({ streams: [hdr10Hevc, ...streams], format: { duration: "100" } }, { name: "M.mkv", size: 1, local: true });
 
-  test("lossless sources are marked; lossy ones are not", () => {
+  test("lossless sources and Opus are marked for FLAC; other lossy ones are not", () => {
     const dts = (profile) => ({ codec_type: "audio", codec_name: "dts", profile, channels: 6 });
     const p = plan([truehd, eac3, aac, dts("DTS-HD MA"), dts("DTS-HD MA + DTS:X"), dts("DTS"), dts("DTS-HD HRA"),
       { codec_type: "audio", codec_name: "flac", channels: 2 }, { codec_type: "audio", codec_name: "pcm_s24le", channels: 6 },
       { codec_type: "audio", codec_name: "opus", channels: 2 }]);
-    assert.deepEqual(p.audio.map((a) => Boolean(a.lossless)), [true, false, false, true, true, false, false, true, true, false]);
+    assert.deepEqual(p.audio.map((a) => Boolean(a.lossless)), [true, false, false, true, true, false, false, true, true, true]);
     // The normal variants are unchanged: FLAC is only ever asked for.
     assert.deepEqual(p.audio[0].variants, ["aac"]);
+  });
+
+  test("streams outside the upload limits are not playable", () => {
+    const build = (v, a = {}) => info.buildMoviePlan({ streams: [
+      { codec_type: "video", codec_name: "h264", width: 1920, height: 1080, avg_frame_rate: "24/1", ...v },
+      { codec_type: "audio", codec_name: "aac", channels: 2, ...a },
+    ] }, { name: "A.mkv", local: false }).classification;
+    assert.equal(build({}).delivery, "hls");
+    for (const bad of [build({ width: 16384 }), build({ height: 8640 }), build({ avg_frame_rate: "1000/1" }), build({}, { channels: 64 })]) {
+      assert.equal(bad.playable, false);
+      assert.equal(bad.delivery, undefined);
+      assert.ok(bad.unplayableReason);
+    }
   });
 
   test("?sound= parsing", () => {
@@ -666,7 +679,8 @@ describe("pass 2 routes", () => {
   test("CSP allows hls.js blob workers and MSE, nothing broader", async () => {
     const res = await request(port, { reqPath: "/api/session" });
     const csp = res.headers["content-security-policy"];
-    assert.match(csp, /worker-src 'self' blob:/);
+    assert.doesNotMatch(csp, /worker-src/);
+    assert.match(csp, /require-trusted-types-for 'script'; trusted-types lumex-hls$/);
     assert.match(csp, /media-src 'self' blob:/);
     assert.match(csp, /script-src 'self'(;|$)/);
     assert.doesNotMatch(csp, /unsafe-eval|unsafe-inline|\*/);
@@ -2392,6 +2406,22 @@ describe("FFmpeg integration", { skip: canIntegrate ? false : "ffmpeg/ffprobe or
         single.close();
       }
 
+      // Spare worker slots: the previous transcode still stops before the new quality starts.
+      const roomy = makeHost({ maxConcurrentWorkers: 6, maxWorkersPerMovie: 6, maxShortWorkers: 2 });
+      try {
+        await roomy.movieInfo("pw");
+        (await roomy.entry("pw", trackedSource).plan.promise).bitrateKbps = 75000;
+        await firstVariant(roomy, new URLSearchParams("start=0&video=h264"));
+        await segmentData(roomy, variant, 0, h264);
+        const [previous] = roomy.sessions;
+        assert.ok(previous && previous.capKey !== "copy");
+        await firstVariant(roomy, new URLSearchParams("start=0&video=h264&quality=3mbps"));
+        assert.ok(!roomy.sessions.has(previous), "the previous transcode stopped");
+        assert.equal(roomy.sessions.size, 1);
+      } finally {
+        roomy.close();
+      }
+
       // 7. Play while the prewarm is still in flight joins it instead of starting a second pipeline.
       host.close();
       reset();
@@ -2907,6 +2937,29 @@ test("short HLS sessions expand seek tolerance and renew GPU IDR coverage before
   assert.equal(session.canServe(2400), false);
   const resumed = new ContinuousHlsSession({startIndex: 2400, layout, startGpu() {}});
   assert.equal(resumed.canServe(2400), true);
+});
+
+test("a playing phone's quiet gap between bursts keeps the pipeline; abandoned and parked ones still close", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const {ContinuousHlsSession} = require(path.join(distMain, "web-share-hls-session.js"));
+  const layout = {segments: Array.from({length: 100}, (_, i) => ({start: i * 2, duration: 2}))};
+  const closed = [];
+  const make = (name) => new ContinuousHlsSession({startIndex: 0, layout, onDispose: (_session, reason) => closed.push(`${name}:${reason}`)});
+
+  const playing = make("playing");
+  playing.adopt("viewer"); // Idle from here: no open response and no waiting request.
+  t.mock.timers.tick(95_000);
+  assert.deepEqual(closed, [], "a gap as long as a phone's whole buffer does not restart FFmpeg");
+  playing.adopt("viewer"); // The next burst restarts the clock.
+  t.mock.timers.tick(95_000);
+  assert.deepEqual(closed, []);
+  t.mock.timers.tick(25_000);
+  assert.deepEqual(closed, ["playing:idle"], "an abandoned session still closes");
+
+  closed.length = 0;
+  make("parked").park();
+  t.mock.timers.tick(8000);
+  assert.deepEqual(closed, ["parked:idle"], "a spare rendition gives up its worker quickly");
 });
 
 describe("shared probe, init and subtitle work stops when every requester leaves", () => {

@@ -36,8 +36,14 @@ const SESSION_AHEAD_SECS = READ_AHEAD.readaheadSecs;
  * for again (that forced a pipeline restart and a ~1.2 s wait).
  */
 const SESSION_MAX_BUFFER_BYTES = SESSION_AHEAD_BUFFER_BYTES + 96 * 1024 * 1024;
-/** Close an idle continuous session after this long with no active consumer or waiter. */
-const SESSION_IDLE_TIMEOUT_MS = 40_000;
+/**
+ * Close an idle continuous session after this long with no active consumer or waiter. Phones fetch a
+ * minute or more of a transcode in one burst, then ask for nothing: a 40 s limit closed the pipeline
+ * in 41-47 s gaps of steady playback (2026-12-22), and each restart encoded ~35 s of video again.
+ * An idle session is held by backpressure and evictable; a viewer who leaves is cancelled by the
+ * release or the playback lease, not by this timer.
+ */
+const SESSION_IDLE_TIMEOUT_MS = 120_000;
 /** A second rendition can survive brief ABR oscillation without occupying a worker for a long pause. */
 const PARKED_IDLE_TIMEOUT_MS = 8000;
 

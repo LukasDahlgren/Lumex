@@ -97,6 +97,10 @@ async function startTestServer(extra = {}) {
         createStream: (start, end) => Readable.from([MEDIA.subarray(start, end + 1)]),
       };
     },
+    streaming: {
+      hls: async () => ({ contentType: "video/mp4", body: Buffer.from("segment") }),
+      subtitle: async () => null,
+    },
     onProgress(movieId, pos, dur) { progress.push({ movieId, pos, dur }); },
     ...extra.opts,
   });
@@ -154,6 +158,25 @@ async function streamToken(port, dev, movieId = "movie1") {
   assert.equal(res.status, 200, res.body.toString());
   assert.equal(res.headers["cache-control"], "no-store");
   return res.json.token;
+}
+
+/** An app client (TV): bearer credential and standalone stream tokens. Original files are for these only. */
+async function pairApp(port) {
+  const res = await request(port, {
+    method: "POST", reqPath: "/api/pair", headers: { Origin: "null", Authorization: "Bearer new" },
+    body: { code: getWebShareState().pairingCode, role: "player", deviceName: "TV" },
+  });
+  assert.equal(res.status, 200, res.body.toString());
+  ws.newWebSharePairingCode();
+  const headers = { Authorization: `Bearer ${res.json.credential}` };
+  return {
+    session: res.json.session, headers,
+    async token(movieId = "movie1") {
+      const answer = await request(port, { reqPath: `/api/stream/${movieId}`, headers });
+      assert.equal(answer.status, 200, answer.body.toString());
+      return answer.json.token;
+    },
+  };
 }
 
 function authed(dev, extra = {}) {
@@ -635,7 +658,8 @@ test("HTTP: headers, host, method, CSRF, body and role enforcement", async (t) =
   assert.equal((await request(port, { reqPath: "/media/movie1", headers: { Cookie: player.cookie } })).status, 403, "media needs a stream token");
   const playerToken = await streamToken(port, player);
   assert.equal((await request(port, { reqPath: `/s/${playerToken}/media/movie1`, headers: { Cookie: remote.cookie } })).status, 403);
-  assert.equal((await request(port, { reqPath: `/s/${playerToken}/media/movie1`, headers: { Cookie: player.cookie } })).status, 200);
+  assert.equal((await request(port, { reqPath: `/s/${playerToken}/media/movie1`, headers: { Cookie: player.cookie } })).status, 403, "browsers never get original files");
+  assert.equal((await request(port, { reqPath: `/s/${playerToken}/file/movie1`, headers: { Cookie: player.cookie } })).status, 403);
 
   // Player cannot command another screen, but may command itself; remote targets need a player id.
   assert.equal((await request(port, {
@@ -706,10 +730,10 @@ test("HTTP: Home Screen manifest and icons are served to unpaired browsers", asy
 test("HTTP: media byte ranges", async (t) => {
   const { port } = await startTestServer();
   t.after(() => stopWebShare({ silent: true }));
-  const player = await pairDevice(port, "player");
-  const token = await streamToken(port, player);
+  const player = await pairApp(port);
+  const token = await player.token();
   const get = (range, method = "GET", id = "movie1") => request(port, {
-    method, reqPath: `/s/${token}/media/${id}`, headers: { Cookie: player.cookie, ...(range ? { Range: range } : {}) },
+    method, reqPath: `/s/${token}/media/${id}`, headers: { ...player.headers, ...(range ? { Range: range } : {}) },
   });
 
   const full = await get();
@@ -748,7 +772,7 @@ test("HTTP: media byte ranges", async (t) => {
   await get("bytes=1-1");
   assert.equal(openMediaCalls, before + 2);
   assert.equal((await get(undefined, "GET", "movie2")).status, 403, "a token is bound to its movie");
-  assert.equal((await request(port, { reqPath: "/api/stream/movie2", headers: { Cookie: player.cookie } })).status, 404, "no token for unplayable movies");
+  assert.equal((await request(port, { reqPath: "/api/stream/movie2", headers: player.headers })).status, 404, "no token for unplayable movies");
   assert.equal((await get(undefined, "GET", "..%2Fsecret")).status, 404);
 
   // The host Sharing dashboard counts media body bytes per paired device (HEAD and 416s send none).
@@ -824,7 +848,7 @@ test("SSE: command routing, state reports, stale sessionSeq and progress", async
   assert.equal(st.data.screenId, player.session.deviceId);
   // Progress is only recorded for media actually streamed to this screen.
   assert.equal(progress.length, 0);
-  await request(port, { reqPath: `/s/${await streamToken(port, player)}/media/movie1`, headers: { Cookie: player.cookie, Range: "bytes=0-0" } });
+  await request(port, { reqPath: `/s/${await streamToken(port, player)}/hls/movie1/a0-copy/0.m4s`, headers: { Cookie: player.cookie } });
   await report({ sessionSeq: 2, movieId: "movie1", status: "paused", positionSec: 31, durationSec: 100, volume: 1, muted: false });
   assert.deepEqual(progress.at(-1), { movieId: "movie1", pos: 31, dur: 100 });
   // Stale sessionSeq is ignored.
@@ -973,12 +997,12 @@ test("HTTP: stream tokens expire when idle unless the player stays connected, an
   const { port, clock } = await startTestServer();
   t.after(() => stopWebShare({ silent: true }));
   const player = await pairDevice(port, "player");
-  const media = (token) => request(port, { reqPath: `/s/${token}/media/movie1`, headers: { Cookie: player.cookie, Range: "bytes=0-0" } });
+  const media = (token) => request(port, { reqPath: `/s/${token}/hls/movie1/a0-copy/0.m4s`, headers: { Cookie: player.cookie } });
 
   const idle = await streamToken(port, player);
-  assert.equal((await media(idle)).status, 206);
+  assert.equal((await media(idle)).status, 200);
   clock.advance(ws.STREAM_TOKEN_IDLE_MS - 1000);
-  assert.equal((await media(idle)).status, 206, "use keeps it alive");
+  assert.equal((await media(idle)).status, 200, "use keeps it alive");
   clock.advance(ws.STREAM_TOKEN_IDLE_MS + 1);
   const expired = await media(idle);
   assert.equal(expired.status, 403);
@@ -989,7 +1013,7 @@ test("HTTP: stream tokens expire when idle unless the player stays connected, an
   const sse = await openSse(port, player);
   await sse.waitFor("screens");
   clock.advance(ws.STREAM_TOKEN_IDLE_MS * 3);
-  assert.equal((await media(kept)).status, 206);
+  assert.equal((await media(kept)).status, 200);
   clock.advance(ws.STREAM_TOKEN_MAX_AGE_MS);
   assert.equal((await media(kept)).status, 403, "hard cap");
 

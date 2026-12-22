@@ -244,7 +244,7 @@ function makeJsonResponse(status, data) {
 
 async function runPlayerHarness(runId, {
   search = "?movieId=m1",
-  delivery = "original",
+  delivery = "hls",
   durationSec = 3600,
   bitrateKbps = 15000,
   userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130.0.0.0",
@@ -782,8 +782,122 @@ describe("Web Sharing #8: startup hold (first frame + 3 s buffered)", () => {
     }
   });
 
-  test("player.js releases short direct video without waiting for 3 s", async () => {
-    const h = await runPlayerHarness("startup-short-direct", { delivery: "original", durationSec: 2.0 });
+  test("seek hold: buffer wanted follows how long a segment takes to arrive", async () => {
+    const m = await loadWebShare("assets/playback-buffer.js", "?run=seek-hold");
+    const rates = (xferMs) => [0, 1, 2, 3].map((i) => ({ start: i * 2.5, end: i * 2.5 + 2.5, xferMs }));
+    assert.equal(m.seekHoldBufferSec([]), 0);
+    assert.equal(m.seekHoldBufferSec([{ start: 0, end: 2.5 }]), 0, "no timing, no wait");
+    assert.equal(m.seekHoldBufferSec(rates(300)), 0, "fast connection");
+    assert.ok(Math.abs(m.seekHoldBufferSec(rates(1500)) - 1.8) < 0.01);
+    assert.equal(m.seekHoldBufferSec(rates(9000)), 3, "never asks for more than startup does");
+    assert.equal(m.seekHoldBufferSec([...rates(9000), ...rates(300)]), 0, "only recent segments count");
+  });
+
+  /** Playing at 10 s through hls.js, with segments that took xferMs each. */
+  async function playingHls(runId, xferMs) {
+    const h = await runPlayerHarness(runId, { withHls: true });
+    const hls = h.hlsInstances[0];
+    hls.levels = [{ bitrate: 15_000_000 }];
+    hls.emit("hlsManifestParsed", { levels: hls.levels });
+    h.load = (start, ms = xferMs) => hls.emit("hlsFragLoaded", { frag: {
+      type: "main", start, duration: 2.5, stats: { loaded: 5e6, loading: { start: 0, first: 20, end: 20 + ms } },
+    } });
+    for (const start of [0, 2.5, 5, 7.5, 10]) h.load(start);
+    h.video.duration = 3600;
+    h.video.readyState = 4;
+    h.video.buffered = makeTimeRanges([[0, 12.5]]);
+    hls.emit("hlsFragBuffered", {});
+    h.video.currentTime = 10;
+    h.video.dispatchEvent({ type: "playing" });
+    assert.equal(h.video.playCalls, 1);
+    h.seek = (to) => {
+      const range = h.byId.get("seekRange");
+      range.max = "3600";
+      range.value = String(to);
+      range.dispatchEvent({ type: "input" });
+      range.dispatchEvent({ type: "change" });
+      assert.equal(h.video.currentTime, to, "the seek was issued");
+      h.video.seeking = true;
+      h.video.readyState = 1;
+      if (h.video.paused) h.video.dispatchEvent({ type: "pause" });
+    };
+    h.landed = (end) => {
+      h.video.seeking = false;
+      h.video.readyState = 4;
+      h.video.buffered = makeTimeRanges([[h.video.currentTime - 2, end]]);
+      hls.emit("hlsFragBuffered", {});
+      h.video.dispatchEvent({ type: "seeked" });
+    };
+    h.buffered = (end) => {
+      h.video.buffered = makeTimeRanges([[h.video.currentTime - 2, end]]);
+      hls.emit("hlsFragBuffered", {});
+    };
+    return h;
+  }
+
+  test("player.js waits for the next segment after a seek on a slow connection, then plays", async () => {
+    const h = await playingHls("seek-hold-slow", 1500);
+    try {
+      h.seek(1110);
+      assert.equal(h.video.currentTime, 1110);
+      assert.equal(h.video.paused, true);
+      assert.equal(h.byId.get("bufferingOverlay").hidden, false, "shown as loading, not paused");
+      h.landed(1110.3);
+      assert.equal(h.video.playCalls, 1, "0.3 s would freeze straight away");
+      h.buffered(1112.4);
+      assert.equal(h.video.playCalls, 2);
+      assert.equal(h.video.paused, false);
+    } finally { await h.cleanup(); }
+  });
+
+  test("player.js never waits more than 2 s for extra buffer after a seek", async () => {
+    const h = await playingHls("seek-hold-cap", 6000);
+    try {
+      h.seek(1110);
+      h.clock.advance(3000);
+      assert.equal(h.video.playCalls, 1, "no picture yet");
+      h.landed(1110.3);
+      h.clock.advance(1999);
+      assert.equal(h.video.playCalls, 1);
+      h.clock.advance(1);
+      assert.equal(h.video.playCalls, 2);
+    } finally { await h.cleanup(); }
+  });
+
+  test("player.js does not hold a seek on a fast connection, inside the buffer, or while paused", async () => {
+    const fast = await playingHls("seek-hold-fast", 200);
+    try {
+      fast.seek(1110);
+      assert.equal(fast.video.pauseCalls, 0);
+    } finally { await fast.cleanup(); }
+    const slow = await playingHls("seek-hold-skip", 1500);
+    try {
+      slow.seek(11);
+      assert.equal(slow.video.pauseCalls, 0, "already buffered");
+      slow.landed(12.5);
+      slow.doc.dispatchEvent({ type: "keydown", key: " " });
+      assert.equal(slow.video.paused, true);
+      slow.seek(1110);
+      slow.landed(1113);
+      slow.clock.advance(10_000);
+      assert.equal(slow.video.playCalls, 1, "a paused movie stays paused");
+    } finally { await slow.cleanup(); }
+  });
+
+  test("pressing pause during a seek hold keeps the movie paused", async () => {
+    const h = await playingHls("seek-hold-pause", 1500);
+    try {
+      h.seek(1110);
+      h.doc.dispatchEvent({ type: "keydown", key: " " });
+      h.landed(1113);
+      h.clock.advance(10_000);
+      assert.equal(h.video.playCalls, 1);
+      assert.equal(h.byId.get("bufferingOverlay").hidden, true);
+    } finally { await h.cleanup(); }
+  });
+
+  test("player.js releases short video without waiting for 3 s", async () => {
+    const h = await runPlayerHarness("startup-short-direct", { userAgent: "Safari", nativeHls: true, durationSec: 2.0 });
     try {
       assert.equal(h.video.preload, "auto", "sets preload=auto so browser buffers while held");
       assert.equal(h.video.playCalls, 0);
@@ -803,7 +917,7 @@ describe("Web Sharing #8: startup hold (first frame + 3 s buffered)", () => {
   });
 
   test("player.js falls back to play() when startup hold times out", async () => {
-    const h = await runPlayerHarness("startup-timeout", { delivery: "original", durationSec: 3600 });
+    const h = await runPlayerHarness("startup-timeout", { userAgent: "Safari", nativeHls: true, durationSec: 3600 });
     try {
       assert.equal(h.video.playCalls, 0);
       h.clock.advance(7999);
@@ -816,7 +930,7 @@ describe("Web Sharing #8: startup hold (first frame + 3 s buffered)", () => {
   });
 
   test("player.js waits for resume seek + 3 s at resume position before playing", async () => {
-    const h = await runPlayerHarness("startup-resume", { search: "?movieId=m1&startSec=600", delivery: "original", durationSec: 3600 });
+    const h = await runPlayerHarness("startup-resume", { search: "?movieId=m1&startSec=600", userAgent: "Safari", nativeHls: true, durationSec: 3600 });
     try {
       // Buffer at 0..10 before loadedmetadata must NOT trigger premature start.
       h.video.readyState = 2;
@@ -848,7 +962,7 @@ describe("Web Sharing #8: startup hold (first frame + 3 s buffered)", () => {
 
   test("older gateways get a bare lease and subsequent progress without repeated rejected requests", async () => {
     const reports = [];
-    const h = await runPlayerHarness("legacy-gateway", { legacyReports: reports });
+    const h = await runPlayerHarness("legacy-gateway", { userAgent: "Safari", nativeHls: true, legacyReports: reports });
     try {
       assert.equal(reports[0].status, "buffering");
       assert.deepEqual(reports[1], { token: "tok-123", stop: false });
@@ -865,7 +979,7 @@ describe("Web Sharing #8: startup hold (first frame + 3 s buffered)", () => {
   });
 
   test("user pause during startup hold cancels auto-start and stays paused until resumed", async () => {
-    const h = await runPlayerHarness("startup-user-pause", { delivery: "original", durationSec: 3600 });
+    const h = await runPlayerHarness("startup-user-pause", { userAgent: "Safari", nativeHls: true, durationSec: 3600 });
     try {
       assert.equal(h.video.playCalls, 0);
       assert.equal(h.byId.get("bufferingOverlay").hidden, false, "loading spinner visible while holding");
