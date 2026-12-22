@@ -15,7 +15,9 @@ import path from "node:path";
 import { getDataDir } from "./config";
 
 const MARKER = "lumex-shader-cache.json";
-/** A full warm-up writes about 30 files and 10 MiB; far more than that is not our cache. */
+/** Raise this when the player's warm-up draws something new, so saved caches are filled again. */
+const WARMUP_VERSION = 2;
+/** A full warm-up writes about 60 files and 15 MiB; far more than that is not our cache. */
 const MAX_FILES = 512;
 const MAX_BYTES = 128 * 1024 * 1024;
 /** Combinations of display, quality and libmpv kept in one cache before it starts over. */
@@ -66,7 +68,7 @@ function readKeys(): string[] {
 export function shaderCacheKey(library: string, clipsDir: string, options: readonly string[], display: string): string {
   const lib = fs.statSync(library);
   const hash = createHash("sha256");
-  hash.update(JSON.stringify([lib.size, Math.round(lib.mtimeMs), options, display]));
+  hash.update(JSON.stringify([WARMUP_VERSION, lib.size, Math.round(lib.mtimeMs), options, display]));
   for (const name of fs.readdirSync(clipsDir).sort()) hash.update(name).update(fs.readFileSync(path.join(clipsDir, name)));
   return hash.digest("hex");
 }

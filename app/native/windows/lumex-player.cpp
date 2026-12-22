@@ -2087,17 +2087,20 @@ int warmShaders(Mpv& mpv, const std::wstring& folder, int argc, wchar_t** argv) 
     hiddenClass.lpfnWndProc = DefWindowProcW;
     hiddenClass.lpszClassName = L"LumexShaderWarmup";
     if (!RegisterClassW(&hiddenClass)) return fail("Could not register the warm-up window class.");
-    // Full-screen size, because the scaling shaders depend on it. No WS_VISIBLE and no ShowWindow, so
-    // mpv's child window stays hidden with it.
+    // Each clip starts at full-screen size and then shrinks to the player's default window, because the
+    // scaling shaders depend on the size. No WS_VISIBLE and no ShowWindow, so mpv's child window stays
+    // hidden with it.
+    const int screenWidth = GetSystemMetrics(SM_CXSCREEN);
+    const int screenHeight = GetSystemMetrics(SM_CYSCREEN);
     const HWND window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, hiddenClass.lpszClassName, L"", WS_POPUP,
-        0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), nullptr, nullptr, instance, nullptr);
+        0, 0, screenWidth, screenHeight, nullptr, nullptr, instance, nullptr);
     if (!window) return fail("Could not create the warm-up window.");
     mpv_handle* handle = mpv.create();
     if (!handle) return fail("Could not create libmpv.");
     const auto wid = std::to_string(static_cast<uint32_t>(reinterpret_cast<UINT_PTR>(window)));
     const char* options[][2] = {{"wid", wid.c_str()}, {"config", "no"}, {"load-scripts", "no"}, {"osc", "no"},
         {"input-default-bindings", "no"}, {"vo", "gpu-next"}, {"gpu-api", "d3d11"}, {"gpu-context", "d3d11"},
-        {"hwdec", "auto-safe"}, {"ao", "null"}, {"idle", "yes"}, {"access-references", "no"}, {"length", "0.4"}};
+        {"hwdec", "auto-safe"}, {"ao", "null"}, {"idle", "yes"}, {"access-references", "no"}, {"length", "0.7"}};
     for (const auto& option : options) {
         if (mpv.setOption(handle, option[0], option[1]) < 0) return fail(option[0]);
     }
@@ -2113,6 +2116,11 @@ int warmShaders(Mpv& mpv, const std::wstring& folder, int argc, wchar_t** argv) 
         mpv.setOption(handle, option.c_str() + 2, option.c_str() + separator + 1);
     }
     if (mpv.initialize(handle) < 0) return fail("Could not initialize libmpv.");
+
+    constexpr uint64_t aspectChange = 1;
+    // Long enough for the full-screen frames that follow the first one, which use other shaders.
+    constexpr ULONGLONG fullScreenMs = 250;
+    mpv.observe(handle, aspectChange, "video-params/aspect", MPV_FORMAT_DOUBLE);
 
     std::vector<std::string> clips;
     WIN32_FIND_DATAW entry{};
@@ -2130,20 +2138,31 @@ int warmShaders(Mpv& mpv, const std::wstring& folder, int argc, wchar_t** argv) 
             const char* close[] = {"set", "vo", "null", nullptr};
             const char* open[] = {"set", "vo", "gpu-next", nullptr};
             mpv.command(handle, 0, close);
+            SetWindowPos(window, nullptr, 0, 0, screenWidth, screenHeight, SWP_NOZORDER | SWP_NOACTIVATE);
             mpv.command(handle, 0, open);
         }
         const char* load[] = {"loadfile", clip.c_str(), "replace", nullptr};
         if (mpv.command(handle, 0, load) < 0) continue;
         const ULONGLONG deadline = GetTickCount64() + 10000;
-        bool started = false, ended = false, drew = false;
+        bool started = false, ended = false, drew = false, windowed = false;
+        ULONGLONG drewAt = 0;
+        double aspect = 0;
         while (!ended && GetTickCount64() < deadline) {
             // mpv's window is a child of ours, so its thread waits for this one to answer messages.
             MSG message{};
             while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
             const auto* event = mpv.wait(handle, 0.01);
             if (event->event_id == MPV_EVENT_START_FILE) started = true;
-            else if (event->event_id == MPV_EVENT_PLAYBACK_RESTART && started) drew = true;
-            else if (event->event_id == MPV_EVENT_END_FILE && started) ended = true;
+            else if (event->event_id == MPV_EVENT_PLAYBACK_RESTART && started && !drew) {
+                drew = true;
+                drewAt = GetTickCount64();
+            } else if (event->event_id == MPV_EVENT_END_FILE && started) ended = true;
+            else if (event->event_id == MPV_EVENT_PROPERTY_CHANGE && event->reply_userdata == aspectChange) {
+                const auto* change = static_cast<const mpv_event_property*>(event->data);
+                if (change->format == MPV_FORMAT_DOUBLE && change->data) aspect = *static_cast<const double*>(change->data);
+            }
+            if (drew && !windowed && aspect > 0 && GetTickCount64() - drewAt >= fullScreenMs)
+                windowed = centerWindowedPlayer(window, aspect);
         }
         if (drew) ++drawn;
     }

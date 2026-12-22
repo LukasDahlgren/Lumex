@@ -62,7 +62,7 @@ export function launchShaderWarmup(
     clearTimeout(timer);
     try { onFinished(ok ? shaders : null); } finally { sandbox.cleanup(); }
   };
-  const timer = setTimeout(() => proc.kill(), 60_000);
+  const timer = setTimeout(() => proc.kill(), 180_000);
   timer.unref();
   proc.once("error", () => finish(false));
   proc.once("close", (code) => {
