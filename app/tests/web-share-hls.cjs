@@ -1066,6 +1066,146 @@ async function roundTrip(t, file, opts) {
   }
 }
 
+describe("FFmpeg build identity for stored results", () => {
+  const { toolBuildIdentity } = require(path.join(distMain, "web-share-hls-tool-id.js"));
+  const dir = path.join(tmpRoot, "tool-id");
+  fs.mkdirSync(dir, { recursive: true });
+  let n = 0;
+  const write = (bytes, name = `tool-${n += 1}`) => {
+    const file = path.join(dir, name);
+    fs.writeFileSync(file, bytes);
+    return file;
+  };
+  const copy = (from, mtime) => {
+    const to = path.join(dir, `copy-${n += 1}`, path.basename(from));
+    fs.mkdirSync(path.dirname(to));
+    fs.copyFileSync(from, to);
+    fs.utimesSync(to, mtime, mtime);
+    return to;
+  };
+
+  /** A thin 64-bit Mach-O: one segment, LC_UUID (unless uuid is null), and a code signature after the code. */
+  function machO(uuid, signature = Buffer.alloc(64, 0xaa)) {
+    const code = Buffer.alloc(4096, 0x90);
+    const seg = Buffer.alloc(72);
+    seg.writeUInt32LE(0x19, 0);
+    seg.writeUInt32LE(72, 4);
+    seg.write("__LINKEDIT", 8);
+    seg.writeBigUInt64LE(BigInt(code.length + signature.length), 48);
+    const cmds = [seg];
+    if (uuid !== null) {
+      const lc = Buffer.alloc(24);
+      lc.writeUInt32LE(0x1b, 0);
+      lc.writeUInt32LE(24, 4);
+      Buffer.from(uuid, "hex").copy(lc, 8);
+      cmds.push(lc);
+    }
+    const sig = Buffer.alloc(16);
+    sig.writeUInt32LE(0x1d, 0);
+    sig.writeUInt32LE(16, 4);
+    cmds.push(sig);
+    const body = Buffer.concat(cmds);
+    const header = Buffer.alloc(32);
+    header.writeUInt32LE(0xfeedfacf, 0);
+    header.writeUInt32LE(0x0100000c, 4); // arm64
+    header.writeUInt32LE(2, 12);
+    header.writeUInt32LE(cmds.length, 16);
+    header.writeUInt32LE(body.length, 20);
+    sig.writeUInt32LE(32 + body.length + code.length, 8);
+    sig.writeUInt32LE(signature.length, 12);
+    return Buffer.concat([header, Buffer.concat(cmds), code, signature]);
+  }
+
+  /** A PE32+ (x64) image; `cert` is appended as its Authenticode certificate table. */
+  function pe({ checksum = 0, cert, codeByte = 0x90 } = {}) {
+    const lfanew = 0x80;
+    const opt = lfanew + 24;
+    const image = Buffer.alloc(0x400 + 2048, 0);
+    image.write("MZ", 0, "latin1");
+    image.writeUInt32LE(lfanew, 0x3c);
+    image.writeUInt32BE(0x50450000, lfanew);
+    image.writeUInt16LE(0x8664, lfanew + 4);
+    image.writeUInt16LE(112 + 16 * 8, lfanew + 20);
+    image.writeUInt16LE(0x20b, opt);
+    image.writeUInt32LE(checksum, opt + 64);
+    image.writeUInt32LE(16, opt + 108);
+    image.fill(codeByte, 0x400);
+    if (!cert) return image;
+    image.writeUInt32LE(image.length, opt + 112 + 4 * 8);
+    image.writeUInt32LE(cert.length, opt + 112 + 4 * 8 + 4);
+    return Buffer.concat([image, cert]);
+  }
+
+  test("the bundled tools keep their identity when copied elsewhere, dated anew or re-signed", { skip: ffmpeg && ffprobe ? false : "ffmpeg/ffprobe missing" }, async (t) => {
+    const probeId = await toolBuildIdentity(ffprobe);
+    assert.match(probeId ?? "", process.platform === "win32" ? /^pe:8664:[0-9a-f]{64}$/ : /^macho:\d+\.\d+:[0-9a-f]{32}$/);
+    assert.equal(await toolBuildIdentity(copy(ffprobe, new Date("2001-02-03T04:05:06Z"))), probeId);
+    assert.notEqual(await toolBuildIdentity(ffmpeg), probeId, "another build is another identity");
+    if (process.platform !== "darwin") return t.diagnostic("re-signing is checked on macOS");
+    const resigned = copy(ffprobe, new Date());
+    const sign = spawnSync("/usr/bin/codesign", ["--force", "--sign", "-", "--options", "runtime", "--identifier", "lumex.test", resigned]);
+    assert.equal(sign.status, 0, String(sign.stderr));
+    assert.notDeepEqual(fs.readFileSync(resigned), fs.readFileSync(ffprobe), "signing changed the bytes");
+    assert.equal(await toolBuildIdentity(resigned), probeId);
+  });
+
+  test("Mach-O: the linker's UUID decides, the signature, path and date do not", async () => {
+    const a = "0123456789abcdef0123456789abcdef";
+    const id = await toolBuildIdentity(write(machO(a)));
+    assert.equal(id, `macho:${0x0100000c}.0:${a}`);
+    assert.equal(await toolBuildIdentity(write(machO(a, Buffer.alloc(200, 0x55)))), id, "re-signed");
+    assert.equal(await toolBuildIdentity(copy(write(machO(a)), new Date("2010-01-01"))), id);
+    assert.notEqual(await toolBuildIdentity(write(machO("f123456789abcdef0123456789abcdef"))), id, "a different build");
+    assert.equal(await toolBuildIdentity(write(machO(null))), undefined, "no UUID: unknown");
+    assert.equal(await toolBuildIdentity(write(machO("00000000000000000000000000000000"))), undefined);
+    const broken = machO(a);
+    broken.writeUInt32LE(0xffffff, 20); // sizeofcmds past the end of the file
+    assert.equal(await toolBuildIdentity(write(broken)), undefined);
+  });
+
+  test("Mach-O universal binaries name every slice", async () => {
+    const x64 = machO("11111111111111111111111111111111");
+    x64.writeUInt32LE(0x01000007, 4);
+    const arm = machO("22222222222222222222222222222222");
+    const fat = Buffer.alloc(0x1000);
+    fat.writeUInt32BE(0xcafebabe, 0);
+    fat.writeUInt32BE(2, 4);
+    fat.writeUInt32BE(0x01000007, 8);
+    fat.writeUInt32BE(0x1000, 16);
+    fat.writeUInt32BE(x64.length, 20);
+    fat.writeUInt32BE(0x0100000c, 28);
+    fat.writeUInt32BE(0x1000 + x64.length, 36);
+    fat.writeUInt32BE(arm.length, 40);
+    assert.equal(await toolBuildIdentity(write(Buffer.concat([fat, x64, arm]))),
+      `macho:${0x01000007}.0:${"1".repeat(32)},${0x0100000c}.0:${"2".repeat(32)}`);
+  });
+
+  test("PE: the Authenticode signature, CheckSum, path and date do not count; any other byte does", async () => {
+    const unsigned = await toolBuildIdentity(write(pe()));
+    assert.match(unsigned, /^pe:8664:[0-9a-f]{64}$/);
+    const signed = await toolBuildIdentity(write(pe({ checksum: 0x1234, cert: Buffer.alloc(512, 0x31) })));
+    assert.equal(signed, unsigned, "signing an unsigned build");
+    assert.equal(await toolBuildIdentity(write(pe({ checksum: 0x9999, cert: Buffer.alloc(1024, 0x32) }))), unsigned, "re-signed");
+    assert.equal(await toolBuildIdentity(copy(write(pe()), new Date("2010-01-01"))), unsigned);
+    assert.notEqual(await toolBuildIdentity(write(pe({ codeByte: 0xcc }))), unsigned, "a different build");
+    const outside = pe({ cert: Buffer.alloc(64) });
+    outside.writeUInt32LE(1 << 30, 0x80 + 24 + 112 + 4 * 8);
+    assert.equal(await toolBuildIdentity(write(outside)), undefined, "a certificate table outside the file");
+  });
+
+  test("a build replaced at the same path is read again; unreadable or unknown files have no identity", async () => {
+    const file = write(machO("33333333333333333333333333333333"), "replaced");
+    assert.match(await toolBuildIdentity(file), /3{32}$/);
+    assert.equal(await toolBuildIdentity(file), await toolBuildIdentity(file));
+    fs.writeFileSync(file, machO("44444444444444444444444444444444"));
+    fs.utimesSync(file, new Date("2020-01-01"), new Date("2020-01-01"));
+    assert.match(await toolBuildIdentity(file), /4{32}$/);
+    assert.equal(await toolBuildIdentity(path.join(dir, "missing")), undefined);
+    assert.equal(await toolBuildIdentity(dir), undefined);
+    assert.equal(await toolBuildIdentity(write("#!/bin/sh\nexec ffprobe \"$@\"\n".padEnd(200))), undefined);
+  });
+});
+
 describe("FFmpeg integration", { skip: canIntegrate ? false : "ffmpeg/ffprobe or fixture missing" }, () => {
   test("H.264 + AAC MKV (copy) round-trips into contiguous fMP4 HLS", async (t) => {
     const mkv = path.join(tmpRoot, "fixture.mkv");
@@ -1231,14 +1371,24 @@ describe("FFmpeg integration", { skip: canIntegrate ? false : "ffmpeg/ffprobe or
     const mkv = path.join(tmpRoot, "derived.mkv");
     assert.equal(spawnSync(ffmpeg, ["-v", "error", "-y", "-i", fixture, "-c", "copy", mkv]).status, 0);
     const base = localSource(mkv);
+    const prefixEnd = Math.min(base.size, 8 * 1024 * 1024) - 1;
     const stored = new Map();
     let workers = [];
-    const run = async (readShared) => {
+    let prefixReads = [];
+    // stall: the probe's prefix read opens but never answers, like a Drive range that is not in RAM.
+    const run = async (readShared, { stall = false } = {}) => {
       const writes = [];
       workers = [];
+      prefixReads = [];
       const host = new hls.WebShareHls({
         openSource: async () => ({
           ...base, local: false,
+          createStream(start, end, signal) {
+            if (start !== 0 || end !== prefixEnd) return base.createStream(start, end);
+            prefixReads.push(signal);
+            if (!stall) return base.createStream(start, end);
+            return new Promise((resolve, reject) => signal?.addEventListener("abort", () => reject(signal.reason), { once: true }));
+          },
           derived: { read: async () => undefined, readShared, write: (name, data) => { writes.push(name); stored.set(name, data); } },
         }),
         ffmpegPath: ffmpeg, ffprobePath: ffprobe,
@@ -1254,15 +1404,100 @@ describe("FFmpeg integration", { skip: canIntegrate ? false : "ffmpeg/ffprobe or
     const made = await run(() => new Promise(() => {}));
     assert.deepEqual(workers, [ffprobe, ffmpeg]);
     assert.deepEqual(made.writes.map((name) => name.split("|")[0]).sort(), ["init", "probe"], "a lookup that never answers is not waited for");
+    assert.equal(prefixReads.length, 1, "a missing result reads the prefix once");
     const hit = await run(async (name) => stored.get(name));
     assert.ok(hit.init.equals(made.init));
     assert.deepEqual(hit.writes, []);
     // The init is not held up for its lookup, so FFmpeg may start and is then stopped.
     assert.ok(!workers.includes(ffprobe), "an inspection that arrived during the header read starts no worker");
-    for (const bad of [async () => { throw new Error("offline"); }, async () => Buffer.from("not a result")]) {
+    // A shared result ends the wait for a prefix that never answers, and stops that read.
+    const late = await Promise.race([
+      run(async (name) => stored.get(name), { stall: true }),
+      new Promise((resolve) => setTimeout(() => resolve("timeout"), 10_000)),
+    ]);
+    assert.notEqual(late, "timeout", "a shared result does not wait for the prefix");
+    assert.ok(late.init.equals(made.init));
+    assert.ok(!workers.includes(ffprobe));
+    assert.equal(prefixReads.length, 1);
+    assert.equal(prefixReads[0]?.aborted, true, "the abandoned prefix read was stopped");
+    for (const bad of [async () => { throw new Error("offline"); }, async () => Buffer.from("not a result"), async () => Buffer.from("null")]) {
       const again = await run(bad);
       assert.ok(again.init.equals(made.init));
       assert.equal(again.writes.length, 2, "an unusable result is made again");
+      assert.equal(prefixReads.length, 1);
+      assert.equal(prefixReads[0]?.aborted, false);
+    }
+  });
+
+  test("cloud movieInfo: a shared probe stops the prefix read; a miss reads it once and checks the header first", async () => {
+    const mkv = path.join(tmpRoot, "shared-prefix.mkv");
+    // With a text subtitle track the index readers read the head and Cues too (when an FFmpeg can mux it).
+    const srt = path.join(tmpRoot, "shared-prefix.srt");
+    fs.writeFileSync(srt, "1\n00:00:01,000 --> 00:00:02,500\nHello\n");
+    const withSubs = [ffmpeg, "ffmpeg"].some((bin) => spawnSync(bin, ["-v", "error", "-y", "-stream_loop", "3", "-i", fixture, "-i", srt,
+      "-map", "0", "-map", "1", "-c", "copy", "-c:s", "srt", mkv]).status === 0);
+    if (!withSubs) assert.equal(spawnSync(ffmpeg, ["-v", "error", "-y", "-stream_loop", "3", "-i", fixture, "-c", "copy", mkv]).status, 0);
+    const stored = new Map();
+    const inspect = async ({ readShared, file = mkv, stall = false }) => {
+      const reads = [];
+      const prefixStreams = [];
+      const workers = [];
+      const writes = [];
+      const local = localSource(file);
+      const prefixEnd = Math.min(local.size, 8 * 1024 * 1024) - 1;
+      const host = new hls.WebShareHls({
+        openSource: async () => ({
+          ...local, name: "movie.mkv", local: false,
+          createStream(start, end, signal) {
+            reads.push([start, end]);
+            // The stream opens but its bytes never come.
+            const stream = stall && start === 0 && end === prefixEnd ? new Readable({ read() {} }) : local.createStream(start, end);
+            if (start === 0 && end === prefixEnd) prefixStreams.push({ stream, signal });
+            return stream;
+          },
+          derived: { read: async () => undefined, readShared, write: (name, data) => { writes.push(name); stored.set(name, data); } },
+        }),
+        ffmpegPath: ffmpeg, ffprobePath: ffprobe,
+        launch: (command, args) => { workers.push(command); return { command, args, env: process.env, cleanup() {} }; },
+      });
+      try {
+        const movie = await Promise.race([
+          host.movieInfo("fx").catch((err) => ({ err })),
+          new Promise((resolve) => setTimeout(() => resolve("timeout"), 10_000)),
+        ]);
+        await new Promise((resolve) => setImmediate(resolve));
+        return { movie, reads, prefixStreams, workers, writes };
+      } finally {
+        host.close();
+      }
+    };
+    const made = await inspect({ readShared: async () => undefined });
+    assert.equal(made.movie.delivery, "hls");
+    assert.equal(made.prefixStreams.length, 1, "a miss reads the prefix once");
+    assert.deepEqual(made.workers, [ffprobe]);
+    assert.ok(made.writes.some((name) => name.startsWith("probe|")));
+    assert.equal(made.reads.filter(([start]) => start === 0).length, 1);
+
+    const hit = await inspect({ readShared: async (name) => stored.get(name), stall: true });
+    assert.notEqual(hit.movie, "timeout", "a shared result does not wait for a prefix that never answers");
+    assert.deepEqual(hit.movie.audioTracks, made.movie.audioTracks);
+    assert.deepEqual(hit.workers, []);
+    assert.equal(hit.prefixStreams.length, 1);
+    assert.equal(hit.prefixStreams[0].stream.destroyed, true, "the abandoned prefix read was stopped, not left downloading");
+    assert.deepEqual(hit.movie.subtitleTracks, made.movie.subtitleTracks);
+    const keys = hit.reads.map(([start, end]) => `${start}-${end}`);
+    assert.equal(new Set(keys).size, keys.length, `no range is read twice: ${keys}`);
+    assert.ok(hit.reads.filter(([start]) => start === 0).length <= 2, "besides the stopped prefix, at most the index head starts at 0");
+    if (withSubs) assert.ok(hit.reads.length > 1, "the index readers ran");
+
+    // Without a usable shared result, nothing is parsed before the header passes.
+    const notVideo = path.join(tmpRoot, "not-a-video.mkv");
+    fs.writeFileSync(notVideo, Buffer.alloc(64 * 1024, 0x41));
+    for (const readShared of [async () => undefined, async () => { throw new Error("offline"); }, async () => Buffer.from("[]"), () => new Promise(() => {})]) {
+      const blocked = await inspect({ readShared, file: notVideo });
+      assert.match(blocked.movie.err?.message ?? "", /File blocked/);
+      assert.equal(blocked.prefixStreams.length, 1);
+      assert.deepEqual(blocked.workers, [], "no parser saw the bytes");
     }
   });
 
