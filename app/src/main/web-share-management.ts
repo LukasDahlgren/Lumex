@@ -163,6 +163,13 @@ function sanitizeSession(raw: unknown): WebShareGatewaySession | null {
   return { sessionId: obj.sessionId, deviceId, createdAtMs, lastActiveAtMs, expiresAtMs, absoluteExpiresAtMs };
 }
 
+/** The name comes from another computer: strip control and invisible formatting characters, and cap it. */
+function sanitizeDeviceName(value: unknown): string {
+  if (typeof value !== "string") return "";
+  const text = value.slice(0, 1024).replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, "").replace(/\s+/g, " ").trim();
+  return [...text].slice(0, 64).join("").trim();
+}
+
 function sanitizeDevice(raw: unknown): WebShareGatewayDevice | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
@@ -170,8 +177,12 @@ function sanitizeDevice(raw: unknown): WebShareGatewayDevice | null {
   const createdAtMs = finiteNumber(obj.createdAtMs);
   const lastUsedAtMs = finiteNumber(obj.lastUsedAtMs);
   const expiresAtMs = finiteNumber(obj.expiresAtMs);
-  if (createdAtMs === null || lastUsedAtMs === null || expiresAtMs === null) return null;
-  return { deviceId: obj.deviceId, createdAtMs, lastUsedAtMs, expiresAtMs };
+  if (createdAtMs === null || lastUsedAtMs === null) return null;
+  const kind = obj.kind === "app" ? "app" : "browser"; // an older gateway sends no kind
+  // Only an app may have no expiry, and it must say so explicitly.
+  if (expiresAtMs === null && !(kind === "app" && obj.expiresAtMs === null)) return null;
+  const name = kind === "app" ? sanitizeDeviceName(obj.name) : "";
+  return { deviceId: obj.deviceId, createdAtMs, lastUsedAtMs, expiresAtMs, kind, ...(name ? { name } : {}) };
 }
 
 type RawGatewayResponse =
@@ -183,6 +194,9 @@ export interface WebShareManagementClient {
   setPassword: (password: string) => Promise<WebShareManagementActionResult>;
   revokeSession: (sessionId: string) => Promise<WebShareManagementActionResult>;
   revokeDevice: (deviceId: string) => Promise<WebShareManagementActionResult>;
+  /** End live sessions but keep remembered devices. */
+  endAllSessions: () => Promise<WebShareManagementActionResult>;
+  /** Sign out everywhere, forgetting every remembered device. */
   revokeAll: () => Promise<WebShareManagementActionResult>;
 }
 
@@ -416,6 +430,14 @@ export function createWebShareManagementClient(options: ManagementClientOptions 
       const res = await request("POST", "/devices/revoke", { deviceId });
       if (!res.ok) return { ok: false, error: res.error, message: res.message };
       return { ok: true, revoked: res.body.revoked === true };
+    },
+
+    async endAllSessions(): Promise<WebShareManagementActionResult> {
+      let res = await request("POST", "/sessions/end-all", {});
+      // A gateway from before this route can only sign out everything.
+      if (!res.ok && res.error === "not_found") res = await request("POST", "/revoke-all", {});
+      if (!res.ok) return { ok: false, error: res.error, message: res.message };
+      return { ok: true };
     },
 
     async revokeAll(): Promise<WebShareManagementActionResult> {

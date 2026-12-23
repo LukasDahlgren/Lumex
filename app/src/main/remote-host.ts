@@ -6,15 +6,20 @@
  *
  * Security model:
  * - Only HTTPS gateway origins are accepted (plain HTTP is rejected outside unit tests).
- * - The shared password is never stored; only the gateway's rotating `__Host-lumex_remember`
- *   cookie is persisted, encrypted via Electron `safeStorage` (macOS Keychain / Windows DPAPI).
+ * - The shared password is never stored; only the gateway's `__Host-lumex_remember` cookie is
+ *   persisted, encrypted via Electron `safeStorage` (macOS Keychain / Windows DPAPI).
  * - Auth cookies never leave Electron's main process: the renderer loads artwork and the sandboxed
  *   native player (`mpv`) streams media exclusively from `127.0.0.1` with opaque per-session tokens.
+ *
+ * Connection model: `link` says whether the host answers. A failed request only asks for a recheck
+ * (`noteFailure` -> `probe`); the outcome of a probe or library load is what moves the status, through
+ * `applyOutcome`. While the host is away one background loop (`scheduleRetry` -> `attempt`) keeps trying.
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import https from "node:https";
+import os from "node:os";
 import path from "node:path";
 import type { AddressInfo } from "node:net";
 import { diagnosticLog } from "./diagnostic-log";
@@ -30,6 +35,8 @@ import type {
   MovieProgress,
   RemoteHostActionResponse,
   RemoteHostState,
+  RemoteHostStatus,
+  RemotePlaybackConnection,
 } from "../shared/types";
 
 const CONFIG_FILE = "remote-host.json";
@@ -58,6 +65,34 @@ const MAX_ART_BYTES = 8 * 1024 * 1024;
 const MAX_ART_CACHE_BYTES = 32 * 1024 * 1024;
 const MAX_ART_CACHE_ITEMS = 200;
 const LIBRARY_STALE_MS = 30_000;
+const STREAM_KEEPALIVE_MS = 10_000; // a host that vanished mid-stream then shows up as a socket error
+const RATE_WINDOW_MS = 4_000;
+const RATE_IDLE_MS = 2_000; // no bytes for this long means the player's buffer is full, not a slow link
+const MAX_UNLOCK_ATTEMPTS = 5;
+
+const DEFAULT_TIMINGS = {
+  /** Wait before rechecking a failed request, so one hiccup never shows as a lost connection. */
+  confirmMs: 750,
+  retryMs: [2_000, 4_000, 8_000, 15_000, 30_000] as readonly number[],
+  unreachableMs: 30_000,
+  /** Idle check while connected; skipped when other traffic succeeded recently. */
+  idleCheckMs: 30_000,
+  probeTimeoutMs: 8_000,
+  /** How long Play waits for a recheck while the host is away. */
+  playRecheckMs: 2_500,
+  logoutMs: 4_000,
+};
+
+/** Result of asking the host whether it is there and still accepts this device. */
+type HostOutcome = "ok" | "lost" | "host-off" | "signed-out";
+
+/** The credentials one request carried, so its response can only replace those same values. */
+interface SentCookies {
+  epoch: number;
+  session: string;
+  remember: string;
+  header: string;
+}
 
 interface StoredRemoteHostConfig {
   version: 1;
@@ -77,6 +112,9 @@ export interface RemoteHostOptions {
   secretStore?: RemoteHostSecretStore;
   allowInsecureForTests?: boolean;
   heartbeatMs?: number;
+  /** Computer name shown in the host's list of remembered devices. */
+  deviceName?: string;
+  timings?: Partial<typeof DEFAULT_TIMINGS>;
 }
 
 export interface RemotePlayerSubtitle {
@@ -96,6 +134,8 @@ export interface RemotePlayerStreams {
   urlForQuality?: (quality: string, startSec?: number) => string | null;
   onProgress: (positionSec: number, durationSec: number | null, ended: boolean, final: boolean, paused: boolean) => void;
   release: () => void;
+  /** Live link to the host for the player's info popup. Cheap; safe to poll once a second. */
+  connection?: () => RemotePlaybackConnection;
 }
 
 /** Valid in-player remote stream quality: "original", "1080p", "720p", or "<2..100>mbps". */
@@ -152,6 +192,8 @@ interface ActivePlaybackLease {
   tailCache: { start: number; data: Buffer } | null;
   tailWarmPromise: Promise<void> | null;
   warmRequests: Set<http.ClientRequest>;
+  /** Recent [time, bytes] received from the host, for the player's info popup. */
+  received: Array<[number, number]>;
 }
 
 interface ArtCacheEntry {
@@ -228,6 +270,20 @@ export function normalizeRemoteHostUrl(raw: string, allowInsecure = false): { ok
   const origin = parsed.origin.toLowerCase();
   const hostLabel = parsed.host.toLowerCase();
   return { ok: true, origin, hostLabel };
+}
+
+/** Computer name for the host's device list, without the ".local" or domain part. */
+function defaultDeviceName(): string {
+  try { return os.hostname().split(".", 1)[0]; } catch { return ""; }
+}
+
+/** The gateway's own "Browser Access is off" answer, as opposed to a 503 from a proxy in front of it. */
+function isLumexUnavailable(res: UpstreamResponse): boolean {
+  return res.status === 503 && jsonErrorCode(res) === "unavailable";
+}
+
+function jsonErrorCode(res: UpstreamResponse): string {
+  try { return String((JSON.parse(res.body.toString("utf8")) as { error?: unknown })?.error || ""); } catch { return ""; }
 }
 
 export function remoteMoviePath(movieId: string): string {
@@ -441,6 +497,11 @@ export class RemoteHostManager {
   private readonly heartbeatMs: number;
   private readonly httpsAgent = new https.Agent({ keepAlive: true, maxSockets: 16 });
   private readonly httpAgent = new http.Agent({ keepAlive: true, maxSockets: 16 });
+  // Small requests have their own sockets, so stalled artwork or streams never hold up a connection check.
+  private readonly httpsControlAgent = new https.Agent({ keepAlive: true, maxSockets: 8 });
+  private readonly httpControlAgent = new http.Agent({ keepAlive: true, maxSockets: 8 });
+  private readonly timings: typeof DEFAULT_TIMINGS;
+  private readonly deviceName: string;
 
   private configLoaded = false;
   private enabled = false;
@@ -449,9 +510,35 @@ export class RemoteHostManager {
   private sessionCookie = "";
   private rememberCookie = "";
   private csrfToken = "";
-  private authenticated = false;
   private needsAuth = false;
-  private lastError: string | null = null;
+  /** Encrypted cookie from disk that could not be decrypted yet. Never overwritten by an empty value. */
+  private lockedCookieEnc = "";
+  private unlockFailures = 0;
+  /** The cookie that is safely on disk, and its encrypted form. */
+  private storedCookie = "";
+  private storedCookieEnc = "";
+
+  private link: "connecting" | "connected" | "lost" | "host-off" = "connecting";
+  private unreachable = false;
+  /** Bumped on sign-in and disconnect; answers to older requests are ignored. */
+  private epoch = 0;
+  private closed = false;
+  private disconnecting = false;
+  private lastOkAtMs = 0;
+  private lastCheckAtMs = 0;
+  private latencyMs: number | null = null;
+  private retryCount = 0;
+  private retryTimer: NodeJS.Timeout | null = null;
+  private confirmTimer: NodeJS.Timeout | null = null;
+  private idleTimer: NodeJS.Timeout | null = null;
+  private unreachableTimer: NodeJS.Timeout | null = null;
+  private probeInFlight: Promise<HostOutcome> | null = null;
+  private attemptInFlight: Promise<HostOutcome> | null = null;
+  private stateListeners = new Set<(state: RemoteHostState) => void>();
+  private lastStateKey = "";
+  private artFailed = false;
+  private artRevision = 0;
+
   private lastSyncedAt: string | null = null;
   private lastFetchedMs = 0;
 
@@ -460,8 +547,8 @@ export class RemoteHostManager {
   private movieInfoCache = new Map<string, BrowserMovieInfo>();
   private movieInfoInFlight = new Map<string, Promise<BrowserMovieInfo | null>>();
 
-  private sessionRestoreInFlight: Promise<boolean> | null = null;
-  private libraryFetchInFlight: Promise<BrowserLibrary | null> | null = null;
+  private sessionRestoreInFlight: Promise<HostOutcome> | null = null;
+  private libraryFetchInFlight: Promise<HostOutcome> | null = null;
 
   private proxyServer: http.Server | null = null;
   private proxyPort = 0;
@@ -478,6 +565,8 @@ export class RemoteHostManager {
     this.secrets = opts.secretStore ?? defaultSecretStore();
     this.allowInsecure = Boolean(opts.allowInsecureForTests);
     this.heartbeatMs = opts.heartbeatMs ?? LEASE_HEARTBEAT_MS;
+    this.timings = { ...DEFAULT_TIMINGS, ...opts.timings };
+    this.deviceName = [...(opts.deviceName ?? defaultDeviceName()).trim()].slice(0, 64).join("");
   }
 
   private configPath(): string {
@@ -498,12 +587,8 @@ export class RemoteHostManager {
       this.origin = normalized.origin;
       this.hostLabel = normalized.hostLabel;
       if (typeof raw.rememberCookieEnc === "string" && raw.rememberCookieEnc) {
-        try {
-          this.rememberCookie = this.secrets.decrypt(raw.rememberCookieEnc);
-        } catch {
-          this.rememberCookie = "";
-          this.needsAuth = true;
-        }
+        this.lockedCookieEnc = raw.rememberCookieEnc;
+        this.unlockStoredCookie();
       } else {
         this.needsAuth = true;
       }
@@ -512,32 +597,64 @@ export class RemoteHostManager {
     }
   }
 
+  /** Decrypt the cookie from disk. The keychain can be locked or not ready yet, so a failure is retried later. */
+  private unlockStoredCookie(): void {
+    if (!this.lockedCookieEnc) return;
+    try {
+      const plain = this.secrets.isAvailable() ? this.secrets.decrypt(this.lockedCookieEnc) : "";
+      if (!plain) throw new Error("OS credential encryption is unavailable");
+      this.rememberCookie = plain;
+      this.storedCookie = plain;
+      this.storedCookieEnc = this.lockedCookieEnc;
+      this.lockedCookieEnc = "";
+      this.unlockFailures = 0;
+    } catch (err) {
+      this.unlockFailures += 1;
+      diagnosticLog("app", `[RemoteHost] Could not read the saved sign-in: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
   private saveConfig(): void {
     const file = this.configPath();
     if (!this.enabled || !this.origin) {
+      this.storedCookie = "";
+      this.storedCookieEnc = "";
       try { fs.unlinkSync(file); } catch { /* already gone */ }
       return;
+    }
+    let enc = "";
+    if (!this.rememberCookie) {
+      enc = this.lockedCookieEnc;
+    } else if (this.rememberCookie === this.storedCookie) {
+      enc = this.storedCookieEnc;
+    } else if (this.secrets.isAvailable()) {
+      try {
+        enc = this.secrets.encrypt(this.rememberCookie);
+      } catch (err) {
+        diagnosticLog("app", `[RemoteHost] Could not encrypt remember cookie: ${err instanceof Error ? err.message : String(err)}`);
+      }
     }
     const payload: StoredRemoteHostConfig = {
       version: 1,
       enabled: true,
       url: this.origin,
+      ...(enc ? { rememberCookieEnc: enc } : {}),
     };
-    if (this.rememberCookie && this.secrets.isAvailable()) {
-      try {
-        payload.rememberCookieEnc = this.secrets.encrypt(this.rememberCookie);
-      } catch (err) {
-        diagnosticLog("app", `[RemoteHost] Could not encrypt remember cookie: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    }
     try {
       fs.mkdirSync(path.dirname(file), { recursive: true });
       const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
       fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), { encoding: "utf8", mode: 0o600 });
       fs.renameSync(tmp, file);
+      this.storedCookie = enc ? this.rememberCookie : "";
+      this.storedCookieEnc = this.rememberCookie ? enc : "";
     } catch (err) {
       diagnosticLog("app", `[RemoteHost] Failed to save config: ${err instanceof Error ? err.message : String(err)}`);
     }
+  }
+
+  /** Store a sign-in that could not be saved earlier (keychain locked, disk busy). */
+  private saveCookieIfPending(): void {
+    if (this.rememberCookie && this.rememberCookie !== this.storedCookie && this.secrets.isAvailable()) this.saveConfig();
   }
 
   isEnabled(): boolean {
@@ -545,18 +662,275 @@ export class RemoteHostManager {
     return this.enabled && Boolean(this.origin);
   }
 
+  private status(): RemoteHostStatus {
+    if (!this.enabled) return "off";
+    if (this.needsAuth || this.isCookieLocked()) return "signed-out";
+    if (this.link === "lost") return this.unreachable ? "unreachable" : "reconnecting";
+    return this.link;
+  }
+
+  /** A saved sign-in the OS keeps refusing to decrypt; the first failures are treated as "not ready yet". */
+  private isCookieLocked(): boolean {
+    return Boolean(this.lockedCookieEnc) && !this.sessionCookie && this.unlockFailures >= 3;
+  }
+
+  /** The host is known to be away or to refuse this device, so new requests are pointless. */
+  private isDown(): boolean {
+    const status = this.status();
+    return status !== "connected" && status !== "connecting";
+  }
+
   getState(): RemoteHostState {
     this.ensureConfigLoaded();
+    const status = this.status();
     return {
       configured: Boolean(this.origin),
+      status,
+      remembered: Boolean(this.lockedCookieEnc || (this.rememberCookie && this.rememberCookie === this.storedCookie)),
       enabled: this.enabled,
-      connected: this.enabled && this.authenticated && !this.needsAuth,
+      connected: status === "connected",
       url: this.origin,
       hostLabel: this.hostLabel,
-      needsAuth: this.enabled && this.needsAuth,
+      needsAuth: status === "signed-out",
+      ...(status === "signed-out" && this.isCookieLocked() ? { signInLocked: true } : {}),
       movieCount: this.moviesById.size,
       lastSyncedAt: this.lastSyncedAt,
-      error: this.lastError,
+      error: this.isDown() && this.enabled ? this.problemText() : null,
+    };
+  }
+
+  /** Called with the new state on every real change. Returns an unsubscribe function. */
+  onStateChange(cb: (state: RemoteHostState) => void): () => void {
+    this.stateListeners.add(cb);
+    return () => { this.stateListeners.delete(cb); };
+  }
+
+  private publishState(): void {
+    if (this.disconnecting || this.closed) return;
+    const state = this.getState();
+    const key = JSON.stringify({ ...state, lastSyncedAt: null });
+    if (key === this.lastStateKey) return;
+    this.lastStateKey = key;
+    for (const cb of this.stateListeners) {
+      try { cb(state); } catch { /* a listener never breaks the connection */ }
+    }
+  }
+
+  private problemText(outcome?: HostOutcome): string {
+    if (this.isCookieLocked()) return `Lumex can't read the saved sign-in for ${this.hostLabel} on this computer. Sign in again.`;
+    if (outcome === "signed-out" || this.needsAuth) return `Sign in again to ${this.hostLabel} in Settings > Remote host.`;
+    if ((outcome ?? this.link) === "host-off") return `Lumex isn't running on ${this.hostLabel}, or Browser Access is off.`;
+    return `Can't reach ${this.hostLabel}. Lumex keeps trying.`;
+  }
+
+  /** The only place that moves the connection status. */
+  private applyOutcome(outcome: HostOutcome): void {
+    if (this.closed || !this.enabled) return;
+    if (outcome === "ok") {
+      this.stopTimers();
+      this.link = "connected";
+      this.unreachable = false;
+      this.needsAuth = false;
+      this.retryCount = 0;
+      this.lastOkAtMs = Date.now();
+      if (this.artFailed) {
+        // New addresses, so posters that failed while the host was away load again.
+        this.artFailed = false;
+        this.artRevision += 1;
+      }
+      this.saveCookieIfPending();
+      this.scheduleIdleCheck();
+    } else if (outcome === "signed-out") {
+      this.stopTimers();
+      this.needsAuth = true;
+      this.latencyMs = null;
+    } else {
+      if (this.idleTimer) clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+      this.latencyMs = null;
+      if (this.link !== outcome) {
+        this.link = outcome;
+        this.unreachable = false;
+        if (this.unreachableTimer) clearTimeout(this.unreachableTimer);
+        this.unreachableTimer = null;
+        if (outcome === "lost") {
+          this.unreachableTimer = setTimeout(() => {
+            this.unreachableTimer = null;
+            this.unreachable = true;
+            this.publishState();
+          }, this.timings.unreachableMs);
+          this.unreachableTimer.unref();
+        }
+      }
+      this.scheduleRetry();
+    }
+    this.publishState();
+  }
+
+  private stopTimers(): void {
+    for (const timer of [this.retryTimer, this.confirmTimer, this.idleTimer, this.unreachableTimer]) {
+      if (timer) clearTimeout(timer);
+    }
+    this.retryTimer = this.confirmTimer = this.idleTimer = this.unreachableTimer = null;
+  }
+
+  private scheduleRetry(): void {
+    if (this.closed || !this.enabled || this.needsAuth || this.retryTimer) return;
+    // Asking the OS again and again could keep raising its keychain prompt.
+    if (this.lockedCookieEnc && !this.sessionCookie && this.unlockFailures >= MAX_UNLOCK_ATTEMPTS) return;
+    const steps = this.timings.retryMs;
+    const delay = steps[Math.min(this.retryCount, steps.length - 1)];
+    this.retryCount += 1;
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      void this.attempt();
+    }, delay);
+    this.retryTimer.unref();
+  }
+
+  private scheduleIdleCheck(): void {
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
+      if (this.link !== "connected" || this.needsAuth) return;
+      this.saveCookieIfPending();
+      this.publishState();
+      if (Date.now() - this.lastOkAtMs < this.timings.idleCheckMs) {
+        this.scheduleIdleCheck();
+        return;
+      }
+      const epoch = this.epoch;
+      void this.probe(false).then((outcome) => {
+        if (epoch !== this.epoch || this.link !== "connected" || this.needsAuth) return;
+        if (outcome !== "ok") this.noteFailure();
+        this.scheduleIdleCheck();
+      });
+    }, this.timings.idleCheckMs);
+    this.idleTimer.unref();
+  }
+
+  /** Traffic from the host arrived. While it was thought to be away, that is a reason to retry now. */
+  private noteOk(): void {
+    this.lastOkAtMs = Date.now();
+    if ((this.link === "lost" || this.link === "host-off") && !this.needsAuth && !this.attemptInFlight &&
+        this.lastOkAtMs - this.lastCheckAtMs > this.timings.retryMs[0]) {
+      void this.attempt();
+    }
+  }
+
+  /** A request or stream failed the way a lost host fails. Confirm with a quick recheck before saying so. */
+  private noteFailure(): void {
+    if (this.closed || !this.enabled || this.needsAuth || this.link !== "connected") return;
+    if (this.confirmTimer || this.probeInFlight || this.attemptInFlight) return;
+    // One movie or poster that keeps failing on a healthy host must not cause a stream of rechecks.
+    const delay = Math.max(this.timings.confirmMs, this.lastCheckAtMs + this.timings.confirmMs * 4 - Date.now());
+    const epoch = this.epoch;
+    this.confirmTimer = setTimeout(() => {
+      this.confirmTimer = null;
+      void this.probe(true).then((outcome) => {
+        if (epoch === this.epoch && outcome !== "ok" && !this.attemptInFlight) this.applyOutcome(outcome);
+      });
+    }, delay);
+    this.confirmTimer.unref();
+  }
+
+  private dropIdleSockets(): void {
+    for (const agent of [this.httpsAgent, this.httpAgent, this.httpsControlAgent, this.httpControlAgent]) {
+      for (const sockets of Object.values(agent.freeSockets)) sockets?.forEach((socket) => socket.destroy());
+    }
+  }
+
+  /** Ask the host whether it is there, accepts this device, and has Lumex running behind the gateway. */
+  private probe(freshSockets: boolean): Promise<HostOutcome> {
+    if (this.probeInFlight) return this.probeInFlight;
+    const run = (async (): Promise<HostOutcome> => {
+      if (freshSockets) this.dropIdleSockets();
+      const session = await this.ensureSession();
+      if (session !== "ok") return session;
+      try {
+        // The gateway answers /api/session by itself. It answers /login with 503 when Browser Access is off,
+        // and unlike /api/library neither request counts as activity.
+        const res = await this.requestBuffered("GET", "/login", {
+          headers: { Accept: "text/html" },
+          cookies: this.sentCookies(),
+          maxBytes: MAX_LOGIN_HTML_BYTES,
+          timeoutMs: this.timings.probeTimeoutMs,
+          untracked: true,
+        });
+        if (isLumexUnavailable(res)) return "host-off";
+        return res.status >= 500 ? "lost" : "ok";
+      } catch {
+        return "lost";
+      }
+    })();
+    this.probeInFlight = run;
+    return run.finally(() => {
+      this.lastCheckAtMs = Date.now();
+      if (this.probeInFlight === run) this.probeInFlight = null;
+    });
+  }
+
+  /** One full try to get back: probe, then reload the library, then settle the status. Never overlaps itself. */
+  private attempt(): Promise<HostOutcome> {
+    if (this.attemptInFlight) return this.attemptInFlight;
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = null;
+    const epoch = this.epoch;
+    const run = (async (): Promise<HostOutcome> => {
+      let outcome = await this.probe(true);
+      if (outcome === "ok" && epoch === this.epoch) outcome = await this.loadLibrary();
+      return outcome;
+    })();
+    const settled = run.catch((): HostOutcome => "lost").then((outcome) => {
+      if (this.attemptInFlight === settled) this.attemptInFlight = null;
+      if (epoch === this.epoch) this.applyOutcome(outcome);
+      return outcome;
+    });
+    this.attemptInFlight = settled;
+    return settled;
+  }
+
+  /** The user pressed Retry, or something suggests the host may be back. */
+  private retryNow(): Promise<HostOutcome> {
+    this.retryCount = 0;
+    return this.attempt();
+  }
+
+  /** The machine woke from sleep: sockets are stale and the host may have gone or come back. */
+  handleWake(): void {
+    if (this.closed || !this.enabled || this.needsAuth) return;
+    this.dropIdleSockets();
+    if (this.link === "connected") {
+      this.lastCheckAtMs = 0;
+      this.noteFailure();
+    } else if (this.link !== "connecting") {
+      void this.retryNow();
+    }
+  }
+
+  private countReceived(lease: ActivePlaybackLease, bytes: number): void {
+    const now = Date.now();
+    const last = lease.received[lease.received.length - 1];
+    if (last && now - last[0] < 250) last[1] += bytes;
+    else lease.received.push([now, bytes]);
+    while (lease.received.length && now - lease.received[0][0] > RATE_WINDOW_MS) lease.received.shift();
+    this.noteOk();
+  }
+
+  private playbackConnection(lease: ActivePlaybackLease): RemotePlaybackConnection {
+    const now = Date.now();
+    const recent = lease.received.filter(([at]) => now - at <= RATE_WINDOW_MS);
+    const last = recent[recent.length - 1];
+    let bitsPerSecond: number | null = null;
+    if (last && now - last[0] <= RATE_IDLE_MS) {
+      const bytes = recent.reduce((sum, [, size]) => sum + size, 0);
+      bitsPerSecond = Math.round((bytes * 8_000) / Math.max(1_000, now - recent[0][0]));
+    }
+    return {
+      hostLabel: this.hostLabel,
+      status: this.status() === "connected" ? "connected" : "reconnecting",
+      bitsPerSecond,
+      latencyMs: this.latencyMs === null ? null : Math.round(this.latencyMs),
     };
   }
 
@@ -581,39 +955,51 @@ export class RemoteHostManager {
     return false;
   }
 
-  private cookieHeader(extra?: Record<string, string>): string {
-    const parts: string[] = [];
-    if (extra) {
-      for (const [k, v] of Object.entries(extra)) {
-        if (v) parts.push(`${k}=${v}`);
-      }
-    } else {
-      if (this.sessionCookie) parts.push(`${COOKIE_SESSION}=${this.sessionCookie}`);
-      if (this.rememberCookie) parts.push(`${COOKIE_REMEMBER}=${this.rememberCookie}`);
-    }
-    return parts.join("; ");
+  /**
+   * Credentials for one request. Only the single-flight session restore and logout send the remember cookie:
+   * an older gateway replaces it on use and revokes the device when a replaced one comes back.
+   */
+  private sentCookies(withRemember = false): SentCookies {
+    const session = this.sessionCookie;
+    const remember = withRemember ? this.rememberCookie : "";
+    const header = [
+      session ? `${COOKIE_SESSION}=${session}` : "",
+      remember ? `${COOKIE_REMEMBER}=${remember}` : "",
+    ].filter(Boolean).join("; ");
+    return { epoch: this.epoch, session, remember, header };
   }
 
-  private absorbCookies(headers: http.IncomingHttpHeaders): void {
-    const setCookies = headers["set-cookie"];
-    if (!setCookies || !setCookies.length) return;
-    let rememberChanged = false;
-    for (const raw of setCookies) {
+  /**
+   * Take new cookies from a response. Responses can arrive out of order, so a value is only replaced or
+   * cleared while it is still the one that request sent.
+   */
+  private absorbCookies(headers: http.IncomingHttpHeaders, sent: SentCookies): void {
+    if (sent.epoch !== this.epoch) return;
+    for (const raw of headers["set-cookie"] || []) {
       const parsed = parseSetCookieHeader(raw);
       if (!parsed) continue;
       if (parsed.name === COOKIE_SESSION) {
+        if (parsed.cleared ? this.sessionCookie !== sent.session : this.sessionCookie && this.sessionCookie !== sent.session) continue;
         this.sessionCookie = parsed.cleared ? "" : parsed.value;
-      } else if (parsed.name === COOKIE_REMEMBER) {
-        const next = parsed.cleared ? "" : parsed.value;
-        if (next !== this.rememberCookie) {
-          this.rememberCookie = next;
-          rememberChanged = true;
-        }
+        this.csrfToken = "";
+      } else if (parsed.name === COOKIE_REMEMBER && !parsed.cleared && sent.remember && this.rememberCookie === sent.remember) {
+        // A cleared remember cookie is handled by ensureSession, which knows whether the host really refused it.
+        if (parsed.value === this.rememberCookie) continue;
+        this.rememberCookie = parsed.value;
+        if (this.enabled) this.saveConfig();
       }
     }
-    if (rememberChanged && this.enabled) {
-      this.saveConfig();
-    }
+  }
+
+  /** Shared handling for every media response from the host. */
+  private onStreamHeaders(upReq: http.ClientRequest, upRes: http.IncomingMessage, sent: SentCookies, lease: ActivePlaybackLease): void {
+    upReq.setTimeout(0);
+    upRes.socket?.setTimeout(0);
+    upRes.socket?.setKeepAlive(true, STREAM_KEEPALIVE_MS);
+    this.absorbCookies(upRes.headers, sent);
+    const status = upRes.statusCode || 502;
+    if (status >= 502 && status <= 504) this.noteFailure();
+    if (status >= 200 && status < 300) upRes.on("data", (chunk: Buffer) => this.countReceived(lease, chunk.length));
   }
 
   private requestBuffered(
@@ -625,8 +1011,11 @@ export class RemoteHostManager {
       body?: Buffer;
       maxBytes?: number;
       timeoutMs?: number;
-      absorbCookies?: boolean;
-      signal?: AbortSignal;
+      cookies?: SentCookies;
+      /** Artwork and subtitles share the media sockets. */
+      bulk?: boolean;
+      /** The caller judges the result itself, so it says nothing about the connection here. */
+      untracked?: boolean;
     } = {},
   ): Promise<UpstreamResponse> {
     const targetOrigin = opts.origin || this.origin;
@@ -636,20 +1025,32 @@ export class RemoteHostManager {
     const mod = isHttps ? https : http;
     const headers: Record<string, string> = {
       ...(opts.headers || {}),
+      ...(opts.cookies?.header ? { Cookie: opts.cookies.header } : {}),
     };
     if (opts.body !== undefined) {
       headers["Content-Length"] = String(opts.body.length);
     }
     const maxBytes = opts.maxBytes ?? MAX_JSON_BYTES;
     const timeoutMs = opts.timeoutMs ?? REQUEST_TIMEOUT_MS;
+    const tracked = Boolean(opts.cookies) && !opts.untracked;
+    const agent = opts.bulk
+      ? (isHttps ? this.httpsAgent : this.httpAgent)
+      : (isHttps ? this.httpsControlAgent : this.httpControlAgent);
+    const startedAt = Date.now();
 
     return new Promise((resolve, reject) => {
       let settled = false;
+      let headerTimer: NodeJS.Timeout | null = null;
       const done = (fn: () => void) => {
         if (settled) return;
         settled = true;
+        if (headerTimer) clearTimeout(headerTimer);
         fn();
       };
+      const fail = (err: Error) => done(() => {
+        if (tracked && opts.cookies?.epoch === this.epoch) this.noteFailure();
+        reject(err);
+      });
       const req = mod.request(
         {
           protocol: parsed.protocol,
@@ -657,13 +1058,23 @@ export class RemoteHostManager {
           port: parsed.port || (isHttps ? 443 : 80),
           method,
           path: parsed.pathname + parsed.search,
-          agent: isHttps ? this.httpsAgent : this.httpAgent,
+          agent,
           headers,
           timeout: timeoutMs,
         },
         (res) => {
-          if (opts.absorbCookies !== false) {
-            this.absorbCookies(res.headers);
+          if (headerTimer) clearTimeout(headerTimer);
+          if (opts.cookies) {
+            this.absorbCookies(res.headers, opts.cookies);
+            if (opts.cookies.epoch === this.epoch) {
+              const status = res.statusCode || 0;
+              if (tracked && status >= 502 && status <= 504) this.noteFailure();
+              else if (tracked && status >= 200 && status < 300) this.noteOk();
+              if (parsed.pathname === "/api/session" || parsed.pathname === "/api/playback") {
+                const sample = Date.now() - startedAt;
+                this.latencyMs = this.latencyMs === null ? sample : this.latencyMs * 0.7 + sample * 0.3;
+              }
+            }
           }
           const chunks: Buffer[] = [];
           let total = 0;
@@ -682,177 +1093,161 @@ export class RemoteHostManager {
               body: Buffer.concat(chunks),
             }));
           });
-          res.on("error", (err) => done(() => reject(err)));
+          res.on("error", fail);
         },
       );
-      if (opts.signal) {
-        if (opts.signal.aborted) {
-          req.destroy(new Error("Request aborted"));
-          return;
-        }
-        const onAbort = () => req.destroy(new Error("Request aborted"));
-        opts.signal.addEventListener("abort", onAbort, { once: true });
-        req.once("close", () => opts.signal?.removeEventListener("abort", onAbort));
-      }
+      // Also covers the time spent waiting for a free socket, which the socket timeout does not see.
+      headerTimer = setTimeout(() => req.destroy(new Error("Remote host timed out.")), timeoutMs);
       req.on("timeout", () => req.destroy(new Error("Remote host timed out.")));
-      req.on("error", (err) => done(() => reject(err)));
+      req.on("error", fail);
       if (opts.body) req.write(opts.body);
       req.end();
     });
   }
 
-  private async ensureSession(): Promise<boolean> {
+  /**
+   * Check the session, restoring it from the remember cookie when needed. Single-flight for every kind of
+   * request. Pass the session a refused request carried as `stale` to skip the check when another request
+   * already replaced it.
+   */
+  private ensureSession(stale?: string): Promise<HostOutcome> {
+    if (stale !== undefined && this.sessionCookie && this.sessionCookie !== stale) return Promise.resolve("ok");
     if (this.sessionRestoreInFlight) return this.sessionRestoreInFlight;
-    const run = (async (): Promise<boolean> => {
-      if (!this.origin) return false;
-      if (!this.sessionCookie && !this.rememberCookie) {
-        this.authenticated = false;
-        this.needsAuth = true;
-        return false;
-      }
-      try {
-        const res = await this.requestBuffered("GET", "/api/session", {
-          headers: {
-            Accept: "application/json",
-            Cookie: this.cookieHeader(),
-          },
-        });
-        if (res.status !== 200) {
-          this.authenticated = false;
-          this.needsAuth = res.status === 401 || res.status === 403;
-          this.lastError = res.status === 503
-            ? "Host is online, but Browser Access is currently turned off."
-            : `Remote host returned HTTP ${res.status}.`;
-          return false;
-        }
-        const data = JSON.parse(res.body.toString("utf8")) as { authenticated?: boolean; csrfToken?: string };
-        if (data.authenticated === true) {
-          this.authenticated = true;
-          this.needsAuth = false;
-          this.lastError = null;
-          if (typeof data.csrfToken === "string" && data.csrfToken) {
-            this.csrfToken = data.csrfToken;
-          }
-          return true;
-        }
-        this.authenticated = false;
-        this.csrfToken = "";
-        this.needsAuth = true;
-        this.lastError = "Your remote host session expired. Sign in again.";
-        return false;
-      } catch (err) {
-        this.authenticated = false;
-        this.lastError = `Could not reach ${this.hostLabel}: ${err instanceof Error ? err.message : String(err)}`;
-        return false;
-      }
-    })();
+    const run = this.restoreSession();
     this.sessionRestoreInFlight = run;
-    try {
-      return await run;
-    } finally {
+    return run.finally(() => {
       if (this.sessionRestoreInFlight === run) this.sessionRestoreInFlight = null;
-    }
+    });
   }
 
-  private async apiGetJson<T>(reqPath: string, allowRetry = true): Promise<{ ok: true; data: T } | { ok: false; status: number; error: string }> {
-    if (!this.sessionCookie && !this.rememberCookie) {
-      this.needsAuth = true;
-      this.authenticated = false;
-      return { ok: false, status: 401, error: "Sign in to the remote host first." };
-    }
-    if (!this.sessionCookie && this.rememberCookie) {
-      const restored = await this.ensureSession();
-      if (!restored) {
-        return { ok: false, status: 401, error: this.lastError || "Could not restore remote host session." };
-      }
+  private async restoreSession(): Promise<HostOutcome> {
+    if (!this.origin) return "signed-out";
+    if (!this.rememberCookie) this.unlockStoredCookie();
+    const sent = this.sentCookies(true);
+    if (!sent.header) {
+      if (this.lockedCookieEnc) return "lost";
+      this.applyOutcome("signed-out");
+      return "signed-out";
     }
     let res: UpstreamResponse;
     try {
-      res = await this.requestBuffered("GET", reqPath, {
-        headers: {
-          Accept: "application/json",
-          Cookie: this.cookieHeader(),
-        },
+      res = await this.requestBuffered("GET", "/api/session", {
+        headers: { Accept: "application/json" },
+        cookies: sent,
+        timeoutMs: this.timings.probeTimeoutMs,
+        untracked: true,
       });
-    } catch (err) {
-      const message = `Could not reach ${this.hostLabel}: ${err instanceof Error ? err.message : String(err)}`;
-      this.lastError = message;
-      return { ok: false, status: 0, error: message };
+    } catch {
+      if (sent.epoch === this.epoch) this.noteFailure();
+      return "lost";
     }
-    if (res.status === 401 && allowRetry && this.rememberCookie) {
-      const restored = await this.ensureSession();
-      if (restored) return this.apiGetJson<T>(reqPath, false);
-      return { ok: false, status: 401, error: this.lastError || "Your remote host session expired. Sign in again." };
+    if (sent.epoch !== this.epoch) return "lost";
+    const data = ((): { authenticated?: boolean; csrfToken?: string } | null => {
+      try { return JSON.parse(res.body.toString("utf8")) as { authenticated?: boolean; csrfToken?: string } | null; }
+      catch { return null; } // not Lumex
+    })();
+    // The gateway describes the session and leaves out `authenticated`; a CSRF token means it is live.
+    if (res.status === 200 && data?.authenticated !== false && typeof data?.csrfToken === "string" && data.csrfToken) {
+      if (!this.sessionCookie) return "lost";
+      this.csrfToken = data.csrfToken;
+      return "ok";
     }
-    if (res.status === 401) {
-      this.authenticated = false;
-      this.needsAuth = true;
-      this.lastError = "Your remote host session expired. Sign in again.";
-      return { ok: false, status: 401, error: this.lastError };
+    if (isLumexUnavailable(res)) return "host-off";
+
+    // Forget the device only when the host itself refused what we sent. A gateway that merely has no room
+    // for another session also answers 401, but leaves the remember cookie alone.
+    const clearedRemember = (res.headers["set-cookie"] || []).some((raw) => {
+      const parsed = parseSetCookieHeader(raw);
+      return parsed?.name === COOKIE_REMEMBER && parsed.cleared;
+    });
+    const refused = (res.status === 200 && data?.authenticated === false) ||
+      (res.status === 401 && jsonErrorCode(res) === "unauthenticated" && (!sent.remember || clearedRemember));
+    if (!refused) {
+      this.noteFailure();
+      return "lost";
     }
-    if (res.status === 503) {
-      this.lastError = "Browser Access is currently turned off on the remote host.";
-      return { ok: false, status: 503, error: this.lastError };
-    }
+    this.sessionCookie = "";
+    this.csrfToken = "";
+    if (!sent.remember && this.lockedCookieEnc) return "lost";
+    this.rememberCookie = "";
+    this.saveConfig();
+    if (!this.disconnecting) this.applyOutcome("signed-out");
+    return "signed-out";
+  }
+
+  private outcomeError(outcome: HostOutcome): { ok: false; status: number; error: string } {
+    const status = outcome === "signed-out" ? 401 : outcome === "host-off" ? 503 : 0;
+    return { ok: false, status, error: this.problemText(outcome) };
+  }
+
+  /** The parts of GET and POST that are the same once the host answered. */
+  private readJson<T>(res: UpstreamResponse): { ok: true; data: T } | { ok: false; status: number; error: string } {
+    if (isLumexUnavailable(res)) return { ok: false, status: 503, error: "The remote host can't do that right now. Try again in a moment." };
     if (res.status !== 200) {
-      let code = "";
-      try { code = String((JSON.parse(res.body.toString("utf8")) as { error?: unknown })?.error || ""); } catch { /* ignore */ }
-      return { ok: false, status: res.status, error: code || `Remote host returned HTTP ${res.status}.` };
+      return { ok: false, status: res.status === 503 ? 502 : res.status, error: jsonErrorCode(res) || `Remote host returned HTTP ${res.status}.` };
     }
     try {
-      this.authenticated = true;
-      this.needsAuth = false;
-      this.lastError = null;
       return { ok: true, data: JSON.parse(res.body.toString("utf8")) as T };
     } catch {
       return { ok: false, status: 502, error: "Remote host returned an invalid response." };
     }
   }
 
-  private async apiPostJson<T>(reqPath: string, payload: unknown, allowRetry = true): Promise<{ ok: true; data: T } | { ok: false; status: number; error: string }> {
+  private async apiGetJson<T>(reqPath: string, timeoutMs = REQUEST_TIMEOUT_MS, allowRetry = true): Promise<{ ok: true; data: T } | { ok: false; status: number; error: string }> {
+    if (!this.sessionCookie) {
+      const restored = await this.ensureSession();
+      if (restored !== "ok") return this.outcomeError(restored);
+    }
+    const sent = this.sentCookies();
+    let res: UpstreamResponse;
+    try {
+      res = await this.requestBuffered("GET", reqPath, { headers: { Accept: "application/json" }, cookies: sent, timeoutMs });
+    } catch {
+      return this.outcomeError("lost");
+    }
+    if (res.status === 401 && allowRetry) {
+      const restored = await this.ensureSession(sent.session);
+      return restored === "ok" ? this.apiGetJson<T>(reqPath, timeoutMs, false) : this.outcomeError(restored);
+    }
+    return this.readJson<T>(res);
+  }
+
+  private async apiPostJson<T>(reqPath: string, payload: unknown, timeoutMs = REQUEST_TIMEOUT_MS, allowRetry = true): Promise<{ ok: true; data: T } | { ok: false; status: number; error: string }> {
     if (!this.csrfToken || !this.sessionCookie) {
       const restored = await this.ensureSession();
-      if (!restored || !this.csrfToken) {
-        return { ok: false, status: 401, error: this.lastError || "Sign in to the remote host first." };
-      }
+      if (restored !== "ok") return this.outcomeError(restored);
     }
-    const body = Buffer.from(JSON.stringify(payload), "utf8");
+    const sent = this.sentCookies();
     let res: UpstreamResponse;
     try {
       res = await this.requestBuffered("POST", reqPath, {
         headers: {
           Accept: "application/json",
           "Content-Type": "application/json",
-          Origin: this.origin,
-          "Sec-Fetch-Site": "same-origin",
-          Cookie: this.cookieHeader(),
-          [CSRF_HEADER]: this.csrfToken,
+          ...this.postHeaders(),
         },
-        body,
+        cookies: sent,
+        body: Buffer.from(JSON.stringify(payload), "utf8"),
+        timeoutMs,
       });
-    } catch (err) {
-      return { ok: false, status: 0, error: `Could not reach ${this.hostLabel}: ${err instanceof Error ? err.message : String(err)}` };
+    } catch {
+      return this.outcomeError("lost");
     }
     if ((res.status === 401 || res.status === 403) && allowRetry) {
-      const restored = await this.ensureSession();
-      if (restored && this.csrfToken) return this.apiPostJson<T>(reqPath, payload, false);
+      // A 403 can be a stale CSRF token on a live session, so that one is always checked.
+      const restored = await this.ensureSession(res.status === 401 ? sent.session : undefined);
+      return restored === "ok" ? this.apiPostJson<T>(reqPath, payload, timeoutMs, false) : this.outcomeError(restored);
     }
-    if (res.status === 401) {
-      this.authenticated = false;
-      this.needsAuth = true;
-      this.lastError = "Your remote host session expired. Sign in again.";
-      return { ok: false, status: 401, error: this.lastError };
-    }
-    if (res.status !== 200) {
-      let code = "";
-      try { code = String((JSON.parse(res.body.toString("utf8")) as { error?: unknown })?.error || ""); } catch { /* ignore */ }
-      return { ok: false, status: res.status, error: code || `Remote host returned HTTP ${res.status}.` };
-    }
-    try {
-      return { ok: true, data: JSON.parse(res.body.toString("utf8")) as T };
-    } catch {
-      return { ok: false, status: 502, error: "Remote host returned an invalid response." };
-    }
+    return this.readJson<T>(res);
+  }
+
+  /** What the gateway requires on every state-changing request. */
+  private postHeaders(): Record<string, string> {
+    return {
+      Origin: this.origin,
+      "Sec-Fetch-Site": "same-origin",
+      ...(this.csrfToken ? { [CSRF_HEADER]: this.csrfToken } : {}),
+    };
   }
 
   /** Sign into an HTTPS Web Share Gateway host and persist its remembered-device cookie. */
@@ -874,7 +1269,6 @@ export class RemoteHostManager {
         origin,
         headers: { Accept: "text/html" },
         maxBytes: MAX_LOGIN_HTML_BYTES,
-        absorbCookies: false,
       });
       if (pageRes.status !== 200) {
         return {
@@ -905,6 +1299,10 @@ export class RemoteHostManager {
 
     let nextSession = "";
     let nextRemember = "";
+    let nextCsrf = "";
+    // Signing in again to the same host: show it the old device so it is replaced, not listed twice.
+    if (origin === this.origin && !this.rememberCookie) this.unlockStoredCookie();
+    const oldRemember = origin === this.origin ? this.rememberCookie : "";
     try {
       const loginBody = Buffer.from(JSON.stringify({ password, rememberDevice: true }), "utf8");
       const loginRes = await this.requestBuffered("POST", "/login", {
@@ -914,14 +1312,15 @@ export class RemoteHostManager {
           "Content-Type": "application/json",
           Origin: origin,
           "Sec-Fetch-Site": "same-origin",
-          Cookie: `${COOKIE_PRELOGIN}=${preloginCookie}`,
+          Cookie: `${COOKIE_PRELOGIN}=${preloginCookie}${oldRemember ? `; ${COOKIE_REMEMBER}=${oldRemember}` : ""}`,
           [CSRF_HEADER]: preloginCsrf,
+          "x-lumex-client": "desktop",
+          ...(this.deviceName ? { "x-lumex-device-name": encodeURIComponent(this.deviceName) } : {}),
         },
         body: loginBody,
-        absorbCookies: false,
       });
       const parsedBody = (() => {
-        try { return JSON.parse(loginRes.body.toString("utf8")) as { ok?: boolean; error?: string; retryAfterSec?: number }; }
+        try { return JSON.parse(loginRes.body.toString("utf8")) as { ok?: boolean; error?: string; retryAfterSec?: number; session?: { csrfToken?: unknown } }; }
         catch { return null; }
       })();
       if (loginRes.status !== 200 || !parsedBody?.ok) {
@@ -947,6 +1346,7 @@ export class RemoteHostManager {
         if (parsed.name === COOKIE_SESSION) nextSession = parsed.value;
         if (parsed.name === COOKIE_REMEMBER) nextRemember = parsed.value;
       }
+      if (typeof parsedBody.session?.csrfToken === "string") nextCsrf = parsedBody.session.csrfToken;
       if (!nextSession) {
         return { ok: false, state: this.getState(), error: "Host did not issue a session cookie." };
       }
@@ -971,108 +1371,171 @@ export class RemoteHostManager {
     this.hostLabel = hostLabel;
     this.sessionCookie = nextSession;
     this.rememberCookie = nextRemember;
-    this.csrfToken = "";
-    this.authenticated = true;
-    this.needsAuth = false;
-    this.lastError = null;
+    this.csrfToken = nextCsrf;
+    this.lockedCookieEnc = "";
+    this.unlockFailures = 0;
+    this.resetConnection();
     this.saveConfig();
+    this.publishState();
 
-    await this.ensureSession();
     await this.ensureProxyServer();
-    const lib = await this.refreshLibrary(true);
-    if (!lib) {
-      return {
-        ok: false,
-        state: this.getState(),
-        error: this.lastError || "Signed in, but could not load the host's library (check that Browser Access is turned on).",
-      };
+    let outcome: HostOutcome = this.csrfToken ? "ok" : await this.ensureSession();
+    if (outcome === "ok") outcome = await this.loadLibrary();
+    this.applyOutcome(outcome);
+    if (outcome !== "ok") {
+      return { ok: false, state: this.getState(), error: `Signed in, but the library didn't load. ${this.problemText(outcome)}` };
     }
     return { ok: true, state: this.getState() };
+  }
+
+  /** Forget everything learned about the previous connection, including answers still on their way. */
+  private resetConnection(): void {
+    this.epoch += 1;
+    this.stopTimers();
+    this.link = "connecting";
+    this.unreachable = false;
+    this.needsAuth = false;
+    this.retryCount = 0;
+    this.latencyMs = null;
+    this.artFailed = false;
+    this.probeInFlight = null;
+    this.attemptInFlight = null;
+    this.sessionRestoreInFlight = null;
+    this.libraryFetchInFlight = null;
+  }
+
+  /** Tell the host to forget this device. Returns whether it confirmed. */
+  private async logout(): Promise<boolean> {
+    const epoch = this.epoch;
+    if (this.sessionCookie && !this.csrfToken) await this.ensureSession();
+    for (let tries = 0; tries < 2; tries += 1) {
+      if (epoch !== this.epoch) return false; // timed out meanwhile; never sign out of the next host
+      const cookies = this.sentCookies(true);
+      if (!cookies.header) return true; // the host already dropped it
+      // The gateway refuses a logout that has a body.
+      const res = await this.requestBuffered("POST", "/logout", {
+        headers: { Accept: "application/json", "Content-Length": "0", ...this.postHeaders() },
+        cookies,
+        timeoutMs: this.timings.logoutMs,
+        untracked: true,
+      });
+      if (res.status === 200) return true;
+      if ((res.status !== 401 && res.status !== 403) || (await this.ensureSession()) !== "ok") return false;
+    }
+    return false;
   }
 
   async disconnect(): Promise<RemoteHostActionResponse> {
     this.ensureConfigLoaded();
-    const hadSession = Boolean(this.origin && (this.sessionCookie || this.rememberCookie));
-    this.releaseAllLeases();
-    if (hadSession) {
-      // Best-effort remote logout so the host revokes our remembered device immediately.
-      try {
-        await this.apiPostJson("/logout", {}, false);
-      } catch { /* ignore network errors during disconnect */ }
+    const hostLabel = this.hostLabel;
+    const wasDown = this.isDown();
+    this.disconnecting = true;
+    let forgotten = true;
+    try {
+      this.stopTimers();
+      this.releaseAllLeases();
+      if (!this.rememberCookie) this.unlockStoredCookie();
+      if (this.origin && (this.sessionCookie || this.rememberCookie)) {
+        // Best effort: a host that does not answer must not hold up disconnecting here.
+        let timer: NodeJS.Timeout | undefined;
+        const limit = new Promise<boolean>((resolve) => {
+          timer = setTimeout(() => resolve(false), wasDown ? Math.min(1_500, this.timings.logoutMs) : this.timings.logoutMs);
+        });
+        forgotten = await Promise.race([this.logout().catch(() => false), limit]);
+        clearTimeout(timer);
+      }
+      this.enabled = false;
+      this.origin = "";
+      this.hostLabel = "";
+      this.sessionCookie = "";
+      this.rememberCookie = "";
+      this.lockedCookieEnc = "";
+      this.unlockFailures = 0;
+      this.csrfToken = "";
+      this.lastSyncedAt = null;
+      this.lastFetchedMs = 0;
+      this.library = null;
+      this.moviesById.clear();
+      this.movieInfoCache.clear();
+      this.clearArtCache();
+      this.resetConnection();
+      this.saveConfig();
+      this.closeProxyServer();
+    } finally {
+      this.disconnecting = false;
     }
-    this.enabled = false;
-    this.origin = "";
-    this.hostLabel = "";
-    this.sessionCookie = "";
-    this.rememberCookie = "";
-    this.csrfToken = "";
-    this.authenticated = false;
-    this.needsAuth = false;
-    this.lastError = null;
-    this.lastSyncedAt = null;
-    this.lastFetchedMs = 0;
-    this.library = null;
-    this.moviesById.clear();
-    this.movieInfoCache.clear();
-    this.clearArtCache();
-    this.saveConfig();
-    this.closeProxyServer();
-    return { ok: true, state: this.getState() };
+    this.publishState();
+    return {
+      ok: true,
+      state: this.getState(),
+      ...(forgotten ? {} : { error: `Disconnected, but ${hostLabel} didn't confirm. Remove this computer in Sharing on the host.` }),
+    };
   }
 
+  /** Retry or refresh on the user's request: a full check and library reload, whatever the status is. */
   async testConnection(): Promise<RemoteHostActionResponse> {
     this.ensureConfigLoaded();
     if (!this.enabled || !this.origin) {
       return { ok: false, state: this.getState(), error: "No remote host is connected." };
     }
-    const ok = await this.ensureSession();
-    if (!ok) {
-      return { ok: false, state: this.getState(), error: this.lastError || "Could not connect to the remote host." };
-    }
-    const lib = await this.refreshLibrary(true);
-    if (!lib) {
-      return { ok: false, state: this.getState(), error: this.lastError || "Could not load the host's library." };
+    await this.ensureProxyServer();
+    const outcome = await this.retryNow();
+    if (outcome !== "ok") {
+      return { ok: false, state: this.getState(), error: this.problemText(outcome) };
     }
     return { ok: true, state: this.getState() };
   }
 
+  /**
+   * The library, from memory whenever the host is known to be away so callers never wait for it. The
+   * retry loop reloads it and publishes the change when the host is back.
+   */
   async refreshLibrary(force = false): Promise<BrowserLibrary | null> {
     this.ensureConfigLoaded();
     if (!this.enabled || !this.origin) return null;
+    await this.ensureProxyServer();
+    if (this.isDown()) {
+      if (force) void this.retryNow();
+      return this.library;
+    }
     if (!force && this.library && Date.now() - this.lastFetchedMs < LIBRARY_STALE_MS) {
       return this.library;
     }
-    if (this.libraryFetchInFlight) return this.libraryFetchInFlight;
+    const epoch = this.epoch;
+    const outcome = await this.loadLibrary();
+    // While connected a failed load only asks for a recheck; the first load decides the status itself.
+    if (epoch === this.epoch && !this.attemptInFlight && (outcome === "ok" || this.link === "connecting")) this.applyOutcome(outcome);
+    return this.library;
+  }
 
-    const run = (async (): Promise<BrowserLibrary | null> => {
-      await this.ensureProxyServer();
-      const res = await this.apiGetJson<BrowserLibrary>("/api/library");
-      if (!res.ok) {
-        return this.library;
-      }
+  private loadLibrary(): Promise<HostOutcome> {
+    if (this.libraryFetchInFlight) return this.libraryFetchInFlight;
+    const epoch = this.epoch;
+    const run = (async (): Promise<HostOutcome> => {
+      const res = await this.apiGetJson<BrowserLibrary>("/api/library", this.timings.probeTimeoutMs);
+      if (epoch !== this.epoch) return "lost";
+      if (!res.ok) return res.status === 503 ? "host-off" : this.needsAuth ? "signed-out" : "lost";
       const next = res.data;
       const map = new Map<string, BrowserMovie>();
-      for (const movie of Array.isArray(next.movies) ? next.movies : []) {
+      for (const movie of Array.isArray(next?.movies) ? next.movies : []) {
         if (movie && typeof movie.id === "string" && MOVIE_ID_RE.test(movie.id)) {
           map.set(movie.id, movie);
         }
       }
       this.library = {
         movies: [...map.values()],
-        watchlist: Array.isArray(next.watchlist) ? next.watchlist : [],
-        continueWatching: Array.isArray(next.continueWatching) ? next.continueWatching : [],
+        watchlist: Array.isArray(next?.watchlist) ? next.watchlist : [],
+        continueWatching: Array.isArray(next?.continueWatching) ? next.continueWatching : [],
       };
       this.moviesById = map;
       this.lastSyncedAt = new Date().toISOString();
       this.lastFetchedMs = Date.now();
-      return this.library;
+      return "ok";
     })();
     this.libraryFetchInFlight = run;
-    try {
-      return await run;
-    } finally {
+    return run.finally(() => {
       if (this.libraryFetchInFlight === run) this.libraryFetchInFlight = null;
-    }
+    });
   }
 
   getCachedMovie(movieId: string): BrowserMovie | null {
@@ -1082,6 +1545,7 @@ export class RemoteHostManager {
   async fetchMovieInfo(movieId: string): Promise<BrowserMovieInfo | null> {
     const cached = this.movieInfoCache.get(movieId);
     if (cached) return cached;
+    if (this.isDown()) return null;
     const pending = this.movieInfoInFlight.get(movieId);
     if (pending) return pending;
     const run = (async (): Promise<BrowserMovieInfo | null> => {
@@ -1100,7 +1564,7 @@ export class RemoteHostManager {
 
   /** Ask the host to warm the movie source in RAM and (on page open) pre-fetch /api/movie/:id. */
   async prefetchMovie(movieId: string, reason: "page" | "hover" = "page"): Promise<void> {
-    if (!this.enabled || !this.origin || !this.moviesById.has(movieId)) return;
+    if (!this.enabled || !this.origin || this.isDown() || !this.moviesById.has(movieId)) return;
     void this.apiPostJson("/api/prefetch", { movieId, reason }).catch(() => undefined);
     if (reason === "page") {
       void this.fetchMovieInfo(movieId).catch(() => null);
@@ -1109,7 +1573,7 @@ export class RemoteHostManager {
 
   /** Cancel speculative host-side prefetching for a remote movie (or all movies). */
   async cancelPrefetch(movieId?: string): Promise<void> {
-    if (!this.enabled || !this.origin) return;
+    if (!this.enabled || !this.origin || this.isDown()) return;
     const payload: Record<string, unknown> = { cancel: true };
     if (movieId && MOVIE_ID_RE.test(movieId)) payload.movieId = movieId;
     void this.apiPostJson("/api/prefetch", payload).catch(() => undefined);
@@ -1118,6 +1582,7 @@ export class RemoteHostManager {
   async setFavorite(movieId: string, on: boolean): Promise<{ ok: boolean; favorite?: boolean; error?: string }> {
     const movie = this.moviesById.get(movieId);
     if (!movie) return { ok: false, error: "Movie is no longer on the remote host." };
+    if (this.isDown()) return { ok: false, error: this.problemText() };
     const res = await this.apiPostJson<{ ok?: boolean; on?: boolean }>("/api/favorite", { movieId, on: Boolean(on) });
     if (!res.ok) return { ok: false, error: res.error };
     movie.favorite = Boolean(on);
@@ -1127,13 +1592,17 @@ export class RemoteHostManager {
   private loopbackPosterUrl(movieId: string): string | null {
     const port = this.getStreamPort();
     if (!port) return null;
-    return `http://127.0.0.1:${port}/art/${this.artToken}/poster/${movieId}`;
+    return `http://127.0.0.1:${port}/art/${this.artToken}/poster/${movieId}${this.artSuffix()}`;
   }
 
   private loopbackArtUrl(movieId: string, kind: string): string | null {
     const port = this.getStreamPort();
     if (!port || !ART_KIND_RE.test(kind)) return null;
-    return `http://127.0.0.1:${port}/art/${this.artToken}/art/${movieId}/${kind}`;
+    return `http://127.0.0.1:${port}/art/${this.artToken}/art/${movieId}/${kind}${this.artSuffix()}`;
+  }
+
+  private artSuffix(): string {
+    return this.artRevision ? `?v=${this.artRevision}` : "";
   }
 
   private artKindFromHostUrl(url: string | undefined): string | null {
@@ -1263,7 +1732,7 @@ export class RemoteHostManager {
     const byPathId = parseRemoteMovieId(moviePath);
     if (byPathId) movie = this.moviesById.get(byPathId);
     if (!movie && posterUrl) {
-      const m = /\/art\/[A-Za-z0-9_-]+\/poster\/([A-Za-z0-9_-]{1,128})$/.exec(posterUrl);
+      const m = /\/art\/[A-Za-z0-9_-]+\/poster\/([A-Za-z0-9_-]{1,128})(?:\?v=\d+)?$/.exec(posterUrl);
       if (m) movie = this.moviesById.get(m[1]);
     }
     if (!movie) {
@@ -1345,13 +1814,20 @@ export class RemoteHostManager {
   ): Promise<{ ok: true; streams: RemotePlayerStreams } | { ok: false; error: string }> {
     const movie = this.moviesById.get(movieId);
     if (!movie) return { ok: false, error: "Movie is no longer on the remote host." };
+    if (this.isDown()) {
+      let timer: NodeJS.Timeout | undefined;
+      const limit = new Promise<void>((resolve) => { timer = setTimeout(resolve, this.timings.playRecheckMs); });
+      await Promise.race([this.retryNow(), limit]);
+      clearTimeout(timer);
+      if (this.isDown()) return { ok: false, error: this.problemText() };
+    }
     await this.ensureProxyServer();
     const port = this.getStreamPort();
     if (!port) return { ok: false, error: "Could not start the local playback proxy." };
 
     // Mint the stream token in parallel with any still-in-flight /api/movie/:id inspection.
     const [tokenRes, info] = await Promise.all([
-      this.apiGetJson<{ token?: string; idleTimeoutSec?: number }>(`/api/stream/${movieId}`),
+      this.apiGetJson<{ token?: string; idleTimeoutSec?: number }>(`/api/stream/${movieId}`, this.timings.probeTimeoutMs),
       Promise.resolve(infoOrPromise ?? null).catch(() => null),
     ]);
     if (!tokenRes.ok || !tokenRes.data?.token) {
@@ -1386,6 +1862,7 @@ export class RemoteHostManager {
       tailCache: null,
       tailWarmPromise: null,
       warmRequests: new Set(),
+      received: [],
     };
     this.activeLeases.add(lease);
     this.startLeaseWarmup(lease);
@@ -1428,7 +1905,7 @@ export class RemoteHostManager {
         payload.durationSec = lease.lastDurationSec && lease.lastDurationSec > 0 ? lease.lastDurationSec : 0;
         payload.status = lease.lastStatus;
       }
-      void this.apiPostJson("/api/playback", payload).catch(() => undefined);
+      void this.apiPostJson("/api/playback", payload, this.timings.probeTimeoutMs).catch(() => undefined);
     };
 
     const intervalMs = Math.max(5_000, Math.min(this.heartbeatMs, Math.floor(((tokenRes.data.idleTimeoutSec || 30) * 1000) / 2)));
@@ -1483,6 +1960,7 @@ export class RemoteHostManager {
         urlForQuality,
         onProgress,
         release,
+        connection: () => this.playbackConnection(lease),
       },
     };
   }
@@ -1547,7 +2025,7 @@ export class RemoteHostManager {
         payload.durationSec = lease.lastDurationSec && lease.lastDurationSec > 0 ? lease.lastDurationSec : 0;
         payload.status = lease.lastStatus;
       }
-      void this.apiPostJson("/api/playback", payload).catch(() => undefined);
+      void this.apiPostJson("/api/playback", payload, this.timings.probeTimeoutMs).catch(() => undefined);
     }
   }
 
@@ -1716,18 +2194,18 @@ export class RemoteHostManager {
       return;
     }
     const fetchOnce = async (allowRetry: boolean): Promise<UpstreamResponse | null> => {
-      if (!this.sessionCookie && this.rememberCookie) await this.ensureSession();
-      const up = await this.requestBuffered("GET", upstreamPath, {
-        headers: { Cookie: this.cookieHeader() },
-        maxBytes: MAX_ART_BYTES,
-      });
-      if (up.status === 401 && allowRetry && this.rememberCookie) {
-        if (await this.ensureSession()) return fetchOnce(false);
+      if (this.isDown()) return null;
+      if (!this.sessionCookie && (await this.ensureSession()) !== "ok") return null;
+      const sent = this.sentCookies();
+      const up = await this.requestBuffered("GET", upstreamPath, { cookies: sent, maxBytes: MAX_ART_BYTES, bulk: true });
+      if (up.status === 401 && allowRetry) {
+        if ((await this.ensureSession(sent.session)) === "ok") return fetchOnce(false);
       }
       return up;
     };
     const up = await fetchOnce(true).catch(() => null);
     if (!up || up.status !== 200) {
+      if (up?.status !== 404) this.artFailed = true;
       res.writeHead(up?.status === 404 ? 404 : 502, { "Content-Type": "text/plain" }).end("Not Found");
       return;
     }
@@ -1755,12 +2233,10 @@ export class RemoteHostManager {
     }
     const fetchSub = async (allowRetry: boolean): Promise<UpstreamResponse | null> => {
       const upPath = `/s/${entry.session.remoteToken}/subs/${entry.movieId}/${trackId}.vtt`;
-      const up = await this.requestBuffered("GET", upPath, {
-        headers: { Cookie: this.cookieHeader() },
-        maxBytes: 4 * 1024 * 1024,
-      });
+      const sent = this.sentCookies();
+      const up = await this.requestBuffered("GET", upPath, { cookies: sent, maxBytes: 4 * 1024 * 1024, bulk: true });
       if ((up.status === 401 || up.status === 403) && allowRetry) {
-        if (up.status === 401) await this.ensureSession();
+        if (up.status === 401) await this.ensureSession(sent.session);
         const renewed = await this.renewRemoteStreamToken(entry.session);
         if (renewed) return fetchSub(false);
       }
@@ -1812,6 +2288,7 @@ export class RemoteHostManager {
         resolve();
         return;
       }
+      const sent = this.sentCookies();
       const upPath = `/s/${lease.remoteToken}/file/${lease.movieId}`;
       const parsed = new URL(upPath, this.origin);
       const isHttps = parsed.protocol === "https:";
@@ -1825,22 +2302,20 @@ export class RemoteHostManager {
           path: parsed.pathname,
           agent: isHttps ? this.httpsAgent : this.httpAgent,
           headers: {
-            Cookie: this.cookieHeader(),
+            Cookie: sent.header,
             "Accept-Encoding": "identity",
             Range: `bytes=0-${LEASE_HEAD_CACHE_BYTES - 1}`,
           },
           timeout: STREAM_HEADER_TIMEOUT_MS,
         },
         (upRes) => {
-          upReq.setTimeout(0);
-          upRes.socket?.setTimeout(0);
-          this.absorbCookies(upRes.headers);
+          this.onStreamHeaders(upReq, upRes, sent, lease);
 
           const status = upRes.statusCode || 502;
           if ((status === 401 || status === 403) && allowRetry && !lease.released) {
             upRes.resume();
             void (async () => {
-              if (status === 401) await this.ensureSession();
+              if (status === 401) await this.ensureSession(sent.session);
               const renewed = await this.renewRemoteStreamToken(lease);
               if (renewed) await fetchHead(false);
               else failHead();
@@ -1935,6 +2410,7 @@ export class RemoteHostManager {
             resolve();
           });
           upRes.on("error", () => {
+            if (!head.done && !lease.released) this.noteFailure();
             if (!head.done) failHead();
             resolve();
           });
@@ -1945,6 +2421,7 @@ export class RemoteHostManager {
       upReq.once("close", () => lease.warmRequests.delete(upReq));
       upReq.on("timeout", () => upReq.destroy(new Error("Remote host head warmup timed out")));
       upReq.on("error", () => {
+        if (!head.done && !lease.released) this.noteFailure();
         if (!head.done) failHead();
         resolve();
       });
@@ -1964,6 +2441,7 @@ export class RemoteHostManager {
         resolve();
         return;
       }
+      const sent = this.sentCookies();
       const upPath = `/s/${lease.remoteToken}/file/${lease.movieId}`;
       const parsed = new URL(upPath, this.origin);
       const isHttps = parsed.protocol === "https:";
@@ -1977,22 +2455,20 @@ export class RemoteHostManager {
           path: parsed.pathname,
           agent: isHttps ? this.httpsAgent : this.httpAgent,
           headers: {
-            Cookie: this.cookieHeader(),
+            Cookie: sent.header,
             "Accept-Encoding": "identity",
             Range: `bytes=${tailStart}-${tailEnd}`,
           },
           timeout: STREAM_HEADER_TIMEOUT_MS,
         },
         (upRes) => {
-          upReq.setTimeout(0);
-          upRes.socket?.setTimeout(0);
-          this.absorbCookies(upRes.headers);
+          this.onStreamHeaders(upReq, upRes, sent, lease);
 
           const status = upRes.statusCode || 502;
           if ((status === 401 || status === 403) && allowRetry && !lease.released) {
             upRes.resume();
             void (async () => {
-              if (status === 401) await this.ensureSession();
+              if (status === 401) await this.ensureSession(sent.session);
               const renewed = await this.renewRemoteStreamToken(lease);
               if (renewed) await fetchTail(false);
               resolve();
@@ -2067,6 +2543,7 @@ export class RemoteHostManager {
         resolve();
         return;
       }
+      const sent = this.sentCookies();
       const upPath = `/s/${entry.session.remoteToken}/file/${entry.movieId}`;
       const parsed = new URL(upPath, this.origin);
       const isHttps = parsed.protocol === "https:";
@@ -2080,22 +2557,20 @@ export class RemoteHostManager {
           path: parsed.pathname,
           agent: isHttps ? this.httpsAgent : this.httpAgent,
           headers: {
-            Cookie: this.cookieHeader(),
+            Cookie: sent.header,
             "Accept-Encoding": "identity",
             Range: `bytes=${startByte}-${endByte}`,
           },
           timeout: STREAM_HEADER_TIMEOUT_MS,
         },
         (upRes) => {
-          upReq.setTimeout(0);
-          upRes.socket?.setTimeout(0);
-          this.absorbCookies(upRes.headers);
+          this.onStreamHeaders(upReq, upRes, sent, entry.session);
 
           const status = upRes.statusCode || 502;
           if ((status === 401 || status === 403) && allowRetry && !res.destroyed && !entry.session.released) {
             upRes.resume();
             void (async () => {
-              if (status === 401) await this.ensureSession();
+              if (status === 401) await this.ensureSession(sent.session);
               const renewed = await this.renewRemoteStreamToken(entry.session);
               if (renewed) {
                 await openCont(false);
@@ -2120,6 +2595,8 @@ export class RemoteHostManager {
           };
           res.once("close", abortUpstream);
           upRes.on("error", () => {
+            // Our own aborts follow a closed local response; anything else is the host going away.
+            if (!res.destroyed) this.noteFailure();
             if (!res.destroyed) res.destroy();
             resolve();
           });
@@ -2137,6 +2614,7 @@ export class RemoteHostManager {
       upReq.once("response", () => res.removeListener("close", abortBeforeHeaders));
       upReq.on("timeout", () => upReq.destroy(new Error("Remote host media read timed out")));
       upReq.on("error", () => {
+        if (!res.destroyed) this.noteFailure();
         if (!res.destroyed) res.destroy();
         resolve();
       });
@@ -2261,12 +2739,13 @@ export class RemoteHostManager {
         resolve();
         return;
       }
+      const sent = this.sentCookies();
       const upPath = `/s/${entry.session.remoteToken}/file/${entry.movieId}`;
       const parsed = new URL(upPath, this.origin);
       const isHttps = parsed.protocol === "https:";
       const mod = isHttps ? https : http;
       const headers: Record<string, string> = {
-        Cookie: this.cookieHeader(),
+        Cookie: sent.header,
         "Accept-Encoding": "identity",
       };
       if (rangeHeader) headers.Range = rangeHeader;
@@ -2284,15 +2763,13 @@ export class RemoteHostManager {
           timeout: STREAM_HEADER_TIMEOUT_MS,
         },
         (upRes) => {
-          upReq.setTimeout(0);
-          upRes.socket?.setTimeout(0);
-          this.absorbCookies(upRes.headers);
+          this.onStreamHeaders(upReq, upRes, sent, entry.session);
 
           const status = upRes.statusCode || 502;
           if ((status === 401 || status === 403) && allowRetry && !res.destroyed && !entry.session.released) {
             upRes.resume();
             void (async () => {
-              if (status === 401) await this.ensureSession();
+              if (status === 401) await this.ensureSession(sent.session);
               const renewed = await this.renewRemoteStreamToken(entry.session);
               if (renewed) {
                 await openUpstream(false);
@@ -2328,6 +2805,8 @@ export class RemoteHostManager {
           };
           res.once("close", abortUpstream);
           upRes.on("error", () => {
+            // Our own aborts follow a closed local response; anything else is the host going away.
+            if (!res.destroyed) this.noteFailure();
             if (!res.destroyed) res.destroy();
             resolve();
           });
@@ -2345,6 +2824,7 @@ export class RemoteHostManager {
       upReq.once("response", () => res.removeListener("close", abortBeforeHeaders));
       upReq.on("timeout", () => upReq.destroy(new Error("Remote host media read timed out")));
       upReq.on("error", () => {
+        if (!res.destroyed) this.noteFailure();
         if (!res.headersSent && !res.destroyed) {
           res.writeHead(502, { "Content-Type": "text/plain" }).end("Bad Gateway");
         } else if (!res.destroyed) {
@@ -2375,12 +2855,13 @@ export class RemoteHostManager {
         resolve();
         return;
       }
+      const sent = this.sentCookies();
       const upPath = `/s/${entry.session.remoteToken}/hls/${entry.movieId}/${subPath}${search}`;
       const parsed = new URL(upPath, this.origin);
       const isHttps = parsed.protocol === "https:";
       const mod = isHttps ? https : http;
       const headers: Record<string, string> = {
-        Cookie: this.cookieHeader(),
+        Cookie: sent.header,
         "Accept-Encoding": "identity",
       };
 
@@ -2396,15 +2877,13 @@ export class RemoteHostManager {
           timeout: HLS_HEADER_TIMEOUT_MS,
         },
         (upRes) => {
-          upReq.setTimeout(0);
-          upRes.socket?.setTimeout(0);
-          this.absorbCookies(upRes.headers);
+          this.onStreamHeaders(upReq, upRes, sent, entry.session);
 
           const status = upRes.statusCode || 502;
           if ((status === 401 || status === 403) && allowRetry && !res.destroyed && !entry.session.released) {
             upRes.resume();
             void (async () => {
-              if (status === 401) await this.ensureSession();
+              if (status === 401) await this.ensureSession(sent.session);
               const renewed = await this.renewRemoteStreamToken(entry.session);
               if (renewed) {
                 await openUpstream(false);
@@ -2440,6 +2919,8 @@ export class RemoteHostManager {
           };
           res.once("close", abortUpstream);
           upRes.on("error", () => {
+            // Our own aborts follow a closed local response; anything else is the host going away.
+            if (!res.destroyed) this.noteFailure();
             if (!res.destroyed) res.destroy();
             resolve();
           });
@@ -2457,6 +2938,7 @@ export class RemoteHostManager {
       upReq.once("response", () => res.removeListener("close", abortBeforeHeaders));
       upReq.on("timeout", () => upReq.destroy(new Error("Remote host HLS read timed out")));
       upReq.on("error", () => {
+        if (!res.destroyed) this.noteFailure();
         if (!res.headersSent && !res.destroyed) {
           res.writeHead(502, { "Content-Type": "text/plain" }).end("Bad Gateway");
         } else if (!res.destroyed) {
@@ -2471,11 +2953,15 @@ export class RemoteHostManager {
   }
 
   close(): void {
+    this.closed = true;
+    this.stopTimers();
     this.releaseAllLeases();
     this.closeProxyServer();
     this.clearArtCache();
     this.httpsAgent.destroy();
     this.httpAgent.destroy();
+    this.httpsControlAgent.destroy();
+    this.httpControlAgent.destroy();
   }
 }
 
@@ -2483,6 +2969,8 @@ const defaultManager = new RemoteHostManager();
 
 export const isRemoteHostEnabled = (): boolean => defaultManager.isEnabled();
 export const getRemoteHostState = (): RemoteHostState => defaultManager.getState();
+export const onRemoteHostStateChange = (cb: (state: RemoteHostState) => void): (() => void) => defaultManager.onStateChange(cb);
+export const handleRemoteHostWake = (): void => defaultManager.handleWake();
 export const connectRemoteHost = (url: string, password: string): Promise<RemoteHostActionResponse> =>
   defaultManager.connect(url, password);
 export const disconnectRemoteHost = (): Promise<RemoteHostActionResponse> => defaultManager.disconnect();

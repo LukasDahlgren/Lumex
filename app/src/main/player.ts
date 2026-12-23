@@ -35,14 +35,17 @@ import { launchShaderWarmup, launchWindowsPlayer, nativeWindowsPlayer, usesWindo
 import { cachedDolbyVisionProfile } from "./rclone/prefetch";
 import { focusPlayerWindow } from "./player-focus";
 import { NativePlayerSession, usesNativeMacPlayer, nativeMacPlayerPath } from "./native-mac-player";
+import { pushRemoteConnection } from "./remote-connection";
 import { canonicalizePath, createShortSocketDir, extractLoopbackPort } from "./sandbox";
-import type { ActivePlayback, OverlayStats, OverlayTrack, PlaybackAction } from "../shared/types";
+import type { ActivePlayback, OverlayStats, OverlayTrack, PlaybackAction, RemotePlaybackConnection } from "../shared/types";
 import { summarizeVoPasses, type ProfilePlayer } from "./profile-sampler";
 
-/** Remote-host quality switching metadata (only present when streaming HLS-capable remote movies). */
-export interface RemoteQualityOptions {
-  enabled: boolean;
-  urlForQuality: (quality: string, startSec?: number) => string | null;
+/** What a movie streamed from a remote host adds to playback. */
+export interface RemotePlaybackOptions {
+  /** Resolves the stream URL for a quality; only present when the host can convert the movie. */
+  urlForQuality?: (quality: string, startSec?: number) => string | null;
+  /** Live link to the host, shown in the player's info popup. */
+  connection?: () => RemotePlaybackConnection;
 }
 
 /** A sidecar subtitle file of the movie, streamed from the loopback proxy. */
@@ -108,6 +111,10 @@ interface Player {
     audioLanguage: string;
     switching?: boolean;
   };
+  /** This player has shown a remote host, so every local or Drive movie after it clears that. */
+  remoteConnectionShown?: boolean;
+  /** Stops the info popup's updates for the current movie. */
+  stopRemoteConnection?: () => void;
 }
 
 const activePlayers = new Set<Player>();
@@ -407,6 +414,7 @@ function createPlayer(
       releasePlayerStreams(player);
       player.abort.abort();
       player.stopObserving?.();
+      player.stopRemoteConnection?.();
       windows?.ipc.close();
       windows?.broker.close();
       const wasActive = activePlayers.delete(player);
@@ -519,6 +527,16 @@ function sendUpNextPoster(player: Player, id: string, base64: string): void {
   }
 }
 
+/** Shows the remote host's connection in the player's info popup; null removes it. */
+async function sendRemoteConnection(player: Player, state: RemotePlaybackConnection | null): Promise<void> {
+  if (player.proc instanceof NativePlayerSession) await player.proc.setRemoteConnection(state, player.abort.signal);
+  else if (!state) await sendPlayerCommand(player, ["script-message", "lumex-remote-connection", "hide"]);
+  else {
+    await sendPlayerCommand(player, ["script-message", "lumex-remote-connection", "show", state.hostLabel, state.status,
+      String(state.bitsPerSecond ?? ""), String(state.latencyMs ?? "")]);
+  }
+}
+
 /** Saves a manual marker at the player's position; it syncs with the movie's override. */
 function markPlayback(player: Player, kind: "intro-end" | "credits-start"): boolean {
   const target = player.playback?.path;
@@ -571,11 +589,13 @@ function trackPlayback(
   savedSettings: MoviePlaybackSettings,
   version?: string,
   onProgress?: PlayerProgressHandler,
-  remoteQuality?: RemoteQualityOptions,
+  remote?: RemotePlaybackOptions,
   audioLanguage = "en",
 ): Promise<void> {
   releasePlayerStreams(player);
   player.stopObserving?.();
+  player.stopRemoteConnection?.();
+  player.stopRemoteConnection = undefined;
   player.ended = false;
   player.finishing = false;
   player.startSec = start;
@@ -880,11 +900,15 @@ function trackPlayback(
   player.upNextItems = undefined;
   player.upNextSelecting = false;
   player.upNextToken = (player.upNextToken ?? 0) + 1;
-  player.remoteQuality = remoteQuality?.enabled
-    ? { enabled: true, quality: "original", urlForQuality: remoteQuality.urlForQuality, audioLanguage }
+  player.remoteQuality = remote?.urlForQuality
+    ? { enabled: true, quality: "original", urlForQuality: remote.urlForQuality, audioLanguage }
     : undefined;
   if (player.proc instanceof NativePlayerSession) {
     void player.proc.setRemoteQuality?.(Boolean(player.remoteQuality?.enabled), player.remoteQuality?.quality ?? "original", player.abort.signal)?.catch(() => {});
+  }
+  if (remote?.connection || player.remoteConnectionShown) {
+    if (remote?.connection) player.remoteConnectionShown = true;
+    player.stopRemoteConnection = pushRemoteConnection((state) => sendRemoteConnection(player, state), remote?.connection);
   }
   const resolveUpNext = () => {
     const items = buildUpNextItemsForPath(relPath);
@@ -1064,6 +1088,7 @@ function trackPlayback(
         updateDownloadHold();
         if (state.ended && observing && !player.remoteQuality?.switching) {
           releasePlayerStreams(player);
+          player.stopRemoteConnection?.();
           player.windows?.broker.releaseSource();
         }
       },
@@ -1308,7 +1333,7 @@ export function launchPlayer(...args: Parameters<typeof launchPlayerInternal>): 
 async function launchPlayerInternal(
   url: string, relPath?: string, title?: string, onLoaded?: () => void, startOverride?: number, audioLanguage = "en",
   subtitles: readonly PlayerSubtitle[] = [], sourceCheck?: Promise<void>, releaseStreams?: () => void, version?: string,
-  onProgress?: PlayerProgressHandler, remoteQuality?: RemoteQualityOptions,
+  onProgress?: PlayerProgressHandler, remote?: RemotePlaybackOptions,
 ): Promise<LaunchPlayerResult> {
   // A failed warm load can retry cold with the same URLs. Transfer ownership only on success.
   const launched = (player: Player): LaunchPlayerResult => {
@@ -1361,7 +1386,7 @@ async function launchPlayerInternal(
       prewarmedPlayer = null;
       activePlayers.add(warm);
       try {
-        await trackPlayback(warm, relPath, title, start, started, "reused", notifyLoaded, networkPlayback, subtitles, savedSettings, version, onProgress, remoteQuality, audioLanguage);
+        await trackPlayback(warm, relPath, title, start, started, "reused", notifyLoaded, networkPlayback, subtitles, savedSettings, version, onProgress, remote, audioLanguage);
         await prepareRendering(warm, relPath);
         await warmProc.load(url, title || relPath || "Movie", start, warm.abort.signal, audioLanguage, tracks);
         return launched(warm);
@@ -1378,7 +1403,7 @@ async function launchPlayerInternal(
       try {
         await prestarted.windows!.ready;
         tracePlayback(`hidden windows player ready after ${Math.round(performance.now() - started)}ms`);
-        await trackPlayback(prestarted, relPath, title, start, started, "prestarted", notifyLoaded, networkPlayback, subtitles, savedSettings, version, onProgress, remoteQuality, audioLanguage);
+        await trackPlayback(prestarted, relPath, title, start, started, "prestarted", notifyLoaded, networkPlayback, subtitles, savedSettings, version, onProgress, remote, audioLanguage);
         await sendPlayerCommand(prestarted, ["set_property", "options/start", mpvStartOption(start)]);
         await sendPlayerCommand(prestarted, ["set_property", "options/force-media-title", title || ""]);
         await sendPlayerCommand(prestarted, ["set_property", "options/alang", audioLanguage]);
@@ -1407,7 +1432,7 @@ async function launchPlayerInternal(
       try {
         if (current.proc instanceof NativePlayerSession) {
           await current.proc.stop(current.abort.signal);
-          await trackPlayback(current, relPath, title, start, started, "reused", notifyLoaded, networkPlayback, subtitles, savedSettings, version, onProgress, remoteQuality, audioLanguage);
+          await trackPlayback(current, relPath, title, start, started, "reused", notifyLoaded, networkPlayback, subtitles, savedSettings, version, onProgress, remote, audioLanguage);
           await prepareRendering(current, relPath);
           await current.proc.load(url, title || relPath || "Movie", start, current.abort.signal, audioLanguage, tracks);
           return launched(current);
@@ -1416,7 +1441,7 @@ async function launchPlayerInternal(
         // gpu-next can hold mpv's core during first-frame shader compilation. Allow a
         // switch during startup to finish before discarding an otherwise healthy player.
         await sendPlayerCommand(current, ["stop"], { timeoutMs: FIRST_FRAME_TIMEOUT_MS });
-        await trackPlayback(current, relPath, title, start, started, "reused", notifyLoaded, networkPlayback, subtitles, savedSettings, version, onProgress, remoteQuality, audioLanguage);
+        await trackPlayback(current, relPath, title, start, started, "reused", notifyLoaded, networkPlayback, subtitles, savedSettings, version, onProgress, remote, audioLanguage);
         await sendPlayerCommand(current, ["set_property", "options/start", mpvStartOption(start)]);
         await sendPlayerCommand(current, ["set_property", "options/force-media-title", title || ""]);
         await sendPlayerCommand(current, ["set_property", "options/alang", audioLanguage]);
@@ -1449,7 +1474,7 @@ async function launchPlayerInternal(
       try {
         await player.windows.ready;
         tracePlayback(`windows player ready for commands after ${Math.round(performance.now() - started)}ms`);
-        await trackPlayback(player, relPath, title, start, started, "cold", notifyLoaded, networkPlayback, subtitles, savedSettings, version, onProgress, remoteQuality, audioLanguage);
+        await trackPlayback(player, relPath, title, start, started, "cold", notifyLoaded, networkPlayback, subtitles, savedSettings, version, onProgress, remote, audioLanguage);
         tracePlayback(`player property observers registered after ${Math.round(performance.now() - started)}ms`);
         const source = player.windows.broker.select(url);
         preloadSubtitles(player, subtitles);
@@ -1463,7 +1488,7 @@ async function launchPlayerInternal(
       }
     } else {
       // Cold starts must not wait for the helper; observation keeps retrying independently.
-      void trackPlayback(player, relPath, title, start, started, "cold", notifyLoaded, networkPlayback, subtitles, savedSettings, version, onProgress, remoteQuality, audioLanguage).catch(() => {});
+      void trackPlayback(player, relPath, title, start, started, "cold", notifyLoaded, networkPlayback, subtitles, savedSettings, version, onProgress, remote, audioLanguage).catch(() => {});
     }
     tracePlayback(`cold mpv launch in ${Math.round(performance.now() - started)}ms`);
     return launched(player);

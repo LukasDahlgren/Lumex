@@ -529,7 +529,7 @@ async function confirmCloseOrQuit(windowToClose?: BrowserWindow): Promise<void> 
       if (isWebShareViewerEnabled()) {
         await stopBrowserShareForQuit({
           closeViewerNow: closeWebShareViewerNow,
-          revokeAllSessions: () => sharingController?.revokeAllBrowserSessions() ?? Promise.resolve(false),
+          endAllSessions: () => sharingController?.endAllBrowserSessions() ?? Promise.resolve(false),
         });
         updateTrayBrowserShare(false);
       }

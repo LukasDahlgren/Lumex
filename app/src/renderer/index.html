@@ -20,6 +20,7 @@
   <script src="./setup-wizard.js" defer></script>
   <script src="./cloud-import.js" defer></script>
   <script src="./tv-settings.js" defer></script>
+  <script src="./app/remote-host-status.js" defer></script>
   <script src="./remote-host-settings.js" defer></script>
   <script src="./sharing-page.js" defer></script>
   <script src="./app/icons.js" defer></script>
@@ -163,6 +164,7 @@
           </div>
         </div>
         <div class="header-actions">
+          <button class="remote-host-chip" id="remoteHostChip" type="button" hidden><span class="remote-host-dot" id="remoteHostChipDot" aria-hidden="true"></span><span class="remote-host-chip-text" id="remoteHostChipText"></span></button>
           <div class="header-controls-slot" id="headerControlsSlot"></div>
           <button class="btn btn-ghost" id="refreshBtn" type="button" title="Sync library from cloud storage">
             <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>
@@ -184,6 +186,13 @@
       <button class="btn btn-icon" id="dismissSetupBannerBtn" type="button" title="Dismiss" aria-label="Dismiss banner" style="opacity:1;">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
       </button>
+    </div>
+  </section>
+
+  <section class="setup-banner remote-host-banner" id="remoteHostBanner" role="status" aria-live="polite" hidden>
+    <div class="setup-banner-body"><strong id="remoteHostBannerText"></strong></div>
+    <div class="setup-banner-actions">
+      <button class="btn" id="remoteHostBannerBtn" type="button">Retry now</button>
     </div>
   </section>
 
@@ -650,19 +659,19 @@
             <div class="settings-card-row setup-settings-row">
               <div class="remote-host-status">
                 <span class="remote-host-dot" id="remoteHostStatusDot" aria-hidden="true"></span>
-                <span class="settings-check-text">
+                <span class="settings-check-text" role="status" aria-live="polite">
                   <strong id="remoteHostStatusTitle">Not connected</strong>
                   <span class="folder-hint" id="remoteHostStatusMeta">Connect to another computer running Lumex Browser Access over HTTPS.</span>
                 </span>
               </div>
               <div class="remote-host-actions" id="remoteHostStatusActions" hidden>
                 <button class="btn" id="remoteHostRefreshBtn" type="button">Refresh</button>
-                <button class="btn btn-danger-ghost" id="remoteHostDisconnectBtn" type="button">Disconnect</button>
+                <button class="btn btn-danger-ghost" id="remoteHostDisconnectBtn" type="button" title="Forget this host and sign this computer out there">Disconnect</button>
               </div>
             </div>
           </div>
-          <div class="settings-group">
-            <h5 class="settings-card-title">Connect to host</h5>
+          <div class="settings-group" id="remoteHostConnectGroup">
+            <h5 class="settings-card-title" id="remoteHostConnectTitle">Connect to host</h5>
             <div class="settings-card">
               <div class="settings-card-row">
                 <label class="field">
@@ -677,7 +686,7 @@
                 <div class="remote-host-connect-row">
                   <button class="btn btn-primary" id="remoteHostConnectBtn" type="button">Connect</button>
                 </div>
-                <p class="folder-hint">Uses the host's HTTPS Web Share Gateway and streams original files directly to this app's player. Your password is used once to sign in and is never saved; only the 30-day device session is stored in your OS keychain.</p>
+                <p class="folder-hint">Uses the host's HTTPS Web Share Gateway and streams original files directly to this app's player. Your password is used once to sign in and is never saved. The host remembers this computer until you revoke it there or disconnect here; the sign-in is kept encrypted by your operating system.</p>
               </div>
             </div>
           </div>

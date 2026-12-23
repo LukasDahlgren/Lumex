@@ -9,7 +9,7 @@ import { LOGIN_CSP, loadLoginBundle } from "./login-page.mjs";
 import { PasswordStore } from "./password.mjs";
 import { REVOKE_PATH, signContext, signRevoke } from "./proof.mjs";
 import { classify } from "./routes.mjs";
-import { RememberedDevices, SessionStore, VIEWER_PERMISSIONS } from "./sessions.mjs";
+import { RememberedDevices, SessionStore, VIEWER_PERMISSIONS, decodeDeviceName } from "./sessions.mjs";
 import { LoginThrottle } from "./throttle.mjs";
 import { PreloginChallenges, safeEqual } from "./tokens.mjs";
 
@@ -21,6 +21,9 @@ export const COOKIES = Object.freeze({
 });
 export const EDGE_KEY_HEADER = "x-lumex-edge-key";
 export const CSRF_HEADER = "x-lumex-csrf";
+// Sent by a Lumex desktop app on POST /login: "desktop", and its percent-encoded computer name.
+export const CLIENT_HEADER = "x-lumex-client";
+export const DEVICE_NAME_HEADER = "x-lumex-device-name";
 
 // Headers that must appear at most once. Duplicates make the request ambiguous between Caddy, gateway and host.
 const SINGLE_HEADERS = new Set([
@@ -316,14 +319,43 @@ export function createGateway({ config, now = () => Date.now(), logger = () => {
     res.appendHeader("Set-Cookie", cookie(COOKIES.session, token));
   }
 
-  /** Resolve the session cookie, or restore one from a remembered device (rotating its credential). */
+  function setRememberCookie(res, device) {
+    const maxAgeMs = device.expiresAtMs === null ? L.appCookieMaxAgeMs : device.expiresAtMs - now();
+    res.appendHeader("Set-Cookie", cookie(COOKIES.remember, device.cookie, maxAgeMs / 1000));
+  }
+
+  /**
+   * Before restoring an app device, end its sessions that nothing uses any more. Ones with an open request or any
+   * request inside the grace window stay: they may belong to a parallel restore or to a movie that is playing.
+   * Returns false when the device is at its session cap and every session is serving a request.
+   */
+  function makeRoomForAppSession(deviceId) {
+    const openCount = (s) => open.get(s.sessionId)?.size ?? 0;
+    const lastUse = (s) => Math.max(s.lastSeenAtMs, s.lastActiveAtMs);
+    const idle = sessions.liveForDevice(deviceId).filter((s) => !openCount(s)).sort((a, b) => lastUse(a) - lastUse(b));
+    for (const s of idle) {
+      const full = sessions.liveForDevice(deviceId).length >= L.maxSessionsPerAppDevice;
+      if (full || now() - lastUse(s) > L.rememberGraceMs) sessions.end(s, "replaced");
+    }
+    return sessions.liveForDevice(deviceId).length < L.maxSessionsPerAppDevice;
+  }
+
+  /** Resolve the session cookie, or restore one from a remembered device (rotating a browser's credential). */
   function authenticate(cookies, res) {
     const token = cookies.get(COOKIES.session);
     const s = token !== undefined ? sessions.lookup(token) : null;
-    if (s) return s;
-    if (token !== undefined) res.appendHeader("Set-Cookie", clearCookie(COOKIES.session));
+    if (s) {
+      if (s.deviceId) devices.touch(s.deviceId);
+      return s;
+    }
+    // Clear a dead session cookie only when the request stays signed out. On an authenticated response the clear
+    // could arrive after a parallel response's new cookie and wipe it.
+    const signedOut = () => {
+      if (token !== undefined) res.appendHeader("Set-Cookie", clearCookie(COOKIES.session));
+      return null;
+    };
     const remembered = cookies.get(COOKIES.remember);
-    if (remembered === undefined) return null;
+    if (remembered === undefined) return signedOut();
     const r = devices.redeem(remembered);
     if (!r.ok) {
       res.appendHeader("Set-Cookie", clearCookie(COOKIES.remember));
@@ -331,25 +363,30 @@ export function createGateway({ config, now = () => Date.now(), logger = () => {
         sessions.revokeDevice(r.reusedDeviceId, "remember_reuse");
         log({ event: "remember_reuse_revoked" });
       }
-      return null;
+      return signedOut();
     }
     if (r.cookie === null) {
       // Previous secret inside the grace window: a parallel request racing the rotation. Serve it from the session
       // that rotation just created rather than minting another; the browser keeps the cookies from that response.
       // Never mint a session from a rotated-out secret: after a restart or once the sibling ends, fail closed.
       // Keep the cookie: the parallel response that rotated it may still be setting the new secret.
-      return sessions.latestForDevice(r.deviceId);
+      return sessions.latestForDevice(r.deviceId) || signedOut();
     }
-    // One live session per remembered device: the browser lost its session cookie (closed, or the
-    // cookie was cleared), so its earlier session is unreachable and would linger until idle expiry.
-    sessions.revokeDevice(r.deviceId, "replaced");
+    if (r.expiresAtMs === null) {
+      // At the cap with every session busy: serve this request from the newest one rather than cutting a stream.
+      if (!makeRoomForAppSession(r.deviceId)) return sessions.latestForDevice(r.deviceId);
+    } else {
+      // One live session per remembered browser: it lost its session cookie (closed, or the
+      // cookie was cleared), so its earlier session is unreachable and would linger until idle expiry.
+      sessions.revokeDevice(r.deviceId, "replaced");
+    }
     const created = sessions.create({ deviceId: r.deviceId });
     if (!created) {
       log({ event: "session_limit" });
-      return null;
+      return signedOut();
     }
     setSessionCookie(res, created.token);
-    if (r.cookie) res.appendHeader("Set-Cookie", cookie(COOKIES.remember, r.cookie, (r.expiresAtMs - now()) / 1000));
+    setRememberCookie(res, r);
     log({ event: "session_restored" });
     return created.session;
   }
@@ -403,7 +440,14 @@ export function createGateway({ config, now = () => Date.now(), logger = () => {
       sessions.revokeDevice(oldDevice, "replaced");
     }
     let device = null;
-    if (body.rememberDevice) device = devices.create();
+    if (body.rememberDevice) {
+      const app = req.headers[CLIENT_HEADER] === "desktop";
+      device = devices.create({
+        kind: app ? "app" : "browser",
+        name: app ? decodeDeviceName(req.headers[DEVICE_NAME_HEADER]) : "",
+        inUse: (id) => sessions.latestForDevice(id) !== null,
+      });
+    }
     const created = sessions.create({ deviceId: device ? device.deviceId : null });
     if (!created) {
       if (device) devices.revoke(device.deviceId);
@@ -411,9 +455,8 @@ export function createGateway({ config, now = () => Date.now(), logger = () => {
       return sendJson(res, 503, { ok: false, error: "unavailable" });
     }
     setSessionCookie(res, created.token);
-    res.appendHeader("Set-Cookie", device
-      ? cookie(COOKIES.remember, device.cookie, L.rememberDeviceMs / 1000)
-      : clearCookie(COOKIES.remember));
+    if (device) setRememberCookie(res, device);
+    else res.appendHeader("Set-Cookie", clearCookie(COOKIES.remember));
     res.appendHeader("Set-Cookie", clearCookie(COOKIES.prelogin));
     log({ event: "login_ok", remembered: Boolean(device) });
     return sendJson(res, 200, { ok: true, session: browserSession(created.session) });
@@ -695,6 +738,10 @@ export function createGateway({ config, now = () => Date.now(), logger = () => {
       const removed = devices.revoke(deviceId);
       sessions.revokeDevice(deviceId, "revoked");
       return removed;
+    },
+    /** End live sessions but keep remembered devices, so they can come back when the host does. */
+    endAllSessions() {
+      sessions.revokeAll("host_stopped");
     },
     revokeAll() {
       sessions.revokeAll("revoked");

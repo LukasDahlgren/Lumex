@@ -21,6 +21,7 @@
 #include <thread>
 #include "../../resources-libmpv/include/mpv/client.h"
 #include "../skip-join.h"
+#include "../remote-connection.h"
 #include "player-glass.h"
 #include "player-caption.h"
 #include "player-hud.h"
@@ -402,6 +403,7 @@ struct Player {
     glass::LayerSurface inspectorSurface;
     glass::Anim inspectorAnim;
     std::vector<PlayerHud::InspectorEntry> inspectorRows;
+    glass::RemoteInfo remoteInfo;
     bool inspectorWanted = false;
     bool inspectorDirty = false;
     RECT inspectorCard{};
@@ -466,24 +468,70 @@ struct Player {
             SetWindowPos(loadingScreen, HWND_TOP, 0, 0, area.right, area.bottom, SWP_NOACTIVATE);
             return;
         }
+        hud.layout(full);
+        layoutInspector(HWND_TOP, 0);
+        SetWindowPos(loadingScreen, HWND_TOP, 0, 0, area.right, area.bottom, SWP_NOACTIVATE);
+        caption.layout(full);
+    }
+
+    // The Shift+I card sits top-right, below the caption bar when windowed. It is a layered window
+    // slightly larger than the card so the soft shadow isn't clipped.
+    void layoutInspector(HWND after, UINT flags) {
+        RECT area{};
+        GetClientRect(window, &area);
         const int dpi = GetDpiForWindow(window);
         const auto px = [dpi](int value) { return MulDiv(value, dpi, 96); };
-        hud.layout(full);
-        // The Shift+I card sits top-right, below the caption bar when windowed. It is a layered window
-        // slightly larger than the card so the soft shadow isn't clipped.
         const int topOffset = full ? px(16) : px(48);
         const int infoWidth = std::min(static_cast<int>(area.right) - px(32), px(640));
-        const int infoHeight = std::min(static_cast<int>(area.bottom) - topOffset - px(140), px(430));
+        const int infoHeight = std::min(static_cast<int>(area.bottom) - topOffset - px(140),
+            px(glass::infoCardHeightFor(remoteInfo)));
         const int margin = px(28);
         if (infoWidth > 0 && infoHeight > 0) {
             inspectorCard = {margin, margin, margin + infoWidth, margin + infoHeight};
-            SetWindowPos(inspector, HWND_TOP, area.right - infoWidth - px(16) - margin, topOffset - margin,
-                infoWidth + margin * 2, infoHeight + margin * 2, SWP_NOACTIVATE);
+            SetWindowPos(inspector, after, area.right - infoWidth - px(16) - margin, topOffset - margin,
+                infoWidth + margin * 2, infoHeight + margin * 2, SWP_NOACTIVATE | flags);
             inspectorSurface.resize(infoWidth + margin * 2, infoHeight + margin * 2);
             inspectorDirty = true;
         }
-        SetWindowPos(loadingScreen, HWND_TOP, 0, 0, area.right, area.bottom, SWP_NOACTIVATE);
-        caption.layout(full);
+    }
+
+    // An empty host removes the remote section again.
+    void setRemoteInfo(glass::RemoteInfo next) {
+        if (next.host == remoteInfo.host && next.connection == remoteInfo.connection) return;
+        const bool toggled = next.host.empty() != remoteInfo.host.empty();
+        remoteInfo = std::move(next);
+        hud.setRemoteInfo(remoteInfo);
+        // A resize in progress lays the card out again when it ends.
+        if (toggled && !resizing) layoutInspector(nullptr, SWP_NOZORDER);
+        inspectorDirty = true;
+        driver.request();
+    }
+
+    // Values are untrusted: anything malformed or out of range leaves the section as it was.
+    void onRemoteConnection(const mpv_event_client_message& message) {
+        if (message.num_args == 2 && std::strcmp(message.args[1], "hide") == 0) {
+            setRemoteInfo({});
+            return;
+        }
+        if (message.num_args != 6 || std::strcmp(message.args[1], "show") != 0) return;
+        const bool reconnecting = std::strcmp(message.args[3], "reconnecting") == 0;
+        if (!reconnecting && std::strcmp(message.args[3], "connected") != 0) return;
+        const auto number = [](const char* text, double max, double& out) {
+            out = NAN; // empty: not known
+            if (!*text) return true;
+            char* end = nullptr;
+            out = std::strtod(text, &end);
+            return *end == '\0' && !std::isnan(out) && remoteNumberValid(out, max);
+        };
+        double bits = NAN;
+        double latency = NAN;
+        if (!number(message.args[4], REMOTE_MAX_BITS_PER_SECOND, bits) ||
+            !number(message.args[5], REMOTE_MAX_LATENCY_MS, latency)) return;
+        char host[REMOTE_HOST_TEXT_BYTES];
+        if (!remoteHostText(host, message.args[2])) return;
+        char connection[REMOTE_CONNECTION_TEXT_BYTES];
+        remoteConnectionText(connection, reconnecting, bits, latency);
+        setRemoteInfo({wideString(host), wideString(connection)});
     }
 
     void paintInspector() {
@@ -506,7 +554,7 @@ struct Player {
         glass::GlassStyle style;
         style.fill = 0.96f;
         glass::paintGlass(g, card, 10.0f * dpi, dpi, style);
-        glass::paintInfoRows(g, card, dpi, inspectorRows, 243, 168, 1.0f);
+        glass::paintInfoRows(g, card, dpi, inspectorRows, remoteInfo, 243, 168, 1.0f);
         inspectorSurface.present(inspector, nullptr, glass::alphaByte(glass::smoothstep(inspectorAnim.v)), true);
         inspectorPresented = glass::alphaByte(glass::smoothstep(inspectorAnim.v));
     }
@@ -1539,6 +1587,12 @@ struct Player {
                 const auto* message = static_cast<const mpv_event_client_message*>(event->data);
                 if (message && message->num_args == 2 && std::strcmp(message->args[0], "lumex-select-sub") == 0) {
                     selectSubtitle(message->args[1]);
+                    continue;
+                }
+                // Lumex: "lumex-remote-connection hide" or
+                // "lumex-remote-connection show <host> <connected|reconnecting> <bits per second or empty> <latency ms or empty>".
+                if (message && message->num_args >= 2 && std::strcmp(message->args[0], "lumex-remote-connection") == 0) {
+                    onRemoteConnection(*message);
                     continue;
                 }
                 // Lumex: "lumex-skip-prompt <intro|credits|up-next|notice|none> <label>".

@@ -342,13 +342,40 @@ export interface LibraryCacheFile {
 
 export type LibrarySource = "drive" | "local" | "remote";
 
+/**
+ * Where the remote-host connection stands right now:
+ * - "off": no host configured
+ * - "connecting": first contact since launch or sign-in, nothing loaded yet
+ * - "connected": the last request reached the host and was authorized
+ * - "reconnecting": the connection dropped; Lumex is retrying on its own
+ * - "unreachable": still retrying in the background, but the host has not answered for a while
+ * - "host-off": the host answers, but Lumex or Browser Access is not running there (also retried)
+ * - "signed-out": the host no longer accepts this device; a password is needed
+ */
+export type RemoteHostStatus = "off" | "connecting" | "connected" | "reconnecting" | "unreachable" | "host-off" | "signed-out";
+
+/** Live link to the remote host during playback, shown in the native players' info popup. */
+export interface RemotePlaybackConnection {
+  hostLabel: string;
+  status: "connected" | "reconnecting";
+  /** Recent download rate from the host while bytes are arriving; null when idle (buffer full) or unknown. */
+  bitsPerSecond: number | null;
+  /** Recent round trip to the host; null until measured. */
+  latencyMs: number | null;
+}
+
 export interface RemoteHostState {
   configured: boolean;
+  status: RemoteHostStatus;
+  /** True when this device's sign-in is stored and will survive an app or host restart. */
+  remembered: boolean;
   enabled: boolean;
   connected: boolean;
   url: string;
   hostLabel: string;
   needsAuth: boolean;
+  /** Signed out only because this computer's credential store would not decrypt the saved sign-in. */
+  signInLocked?: boolean;
   movieCount: number;
   lastSyncedAt: string | null;
   error: string | null;
@@ -1023,7 +1050,12 @@ export interface WebShareGatewayDevice {
   deviceId: string;
   createdAtMs: number;
   lastUsedAtMs: number;
-  expiresAtMs: number;
+  /** Null for a Lumex desktop app: it stays remembered until revoked. */
+  expiresAtMs: number | null;
+  /** "app" for a Lumex desktop app, "browser" (or absent, older gateway) for a browser. */
+  kind?: "browser" | "app";
+  /** Computer name a desktop app reported when it signed in. */
+  name?: string;
 }
 
 export interface WebShareManagementState {
@@ -1148,6 +1180,7 @@ export interface LumexBridge {
   connectRemoteHost: (req: RemoteHostConnectRequest) => Promise<RemoteHostActionResponse>;
   disconnectRemoteHost: () => Promise<RemoteHostActionResponse>;
   testRemoteHost: () => Promise<RemoteHostActionResponse>;
+  onRemoteHostState: (cb: (state: RemoteHostState) => void) => () => void;
   getLibrary: () => Promise<LibraryResponse>;
   syncDrive: () => Promise<LibraryResponse>;
   getMeta: () => Promise<MetaResponse>;

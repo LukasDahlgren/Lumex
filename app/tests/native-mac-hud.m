@@ -317,6 +317,24 @@ int main(void) {
         require([hud.popoverInspector.valueLabels[@"video-codec"].stringValue isEqualToString:@"hevc"], @"Popover inspector must populate live stats");
         [hud showInspectorPopover:hud.infoButton];
         require(hud.activeTrackButton == nil, @"Second click on info button must dismiss popover");
+        // A remote movie adds its host and connection above the columns, and only then makes the card taller.
+        [hud toggleInspector];
+        CGFloat localHeight = hud.inspector.preferredHeight;
+        require(hud.inspector.remoteSection.superview == nil, @"Local movies must not show a remote host");
+        player.remoteHost = @"lumex.example.com"; player.remoteConnection = @"84 Mbps · 23 ms";
+        [hud updateRemoteConnection];
+        CGFloat remoteHeight = hud.inspector.preferredHeight;
+        require(hud.inspector.remoteSection.superview != nil && remoteHeight > localHeight, @"Remote section must be added with its own height");
+        require([hud.inspector.valueLabels[@"remote-host"].stringValue isEqualToString:@"lumex.example.com"], @"Remote section must name the host");
+        require(hud.inspector.remoteQualityRow.superview == nil, @"Quality must be left out when it cannot be chosen");
+        player.remoteQualityEnabled = YES; player.remoteQuality = @"12mbps";
+        [hud updateRemoteQuality];
+        require([hud.inspector.valueLabels[@"remote-quality"].stringValue isEqualToString:@"12 Mbps"], @"Remote section must show the chosen quality");
+        require(hud.inspector.preferredHeight > remoteHeight, @"The quality row must get its own height");
+        player.remoteQualityEnabled = NO; player.remoteHost = nil; player.remoteConnection = nil;
+        [hud updateRemoteQuality];
+        require(hud.inspector.remoteSection.superview == nil && hud.inspector.preferredHeight == localHeight, @"The next local movie must remove the remote section");
+        [hud toggleInspector];
         // Cmd+W closes the player on macOS (ignoring Caps Lock, rejecting other modifiers/keys).
         NSEvent *(^keyEvent)(NSString *, NSEventModifierFlags) = ^(NSString *chars, NSEventModifierFlags flags) {
             return [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:flags

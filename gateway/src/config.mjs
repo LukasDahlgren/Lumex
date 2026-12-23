@@ -28,8 +28,10 @@ export const DEFAULT_LIMITS = Object.freeze({
   maxTrackedSources: 10_000,
   preloginTtlMs: 15 * MINUTE,
   rememberGraceMs: 60_000,
+  appCookieMaxAgeMs: 400 * 24 * 60 * MINUTE, // cookie lifetime only; an app device itself never expires
   maxSessions: 500,
   maxRememberedDevices: 50,
+  maxSessionsPerAppDevice: 16,
   maxPasswordChars: 1024,
   maxLoginBodyBytes: 4096,
   maxApiBodyBytes: 4096,

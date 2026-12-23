@@ -21,6 +21,7 @@
 				request>headers>X-Lumex-Credential delete
 				request>headers>X-Lumex-Management-Key delete
 				request>headers>X-Lumex-Gateway-Proof delete
+				request>headers>X-Lumex-Device-Name delete
 				# A Referer can carry a tokenized /s/<token>/ path.
 				request>headers>Referer delete
 				resp_headers>Set-Cookie delete

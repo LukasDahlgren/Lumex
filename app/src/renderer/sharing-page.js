@@ -874,6 +874,8 @@ function initSharingPage(host) {
 
     const now = Date.now();
     const minute = Math.floor(now / 60000);
+    // Lumex desktop apps that signed in to this computer, by device id. Names are untrusted: textContent only.
+    const appNames = new Map(devices.filter((d) => d.kind === "app").map((d) => [d.deviceId, d.name || "Lumex app"]));
 
     const sessionsList = $("webShareSessionsList");
     if (sessionsList) {
@@ -882,7 +884,7 @@ function initSharingPage(host) {
         gw.reachable,
         [...activeBrowserSessionIds].sort(),
         expanded.sessions,
-        sessions.map((s) => [s.sessionId, s.deviceId, s.lastActiveAtMs, s.expiresAtMs]),
+        sessions.map((s) => [s.sessionId, s.deviceId, appNames.get(s.deviceId) || "", s.lastActiveAtMs, s.expiresAtMs]),
       ]);
       if (nextSig !== sessionsSig) {
         sessionsSig = nextSig;
@@ -899,18 +901,22 @@ function initSharingPage(host) {
             const row = el("div", "sharing-client is-compact");
             const main = el("div", "sharing-client-main");
             const head = el("div", "sharing-client-head");
-            head.append(el("strong", "sharing-client-name sharing-mono", `Session ${shortId(s.sessionId)}`));
+            const sessionLabel = `Session ${shortId(s.sessionId)}`;
+            const appName = appNames.get(s.deviceId);
+            head.append(appName
+              ? el("strong", "sharing-client-name", appName)
+              : el("strong", "sharing-client-name sharing-mono", sessionLabel));
             if (activeBrowserSessionIds.has(s.sessionId)) {
               const livePill = el("span", "sharing-state", "Streaming");
               livePill.dataset.state = "on";
               head.append(livePill);
             }
-            if (s.deviceId) head.append(el("span", "sharing-tag", "Remembered"));
-            const detail = `Active ${formatAgo(now - s.lastActiveAtMs)} · Expires ${formatRemaining(s.expiresAtMs - now)}`;
+            if (s.deviceId) head.append(el("span", "sharing-tag", appName ? "Desktop app" : "Remembered"));
+            const detail = `${appName ? `${sessionLabel} · ` : ""}Active ${formatAgo(now - s.lastActiveAtMs)} · Expires ${formatRemaining(s.expiresAtMs - now)}`;
             main.append(head, el("div", "sharing-client-status", detail));
             const btn = el("button", "btn btn-ghost sharing-row-action is-danger", "Revoke");
             btn.type = "button";
-            btn.setAttribute("aria-label", `Revoke session ${shortId(s.sessionId)}`);
+            btn.setAttribute("aria-label", appName ? `Revoke ${appName}, session ${shortId(s.sessionId)}` : `Revoke session ${shortId(s.sessionId)}`);
             btn.addEventListener("click", async () => {
               btn.disabled = true;
               try {
@@ -937,11 +943,12 @@ function initSharingPage(host) {
 
     const devicesList = $("webShareRememberedDevicesList");
     if (devicesList) {
+      const connectedIds = new Set(sessions.map((s) => s.deviceId).filter(Boolean));
       const nextSig = JSON.stringify([
         minute,
         gw.reachable,
         expanded.devices,
-        devices.map((d) => [d.deviceId, d.lastUsedAtMs, d.expiresAtMs]),
+        devices.map((d) => [d.deviceId, d.kind, d.name, connectedIds.has(d.deviceId), d.lastUsedAtMs, d.expiresAtMs]),
       ]);
       if (nextSig !== devicesSig) {
         devicesSig = nextSig;
@@ -955,12 +962,25 @@ function initSharingPage(host) {
             const row = el("div", "sharing-client is-compact");
             const main = el("div", "sharing-client-main");
             const head = el("div", "sharing-client-head");
-            head.append(el("strong", "sharing-client-name sharing-mono", `Device ${shortId(d.deviceId)}`));
-            const detail = `Last used ${formatAgo(now - d.lastUsedAtMs)} · Expires ${formatRemaining(d.expiresAtMs - now)}`;
+            const appName = appNames.get(d.deviceId);
+            const lastUsed = formatAgo(now - d.lastUsedAtMs);
+            let detail;
+            if (appName) {
+              head.append(el("strong", "sharing-client-name", appName));
+              if (connectedIds.has(d.deviceId)) {
+                const livePill = el("span", "sharing-state", "Connected");
+                livePill.dataset.state = "on";
+                head.append(livePill);
+              }
+              detail = `Lumex desktop app · Remembered until you revoke it · Last used ${lastUsed}`;
+            } else {
+              head.append(el("strong", "sharing-client-name sharing-mono", `Device ${shortId(d.deviceId)}`));
+              detail = `Last used ${lastUsed} · Expires ${formatRemaining(d.expiresAtMs - now)}`;
+            }
             main.append(head, el("div", "sharing-client-status", detail));
             const btn = el("button", "btn btn-ghost sharing-row-action is-danger", "Revoke");
             btn.type = "button";
-            btn.setAttribute("aria-label", `Revoke remembered device ${shortId(d.deviceId)}`);
+            btn.setAttribute("aria-label", appName ? `Revoke ${appName}` : `Revoke remembered device ${shortId(d.deviceId)}`);
             btn.addEventListener("click", async () => {
               btn.disabled = true;
               try {

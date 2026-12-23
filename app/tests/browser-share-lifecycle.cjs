@@ -162,7 +162,7 @@ test("stopBrowserShareForQuit closes viewer immediately and bounds gateway revoc
   let revoked = false;
   const ok = await stopBrowserShareForQuit({
     closeViewerNow: () => { closed = true; },
-    revokeAllSessions: async () => {
+    endAllSessions: async () => {
       revoked = true;
       return true;
     },
@@ -176,7 +176,7 @@ test("stopBrowserShareForQuit closes viewer immediately and bounds gateway revoc
   const started = Date.now();
   const timedOut = await stopBrowserShareForQuit({
     closeViewerNow: () => { closedSlow = true; },
-    revokeAllSessions: () => new Promise(() => {}),
+    endAllSessions: () => new Promise(() => {}),
     timeoutMs: 120,
   });
   assert.equal(closedSlow, true);
@@ -216,7 +216,8 @@ test("registerSharingIpcHandlers returns controller that notifies browser share 
         setPassword: async () => ({ ok: true }),
         revokeSession: async () => ({ ok: true, revoked: true }),
         revokeDevice: async () => ({ ok: true, revoked: true }),
-        revokeAll: async () => {
+        revokeAll: async () => assert.fail("stopping browser access must keep remembered devices"),
+        endAllSessions: async () => {
           revokeCalls += 1;
           return { ok: true };
         },
@@ -240,7 +241,7 @@ test("registerSharingIpcHandlers returns controller that notifies browser share 
     ["lumex:web-share-viewer-changed", false],
   ]);
 
-  const revoked = await controller.revokeAllBrowserSessions();
+  const revoked = await controller.endAllBrowserSessions();
   assert.equal(revoked, true);
   assert.equal(revokeCalls, 2);
 });

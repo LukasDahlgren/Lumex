@@ -120,6 +120,14 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
 // Native Shift+I playback inspector card: clear glass with a dark legibility tint.
 @interface PlaybackInspectorView : CinemaMaterialPanel
 @property NSMutableDictionary<NSString *, NSTextField *> *valueLabels;
+@property NSStackView *root;
+// The remote host's rows, above the columns. In the card only while a remote movie plays.
+@property NSStackView *remoteSection;
+@property NSStackView *remoteLeft;
+@property NSView *remoteQualityRow;
+// The card's full height for what it shows now.
+@property (readonly) CGFloat preferredHeight;
+- (void)setRemoteHost:(NSString *)host connection:(NSString *)connection quality:(NSString *)quality;
 - (void)updateWithStats:(NSDictionary *)stats;
 @end
 @implementation PlaybackInspectorView
@@ -197,6 +205,61 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     }
     return column;
 }
+- (void)makeRemoteSection {
+    self.remoteLeft = [NSStackView new];
+    NSStackView *right = [NSStackView new];
+    for (NSStackView *column in @[self.remoteLeft, right]) {
+        column.orientation = NSUserInterfaceLayoutOrientationVertical;
+        column.alignment = NSLayoutAttributeLeading;
+        column.spacing = 4;
+        column.translatesAutoresizingMaskIntoConstraints = NO;
+    }
+    NSView *host = [self makeRow:@"Host" key:@"remote-host"];
+    NSView *connection = [self makeRow:@"Connection" key:@"remote-connection"];
+    self.remoteQualityRow = [self makeRow:@"Quality" key:@"remote-quality"];
+    [self.remoteLeft addArrangedSubview:host];
+    [right addArrangedSubview:connection];
+    // The same two columns as below, whose divider takes 1pt between two 16pt gaps.
+    NSStackView *columns = [NSStackView stackViewWithViews:@[self.remoteLeft, right]];
+    columns.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+    columns.alignment = NSLayoutAttributeTop;
+    columns.distribution = NSStackViewDistributionFill;
+    columns.spacing = 33;
+    columns.translatesAutoresizingMaskIntoConstraints = NO;
+    NSView *header = [self makeSectionHeader:@"Remote host"];
+    NSView *divider = [self makeDividerHorizontal:YES];
+    NSStackView *section = [NSStackView stackViewWithViews:@[header, columns, divider]];
+    section.orientation = NSUserInterfaceLayoutOrientationVertical;
+    section.alignment = NSLayoutAttributeLeading;
+    section.spacing = 5;
+    section.translatesAutoresizingMaskIntoConstraints = NO;
+    [section setCustomSpacing:10 afterView:columns];
+    [NSLayoutConstraint activateConstraints:@[
+        [host.widthAnchor constraintEqualToAnchor:self.remoteLeft.widthAnchor],
+        [connection.widthAnchor constraintEqualToAnchor:right.widthAnchor],
+        [self.remoteLeft.widthAnchor constraintEqualToAnchor:right.widthAnchor],
+        [columns.widthAnchor constraintEqualToAnchor:section.widthAnchor],
+        [divider.widthAnchor constraintEqualToAnchor:section.widthAnchor]
+    ]];
+    self.remoteSection = section;
+}
+// Rows that do not apply leave the stack, so they take no space or spacing.
+- (void)showView:(NSView *)view inStack:(NSStackView *)stack atIndex:(NSUInteger)index visible:(BOOL)visible {
+    if (visible == (view.superview != nil)) return;
+    if (!visible) { [view removeFromSuperview]; return; }
+    [stack insertArrangedSubview:view atIndex:index];
+    [view.widthAnchor constraintEqualToAnchor:stack.widthAnchor].active = YES;
+}
+- (void)setRemoteHost:(NSString *)host connection:(NSString *)connection quality:(NSString *)quality {
+    self.valueLabels[@"remote-host"].stringValue = host ?: @"";
+    self.valueLabels[@"remote-connection"].stringValue = connection ?: @"";
+    self.valueLabels[@"remote-quality"].stringValue = quality ?: @"";
+    [self showView:self.remoteQualityRow inStack:self.remoteLeft atIndex:1 visible:quality != nil];
+    [self showView:self.remoteSection inStack:self.root atIndex:1 visible:host != nil];
+}
+- (CGFloat)preferredHeight {
+    return 406 + (self.remoteSection.superview ? ceil(self.remoteSection.fittingSize.height) + self.root.spacing : 0);
+}
 - (instancetype)initWithFrame:(NSRect)frame {
     if ((self = [super initWithFrame:frame])) {
         self.valueLabels = [NSMutableDictionary dictionary];
@@ -267,6 +330,8 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         root.alignment = NSLayoutAttributeLeading;
         root.spacing = 12;
         root.translatesAutoresizingMaskIntoConstraints = NO;
+        self.root = root;
+        [self makeRemoteSection];
         [self.content addSubview:root];
         [NSLayoutConstraint activateConstraints:@[
             [root.leadingAnchor constraintEqualToAnchor:self.content.leadingAnchor constant:16],

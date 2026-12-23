@@ -4,15 +4,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
-
-function findCompiler() {
-  if (process.platform === "darwin") return ["xcrun", ["clang"], process.env];
-  if (process.platform !== "win32") return null;
-  const root = process.env.MSYS2_ROOT || path.join(process.env.SystemDrive || "C:", path.sep, "msys64");
-  const bin = path.join(root, "clang64", "bin");
-  const clang = path.join(bin, "clang.exe");
-  return fs.existsSync(clang) ? [clang, [], { ...process.env, PATH: `${bin};${process.env.PATH}` }] : null;
-}
+const { findCompiler } = require("./helpers/c-compiler.cjs");
 
 test("quick skips join into one seek to the final spot", (t) => {
   const compiler = findCompiler();

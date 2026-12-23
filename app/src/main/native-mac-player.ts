@@ -31,7 +31,8 @@ import { playbackMemoryPlan } from "./playback-memory";
 import { sanitizeChapters, type ChapterEntry } from "./skip-markers";
 import type { UpNextPlayerCard } from "./up-next";
 import { isValidRemoteStreamQuality } from "./remote-host";
-import type { OverlayStats, OverlayTrack } from "../shared/types";
+import { sanitizeRemoteConnection } from "./remote-connection";
+import type { OverlayStats, OverlayTrack, RemotePlaybackConnection } from "../shared/types";
 
 const MAX_RPC_BUFFER_BYTES = 256 * 1024;
 const MAX_STRING_BYTES = 512;
@@ -1116,6 +1117,18 @@ export class NativePlayerSession extends EventEmitter {
   async setRemoteQuality(enabled: boolean, quality = "original", signal?: AbortSignal): Promise<void> {
     const safeQuality = isValidRemoteStreamQuality(quality) ? quality : "original";
     await this.callRpc("setRemoteQuality", { enabled, quality: safeQuality }, 3000, signal);
+  }
+
+  /** Shows the remote host's connection in Playback info; null removes it. Unknown numbers are left out. */
+  async setRemoteConnection(state: RemotePlaybackConnection | null, signal?: AbortSignal): Promise<void> {
+    const params: Record<string, unknown> = { visible: state !== null };
+    if (state) {
+      const { hostLabel, status, bitsPerSecond, latencyMs } = sanitizeRemoteConnection(state);
+      Object.assign(params, { host: hostLabel, status });
+      if (bitsPerSecond !== null) params.bitsPerSecond = bitsPerSecond;
+      if (latencyMs !== null) params.latencyMs = latencyMs;
+    }
+    await this.callRpc("setRemoteConnection", params, 3000, signal);
   }
 
   async setFullscreen(fullscreen: boolean, signal?: AbortSignal): Promise<void> {

@@ -12,6 +12,7 @@ import type {
   MovieProgress,
   HdrPrompt,
   RemoteHostConnectRequest,
+  RemoteHostState,
   RenameRequest,
   UpdateState,
   UploadFilesRequest,
@@ -110,6 +111,11 @@ const api: LumexBridge = {
   connectRemoteHost: (req: RemoteHostConnectRequest) => ipcRenderer.invoke("lumex:connectRemoteHost", req),
   disconnectRemoteHost: () => ipcRenderer.invoke("lumex:disconnectRemoteHost"),
   testRemoteHost: () => ipcRenderer.invoke("lumex:testRemoteHost"),
+  onRemoteHostState: (cb) => {
+    const handler = (_event: IpcRendererEvent, state: RemoteHostState) => cb(state);
+    ipcRenderer.on("lumex:remoteHostState", handler);
+    return () => ipcRenderer.removeListener("lumex:remoteHostState", handler);
+  },
   getLibrary: () => ipcRenderer.invoke("lumex:getLibrary"),
   syncDrive: () => ipcRenderer.invoke("lumex:syncDrive"),
   getMeta: () => ipcRenderer.invoke("lumex:getMeta"),

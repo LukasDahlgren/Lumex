@@ -82,7 +82,7 @@ function httpGet(url, headers = {}) {
 }
 
 /** In-process mock implementing the exact Lumex HTTPS Web Share Gateway contract. */
-async function startMockGateway({ password = "super-secret-password-123", mediaBuffer = null } = {}) {
+async function startMockGateway({ password = "super-secret-password-123", mediaBuffer = null, appDevices = false } = {}) {
   const preloginToken = "prelogin-cookie-value-123456";
   const preloginCsrf = "prelogin-csrf-token-abcdef123456";
   let currentSession = "sess-initial-1234567890abcdef";
@@ -90,6 +90,9 @@ async function startMockGateway({ password = "super-secret-password-123", mediaB
   let currentCsrf = "session-csrf-v1-abcdef123456";
   let rememberGeneration = 1;
   let sessionExpiredOnce = false;
+  let off = false; // gateway up, Browser Access off
+  let revoked = false;
+  let intercept = null; // (req, res) => true when a test answered itself
 
   const sampleMedia = mediaBuffer || Buffer.concat([
     Buffer.from([0x1a, 0x45, 0xdf, 0xa3]), // EBML/MKV magic bytes
@@ -144,10 +147,39 @@ async function startMockGateway({ password = "super-secret-password-123", mediaB
     posterRequests: 0,
     fileRanges: [],
     streamTokensIssued: 0,
+    logins: [],
+    logoutBodyBytes: [],
+    redeems: 0,
+    sessionChecks: 0,
   };
   let activeStreamToken = "";
 
+  // A cookie-restoring request like the real gateway: any route may redeem the remember cookie. An older
+  // gateway rotates it, and revokes the device when a rotated-out value comes back.
+  const authenticate = (cookies, setCookies) => {
+    if (cookies.get("__Host-lumex_session") === currentSession && currentSession) return true;
+    if (cookies.has("__Host-lumex_session")) setCookies.push("__Host-lumex_session=; Path=/; Max-Age=0");
+    const remember = cookies.get("__Host-lumex_remember");
+    if (!remember) return false;
+    if (remember !== currentRemember || revoked) {
+      revoked = true;
+      setCookies.push("__Host-lumex_remember=; Path=/; Max-Age=0");
+      return false;
+    }
+    events.redeems += 1;
+    rememberGeneration += 1;
+    currentSession = `sess-restored-${rememberGeneration}`;
+    if (!appDevices) currentRemember = `dev1.remember-secret-v${rememberGeneration}`;
+    currentCsrf = `session-csrf-v${rememberGeneration}-abcdef123456`;
+    setCookies.push(
+      `__Host-lumex_session=${currentSession}; Path=/; Secure; HttpOnly; SameSite=Strict`,
+      `__Host-lumex_remember=${currentRemember}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=2592000`,
+    );
+    return true;
+  };
+
   const server = http.createServer(async (req, res) => {
+    if (intercept && await intercept(req, res)) return;
     const urlPath = (req.url || "/").split("?", 1)[0];
     const method = req.method || "GET";
     const cookies = parseCookieHeader(req.headers.cookie);
@@ -160,6 +192,11 @@ async function startMockGateway({ password = "super-secret-password-123", mediaB
     }
 
     if (method === "GET" && urlPath === "/login") {
+      if (off) {
+        res.writeHead(503, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: "unavailable" }));
+        return;
+      }
       res.writeHead(200, {
         "Content-Type": "text/html; charset=utf-8",
         "Set-Cookie": `__Host-lumex_prelogin=${preloginToken}; Path=/; Secure; HttpOnly; SameSite=Strict`,
@@ -175,10 +212,18 @@ async function startMockGateway({ password = "super-secret-password-123", mediaB
       assert.equal(req.headers["x-lumex-csrf"], preloginCsrf);
       assert.equal(cookies.get("__Host-lumex_prelogin"), preloginToken);
       assert.deepEqual(Object.keys(body).sort(), ["password", "rememberDevice"]);
+      events.logins.push({
+        client: req.headers["x-lumex-client"], name: req.headers["x-lumex-device-name"], remember: cookies.get("__Host-lumex_remember"),
+      });
       if (body.password !== password) {
         res.writeHead(401, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ ok: false, error: "invalid_credentials" }));
         return;
+      }
+      if (revoked) {
+        revoked = false;
+        currentSession = `sess-login-${events.logins.length}`;
+        currentRemember = `dev2.remember-secret-${events.logins.length}`;
       }
       res.writeHead(200, {
         "Content-Type": "application/json",
@@ -191,48 +236,15 @@ async function startMockGateway({ password = "super-secret-password-123", mediaB
       return;
     }
 
-    if (method === "GET" && urlPath === "/api/session") {
-      if (cookies.get("__Host-lumex_session") === currentSession && currentSession) {
-        res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ authenticated: true, csrfToken: currentCsrf }));
-        return;
-      }
-      if (cookies.get("__Host-lumex_remember") === currentRemember && currentRemember) {
-        rememberGeneration += 1;
-        currentSession = `sess-restored-${rememberGeneration}`;
-        currentRemember = `dev1.remember-secret-v${rememberGeneration}`;
-        currentCsrf = `session-csrf-v${rememberGeneration}-abcdef123456`;
-        res.writeHead(200, {
-          "Content-Type": "application/json",
-          "Set-Cookie": [
-            `__Host-lumex_session=${currentSession}; Path=/; Secure; HttpOnly; SameSite=Strict`,
-            `__Host-lumex_remember=${currentRemember}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=2592000`,
-          ],
-        });
-        res.end(JSON.stringify({ authenticated: true, csrfToken: currentCsrf }));
-        return;
-      }
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ authenticated: false }));
-      return;
-    }
-
-    // Authenticated routes
-    if (cookies.get("__Host-lumex_session") !== currentSession || !currentSession) {
-      res.writeHead(401, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ ok: false, error: "unauthenticated" }));
-      return;
-    }
-
-    if (method === "POST") {
-      if (req.headers.origin !== origin || req.headers["sec-fetch-site"] !== "same-origin" || req.headers["x-lumex-csrf"] !== currentCsrf) {
+    if (method === "POST" && urlPath === "/logout") {
+      const bytes = (await readBody(req)).length;
+      events.logoutBodyBytes.push(bytes);
+      const live = cookies.get("__Host-lumex_session") === currentSession && currentSession;
+      if (bytes || req.headers.origin !== origin || (live && req.headers["x-lumex-csrf"] !== currentCsrf)) {
         res.writeHead(403, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ ok: false, error: "forbidden" }));
         return;
       }
-    }
-
-    if (method === "POST" && urlPath === "/logout") {
       events.logoutCount += 1;
       currentSession = "";
       currentRemember = "";
@@ -244,6 +256,37 @@ async function startMockGateway({ password = "super-secret-password-123", mediaB
         ],
       });
       res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+
+    // Authenticated routes
+    const setCookies = [];
+    const signedIn = authenticate(cookies, setCookies);
+    if (setCookies.length) res.setHeader("Set-Cookie", setCookies);
+    if (urlPath === "/api/session") events.sessionChecks += 1;
+    if (!signedIn) {
+      res.writeHead(401, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: false, error: "unauthenticated" }));
+      return;
+    }
+    if (method === "GET" && urlPath === "/api/session") {
+      // The real gateway sends a BrowserSession, which has no `authenticated` field.
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ role: "viewer", csrfToken: currentCsrf }));
+      return;
+    }
+
+    if (method === "POST") {
+      if (req.headers.origin !== origin || req.headers["sec-fetch-site"] !== "same-origin" || req.headers["x-lumex-csrf"] !== currentCsrf) {
+        res.writeHead(403, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: "forbidden" }));
+        return;
+      }
+    }
+
+    if (off) {
+      res.writeHead(503, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: false, error: "unavailable" }));
       return;
     }
 
@@ -392,6 +435,17 @@ async function startMockGateway({ password = "super-secret-password-123", mediaB
     },
     getRememberGeneration: () => rememberGeneration,
     wasSessionExpired: () => sessionExpiredOnce,
+    /** Gateway restart: live sessions are gone, remembered devices stay. */
+    dropSessions: () => { currentSession = ""; },
+    revokeDevice: () => { currentSession = ""; revoked = true; },
+    isRevoked: () => revoked,
+    setOff: (value) => { off = value; },
+    setIntercept: (fn) => { intercept = fn; },
+    stop: () => new Promise((resolve) => {
+      server.close(() => resolve());
+      server.closeAllConnections?.();
+    }),
+    start: () => new Promise((resolve) => server.listen(Number(new URL(origin).port), "127.0.0.1", resolve)),
     close: () => new Promise((resolve) => {
       server.closeAllConnections?.();
       server.close(() => resolve());
@@ -659,4 +713,340 @@ test("RemoteHostManager prefetchMovie deduplicates movieInfo and head/tail lease
     await gw.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+const PASSWORD = "super-secret-password-123";
+const FAST = {
+  confirmMs: 10, retryMs: [20, 30, 40], unreachableMs: 150, idleCheckMs: 60_000,
+  probeTimeoutMs: 500, playRecheckMs: 100, logoutMs: 300,
+};
+
+async function until(check, label, timeoutMs = 3000) {
+  const end = Date.now() + timeoutMs;
+  while (!check()) {
+    if (Date.now() > end) assert.fail(`Timed out waiting for ${label}`);
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
+
+/** A signed-in manager against a mock gateway; `statuses` records every published status. */
+async function connected(t, { gateway = {}, timings = {}, ...options } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-remote-host-conn-"));
+  const gw = await startMockGateway(gateway);
+  const secrets = createMemorySecretStore();
+  const managers = [];
+  const create = (extra = {}) => {
+    const manager = new RemoteHostManager({
+      dataDir: () => dir, secretStore: secrets, allowInsecureForTests: true, heartbeatMs: 60_000,
+      timings: { ...FAST, ...timings }, ...options, ...extra,
+    });
+    const statuses = [];
+    manager.onStateChange((state) => { if (statuses.at(-1) !== state.status) statuses.push(state.status); });
+    managers.push(manager);
+    return { manager, statuses };
+  };
+  t.after(async () => {
+    for (const manager of managers) manager.close();
+    await gw.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const first = create();
+  const res = await first.manager.connect(gw.origin, PASSWORD);
+  assert.equal(res.ok, true, res.error);
+  first.statuses.length = 0;
+  const config = () => JSON.parse(fs.readFileSync(path.join(dir, "remote-host.json"), "utf8"));
+  return { ...first, gw, secrets, create, config, dir };
+}
+
+for (const appDevices of [false, true]) {
+  test(`a host restart with parallel requests keeps the sign-in (${appDevices ? "new" : "rotating"} gateway)`, async (t) => {
+    const { manager, gw, secrets, config } = await connected(t, { gateway: { appDevices } });
+    const files = await manager.buildLibraryFiles();
+    const stream = await manager.createPlayerStreams("driveMovie1", await manager.fetchMovieInfo("driveMovie1"));
+    assert.equal(stream.ok, true);
+    const { url, subtitles, urlForQuality } = stream.streams;
+    await httpGet(url, { Range: "bytes=0-15" });
+
+    gw.dropSessions();
+    const results = await Promise.all([
+      ...files.filter((f) => f.poster).map((f) => httpGet(f.poster)),
+      httpGet(files.find((f) => f.cardArt?.logo).cardArt.logo),
+      httpGet(files.find((f) => f.cardArt?.backdrop).cardArt.backdrop),
+      httpGet(subtitles[0].url),
+      httpGet(urlForQuality("1080p")),
+      manager.refreshLibrary(true),
+      manager.setFavorite("driveMovie1", true),
+    ]);
+    for (const result of results) assert.ok(result && (result.status ?? 200) < 400, JSON.stringify(result));
+    assert.equal(gw.events.redeems, 1, "one request redeems the remember cookie, the others wait for it");
+    assert.equal(gw.isRevoked(), false);
+    assert.equal(manager.getState().status, "connected");
+    assert.equal(manager.getState().remembered, true);
+    assert.match(secrets.decrypt(config().rememberCookieEnc), appDevices ? /-v1$/ : /-v2$/);
+  });
+}
+
+test("a late response cannot clear or replace a newer session cookie", async (t) => {
+  const { manager, gw } = await connected(t);
+  const posters = (await manager.buildLibraryFiles()).map((f) => f.poster);
+  gw.dropSessions();
+  let release;
+  const held = new Promise((r) => { release = r; });
+  let first = true;
+  gw.setIntercept(async (req, res) => {
+    if (!req.url.startsWith("/api/poster/") || !first) return false;
+    first = false;
+    await held; // the dead session's 401 arrives after another request restored the session
+    res.writeHead(401, { "Content-Type": "application/json", "Set-Cookie": ["__Host-lumex_session=; Path=/; Max-Age=0", "__Host-lumex_remember=; Path=/; Max-Age=0"] });
+    res.end(JSON.stringify({ ok: false, error: "unauthenticated" }));
+    return true;
+  });
+  const late = httpGet(posters[0]);
+  await until(() => !first, "the held poster request");
+  assert.ok(await manager.refreshLibrary(true));
+  release();
+  assert.equal((await late).status, 200, "retried with the session that is already there");
+  assert.equal(gw.events.redeems, 1);
+  assert.ok(await manager.refreshLibrary(true));
+  assert.equal(gw.events.redeems, 1);
+  assert.equal(manager.getState().status, "connected");
+});
+
+test("a lost host goes reconnecting, unreachable, then connected again with library and cookie intact", async (t) => {
+  const { manager, statuses, gw, config } = await connected(t);
+  const saved = config().rememberCookieEnc;
+  await gw.stop();
+  await manager.refreshLibrary(true);
+  await until(() => manager.getState().status === "unreachable", "unreachable");
+  const down = manager.getState();
+  assert.equal(down.connected, false);
+  assert.equal(down.needsAuth, false);
+  assert.equal(down.remembered, true);
+  assert.equal(config().rememberCookieEnc, saved);
+  const before = Date.now();
+  assert.equal((await manager.buildLibraryFiles()).length, 2, "movies stay in memory");
+  assert.ok(Date.now() - before < 100, "and are returned at once");
+  assert.equal(await manager.fetchMovieInfo("driveMovie1"), null);
+  const play = await manager.createPlayerStreams("driveMovie1");
+  assert.equal(play.ok, false);
+  assert.match(play.error, /Can't reach/);
+
+  const checks = gw.events.sessionChecks;
+  gw.dropSessions();
+  await gw.start();
+  await until(() => manager.getState().status === "connected", "recovery");
+  assert.ok(gw.events.sessionChecks > checks);
+  assert.deepEqual(statuses, ["reconnecting", "unreachable", "connected"]);
+  assert.equal(manager.getState().movieCount, 2);
+});
+
+test("a single failed request, or one failing movie, does not change the status", async (t) => {
+  const { manager, statuses, gw } = await connected(t);
+  gw.setIntercept((req, res) => {
+    if (req.url === "/api/movie/driveMovie1") { req.socket.destroy(); return true; }
+    if (req.url === "/api/movie/localPcMovie2") { res.writeHead(503, { "Content-Type": "application/json" }).end('{"ok":false,"error":"unavailable"}'); return true; }
+    return false;
+  });
+  const checks = gw.events.sessionChecks;
+  assert.equal(await manager.fetchMovieInfo("driveMovie1"), null);
+  await until(() => gw.events.sessionChecks > checks, "the recheck");
+  assert.equal(await manager.fetchMovieInfo("localPcMovie2"), null);
+  await new Promise((r) => setTimeout(r, 120));
+  assert.deepEqual(statuses, []);
+  assert.equal(manager.getState().status, "connected");
+});
+
+test("answers that are not from Lumex never sign the device out", async (t) => {
+  const { manager, gw, config } = await connected(t, { gateway: { appDevices: true } });
+  const saved = config().rememberCookieEnc;
+  for (const [status, body] of [[502, ""], [500, '{"ok":false,"error":"unavailable"}'], [429, ""], [403, "forbidden"], [401, "<h1>Proxy login</h1>"], [200, "<h1>Wi-Fi sign-in</h1>"]]) {
+    gw.dropSessions();
+    gw.setIntercept((_req, res) => { res.writeHead(status, { "Content-Type": "text/html" }).end(body); return true; });
+    const res = await manager.testConnection();
+    assert.equal(res.ok, false, `HTTP ${status}`);
+    assert.equal(res.state.needsAuth, false, `HTTP ${status}`);
+    assert.equal(res.state.status, "reconnecting", `HTTP ${status}`);
+    assert.equal(config().rememberCookieEnc, saved);
+    gw.setIntercept(null);
+    assert.equal((await manager.testConnection()).ok, true, `recovers after HTTP ${status}`);
+  }
+});
+
+test("Browser Access off maps to host-off and recovers", async (t) => {
+  const { manager, statuses, gw } = await connected(t, { timings: { idleCheckMs: 30 } });
+  gw.setOff(true); // only the idle check can notice this
+  await until(() => manager.getState().status === "host-off", "host-off");
+  assert.match(manager.getState().error, /Browser Access is off/);
+  assert.equal(manager.getState().movieCount, 2);
+  gw.setOff(false);
+  await until(() => manager.getState().status === "connected", "recovery");
+  assert.deepEqual(statuses, ["host-off", "connected"]);
+});
+
+test("a revoked device is signed out, stops retrying, and can sign in again", async (t) => {
+  const { manager, statuses, gw, config } = await connected(t, { deviceName: "Robin’ dator" });
+  gw.revokeDevice();
+  await manager.refreshLibrary(true);
+  const state = manager.getState();
+  assert.equal(state.status, "signed-out");
+  assert.equal(state.needsAuth, true);
+  assert.equal(state.remembered, false);
+  assert.equal(config().rememberCookieEnc, undefined);
+  assert.equal(config().url, gw.origin);
+  assert.equal((await manager.buildLibraryFiles()).length, 2);
+  const checks = gw.events.sessionChecks;
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(gw.events.sessionChecks, checks, "no retries once signed out");
+  assert.deepEqual(statuses, ["signed-out"]);
+
+  assert.equal((await manager.connect(gw.origin, PASSWORD)).ok, true);
+  assert.equal(manager.getState().status, "connected");
+  // Signing in again while remembered shows the host the device it replaces.
+  assert.equal((await manager.connect(gw.origin, PASSWORD)).ok, true);
+  assert.deepEqual(gw.events.logins.map((l) => l.client), ["desktop", "desktop", "desktop"]);
+  assert.equal(decodeURIComponent(gw.events.logins[0].name), "Robin’ dator");
+  assert.equal(gw.events.logins[1].remember, undefined);
+  assert.match(gw.events.logins[2].remember, /^dev2\./);
+});
+
+test("starting while the host is down recovers without user action", async (t) => {
+  const { manager, gw, create } = await connected(t);
+  manager.close();
+  await gw.stop();
+  const next = create();
+  assert.equal(next.manager.getState().status, "connecting");
+  assert.deepEqual(await next.manager.buildLibraryFiles(), []);
+  assert.equal(next.manager.getState().status, "reconnecting");
+  gw.dropSessions();
+  await gw.start();
+  await until(() => next.manager.getState().status === "connected", "recovery");
+  assert.equal((await next.manager.buildLibraryFiles()).length, 2);
+});
+
+test("waking from sleep rechecks at once", async (t) => {
+  const { manager, gw } = await connected(t);
+  await gw.stop();
+  manager.handleWake();
+  await until(() => manager.getState().status === "reconnecting", "reconnecting");
+});
+
+test("disconnect logs out without a body, and quickly when the host is gone", async (t) => {
+  const { manager, gw, create } = await connected(t);
+  manager.close();
+  // A fresh app has no session or CSRF token yet, only the remembered device.
+  const next = create();
+  assert.equal(next.manager.isEnabled(), true);
+  const res = await next.manager.disconnect();
+  assert.equal(res.error, undefined);
+  assert.equal(res.state.status, "off");
+  assert.equal(gw.events.logoutCount, 1);
+  assert.deepEqual(gw.events.logoutBodyBytes, [0]);
+
+  const other = await connected(t);
+  other.gw.setIntercept(() => true); // accepts connections, never answers
+  const started = Date.now();
+  const gone = await other.manager.disconnect();
+  assert.ok(Date.now() - started < 1500);
+  assert.equal(gone.ok, true);
+  assert.match(gone.error, /didn't confirm/);
+  assert.equal(other.manager.isEnabled(), false);
+  assert.equal(fs.existsSync(path.join(other.dir, "remote-host.json")), false);
+});
+
+test("a cookie that cannot be decrypted yet is kept and retried", async (t) => {
+  const { manager, secrets, create, config } = await connected(t);
+  const saved = config().rememberCookieEnc;
+  manager.close();
+  let locked = true;
+  const next = create({ secretStore: { ...secrets, decrypt: (v) => { if (locked) throw new Error("locked"); return secrets.decrypt(v); } } });
+  await next.manager.buildLibraryFiles();
+  assert.equal(next.manager.getState().status, "reconnecting", "the first failures may just be a keychain that is not ready");
+  await until(() => next.manager.getState().status === "signed-out", "the locked state");
+  assert.equal(next.manager.getState().signInLocked, true);
+  assert.equal(next.manager.getState().remembered, true);
+  next.manager.saveConfig();
+  assert.equal(config().rememberCookieEnc, saved);
+  locked = false;
+  assert.equal((await next.manager.testConnection()).ok, true);
+  assert.equal(next.manager.getState().status, "connected");
+});
+
+test("without OS encryption the sign-in works for this run but is not remembered", async (t) => {
+  const { manager, config } = await connected(t, { secretStore: { isAvailable: () => false, encrypt() { throw new Error("no"); }, decrypt() { throw new Error("no"); } } });
+  assert.equal(manager.getState().status, "connected");
+  assert.equal(manager.getState().remembered, false);
+  assert.equal(config().rememberCookieEnc, undefined);
+});
+
+test("connection() reports the download rate, latency and a lost host", async (t) => {
+  const { manager, gw } = await connected(t, { gateway: { mediaBuffer: Buffer.alloc(3_000_000, 7) } });
+  await manager.testConnection(); // measures the round trip
+  const res = await manager.createPlayerStreams("driveMovie1");
+  const { url, connection, release } = res.streams;
+  await httpGet(url, { Range: "bytes=0-" });
+  const live = connection();
+  assert.equal(live.status, "connected");
+  assert.equal(live.hostLabel, new URL(gw.origin).host);
+  assert.ok(live.bitsPerSecond >= 3_000_000 * 8 / 4, `rate ${live.bitsPerSecond}`);
+  assert.ok(Number.isInteger(live.latencyMs) && live.latencyMs >= 0);
+  await gw.stop();
+  await httpGet(url, { Range: "bytes=1500000-1600000" }).catch(() => null);
+  await until(() => connection().status === "reconnecting", "the stream to report the lost host");
+  await new Promise((r) => setTimeout(r, 2100));
+  assert.equal(connection().bitsPerSecond, null, "idle is not a slow link");
+  release();
+});
+
+test("works against the real gateway: sign-in, POSTs, restart, host off, revoke and logout", async (t) => {
+  const harness = await import("../../gateway/test/helpers.mjs");
+  const h = await harness.startHarness();
+  // Stands in for Caddy: adds the edge headers and the public host name.
+  const edge = http.createServer((req, res) => {
+    const headers = { ...req.headers, host: harness.HOST, "x-lumex-edge-key": harness.EDGE_KEY, "x-forwarded-for": "203.0.113.5" };
+    if (headers.origin) headers.origin = harness.ORIGIN;
+    const up = http.request({ host: "127.0.0.1", port: h.port, method: req.method, path: req.url, headers, agent: false }, (upRes) => {
+      res.writeHead(upRes.statusCode, upRes.headers);
+      upRes.pipe(res);
+    });
+    up.on("error", () => res.writeHead(502).end());
+    req.pipe(up);
+  });
+  await new Promise((resolve) => edge.listen(0, "127.0.0.1", resolve));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-remote-host-real-"));
+  const manager = new RemoteHostManager({
+    dataDir: () => dir, secretStore: createMemorySecretStore(), allowInsecureForTests: true, deviceName: "Study PC", timings: FAST,
+  });
+  t.after(async () => {
+    manager.close();
+    edge.closeAllConnections();
+    await new Promise((resolve) => edge.close(resolve));
+    await h.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const origin = `http://127.0.0.1:${edge.address().port}`;
+
+  const signedIn = await manager.connect(origin, harness.PASSWORD);
+  assert.equal(signedIn.ok, true, signedIn.error);
+  assert.equal(signedIn.state.status, "connected");
+  assert.deepEqual(h.gateway.devices.list().map((d) => [d.kind, d.name]), [["app", "Study PC"]]);
+  assert.equal((await manager.testConnection()).ok, true);
+
+  h.gateway.sessions.revokeAll("restart");
+  assert.equal((await manager.testConnection()).ok, true, "the remembered device restores the session");
+
+  h.fakeHost.server.close();
+  h.fakeHost.server.closeAllConnections();
+  assert.equal((await manager.testConnection()).state.status, "host-off");
+  await new Promise((resolve) => h.fakeHost.server.listen(h.fakeHost.port, "127.0.0.1", resolve));
+  await until(() => manager.getState().status === "connected", "recovery");
+
+  // Signing in again replaces the device instead of listing it twice.
+  assert.equal((await manager.connect(origin, harness.PASSWORD)).ok, true);
+  assert.equal(h.gateway.devices.list().length, 1);
+  h.gateway.revokeDevice(h.gateway.devices.list()[0].deviceId);
+  assert.equal((await manager.testConnection()).state.status, "signed-out");
+
+  assert.equal((await manager.connect(origin, harness.PASSWORD)).ok, true);
+  assert.equal((await manager.disconnect()).error, undefined);
+  assert.equal(h.gateway.devices.list().length, 0, "disconnect removes the device on the host");
 });

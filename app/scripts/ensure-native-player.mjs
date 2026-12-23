@@ -1,5 +1,5 @@
 // Used by `npm run dev`: on Windows, rebuilds the native player, media sandbox and stream DLL
-// when any source in native/windows, the header it shares with macOS, or the build script is newer
+// when any source in native/windows, a header it shares with macOS, or the build script is newer
 // than the built files, so dev never launches a stale player. Does nothing when they are current, or on other platforms.
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, statSync } from 'node:fs';
@@ -12,7 +12,7 @@ const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const buildScript = path.join(appRoot, 'scripts/build-windows-sandbox.ps1');
 const sourceDir = path.join(appRoot, 'native/windows');
 // sandbox-check.cpp is a test helper, built only with -WithTest.
-const sources = [buildScript, path.join(appRoot, 'native/skip-join.h'), ...readdirSync(sourceDir)
+const sources = [buildScript, path.join(appRoot, 'native/skip-join.h'), path.join(appRoot, 'native/remote-connection.h'), ...readdirSync(sourceDir)
   .filter((name) => name !== 'sandbox-check.cpp')
   .map((name) => path.join(sourceDir, name))];
 const outputs = [

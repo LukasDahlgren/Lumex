@@ -177,9 +177,10 @@ async function playMovieCore(
           remoteStreams.release,
           undefined,
           remoteStreams.onProgress,
-          remoteStreams.canSelectQuality && remoteStreams.urlForQuality
-            ? { enabled: true, urlForQuality: remoteStreams.urlForQuality }
-            : undefined,
+          {
+            urlForQuality: remoteStreams.canSelectQuality ? remoteStreams.urlForQuality : undefined,
+            connection: remoteStreams.connection,
+          },
         );
         if (launched.ok) releasePendingRemote = undefined;
         timing("remote player launch");

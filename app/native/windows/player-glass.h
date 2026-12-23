@@ -251,9 +251,22 @@ struct InfoEntry {
     std::wstring value;
 };
 
+// The remote host a movie streams from; empty for local and Drive movies.
+struct RemoteInfo {
+    std::wstring host;
+    std::wstring connection;
+};
+constexpr int infoCardHeight = 430;
+// Two more rows and a gap, so the rows below keep their height.
+constexpr int remoteInfoHeight = 48;
+
+inline int infoCardHeightFor(const RemoteInfo& remote) {
+    return infoCardHeight + (remote.host.empty() ? 0 : remoteInfoHeight);
+}
+
 // Two-column playback inspector shared by the HUD Info popup and the Shift+I card.
 inline void paintInfoRows(Gdiplus::Graphics& g, const Gdiplus::RectF& box, float dp,
-                          const std::vector<InfoEntry>& rows, BYTE tone, BYTE secTone, float alpha) {
+                          const std::vector<InfoEntry>& rows, const RemoteInfo& remote, BYTE tone, BYTE secTone, float alpha) {
     using namespace Gdiplus;
     const auto A = [alpha](BYTE v) { return Color(alphaByte(alpha), v, v, v); };
     const SolidBrush textMain(A(tone));
@@ -277,9 +290,24 @@ inline void paintInfoRows(Gdiplus::Graphics& g, const Gdiplus::RectF& box, float
     const size_t total = rows.size();
     if (!total) return;
     const size_t perColumn = std::max<size_t>(1, total / 2);
-    const float top = box.Y + inset * 0.9f + dp * 28.0f;
-    const float rowH = std::max(dp * 15.0f, (box.GetBottom() - inset * 0.8f - top) / static_cast<float>(perColumn));
+    const bool showRemote = !remote.host.empty();
+    const float remoteGap = showRemote ? dp * 8.0f : 0.0f;
+    float top = box.Y + inset * 0.9f + dp * 28.0f;
+    const float rowH = std::max(dp * 15.0f, (box.GetBottom() - inset * 0.8f - top - remoteGap)
+        / static_cast<float>(perColumn + (showRemote ? 2 : 0)));
     const float colW = (box.Width - inset * 3.0f) * 0.5f;
+    if (showRemote) {
+        // Above the columns: a header, then host and connection side by side.
+        const float x = box.X + inset;
+        g.DrawString(L"Remote host", -1, &section, RectF(x, top, colW, rowH), &left, &textMain);
+        const auto cell = [&](float cellX, const wchar_t* label, const std::wstring& value) {
+            g.DrawString(label, -1, &small, RectF(cellX, top + rowH, colW * 0.3f, rowH), &left, &textSec);
+            g.DrawString(value.c_str(), -1, &small, RectF(cellX + colW * 0.3f, top + rowH, colW * 0.7f, rowH), &right, &textMain);
+        };
+        cell(x, L"Host", remote.host);
+        cell(x + inset + colW, L"Connection", remote.connection);
+        top += rowH * 2.0f + remoteGap;
+    }
     for (size_t i = 0; i < total; ++i) {
         const auto& row = rows[i];
         const float x = i < perColumn ? box.X + inset : box.X + inset * 2.0f + colW;

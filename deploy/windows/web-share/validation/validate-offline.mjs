@@ -306,6 +306,7 @@ test("production and staging Caddyfile templates adapt cleanly and enforce TLS-A
     "request>headers>X-Lumex-Credential",
     "request>headers>X-Lumex-Management-Key",
     "request>headers>X-Lumex-Gateway-Proof",
+    "request>headers>X-Lumex-Device-Name",
     "request>headers>Referer",
     "resp_headers>Set-Cookie",
   ]) {

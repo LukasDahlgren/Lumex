@@ -168,12 +168,12 @@ export async function enableBrowserShareWithRetry(
 
 export interface StopBrowserShareForQuitDeps {
   closeViewerNow: () => void;
-  revokeAllSessions: () => Promise<boolean>;
+  endAllSessions: () => Promise<boolean>;
   timeoutMs?: number;
 }
 
 /**
- * Closes the loopback browser viewer immediately and best-effort signs out active gateway sessions
+ * Closes the loopback browser viewer immediately and best-effort ends active gateway sessions
  * without letting an unreachable gateway block quitting.
  */
 export async function stopBrowserShareForQuit(deps: StopBrowserShareForQuitDeps): Promise<boolean> {
@@ -182,7 +182,7 @@ export async function stopBrowserShareForQuit(deps: StopBrowserShareForQuitDeps)
   let timer: NodeJS.Timeout | undefined;
   try {
     return await Promise.race<boolean>([
-      deps.revokeAllSessions().catch(() => false),
+      deps.endAllSessions().catch(() => false),
       new Promise<boolean>((resolve) => {
         timer = setTimeout(() => resolve(false), timeoutMs);
         timer.unref?.();

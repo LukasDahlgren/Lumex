@@ -459,3 +459,153 @@ test("an explicit :443 in Host names the same origin; other ports do not", () =>
   assert.equal((await h.request({ path: "/login", headers: { host: HOST + ":443" } })).status, 200);
   assert.equal((await h.request({ path: "/login", headers: { host: HOST + ":8443" } })).status, 421);
 }));
+
+const REMEMBER = "__Host-lumex_remember";
+const SESSION = "__Host-lumex_session";
+const APP_HEADERS = { "x-lumex-client": "desktop", "x-lumex-device-name": encodeURIComponent("Vardagsrum åäö") };
+const appLogin = (h, opts = {}) => h.login({ rememberDevice: true, headers: APP_HEADERS, ...opts });
+const cookieOnly = (jar) => new Map([[REMEMBER, jar.get(REMEMBER)]]);
+const cleared = (res, name) => res.setCookie.some((c) => c.startsWith(`${name}=;`));
+
+test("desktop app: the same credential restores after restarts and far beyond 30 days", () => withHarness({}, async (h) => {
+  const { res, jar } = await appLogin(h);
+  const credential = jar.get(REMEMBER);
+  assert.match(credential, /^[a-f0-9]{32}\.[A-Za-z0-9_-]{43}$/);
+  assert.match(res.setCookie.find((c) => c.startsWith(`${REMEMBER}=`)), /Max-Age=34560000$/);
+  const [device] = h.gateway.devices.list();
+  assert.deepEqual([device.kind, device.name, device.expiresAtMs], ["app", "Vardagsrum åäö", null]);
+
+  for (let i = 0; i < 4; i++) {
+    h.gateway.sessions.revokeAll("shutdown"); // a restart drops live sessions and rereads the file
+    h.gateway.devices.load();
+    h.clock.advance(45 * 24 * 60 * MIN);
+    const restored = await h.request({ path: "/api/library", jar });
+    assert.equal(restored.status, 200);
+    assert.equal(jar.get(REMEMBER), credential, "never rotated");
+    assert.match(restored.setCookie.find((c) => c.startsWith(`${REMEMBER}=`)), /Max-Age=34560000$/, "cookie lifetime refreshed");
+  }
+  assert.equal(h.gateway.devices.list()[0].lastUsedAtMs, h.clock.t);
+  assert.equal(JSON.stringify(h.events).includes("Vardagsrum"), false, "names are not logged");
+}));
+
+test("desktop app: parallel restores all succeed and each gets a working session", () => withHarness({}, async (h) => {
+  const { jar } = await appLogin(h);
+  h.clock.advance(13 * 60 * MIN);
+  const jars = Array.from({ length: 8 }, () => new Map(jar)); // dead session cookie plus the credential
+  const results = await Promise.all(jars.map((j) => h.request({ path: "/api/library", jar: j })));
+  for (const [i, r] of results.entries()) {
+    assert.equal(r.status, 200);
+    assert.equal(cleared(r, SESSION), false, "no response clears the session cookie");
+    jars[i].delete(REMEMBER);
+    assert.equal((await h.request({ path: "/api/session", jar: jars[i] })).status, 200, "its session outlives the siblings");
+  }
+  h.clock.advance(2 * MIN);
+  assert.equal((await h.request({ path: "/api/session", jar: cookieOnly(jar) })).status, 200);
+  assert.equal(h.gateway.sessions.list().length, 1, "unused older siblings end at the next restore");
+}));
+
+test("desktop app: restoring does not cut a playing stream", () => withHarness({}, async (h) => {
+  const { jar } = await appLogin(h);
+  const stream = await h.request({ path: `/s/${TOKEN}/media/slow`, jar, abortAfterHeaders: true });
+  let closed = false;
+  stream.res.on("close", () => { closed = true; });
+  stream.res.resume();
+  h.clock.advance(5 * MIN);
+  assert.equal((await h.request({ path: "/api/library", jar: cookieOnly(jar) })).status, 200);
+  await tick(60);
+  assert.equal(closed, false);
+  assert.equal(h.gateway.sessions.list().length, 2);
+  stream.req.destroy();
+}));
+
+test("desktop app: sessions per device stay bounded and busy ones are never cut", () =>
+  withHarness({ limits: { maxSessionsPerAppDevice: 3 } }, async (h) => {
+    const { jar } = await appLogin(h);
+    for (let i = 0; i < 6; i++) assert.equal((await h.request({ path: "/api/session", jar: cookieOnly(jar) })).status, 200);
+    assert.equal(h.gateway.sessions.list().length, 3);
+    const open = () => h.request({ path: `/s/${TOKEN}/media/slow`, jar: cookieOnly(jar), abortAfterHeaders: true });
+    const streams = [await open(), await open(), await open()];
+    for (const s of streams) s.res.resume();
+    assert.equal((await h.request({ path: "/api/library", jar: cookieOnly(jar) })).status, 200, "served without a new session");
+    assert.equal(h.gateway.sessions.list().length, 3);
+    assert.equal(streams.some((s) => s.res.destroyed), false);
+    for (const s of streams) s.req.destroy();
+  }));
+
+test("ending all sessions keeps remembered devices, so they come back when the host does", () => withHarness({}, async (h) => {
+  const app = await appLogin(h);
+  const browser = await h.login({ rememberDevice: true });
+  h.gateway.endAllSessions();
+  assert.equal(h.gateway.sessions.list().length, 0);
+  assert.equal(h.gateway.devices.list().length, 2);
+  assert.equal((await h.request({ path: "/api/session", jar: app.jar })).status, 200);
+  assert.equal((await h.request({ path: "/api/session", jar: browser.jar })).status, 200);
+}));
+
+test("desktop app: revoke, revoke-all, logout and a password reset each end it", () => withHarness({}, async (h) => {
+  const ended = async (jar) => {
+    const res = await h.request({ path: "/api/session", jar });
+    assert.equal(res.status, 401);
+    assert.equal(cleared(res, REMEMBER), true);
+    assert.equal(h.gateway.devices.list().length, 0);
+  };
+  const a = await appLogin(h);
+  assert.equal(h.gateway.revokeDevice(h.gateway.devices.list()[0].deviceId), true);
+  await ended(a.jar);
+  const b = await appLogin(h);
+  h.gateway.revokeAll();
+  await ended(b.jar);
+  const c = await appLogin(h);
+  const kept = new Map(c.jar);
+  await h.request({ method: "POST", path: "/logout", jar: c.jar, headers: { origin: ORIGIN, "x-lumex-csrf": c.session.csrfToken } });
+  await ended(kept);
+  const d = await appLogin(h);
+  await h.gateway.setPassword("a different long passphrase");
+  await ended(d.jar);
+}));
+
+test("desktop app: signing in again replaces the old device; other clients stay browsers", () => withHarness({}, async (h) => {
+  const { jar } = await appLogin(h);
+  const [first] = h.gateway.devices.list();
+  // The client fetches the form without its credential, then posts with it.
+  const fresh = new Map();
+  const page = await h.request({ path: "/login", jar: fresh });
+  fresh.set(REMEMBER, jar.get(REMEMBER));
+  const again = await h.request({
+    method: "POST", path: "/login", jar: fresh, json: { password: PASSWORD, rememberDevice: true },
+    headers: { origin: ORIGIN, "x-lumex-csrf": /name="csrfToken" value="([^"]+)"/.exec(page.body)[1], ...APP_HEADERS },
+  });
+  assert.equal(again.status, 200);
+  const [second, ...rest] = h.gateway.devices.list();
+  assert.equal(rest.length, 0);
+  assert.notEqual(second.deviceId, first.deviceId);
+
+  await appLogin(h, { headers: { "x-lumex-client": "desktop", "x-lumex-device-name": "%E0%A4%A" } });
+  await appLogin(h, { headers: { "x-lumex-client": "phone", "x-lumex-device-name": "Phone" } });
+  await h.login({ headers: APP_HEADERS }); // not remembered: no device
+  assert.deepEqual(h.gateway.devices.list().slice(1).map((d) => [d.kind, d.name, d.expiresAtMs === null]),
+    [["app", "", true], ["browser", "", false]]);
+}));
+
+test("a full device list still remembers a new login by evicting one without a live session", () =>
+  withHarness({ limits: { maxRememberedDevices: 2 } }, async (h) => {
+    const a = await appLogin(h);
+    h.clock.advance(31 * MIN); // its session idles out
+    const b = await appLogin(h);
+    const c = await appLogin(h);
+    assert.equal(c.jar.has(REMEMBER), true);
+    assert.equal((await h.request({ path: "/api/session", jar: a.jar })).status, 401, "the unused device made room");
+    assert.equal((await h.request({ path: "/api/session", jar: b.jar })).status, 200);
+  }));
+
+test("browser: a late grace-window response never clears the session cookie", () => withHarness({}, async (h) => {
+  const { jar } = await h.login({ rememberDevice: true });
+  h.clock.advance(31 * MIN);
+  const late = new Map(jar);
+  assert.equal(cleared(await h.request({ path: "/api/library", jar }), SESSION), false);
+  const graced = await h.request({ path: "/api/library", jar: late });
+  assert.equal(graced.status, 200);
+  assert.deepEqual(graced.setCookie, []);
+  const dead = new Map([[SESSION, late.get(SESSION)]]);
+  assert.equal(cleared(await h.request({ path: "/api/session", jar: dead }), SESSION), true, "signed out: the dead cookie is cleared");
+}));

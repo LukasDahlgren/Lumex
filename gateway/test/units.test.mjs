@@ -6,7 +6,7 @@ import { ConfigError, DEFAULT_ARGON2, loadConfig } from "../src/config.mjs";
 import { PasswordStore, checkPasswordPolicy, hashPassword, parsePhc, verifyPassword } from "../src/password.mjs";
 import { signContext, signRevoke, verifyContext, verifyRevoke } from "../src/proof.mjs";
 import { classify } from "../src/routes.mjs";
-import { RememberedDevices, SessionStore } from "../src/sessions.mjs";
+import { RememberedDevices, SessionStore, cleanDeviceName, decodeDeviceName } from "../src/sessions.mjs";
 import { LoginThrottle, sourceKey } from "../src/throttle.mjs";
 import { PreloginChallenges } from "../src/tokens.mjs";
 import { CHEAP_ARGON2, SERVICE_KEY, fakeClock, tempDir } from "./helpers.mjs";
@@ -190,6 +190,107 @@ test("remembered devices rotate, detect reuse, honour expiry and the password ep
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("app devices keep one secret, never expire and survive restarts", () => {
+  const dir = tempDir();
+  try {
+    const clock = fakeClock();
+    let epoch = "a".repeat(32);
+    const opts = { stateDir: dir, now: clock.now, rememberMs: 30 * 24 * 60 * MIN, graceMs: 60_000, maxDevices: 3, getEpoch: () => epoch };
+    const reopen = () => { const d = new RememberedDevices(opts); d.load(); return d; };
+    let devices = reopen();
+    const app = devices.create({ kind: "app", name: "Office PC" });
+    assert.equal(app.expiresAtMs, null);
+    for (let i = 0; i < 3; i++) {
+      clock.advance(200 * 24 * 60 * MIN);
+      devices = reopen();
+      assert.deepEqual(devices.redeem(app.cookie), { ok: true, deviceId: app.deviceId, cookie: app.cookie, expiresAtMs: null });
+    }
+    const [listed] = devices.list();
+    assert.deepEqual([listed.kind, listed.name, listed.expiresAtMs, listed.lastUsedAtMs], ["app", "Office PC", null, clock.t]);
+    const wrong = `${app.deviceId}.${"x".repeat(43)}`;
+    assert.deepEqual(devices.redeem(wrong), { ok: false }, "a wrong secret fails without revoking the device");
+    assert.equal(devices.redeem(app.cookie).ok, true);
+
+    epoch = "b".repeat(32);
+    assert.equal(reopen().redeem(app.cookie).ok, false, "a password reset ends it");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("devices.json: files without kind load as browsers, malformed records are dropped", () => {
+  const dir = tempDir();
+  try {
+    const clock = fakeClock();
+    const epoch = "a".repeat(32);
+    const opts = { stateDir: dir, now: clock.now, rememberMs: 30 * 24 * 60 * MIN, graceMs: 60_000, maxDevices: 50, getEpoch: () => epoch };
+    const writer = new RememberedDevices(opts);
+    const old = writer.create();
+    const file = path.join(dir, "devices.json");
+    const data = JSON.parse(fs.readFileSync(file, "utf8"));
+    const { kind, name, ...legacy } = data.devices[0];
+    const id = (c) => c.repeat(32);
+    data.devices = [
+      legacy,
+      { ...legacy, deviceId: id("1"), expiresAtMs: null }, // a browser must have an expiry
+      { ...legacy, deviceId: id("2"), kind: "other", expiresAtMs: null },
+      { ...legacy, deviceId: id("3"), kind: "app" }, // an app must not
+      { ...legacy, deviceId: id("4"), kind: "app", expiresAtMs: null, secretHash: "nope" },
+      { ...legacy, deviceId: id("5"), kind: "app", expiresAtMs: null, name: { evil: 1 }, lastUsedAtMs: "x" },
+      { ...legacy, deviceId: id("6"), kind: "app", expiresAtMs: null, name: "A\u0000\u202eB" },
+      null,
+    ];
+    fs.writeFileSync(file, JSON.stringify(data));
+    const devices = new RememberedDevices(opts);
+    devices.load();
+    assert.deepEqual(devices.list().map((d) => [d.deviceId, d.kind, d.name, d.expiresAtMs]), [
+      [old.deviceId, "browser", "", legacy.expiresAtMs], [id("5"), "app", "", null], [id("6"), "app", "AB", null],
+    ]);
+    const rotated = devices.redeem(old.cookie);
+    assert.equal(rotated.ok, true);
+    assert.notEqual(rotated.cookie, old.cookie, "still rotates");
+    clock.advance(30 * 24 * 60 * MIN);
+    assert.equal(devices.redeem(rotated.cookie).ok, false, "still expires after 30 days");
+    assert.equal(devices.list().length, 2, "only the browser expired");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a full device list evicts the least recently used device that is not in use", () => {
+  const dir = tempDir();
+  try {
+    const clock = fakeClock();
+    const devices = new RememberedDevices({
+      stateDir: dir, now: clock.now, rememberMs: 30 * 24 * 60 * MIN, graceMs: 60_000, maxDevices: 3, getEpoch: () => "a".repeat(32),
+    });
+    const [a, b, c] = ["a", "b", "c"].map((name) => { clock.advance(MIN); return devices.create({ kind: "app", name }); });
+    clock.advance(MIN);
+    devices.touch(b.deviceId);
+    const ids = () => devices.list().map((d) => d.deviceId);
+    assert.equal(devices.create({ kind: "app", inUse: () => true }), null, "never evicts a device with a live session");
+    assert.deepEqual(ids(), [a.deviceId, b.deviceId, c.deviceId]);
+    const d = devices.create({ kind: "app", inUse: (id) => id === a.deviceId });
+    assert.deepEqual(ids(), [a.deviceId, b.deviceId, d.deviceId]);
+    devices.revoke(d.deviceId);
+    clock.advance(MIN);
+    const browser = devices.create();
+    devices.create({ kind: "app" });
+    assert.equal(ids().includes(browser.deviceId), false, "a browser makes room before an older app");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("device names are decoded safely, stripped and capped", () => {
+  assert.equal(decodeDeviceName(encodeURIComponent("  Robin’ PC 🎬 ")), "Robin’ PC 🎬");
+  assert.equal(decodeDeviceName("a%00b%0D%0Ac%E2%80%AEd%E2%80%8B"), "abcd");
+  for (const bad of ["%", "%E0%A4%A", "%FF", "a%0", undefined, ["x"], "x".repeat(5000)]) assert.equal(decodeDeviceName(bad), "");
+  assert.equal([...decodeDeviceName(encodeURIComponent("🎬".repeat(100)))].length, 64);
+  assert.equal(cleanDeviceName(42), "");
+  assert.equal(cleanDeviceName("\u0000 \t"), "");
 });
 
 test("route allowlist: exact paths, methods, query keys and no ambiguous encodings", () => {

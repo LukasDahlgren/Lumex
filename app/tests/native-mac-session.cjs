@@ -150,9 +150,13 @@ test('native helper spawns out-of-process with sandbox, sanitized env, and JSON-
   await session.setAudioTrack(2);
   await session.setSubtitleTrack('no');
   await session.seek(45);
+  await session.setRemoteConnection({ hostLabel: 'lumex\n.example.com', status: 'connected', bitsPerSecond: 84e6 + 0.4, latencyMs: null });
+  await session.setRemoteConnection(null);
 
   const methods = receivedRequests.map((r) => r.method);
-  assert.deepEqual(methods, ['load', 'focus', 'setAudioTrack', 'setSubtitleTrack', 'seek']);
+  assert.deepEqual(methods, ['load', 'focus', 'setAudioTrack', 'setSubtitleTrack', 'seek', 'setRemoteConnection', 'setRemoteConnection']);
+  assert.deepEqual(receivedRequests[5].params, { visible: true, host: 'lumex.example.com', status: 'connected', bitsPerSecond: 84e6 });
+  assert.deepEqual(receivedRequests[6].params, { visible: false });
   assert.equal(receivedRequests[0].params.start, 12.5);
   assert.equal(receivedRequests[0].params.aid, '2');
   assert.equal(receivedRequests[0].params.sid, '3');

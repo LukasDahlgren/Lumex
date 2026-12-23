@@ -344,3 +344,83 @@ test("track startup leaves sidecars and unknown file versions to post-load match
   assert.deepEqual(initialTracks(settings), { aid: undefined, sid: undefined });
   assert.deepEqual(initialTracks({ subtitle: { off: true } }), { aid: undefined, sid: "no" });
 });
+
+const remoteLink = { hostLabel: "lumex.example.com", status: "connected", bitsPerSecond: 84e6, latencyMs: null };
+const noProgress = () => {};
+
+test("Windows: Playback info shows a remote movie's connection and clears it for the next local one", async t => {
+  const f = fixture(t);
+  let polls = 0;
+  const open = (name, remote) => f.player.launchPlayer(`http://127.0.0.1:41234/stream/${name}`, name, name,
+    undefined, 0, "en", [], undefined, undefined, undefined, remote ? noProgress : undefined, remote);
+  const messages = () => f.players[0].commands.map((c, at) => ({ at, c })).filter(({ c }) => c[1] === "lumex-remote-connection");
+  assert.ok((await open("local")).ok);
+  await f.ready(f.players[0]);
+  assert.equal(messages().length, 0, "a player that never showed a remote host gets nothing");
+  // No quality choice: the connection does not depend on it.
+  assert.ok((await open("remote", { connection: () => { polls++; return remoteLink; } })).ok);
+  assert.deepEqual(messages().map(({ c }) => c.slice(2)), [["show", "lumex.example.com", "connected", "84000000", ""]]);
+  const load = f.players[0].commands.findIndex(c => c[0] === "loadfile" && c[1].endsWith("/remote"));
+  assert.ok(messages()[0].at < load, "the popup is right from the start");
+  assert.ok((await open("next")).ok);
+  assert.equal(f.players.length, 1);
+  assert.deepEqual(messages().at(-1).c.slice(2), ["hide"]);
+  const before = polls;
+  await new Promise(resolve => setTimeout(resolve, 1200));
+  assert.equal(polls, before, "the previous movie is no longer polled");
+  assert.equal(messages().length, 2);
+  // A remote host that reports no connection works as before.
+  assert.ok((await open("old-host", {})).ok);
+  assert.deepEqual(messages().at(-1).c.slice(2), ["hide"]);
+});
+
+test("Windows: connection polling stops when the movie ends and when the player closes", async t => {
+  const f = fixture(t);
+  let polls = 0;
+  const open = name => f.player.launchPlayer(`http://127.0.0.1:41234/stream/${name}`, name, name,
+    undefined, 0, "en", [], undefined, undefined, undefined, noProgress, { connection: () => { polls++; return remoteLink; } });
+  const quiet = async () => {
+    const before = polls;
+    await new Promise(resolve => setTimeout(resolve, 1200));
+    assert.equal(polls, before);
+  };
+  assert.ok((await open("first")).ok);
+  await f.ready(f.players[0]);
+  f.players[0].event({ event: "end-file", reason: "eof" });
+  await until(() => f.player.getActivePlayback().length === 0);
+  await quiet();
+  assert.ok((await open("second")).ok);
+  assert.equal(polls, 2);
+  f.player.stopAllPlayers();
+  await quiet();
+});
+
+test("macOS: a failing connection update never affects playback, and reuse clears it", {
+  skip: process.platform === "win32",
+}, async t => {
+  const calls = [];
+  class Session extends require("node:events").EventEmitter {
+    exitCode = null;
+    signalCode = null;
+    constructor() { super(); this.pid = 778; queueMicrotask(() => this.emit("spawn")); }
+    unref() {}
+    observe(observer) { observer.ready(); return () => {}; }
+    async setVideoQuality() {}
+    async setSkipPrompt() {}
+    async setUpNext() {}
+    async setRemoteQuality(enabled) { calls.push(["quality", enabled]); }
+    async setRemoteConnection(state) { calls.push(["connection", state]); if (state) throw new Error("Method not found"); }
+    async stop() {}
+    async load(url) { calls.push(["load", url.split("/").at(-1)]); }
+    kill() { this.exitCode = 0; this.emit("exit", 0, null); }
+  }
+  const { player } = fixture(t, { native: {
+    usesNativeMacPlayer: () => true, nativeMacPlayerPath: () => process.execPath, NativePlayerSession: Session,
+  } });
+  const open = (name, remote) => player.launchPlayer(`http://127.0.0.1:41234/stream/${name}`, name, name,
+    undefined, 0, "en", [], undefined, undefined, undefined, remote ? noProgress : undefined, remote);
+  assert.ok((await open("remote", { urlForQuality: () => null, connection: () => remoteLink })).ok);
+  assert.deepEqual(calls.splice(0), [["quality", true], ["connection", remoteLink]]);
+  assert.ok((await open("local")).ok);
+  assert.deepEqual(calls, [["quality", false], ["connection", null], ["load", "local"]]);
+});

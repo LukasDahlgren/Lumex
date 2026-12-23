@@ -1,4 +1,4 @@
-// Browser sessions (memory only) and remembered devices (persisted hashes, rotating credential).
+// Sessions (memory only) and remembered devices (persisted hashes; browsers rotate their credential, apps do not).
 import crypto from "node:crypto";
 import path from "node:path";
 import { readJsonFile, writeJsonFileAtomic } from "./state-file.mjs";
@@ -12,6 +12,27 @@ export const DEVICES_FILE = "devices.json";
 const DEVICE_ID_RE = /^[a-f0-9]{32}$/;
 const HASH_RE = /^[a-f0-9]{64}$/;
 const MAX_RETIRED = 32; // rotated-out secrets remembered per device for reuse detection
+const MAX_NAME_CHARS = 64;
+
+/** Display name reported by a desktop app: untrusted, so drop control and invisible formatting characters. */
+export function cleanDeviceName(value) {
+  if (typeof value !== "string") return "";
+  const text = value.slice(0, 1024).replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, "").replace(/\s+/g, " ").trim();
+  return [...text].slice(0, MAX_NAME_CHARS).join("").trim();
+}
+
+/** Decode the percent-encoded name header. Anything malformed means no name. */
+export function decodeDeviceName(header) {
+  if (typeof header !== "string" || header.length > 4096) return "";
+  try {
+    return cleanDeviceName(decodeURIComponent(header));
+  } catch {
+    return "";
+  }
+}
+
+const finiteMs = (v) => (Number.isFinite(v) ? v : 0);
+const isExpired = (d, t) => d.expiresAtMs !== null && d.expiresAtMs <= t;
 
 /**
  * Live sessions. A restart discards them all. Only sha256(cookie token) is kept; sessionId is a separate
@@ -47,6 +68,7 @@ export class SessionStore {
       deviceId,
       createdAtMs: t,
       lastActiveAtMs: t,
+      lastSeenAtMs: t, // any request, including ones that do not extend the idle lifetime
       absoluteExpiresAtMs: t + this.absoluteMs,
       ended: false,
     };
@@ -64,6 +86,7 @@ export class SessionStore {
       this.end(s, "expired");
       return null;
     }
+    s.lastSeenAtMs = this.now();
     return s;
   }
 
@@ -76,12 +99,14 @@ export class SessionStore {
     return this.byId.get(sessionId) || null;
   }
 
+  liveForDevice(deviceId) {
+    return [...this.byId.values()].filter((s) => s.deviceId === deviceId && this.isLive(s));
+  }
+
   /** Most recent live session of a remembered device, if any. */
   latestForDevice(deviceId) {
     let best = null;
-    for (const s of this.byId.values()) {
-      if (s.deviceId === deviceId && this.isLive(s) && (!best || s.createdAtMs > best.createdAtMs)) best = s;
-    }
+    for (const s of this.liveForDevice(deviceId)) if (!best || s.createdAtMs > best.createdAtMs) best = s;
     return best;
   }
 
@@ -125,10 +150,16 @@ export class SessionStore {
 }
 
 /**
- * "Remember this device": a cookie `${deviceId}.${secret}` that can start a fresh session. Each use rotates the
- * secret; the family keeps its original expiry (at most rememberMs). Presenting a rotated-out secret (other than
- * the previous one inside the grace window) means the cookie was copied, so the whole device is revoked. Records carry the password epoch,
- * so a password reset (or restoring an older devices file) invalidates them.
+ * "Remember this device": a cookie `${deviceId}.${secret}` that can start a fresh session.
+ *
+ * kind "app" (a Lumex desktop app): the secret never rotates and there is no expiry (expiresAtMs null), so a lost
+ * response or parallel requests cannot strand it. It ends on revocation, logout, a password reset, or eviction.
+ *
+ * kind "browser": each use rotates the secret; the family keeps its original expiry (at most rememberMs).
+ * Presenting a rotated-out secret (other than the previous one inside the grace window) means the cookie was
+ * copied, so the whole device is revoked.
+ *
+ * Records carry the password epoch, so a password reset (or restoring an older devices file) invalidates them.
  */
 export class RememberedDevices {
   constructor({ stateDir, now, rememberMs, graceMs, maxDevices, getEpoch }) {
@@ -147,17 +178,21 @@ export class RememberedDevices {
     }
     const t = this.now();
     for (const d of data.devices) {
-      if (!d || !DEVICE_ID_RE.test(d.deviceId) || typeof d.secretHash !== "string") continue;
-      if (!(Number(d.expiresAtMs) > t)) continue;
+      if (!d || typeof d.deviceId !== "string" || !DEVICE_ID_RE.test(d.deviceId)) continue;
+      if (typeof d.secretHash !== "string" || !HASH_RE.test(d.secretHash)) continue;
+      const app = d.kind === "app"; // files written before app devices existed have no kind
+      if (app ? d.expiresAtMs !== null : !(Number.isFinite(d.expiresAtMs) && d.expiresAtMs > t)) continue;
       this.devices.set(d.deviceId, {
         deviceId: d.deviceId,
+        kind: app ? "app" : "browser",
+        name: app ? cleanDeviceName(d.name) : "",
         secretHash: d.secretHash,
-        prevSecretHash: typeof d.prevSecretHash === "string" ? d.prevSecretHash : null,
-        retired: Array.isArray(d.retired) ? d.retired.filter((x) => HASH_RE.test(x)).slice(-MAX_RETIRED) : [],
-        rotatedAtMs: Number(d.rotatedAtMs) || 0,
-        createdAtMs: Number(d.createdAtMs) || 0,
-        lastUsedAtMs: Number(d.lastUsedAtMs) || 0,
-        expiresAtMs: Number(d.expiresAtMs),
+        prevSecretHash: !app && typeof d.prevSecretHash === "string" ? d.prevSecretHash : null,
+        retired: !app && Array.isArray(d.retired) ? d.retired.filter((x) => HASH_RE.test(x)).slice(-MAX_RETIRED) : [],
+        rotatedAtMs: finiteMs(d.rotatedAtMs),
+        createdAtMs: finiteMs(d.createdAtMs),
+        lastUsedAtMs: finiteMs(d.lastUsedAtMs),
+        expiresAtMs: d.expiresAtMs,
       });
     }
   }
@@ -170,7 +205,7 @@ export class RememberedDevices {
     const t = this.now();
     let changed = false;
     for (const [id, d] of this.devices) {
-      if (d.expiresAtMs <= t) {
+      if (isExpired(d, t)) {
         this.devices.delete(id);
         changed = true;
       }
@@ -178,25 +213,42 @@ export class RememberedDevices {
     return changed;
   }
 
-  /** Returns { deviceId, cookie } or null when the limit is reached. */
-  create() {
+  /**
+   * Returns { deviceId, cookie, expiresAtMs }. At the limit, the least recently used device without a live
+   * session makes room (browsers before apps); null when every device is in use.
+   */
+  create({ kind = "browser", name = "", inUse = () => false } = {}) {
     this.prune();
-    if (this.devices.size >= this.maxDevices || !this.getEpoch()) return null;
+    if (!this.getEpoch()) return null;
+    if (this.devices.size >= this.maxDevices) {
+      let oldest = null;
+      // Browsers go first: an app is meant to stay until it is revoked.
+      const before = (a, b) => (a.kind === b.kind ? a.lastUsedAtMs < b.lastUsedAtMs : a.kind === "browser");
+      for (const d of this.devices.values()) {
+        if ((!oldest || before(d, oldest)) && !inUse(d.deviceId)) oldest = d;
+      }
+      if (!oldest) return null;
+      this.devices.delete(oldest.deviceId);
+    }
     const t = this.now();
+    const app = kind === "app";
+    const expiresAtMs = app ? null : t + this.rememberMs;
     const deviceId = crypto.randomBytes(16).toString("hex");
     const secret = randomToken();
     this.devices.set(deviceId, {
       deviceId,
+      kind: app ? "app" : "browser",
+      name: app ? cleanDeviceName(name) : "",
       secretHash: sha256(secret),
       prevSecretHash: null,
       retired: [],
       rotatedAtMs: t,
       createdAtMs: t,
       lastUsedAtMs: t,
-      expiresAtMs: t + this.rememberMs,
+      expiresAtMs,
     });
     this.persist();
-    return { deviceId, cookie: `${deviceId}.${secret}`, expiresAtMs: t + this.rememberMs };
+    return { deviceId, cookie: `${deviceId}.${secret}`, expiresAtMs };
   }
 
   static parse(cookie) {
@@ -205,7 +257,7 @@ export class RememberedDevices {
   }
 
   /**
-   * Validate and rotate. Returns
+   * Validate, and rotate a browser's secret. An app always gets its own cookie back with expiresAtMs null. Returns
    *   { ok: true, deviceId, cookie, expiresAtMs }   current secret (cookie is the rotated value), or
    *   { ok: true, deviceId, cookie: null }          previous secret inside the grace window (parallel requests), or
    *   { ok: false, reusedDeviceId? }                invalid; reusedDeviceId when a stale secret revoked the device.
@@ -216,12 +268,19 @@ export class RememberedDevices {
     const d = this.devices.get(parsed.deviceId);
     if (!d) return { ok: false };
     const t = this.now();
-    if (d.expiresAtMs <= t) {
+    if (isExpired(d, t)) {
       this.devices.delete(d.deviceId);
       this.persist();
       return { ok: false };
     }
     const h = sha256(parsed.secret);
+    if (d.kind === "app") {
+      if (h !== d.secretHash) return { ok: false };
+      d.lastUsedAtMs = t;
+      // Only the last-used time changed, so a failed write must not refuse a valid device.
+      try { this.persist(); } catch { /* saved with the next change */ }
+      return { ok: true, deviceId: d.deviceId, cookie, expiresAtMs: null };
+    }
     if (h === d.secretHash) {
       const secret = randomToken();
       d.prevSecretHash = d.secretHash;
@@ -251,6 +310,12 @@ export class RememberedDevices {
     return h === d.secretHash || h === d.prevSecretHash ? d.deviceId : null;
   }
 
+  /** Note that an app device is in use. Memory only: written with the next change. */
+  touch(deviceId) {
+    const d = this.devices.get(deviceId);
+    if (d && d.kind === "app") d.lastUsedAtMs = this.now();
+  }
+
   revoke(deviceId) {
     const removed = this.devices.delete(deviceId);
     if (removed) this.persist();
@@ -264,8 +329,8 @@ export class RememberedDevices {
 
   list() {
     if (this.prune()) this.persist();
-    return [...this.devices.values()].map(({ deviceId, createdAtMs, lastUsedAtMs, expiresAtMs }) => ({
-      deviceId, createdAtMs, lastUsedAtMs, expiresAtMs,
+    return [...this.devices.values()].map(({ deviceId, kind, name, createdAtMs, lastUsedAtMs, expiresAtMs }) => ({
+      deviceId, kind, name, createdAtMs, lastUsedAtMs, expiresAtMs,
     }));
   }
 }

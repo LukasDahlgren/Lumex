@@ -64,6 +64,9 @@ export function createManagementHandler({ config, gateway }) {
       case "/devices/revoke":
         if (typeof body.deviceId !== "string") return send(res, 400, { ok: false, error: "bad_request" });
         return send(res, 200, { ok: true, revoked: gateway.revokeDevice(body.deviceId) });
+      case "/sessions/end-all":
+        gateway.endAllSessions();
+        return send(res, 200, { ok: true });
       case "/revoke-all":
         gateway.revokeAll();
         return send(res, 200, { ok: true });

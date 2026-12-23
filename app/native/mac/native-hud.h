@@ -725,7 +725,7 @@
     CGFloat barRight = NSMaxX(self.bottom.frame);
     CGFloat cardW = MIN(620, MAX(0, w - 2*inset));
     CGFloat maxCardH = MAX(0, h - titleInset - 2*inset);
-    CGFloat cardH = MIN(406, maxCardH);
+    CGFloat cardH = MIN(self.inspector.preferredHeight, maxCardH);
     self.inspector.frame = NSMakeRect(MAX(inset, barRight - cardW), MAX(inset, h - titleInset - inset - cardH), cardW, cardH);
     // The skip pill sits right-aligned just above the timeline column.
     CGFloat skipH = 38*scale;
@@ -1293,8 +1293,31 @@
     if (!self.inspector.hidden) {
         self.statsUpdated = NSProcessInfo.processInfo.systemUptime;
         [self.inspector updateWithStats:[self.player currentStatsDictionary]];
+        [self updateRemoteConnection];
         [self resumeDisplay];
     }
+}
+- (CGFloat)popoverInspectorHeight:(PlaybackInspectorView *)view {
+    return MIN(view.preferredHeight, MAX(220, self.bounds.size.height - 100));
+}
+- (void)showRemoteConnectionIn:(PlaybackInspectorView *)view {
+    NSString *quality = nil;
+    if (self.player.remoteQualityEnabled) {
+        NSInteger custom = [self activeCustomBitrateMbps];
+        quality = custom > 0 ? [NSString stringWithFormat:@"%ld Mbps", (long)custom]
+            : [self.player.remoteQuality isEqualToString:@"original"] ? @"Original" : self.player.remoteQuality;
+    }
+    [view setRemoteHost:self.player.remoteHost connection:self.player.remoteConnection quality:quality];
+}
+- (void)updateRemoteConnection {
+    CGFloat height = self.inspector.preferredHeight;
+    [self showRemoteConnectionIn:self.inspector];
+    if (self.inspector.preferredHeight != height) [self setNeedsLayout:YES];
+    if (!self.popover.shown || !self.popoverInspector) return;
+    [self showRemoteConnectionIn:self.popoverInspector];
+    NSSize size = self.popover.contentSize;
+    CGFloat popoverHeight = [self popoverInspectorHeight:self.popoverInspector];
+    if (size.height != popoverHeight) self.popover.contentSize = NSMakeSize(size.width, popoverHeight);
 }
 - (void)showInspectorPopover:(NSButton *)sender {
     [self wake];
@@ -1305,8 +1328,10 @@
     self.inspector.hidden = YES;
     NSViewController *vc = [NSViewController new];
     CGFloat cardW = MIN(620, MAX(320, self.bounds.size.width - 48));
-    CGFloat cardH = MIN(406, MAX(220, self.bounds.size.height - 100));
-    PlaybackInspectorView *view = [[PlaybackInspectorView alloc] initWithFrame:NSMakeRect(0, 0, cardW, cardH)];
+    PlaybackInspectorView *view = [[PlaybackInspectorView alloc] initWithFrame:NSMakeRect(0, 0, cardW, 406)];
+    [self showRemoteConnectionIn:view];
+    CGFloat cardH = [self popoverInspectorHeight:view];
+    [view setFrameSize:NSMakeSize(cardW, cardH)];
     view.appearance = self.appearance;
     [view updateWithStats:[self.player currentStatsDictionary]];
     self.popoverInspector = view;
@@ -1507,6 +1532,7 @@
 - (void)updateRemoteQuality {
     NSInteger activeCustom = [self activeCustomBitrateMbps];
     if (activeCustom > 0) self.customBitrateMbps = activeCustom;
+    [self updateRemoteConnection];
     BOOL enabled = self.player.remoteQualityEnabled;
     self.qualityButton.hidden = !enabled;
     if (!enabled && self.popover.shown && self.activeTrackButton == self.qualityButton) {

@@ -17,6 +17,7 @@
 #import "track-labels.h"
 #import "startup-buffer.h"
 #import "../skip-join.h"
+#import "../remote-connection.h"
 
 // Cocoa's video output dispatches window work to the main queue. Never wait for
 // the mpv core from that queue: it may itself be waiting for Cocoa.
@@ -274,6 +275,9 @@ static void disableScriptOption(mpv_handle *mpv, const char *option, const char 
 @property (weak) NSWindow *observedWindow;
 @property BOOL remoteQualityEnabled;
 @property NSString *remoteQuality;
+// Set only while a movie streams from another Lumex machine; shown in Playback info.
+@property NSString *remoteHost;
+@property NSString *remoteConnection;
 - (NSDictionary *)currentStatsDictionary;
 - (NSInteger)pictureValue:(NSString *)property;
 - (void)setPicture:(NSString *)property value:(NSInteger)value;
@@ -1387,6 +1391,36 @@ static void mpvWakeup(void *ctx);
         self.remoteQualityEnabled = [params[@"enabled"] boolValue];
         self.remoteQuality = quality;
         [self.hud updateRemoteQuality];
+        [self sendRpcResult:requestId result:@{ @"ok": @YES }];
+        return;
+    }
+
+    if ([method isEqualToString:@"setRemoteConnection"]) {
+        NSNumber *visible = [params[@"visible"] isKindOfClass:NSNumber.class] ? params[@"visible"] : nil;
+        if (visible && !visible.boolValue) {
+            self.remoteHost = self.remoteConnection = nil;
+            [self.hud updateRemoteConnection];
+            [self sendRpcResult:requestId result:@{ @"ok": @YES }];
+            return;
+        }
+        NSString *host = [params[@"host"] isKindOfClass:NSString.class] ? params[@"host"] : nil;
+        NSString *status = [params[@"status"] isKindOfClass:NSString.class] ? params[@"status"] : nil;
+        id bits = params[@"bitsPerSecond"], latency = params[@"latencyMs"];
+        double bitsValue = [bits isKindOfClass:NSNumber.class] ? [bits doubleValue] : NAN;
+        double latencyValue = [latency isKindOfClass:NSNumber.class] ? [latency doubleValue] : NAN;
+        BOOL reconnecting = [status isEqualToString:@"reconnecting"];
+        char hostText[REMOTE_HOST_TEXT_BYTES], connectionText[REMOTE_CONNECTION_TEXT_BYTES];
+        if (!visible || host.length > 1000 || (!reconnecting && ![status isEqualToString:@"connected"])
+            || (bits && ![bits isKindOfClass:NSNumber.class]) || (latency && ![latency isKindOfClass:NSNumber.class])
+            || !remoteNumberValid(bitsValue, REMOTE_MAX_BITS_PER_SECOND) || !remoteNumberValid(latencyValue, REMOTE_MAX_LATENCY_MS)
+            || !remoteHostText(hostText, host.UTF8String)) {
+            [self sendRpcError:requestId code:-32602 message:@"Invalid remote connection"];
+            return;
+        }
+        remoteConnectionText(connectionText, reconnecting, bitsValue, latencyValue);
+        self.remoteHost = [NSString stringWithUTF8String:hostText];
+        self.remoteConnection = [NSString stringWithUTF8String:connectionText];
+        [self.hud updateRemoteConnection];
         [self sendRpcResult:requestId result:@{ @"ok": @YES }];
         return;
     }

@@ -5,6 +5,7 @@
 (() => {
 "use strict";
 
+const { describeRemoteHost, isRemoteHostDown } = window.LumexRemoteHostStatus;
 let initializedApi = null;
 
 function initRemoteHostSettings(host) {
@@ -25,6 +26,8 @@ function initRemoteHostSettings(host) {
   const passwordInput = $("remoteHostPasswordInput");
   const connectBtn = $("remoteHostConnectBtn");
   const errorEl = $("remoteHostError");
+  const connectGroup = $("remoteHostConnectGroup");
+  const connectTitle = $("remoteHostConnectTitle");
 
   let busy = false;
   let currentState = null;
@@ -37,51 +40,37 @@ function initRemoteHostSettings(host) {
 
   function renderState(state) {
     currentState = state || null;
-    const enabled = Boolean(state?.enabled);
+    const view = describeRemoteHost(state);
+    const signedOut = state?.status === "signed-out";
     const connected = Boolean(state?.connected);
-    const needsAuth = Boolean(state?.needsAuth);
-    const hostLabel = state?.hostLabel || state?.url || "";
-    const count = Number(state?.movieCount) || 0;
 
     if (statusDot) {
-      statusDot.classList.toggle("is-ok", connected);
-      statusDot.classList.toggle("is-warn", enabled && !connected);
+      const tone = view?.chip.tone;
+      statusDot.classList.toggle("is-ok", tone === "ok");
+      statusDot.classList.toggle("is-warn", tone === "warn");
+      statusDot.classList.toggle("is-error", tone === "error");
     }
-    if (statusTitle) {
-      if (connected) {
-        statusTitle.textContent = `Connected to ${hostLabel}`;
-      } else if (enabled && needsAuth) {
-        statusTitle.textContent = `Sign in again to ${hostLabel}`;
-      } else if (enabled) {
-        statusTitle.textContent = `Host unreachable (${hostLabel})`;
-      } else {
-        statusTitle.textContent = "Not connected";
-      }
-    }
-    if (statusMeta) {
-      if (connected) {
-        statusMeta.textContent = count > 0
-          ? `${count} ${count === 1 ? "movie" : "movies"} available from this host (including local files on that machine).`
-          : "Connected. Every movie shared on this host appears in your library.";
-      } else if (enabled && state?.error) {
-        statusMeta.textContent = state.error;
-      } else if (enabled && needsAuth) {
-        statusMeta.textContent = "Your 30-day session expired or was revoked on the host. Enter the password below to reconnect.";
-      } else {
-        statusMeta.textContent = "Connect to another computer running Lumex Browser Access over HTTPS.";
-      }
-    }
-    if (statusActions) statusActions.hidden = !enabled;
+    // Written only on change, so the live region does not repeat itself.
+    const title = view?.settings.title || "Not connected";
+    const meta = view?.settings.meta || "Connect to another computer running Lumex Browser Access over HTTPS.";
+    if (statusTitle && statusTitle.textContent !== title) statusTitle.textContent = title;
+    if (statusMeta && statusMeta.textContent !== meta) statusMeta.textContent = meta;
+    if (statusActions) statusActions.hidden = !view;
+    // Signing in only makes sense without a host or after being signed out; otherwise Disconnect comes first.
+    if (connectGroup) connectGroup.hidden = Boolean(view) && !signedOut;
+    if (connectTitle) connectTitle.textContent = signedOut ? "Sign in again" : "Connect to host";
     if (urlInput && state?.url && !urlInput.value.trim()) {
       urlInput.value = state.url;
     }
     if (connectBtn) {
-      connectBtn.textContent = busy
-        ? "Connecting…"
-        : enabled ? "Sign in & reconnect" : "Connect";
+      connectBtn.textContent = busy ? "Connecting…" : signedOut ? "Sign in" : "Connect";
       connectBtn.disabled = busy;
     }
-    if (refreshBtn) refreshBtn.disabled = busy;
+    if (refreshBtn) {
+      refreshBtn.hidden = signedOut && !state?.signInLocked;
+      refreshBtn.textContent = connected ? "Refresh" : "Retry";
+      refreshBtn.disabled = busy;
+    }
     if (disconnectBtn) disconnectBtn.disabled = busy;
   }
 
@@ -133,15 +122,14 @@ function initRemoteHostSettings(host) {
   async function handleTest() {
     if (busy) return;
     setError("");
+    const wasDown = isRemoteHostDown(currentState);
     busy = true;
     renderState(currentState);
     try {
       const res = await lumex.testRemoteHost();
       renderState(res?.state || null);
-      if (!res?.ok) {
-        setError(res?.error || "Could not refresh remote host.");
-        return;
-      }
+      // The status above says what is wrong, and app.js reloads the library after a reconnect.
+      if (!res?.ok || wasDown) return;
       showToast(`Refreshed ${res.state?.movieCount || 0} movies from ${res.state?.hostLabel || "host"}`, "ok");
       await loadLibrary(false);
     } catch (err) {
@@ -161,7 +149,8 @@ function initRemoteHostSettings(host) {
       const res = await lumex.disconnectRemoteHost();
       if (passwordInput) passwordInput.value = "";
       renderState(res?.state || null);
-      showToast("Disconnected from remote host", "ok");
+      if (urlInput) urlInput.value = "";
+      showToast(res?.error || "Disconnected from remote host", res?.error ? "warn" : "ok");
       await loadLibrary(false);
     } catch (err) {
       setError(err?.message || "Could not disconnect from remote host.");
@@ -192,6 +181,8 @@ function initRemoteHostSettings(host) {
     setError("");
     void refresh();
   });
+
+  lumex.onRemoteHostState?.((state) => renderState(state));
 
   initializedApi = { refresh };
   return initializedApi;

@@ -28,6 +28,7 @@ lumex?.onTitlebarHover?.((hovered) => {
 });
 
 const { ICONS, SIDEBAR_JOB_ICONS } = window.LumexIcons;
+const { describeRemoteHost, isRemoteHostDown } = window.LumexRemoteHostStatus;
 
 const VIDEO_EXT_RE = /\.(mkv|mp4|avi|mov|m4v|webm|ts|m2ts|wmv|mpg|mpeg|flv|iso)$/i;
 
@@ -40,6 +41,10 @@ let lastSyncedAt = null;
 let seededFromMeta = false;
 let hasMpv = true;
 let footerSync = null;
+/** Last RemoteHostState from the main process; its `enabled` is false when no host is set up. */
+let remoteHostState = null;
+let remoteHostRetrying = false;
+let libraryLoads = 0;
 let driveSpace = null;
 let totalBytes = 0;
 let activeFilter = "all";
@@ -1628,6 +1633,97 @@ function cancelScheduledRenderMovies() {
   libraryRenderKeepsMenu = true;
 }
 
+/* Remote host connection: header chip, banner and the disconnected library */
+function remoteHostView() {
+  return describeRemoteHost(remoteHostState, { hasMovies: allMovies.length > 0 });
+}
+
+function renderRemoteHostStatus() {
+  const view = remoteHostView();
+  const down = isRemoteHostDown(remoteHostState);
+  document.body.classList.toggle("remote-host-down", down);
+  const chip = $("remoteHostChip");
+  chip.hidden = !view;
+  if (view) {
+    chip.title = view.chip.title;
+    chip.setAttribute("aria-label", `${view.settings.title}. Open Remote host settings`);
+    $("remoteHostChipText").textContent = view.chip.text;
+    const tone = { ok: " is-ok", warn: " is-warn", error: " is-error" }[view.chip.tone] || "";
+    $("remoteHostChipDot").className = `remote-host-dot${tone}`;
+  }
+  const banner = $("remoteHostBanner");
+  const text = view?.banner || "";
+  if ($("remoteHostBannerText").textContent !== text) $("remoteHostBannerText").textContent = text;
+  banner.classList.toggle("is-neutral", !down);
+  banner.hidden = !text;
+  const button = $("remoteHostBannerBtn");
+  button.hidden = !view?.action;
+  button.disabled = remoteHostRetrying;
+  button.textContent = view?.action === "sign-in" ? "Sign in" : remoteHostRetrying ? "Retrying…" : "Retry now";
+}
+
+function applyRemoteHostState(state, fromLibrary = false) {
+  const previous = remoteHostState;
+  remoteHostState = state || null;
+  renderRemoteHostStatus();
+  renderFooterStatus();
+  if (fromLibrary) return;
+  if (isRemoteHostDown(previous) && state?.status === "connected" && previous.url === state.url) {
+    void loadLibrary(false, { keepContextMenu: true }).then(() => showToast(`Reconnected to ${state.hostLabel}`, "ok"));
+  } else if (!allMovies.length && !libraryLoads) {
+    renderMovies({ keepContextMenu: true });
+  }
+}
+
+/** The library while it has nothing to show because of the host. Returns false when that is not the case. */
+function renderRemoteHostEmpty(list) {
+  const view = remoteHostView();
+  const connecting = remoteHostState?.status === "connecting" && !allMovies.length;
+  if (!view?.empty && !connecting) return false;
+  libraryCommit = null;
+  window._renderedMovies = [];
+  renderMoviePage();
+  if (connecting) {
+    renderSkeleton();
+    return true;
+  }
+  $("statsBar").textContent = "Not connected";
+  dockLibraryControlsToTop();
+  $("topControlsStrip").hidden = true;
+  list.classList.remove("is-home", "is-show-page", "is-continue-page");
+  const main = view.action === "sign-in" ? "" : `<button class="btn btn-primary" type="button" data-action="remote-host-retry"${remoteHostRetrying ? " disabled" : ""}>${remoteHostRetrying ? "Retrying…" : "Retry"}</button>`;
+  const html = `<div class="empty"><div class="empty-icon">${ICONS.film}</div><strong>${escapeHtml(view.empty.title)}</strong><span>${escapeHtml(view.empty.text)}</span>
+    <div class="remote-host-empty-actions">${main}<button class="btn${main ? "" : " btn-primary"}" type="button" data-action="remote-host-settings">${main ? "Open settings" : "Sign in"}</button></div></div>`;
+  setHtmlIfChanged(list, html);
+  return true;
+}
+
+function openRemoteHostSettings() {
+  $("settingsBtn")?.click();
+  setTimeout(() => $("settingsTabRemoteHost")?.click(), 0);
+}
+
+async function retryRemoteHost() {
+  if (remoteHostRetrying) return;
+  remoteHostRetrying = true;
+  const refresh = () => {
+    renderRemoteHostStatus();
+    if (!allMovies.length && !libraryLoads) renderMovies({ keepContextMenu: true });
+  };
+  refresh();
+  // Success and failure both arrive as state events.
+  try { await lumex.testRemoteHost(); } catch { /* the banner still tells */ }
+  remoteHostRetrying = false;
+  refresh();
+}
+
+$("remoteHostChip").addEventListener("click", openRemoteHostSettings);
+$("remoteHostBannerBtn").addEventListener("click", () => {
+  if (remoteHostView()?.action === "sign-in") openRemoteHostSettings();
+  else void retryRemoteHost();
+});
+lumex.onRemoteHostState?.((state) => applyRemoteHostState(state));
+
 function renderMovies(opts = {}) {
   cancelScheduledRenderMovies();
   const keepContextMenu = Boolean((opts.keepContextMenu || movieActions.holdContextMenu) && movieActions.movieContextMenu);
@@ -1667,6 +1763,7 @@ function renderMovies(opts = {}) {
     return;
   }
   window.LumexDiscoverWatchlist?.renderView(null);
+  if (renderRemoteHostEmpty(list)) return;
   const isHome = !activeFolder && activeFilter === "all" && !hasSearch;
 
   if (!activeFolder && LumexShows.isShowView(activeFilter) && !isLibrarySearch()) {
@@ -1983,6 +2080,8 @@ function renderFooterStatus() {
     label = "mpv not found";
     tone = "error";
   }
+  // With a remote host this is still the sync of folders and progress, not where the library comes from.
+  if (remoteHostState?.enabled && hasMpv && label !== "Cloud sync") label = `Cloud sync: ${label.toLowerCase()}`;
   const localCount = allMovies.filter(isLocalMovie).length;
   if (localCount) label += ` · ${localCount} local`;
   const streamText = streamRunning && streamBase ? `Streaming on ${streamBase.replace(/^https?:\/\//, "")}` : "Streaming on demand";
@@ -2006,7 +2105,10 @@ async function loadLibrary(refresh = false, opts = {}) {
   const refreshBtn = $("refreshBtn");
   refreshBtn.classList.add("spin");
   refreshBtn.disabled = true;
-  if (!allMovies.length) renderSkeleton();
+  libraryLoads += 1;
+  // A host known to be away answers from memory at once, so its message stays instead of a skeleton flash.
+  if (!allMovies.length && !isRemoteHostDown(remoteHostState)) renderSkeleton();
+  const previousSyncedAt = lastSyncedAt;
 
   try {
     const data = refresh ? await lumex.syncDrive() : await lumex.getLibrary();
@@ -2037,7 +2139,7 @@ async function loadLibrary(refresh = false, opts = {}) {
     refreshBtn.title = remoteHost?.enabled
       ? `Refresh library from ${remoteHost.hostLabel} • ${syncNote}`
       : `Sync library from cloud storage • ${syncNote}`;
-    renderFooterStatus();
+    applyRemoteHostState(remoteHost, true);
 
     validateLibrarySelection();
     renderMovies({ keepContextMenu: Boolean(opts.keepContextMenu) });
@@ -2056,10 +2158,10 @@ async function loadLibrary(refresh = false, opts = {}) {
     if (!remoteHost?.enabled) {
       lumex.prefetchContinueWatching?.().catch(() => {});
     }
-    if (remoteHost?.enabled && remoteHost.needsAuth) {
-      showToast(`Remote host session expired — sign in again in Settings → Remote host`, "warn");
-    } else if (refresh) {
+    if (refresh) {
       if (remoteHost?.enabled) {
+        // The banner covers a host that is away; only a real reload counts as synced.
+        if (!remoteHost.connected || lastSyncedAt === previousSyncedAt) return;
         const remoteCount = allMovies.filter((m) => isRemoteMovie(m)).length;
         showToast(`Synced ${remoteCount} ${remoteCount === 1 ? "movie" : "movies"} from ${remoteHost.hostLabel}`, "ok");
       } else {
@@ -2080,6 +2182,7 @@ async function loadLibrary(refresh = false, opts = {}) {
         <div style="margin-top:14px;"><button class="btn btn-primary" type="button" data-action="retry-load">Retry</button></div>
       </div>`;
   } finally {
+    libraryLoads -= 1;
     refreshBtn.classList.remove("spin");
     refreshBtn.disabled = false;
   }
@@ -2224,6 +2327,8 @@ const playback = window.LumexPlayback.init({
   get allMovies() { return allMovies; },
   get isQuitting() { return isQuitting; },
   get moviePage() { return moviePage; },
+  /** Why the remote host's movies cannot play right now, or "". */
+  remoteHostProblem: () => remoteHostView()?.problem || "",
   set streamBase(value) { streamBase = value; },
   set streamRunning(value) { streamRunning = value; },
   set totalBytes(value) { totalBytes = value; },
@@ -2463,6 +2568,14 @@ $("movieList").addEventListener("click", (e) => {
     const action = btn.dataset.action;
     if (action === "sync-now") {
       loadLibrary(true);
+      return;
+    }
+    if (action === "remote-host-retry") {
+      void retryRemoteHost();
+      return;
+    }
+    if (action === "remote-host-settings") {
+      openRemoteHostSettings();
       return;
     }
     if (action === "retry-load") {
@@ -2891,15 +3004,25 @@ initAppInfo();
 if (lumex && typeof lumex.getUpdateState === "function") {
   lumex.getUpdateState().then(renderUpdateState).catch(() => {});
 }
-loadLibrary(false).finally(() => {
+function dismissStartupSplash() {
   const splash = $("startupLoading");
-  if (!splash) return;
+  if (!splash || splash.style.pointerEvents === "none") return;
   if (!motionAllowed()) return splash.remove();
   splash.style.pointerEvents = "none";
   // Hand off from the splash to the library rather than cutting to it.
   const fade = splash.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 260, easing: "ease-out", fill: "forwards" });
   fade.finished.then(() => splash.remove(), () => splash.remove());
-});
+}
+lumex.getRemoteHostState?.().then((state) => {
+  if (!remoteHostState) {
+    applyRemoteHostState(state, true);
+    // Preferences may have rendered the generic empty library before the host was known.
+    if (state?.enabled && !allMovies.length) renderMovies({ keepContextMenu: true });
+  }
+  // A slow host should not hold the splash: show the window with "Connecting to …" instead.
+  if (state?.enabled) setTimeout(dismissStartupSplash, 900);
+}).catch(() => {});
+loadLibrary(false).finally(dismissStartupSplash);
 pollJobs();
 pollDriveActivity();
 refreshPlayback();

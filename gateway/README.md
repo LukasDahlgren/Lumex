@@ -40,10 +40,10 @@ Prefer the `_FILE` form for secrets. A missing or short secret, a duplicate key,
 Caddy must do all of the following on every proxied request:
 
 1. Accept only the configured hostname, then proxy to `127.0.0.1:47101` over HTTP on loopback.
-2. Strip every client-supplied `X-Forwarded-*`, `Forwarded`, `X-Real-IP`, `X-Lumex-*` and `Authorization` header.
+2. Strip every client-supplied `X-Forwarded-*`, `Forwarded`, `X-Real-IP`, `X-Lumex-*` and `Authorization` header, except the three `x-lumex-*` headers in step 5.
 3. Set `X-Lumex-Edge-Key` from a secret environment variable.
 4. Set `X-Forwarded-For` to the single socket peer address. Do not append.
-5. Keep `Host` exactly as the browser sent it, without a port, and pass `Cookie`, `Origin`, `Sec-Fetch-Site`, `Range`, `If-Range`, `Accept` and `x-lumex-csrf` unchanged.
+5. Keep `Host` exactly as the browser sent it, without a port, and pass `Cookie`, `Origin`, `Sec-Fetch-Site`, `Range`, `If-Range`, `Accept`, `x-lumex-csrf`, `x-lumex-client` and `x-lumex-device-name` unchanged.
 6. Disable response buffering and caching for proxied responses.
 7. Keep the upstream transport `keepalive` (Caddy's default is 2 min) below the gateway's 150 s keep-alive timeout. Otherwise Caddy can reuse a closed socket and fail a non-idempotent `POST /login`.
 
@@ -67,7 +67,7 @@ Paths may contain only unreserved characters. Percent-encoding, backslashes, dot
 | --- | --- |
 | `GET /login` | Anonymous. Sets the `__Host-lumex_prelogin` cookie (15 min) and serves the form with a hidden `csrfToken`, replacing `__LUMEX_CSRF_TOKEN__` in the frontend template, which must contain it exactly once. Redirects to `/` when already signed in. |
 | `GET /assets/login.js`, `/assets/login.css`, `/assets/tokens.css`, `/assets/fonts/Inter.ttf` | Anonymous login assets, loaded into memory at startup. This matches the allowlist in `app/src/web-share/LOGIN-GATEWAY.md`. The built-in page provides only the first two. |
-| `POST /login` | JSON `{password, rememberDevice}` with no other keys. Requires an exact `Origin`, `Sec-Fetch-Site: same-origin` if that header is sent, the `x-lumex-csrf` pre-login token bound to its cookie, and a body of at most 4 KiB. The password may be up to 1024 characters and is never truncated. |
+| `POST /login` | JSON `{password, rememberDevice}` with no other keys. Requires an exact `Origin`, `Sec-Fetch-Site: same-origin` if that header is sent, the `x-lumex-csrf` pre-login token bound to its cookie, and a body of at most 4 KiB. The password may be up to 1024 characters and is never truncated. A Lumex desktop app also sends `x-lumex-client: desktop` and `x-lumex-device-name: <encodeURIComponent(computer name)>`; with `rememberDevice: true` that creates an [app device](#sessions). The name is optional, and a malformed one is ignored. |
 | `POST /logout` | Exact `Origin`. Needs the session `x-lumex-csrf` when a session exists. Revokes the session and its remembered device, and clears cookies. |
 | `GET /api/session` | Answered by the gateway as a `BrowserSession`. Does not count as activity. |
 | `GET /`, `GET /player` | Only the player accepts `movieId`, `startSec` and `standby` parameters. Without a session, 303 to `/login`. |
@@ -86,7 +86,7 @@ The gateway returns errors using the strings from `BrowserLoginResponse` and `Br
 **Cookies.** All cookies use `Path=/; Secure; HttpOnly; SameSite=Strict` and are host-only:
 
 - `__Host-lumex_session` is a browser-session cookie.
-- `__Host-lumex_remember` holds `deviceId.secret` and carries a `Max-Age` up to the 30-day family expiry.
+- `__Host-lumex_remember` holds `deviceId.secret` and carries a `Max-Age` up to the 30-day family expiry. For an app device the `Max-Age` is 400 days and is renewed on every restore.
 - `__Host-lumex_prelogin` holds the pre-login challenge.
 
 The gateway clears a legacy `lumex_device` cookie whenever it sees one, and never forwards or honours it.
@@ -98,8 +98,10 @@ The gateway clears a legacy `lumex_device` cookie whenever it sees one, and neve
 - **Lifetimes.** Defaults are 30 minutes idle and 12 hours absolute. These come from `WEB_SHARE_BROWSER_DEFAULTS`, and `test/contract.test.mjs` fails on drift.
 - **What counts as activity.** Navigation, API calls and media requests count. `/api/session` does not. Bytes flowing on a media response also refresh the idle timer, at most every 10 seconds, so a long direct-play range is not cut at 30 minutes. Absolute expiry still ends it.
 - **Storage.** Live sessions exist only in memory and a restart drops them. The gateway stores only `sha256(cookie token)`. The host sees a separate random `sessionId`.
-- **Remember this device.** This is opt-in and lasts at most 30 days from login. Every use rotates the secret without extending that expiry. A rotated-out secret is accepted only as the previous one within 60 seconds, to cover parallel requests. Any other reuse revokes the device. Records hold only hashes plus the password `epoch`. A password reset changes the epoch, which invalidates every remembered device, including one restored from an older `devices.json`. Restoring `password.json` and `devices.json` together from the same backup brings back that backup's state. That is a residual risk.
-- **Parallel restores.** Several requests may arrive at once carrying the same remember cookie and no session, for example after idle expiry. They share the session created by the first one.
+- **Remember this device (browsers).** This is opt-in and lasts at most 30 days from login. Every use rotates the secret without extending that expiry. A rotated-out secret is accepted only as the previous one within 60 seconds, to cover parallel requests. Any other reuse revokes the device. Records hold only hashes plus the password `epoch`. A password reset changes the epoch, which invalidates every remembered device, including one restored from an older `devices.json`. Restoring `password.json` and `devices.json` together from the same backup brings back that backup's state. That is a residual risk.
+- **App devices.** A Lumex desktop app that signs in to this host stays remembered until it is revoked here, it logs out, or the password is reset. Its secret never rotates and has no expiry, so a lost response or a host restart cannot strand it. The trade-off is that rotation does not detect a copied app credential. The credential is encrypted at rest on the client, listed by computer name on the host, and revocable there.
+- **Device limit.** At most 50 devices are remembered. When the list is full, a new login replaces the least recently used device that has no live session, browsers before apps. If every device has a live session, the login succeeds without being remembered.
+- **Parallel restores.** Several requests may arrive at once carrying the same remember cookie and no session, for example after idle expiry. Browser requests share the session created by the first one. Each app request gets its own session, up to 16 per device. Restoring an app ends its other sessions unless they have an open request or made one in the last 60 seconds, so a playing movie is not cut. If all 16 are busy, the request is served from the newest one without a new cookie.
 - **Frontend note.** A restored session has a new `csrfToken`. On a 403 during an idempotent list edit, the frontend refreshes `GET /api/session` and retries once.
 - **What ends a session.** Logout, revocation, a password reset, idle or absolute expiry, and gateway shutdown. The gateway first invalidates the session, then destroys its open client and upstream sockets, then notifies the host.
 - **Throttle.** It runs before any Argon2 work: 5 attempts per source per minute, 30 globally, and 2 concurrent checks. IPv6 sources are grouped by /64. The source map is bounded. Blocking is temporary and never a permanent lockout.
@@ -149,17 +151,18 @@ This is a separate loopback listener for the desktop app. Caddy must never route
 | Route | Effect |
 | --- | --- |
 | `GET /health` | `{ok, passwordConfigured, sessions, devices}` |
-| `GET /sessions` | Sessions (`sessionId`, `deviceId`, timestamps) and remembered devices. No secrets. |
+| `GET /sessions` | Sessions (`sessionId`, `deviceId`, timestamps) and remembered devices (`deviceId`, `kind` of `browser` or `app`, `name`, timestamps; `expiresAtMs` is null for apps). No secrets. |
 | `POST /sessions/revoke {sessionId}` | End the session and its streams. Revoke its remembered device and sibling sessions if present. |
 | `POST /devices/revoke {deviceId}` | Forget a device and end its sessions. |
-| `POST /revoke-all` | Sign out everywhere. |
+| `POST /sessions/end-all` | End every session and its streams but keep remembered devices. Lumex calls it when browser access is disabled or Lumex quits. |
+| `POST /revoke-all` | Sign out everywhere, forgetting every remembered device. |
 | `POST /password {password}` | Apply the policy, hash, replace atomically, then end every session and device. Returns 400 `weak_password` with a reason. |
 
 `cli.mjs set-password` writes the same files. A running gateway notices the change within one sweep (5 s) or on the next login, and ends all sessions.
 
 ## Logging
 
-The logger receives only event names and reasons such as `login_ok`, `login_failed`, `login_throttled`, `edge_rejected`, `session_end` and `upstream_unavailable`. It never receives passwords, cookies, tokens, URLs, titles or client addresses. `main.mjs` writes JSON lines to stderr.
+The logger receives only event names and reasons such as `login_ok`, `login_failed`, `login_throttled`, `edge_rejected`, `session_end` and `upstream_unavailable`. It never receives passwords, cookies, tokens, URLs, titles, device names or client addresses. `main.mjs` writes JSON lines to stderr.
 
 ## Windows notes (unverified here; developed and tested on macOS)
 

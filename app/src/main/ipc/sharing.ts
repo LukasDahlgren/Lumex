@@ -36,7 +36,7 @@ export interface SharingIpcDependencies {
 
 export interface SharingController {
   setBrowserShareEnabled: (enabled: boolean) => Promise<WebShareManagementActionResult>;
-  revokeAllBrowserSessions: () => Promise<boolean>;
+  endAllBrowserSessions: () => Promise<boolean>;
 }
 
 function unavailableState(viewerEnabled: boolean, message: string): WebShareManagementState {
@@ -74,13 +74,14 @@ export function registerSharingIpcHandlers(
     return typeof getWebShareManagementClient === "function" ? getWebShareManagementClient() : null;
   };
 
-  // Disabling while the gateway is offline still owes a revoke-all; deliver it on the next reachable poll.
-  let pendingRevokeAll = false;
-  const flushPendingRevoke = async (client: WebShareManagementClient | null): Promise<boolean> => {
-    if (!pendingRevokeAll) return true;
-    const result = await client?.revokeAll().catch(() => null);
-    if (result?.ok) pendingRevokeAll = false;
-    return !pendingRevokeAll;
+  // Stopping browser access ends live sessions but keeps remembered devices: only an explicit revoke forgets them.
+  // Disabling while the gateway is offline still owes that; deliver it on the next reachable poll.
+  let pendingEndAll = false;
+  const flushPendingEnd = async (client: WebShareManagementClient | null): Promise<boolean> => {
+    if (!pendingEndAll) return true;
+    const result = await client?.endAllSessions().catch(() => null);
+    if (result?.ok) pendingEndAll = false;
+    return !pendingEndAll;
   };
 
   const loadManagementState = async (): Promise<WebShareManagementState> => {
@@ -88,8 +89,8 @@ export function registerSharingIpcHandlers(
     const client = managementClient();
     if (!client) return unavailableState(enabled, "Web Share management client is unavailable.");
     const state = await client.getManagementState(enabled);
-    if (!pendingRevokeAll || !state.gateway.reachable) return state;
-    return await flushPendingRevoke(client) ? client.getManagementState(enabled) : state;
+    if (!pendingEndAll || !state.gateway.reachable) return state;
+    return await flushPendingEnd(client) ? client.getManagementState(enabled) : state;
   };
 
   const publishDlnaState = (dlnaState: ReturnType<typeof getDlnaState>) => {
@@ -146,7 +147,7 @@ export function registerSharingIpcHandlers(
         if (!gateway.reachable || !gateway.passwordConfigured) {
           throw new Error("Connect the gateway and set a password before enabling browser access.");
         }
-        if (!await flushPendingRevoke(managementClient())) {
+        if (!await flushPendingEnd(managementClient())) {
           throw new Error("Could not sign out earlier browser sessions. Try again when the gateway responds.");
         }
       }
@@ -154,8 +155,8 @@ export function registerSharingIpcHandlers(
       syncSharingPowerSaveBlocker();
       notifyBrowserShareChanged();
       if (!enabled) {
-        pendingRevokeAll = true;
-        if (!await flushPendingRevoke(managementClient())) {
+        pendingEndAll = true;
+        if (!await flushPendingEnd(managementClient())) {
           return {
             ok: false,
             error: "unavailable",
@@ -244,7 +245,7 @@ export function registerSharingIpcHandlers(
       }
       const result = await client.revokeAll();
       if (!result.ok) return result;
-      pendingRevokeAll = false;
+      pendingEndAll = false;
       return { ok: true, state: await loadManagementState() };
     },
   );
@@ -273,9 +274,9 @@ export function registerSharingIpcHandlers(
 
   return {
     setBrowserShareEnabled,
-    revokeAllBrowserSessions: async () => {
-      pendingRevokeAll = true;
-      return flushPendingRevoke(managementClient());
+    endAllBrowserSessions: async () => {
+      pendingEndAll = true;
+      return flushPendingEnd(managementClient());
     },
   };
 }

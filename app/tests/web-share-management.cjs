@@ -144,6 +144,7 @@ test("management client sends strict loopback headers, projects state, and handl
   await withTempKeyFile(VALID_KEY, async (keyFile) => {
     const seenRequests = [];
     let passwordConfigured = false;
+    let legacy = false;
     let sessions = [
       {
         sessionId: "a1b2c3d4e5f60718293a4b5c6d7e8f90",
@@ -200,6 +201,10 @@ test("management client sends strict loopback headers, projects state, and handl
         const before = devices.length;
         devices = devices.filter((d) => d.deviceId !== body?.deviceId);
         return sendJson(res, 200, { ok: true, revoked: devices.length !== before });
+      }
+      if (req.method === "POST" && req.url === "/sessions/end-all" && !legacy) {
+        sessions = [];
+        return sendJson(res, 200, { ok: true });
       }
       if (req.method === "POST" && req.url === "/revoke-all") {
         sessions = [];
@@ -259,6 +264,14 @@ test("management client sends strict loopback headers, projects state, and handl
       assert.deepEqual(pwOk, { ok: true });
       assert.doesNotMatch(JSON.stringify(pwOk), /correct-horse-battery-staple-2026/);
 
+      // Ending sessions leaves devices alone; a gateway without the route signs out everything instead.
+      const posts = () => seenRequests.filter((r) => r.method === "POST").map((r) => r.url);
+      assert.deepEqual(await client.endAllSessions(), { ok: true });
+      assert.equal(posts().at(-1), "/sessions/end-all");
+      legacy = true;
+      assert.deepEqual(await client.endAllSessions(), { ok: true });
+      assert.deepEqual(posts().slice(-2), ["/sessions/end-all", "/revoke-all"]);
+
       // Revoke all
       const revAll = await client.revokeAll();
       assert.deepEqual(revAll, { ok: true });
@@ -291,6 +304,39 @@ test("management client sends strict loopback headers, projects state, and handl
   });
 });
 
+test("management client accepts app devices, sanitizes names and tolerates an older gateway", async () => {
+  await withTempKeyFile(VALID_KEY, async (keyFile) => {
+    const base = { createdAtMs: 1000, lastUsedAtMs: 2000 };
+    const id = (c) => c.repeat(32);
+    const devices = [
+      { ...base, deviceId: id("1"), expiresAtMs: null, kind: "app", name: "Office\u0000 \u202ePC\n", secretHash: "x" },
+      { ...base, deviceId: id("2"), expiresAtMs: null, kind: "app", name: "n".repeat(500) },
+      { ...base, deviceId: id("3"), expiresAtMs: null, kind: "app", name: { evil: true } },
+      { ...base, deviceId: id("4"), expiresAtMs: 9000 }, // older gateway
+      { ...base, deviceId: id("5"), expiresAtMs: 9000, kind: "weird", name: "ignored" },
+      { ...base, deviceId: id("6"), expiresAtMs: null }, // a browser needs an expiry
+      { ...base, deviceId: id("7"), expiresAtMs: "soon", kind: "app" },
+      { ...base, deviceId: id("8"), kind: "app" },
+    ];
+    const gw = await startMockGateway((req, res) => sendJson(res, 200, req.url === "/health"
+      ? { ok: true, passwordConfigured: true, sessions: 0, devices: devices.length }
+      : { ok: true, sessions: [], devices }));
+    try {
+      const client = createWebShareManagementClient({ port: gw.port, env: { LUMEX_GATEWAY_MANAGEMENT_KEY_FILE: keyFile } });
+      const state = await client.getManagementState(true);
+      assert.deepEqual(state.devices, [
+        { ...base, deviceId: id("1"), expiresAtMs: null, kind: "app", name: "Office PC" },
+        { ...base, deviceId: id("2"), expiresAtMs: null, kind: "app", name: "n".repeat(64) },
+        { ...base, deviceId: id("3"), expiresAtMs: null, kind: "app" },
+        { ...base, deviceId: id("4"), expiresAtMs: 9000, kind: "browser" },
+        { ...base, deviceId: id("5"), expiresAtMs: 9000, kind: "browser" },
+      ]);
+    } finally {
+      await gw.close();
+    }
+  });
+});
+
 test("registerSharingIpcHandlers wires trusted management IPC and viewer toggle", async () => {
   const handlers = new Map();
   let viewerEnabled = false;
@@ -298,6 +344,7 @@ test("registerSharingIpcHandlers wires trusted management IPC and viewer toggle"
   let revokeSessionCalls = [];
   let revokeDeviceCalls = [];
   let revokeAllCalls = 0;
+  let endAllCalls = 0;
   let gatewayUp = true;
 
   const mockManagement = {
@@ -338,9 +385,13 @@ test("registerSharingIpcHandlers wires trusted management IPC and viewer toggle"
       revokeDeviceCalls.push(id);
       return { ok: true, revoked: true };
     },
+    async endAllSessions() {
+      endAllCalls += 1;
+      return gatewayUp ? { ok: true } : { ok: false, error: "unavailable", message: "offline" };
+    },
     async revokeAll() {
       revokeAllCalls += 1;
-      return gatewayUp ? { ok: true } : { ok: false, error: "unavailable", message: "offline" };
+      return { ok: true };
     },
   };
 
@@ -407,22 +458,23 @@ test("registerSharingIpcHandlers wires trusted management IPC and viewer toggle"
   assert.equal(revokeAllCalls, 1);
   assert.equal((await handlers.get("lumex:setWebShareViewerEnabled")({}, false)).ok, true);
   assert.equal(viewerEnabled, false);
-  assert.equal(revokeAllCalls, 2);
+  assert.equal(endAllCalls, 1);
 
-  // Disabling while the gateway is offline owes a revoke-all, delivered on the next reachable poll.
+  // Disabling while the gateway is offline still owes ending the sessions, delivered on the next reachable poll.
   assert.equal((await handlers.get("lumex:setWebShareViewerEnabled")({}, true)).ok, true);
   gatewayUp = false;
   const offline = await handlers.get("lumex:setWebShareViewerEnabled")({}, false);
   assert.equal(offline.ok, false);
   assert.equal(viewerEnabled, false, "the listener still closes");
-  assert.equal(revokeAllCalls, 3, "one attempt on disable");
+  assert.equal(endAllCalls, 2, "one attempt on disable");
   await handlers.get("lumex:getWebShareManagementState")({});
-  assert.equal(revokeAllCalls, 3, "no attempt while unreachable");
+  assert.equal(endAllCalls, 2, "no attempt while unreachable");
   gatewayUp = true;
   await handlers.get("lumex:getWebShareManagementState")({});
-  assert.equal(revokeAllCalls, 4, "delivered once the gateway responds");
+  assert.equal(endAllCalls, 3, "delivered once the gateway responds");
   await handlers.get("lumex:getWebShareManagementState")({});
-  assert.equal(revokeAllCalls, 4, "and only once");
+  assert.equal(endAllCalls, 3, "and only once");
+  assert.equal(revokeAllCalls, 1, "stopping browser access never forgets remembered devices");
 });
 
 test("preload exposes management IPC methods and never touches key files or headers", () => {
@@ -606,6 +658,31 @@ test("renderer sharing-page management controls handle toggle, password, revocat
   assert.equal(nodes.get("webShareSessionsList").children.length, 1);
   assert.equal(nodes.get("webShareRememberedDevicesList").children.length, 1);
   assert.equal(nodes.get("webShareRevokeAllBtn").disabled, false);
+
+  // Desktop apps show by name with no expiry; browsers keep their expiry text.
+  const rowText = (node) => [node.textContent, ...node.children.map(rowText)].filter(Boolean).join(" | ");
+  const listText = (id) => nodes.get(id).children.map(rowText);
+  const original = state;
+  const app = { deviceId: "abcd".repeat(8), kind: "app", name: "<b>Office PC</b>", createdAtMs: now, lastUsedAtMs: now - 7_200_000, expiresAtMs: null };
+  state = { ...original, devices: [...original.devices, app] };
+  const refresh = () => nodes.get("webShareMgmtRefreshBtn").trigger("click").then(() => new Promise((r) => setImmediate(r)));
+  await refresh();
+  let rows = listText("webShareRememberedDevicesList");
+  assert.match(rows[0], /Device eeee5555 \| Last used .* · Expires in 10 days/);
+  assert.match(rows[1], /<b>Office PC<\/b> \| Lumex desktop app · Remembered until you revoke it · Last used 2 h ago/);
+  assert.doesNotMatch(rows[1], /Connected|Expires/);
+  // Same device, now connected and renamed: the rows refresh, and its session carries the name.
+  state = {
+    ...original,
+    devices: [...original.devices, { ...app, name: "" }],
+    sessions: [{ ...original.sessions[0], sessionId: "f".repeat(32), deviceId: app.deviceId }],
+  };
+  await refresh();
+  rows = listText("webShareRememberedDevicesList");
+  assert.match(rows[1], /^Lumex app \| Connected \| /);
+  assert.match(listText("webShareSessionsList")[0], /^Lumex app \| Desktop app \| Session ffffffff · Active/);
+  state = original;
+  await refresh();
 
   // Enable browser access -> sidebar live dot lights up
   await nodes.get("webShareViewerToggleBtn").trigger("click");

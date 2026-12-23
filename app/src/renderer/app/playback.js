@@ -414,6 +414,13 @@ lumex.onPlaybackOpening?.((path) => {
 });
 async function playMovie(movie, btnEl, opts = {}) {
   if (playbackLaunchInFlight) return;
+  const problem = isRemoteMovie(movie) ? host.remoteHostProblem?.() : "";
+  if (problem) {
+    // Say so at once rather than waiting for the host to time out; a recheck runs meanwhile.
+    showToast(problem, "warn");
+    lumex.testRemoteHost?.().catch(() => {});
+    return;
+  }
   playbackLaunchInFlight = true;
   launchScope = opts.scope ? { path: movie.path, scope: opts.scope } : null;
   updatePlaybackIndicators();

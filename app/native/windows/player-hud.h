@@ -689,6 +689,16 @@ public:
         }
     }
 
+    void setRemoteInfo(const glass::RemoteInfo& remote) {
+        remoteInfo = remote;
+        if (shown == PopupKind::Info) {
+            invalidatePopup();
+            computeGeometry();
+            invalidatePopup();
+            wake();
+        }
+    }
+
     void setHudTargetVisible(bool visible) {
         if (hudTargetVisible == visible) return;
         hudTargetVisible = visible;
@@ -970,6 +980,7 @@ private:
     std::string currentAid = "no";
     std::string currentSid = "no";
     std::vector<InspectorEntry> inspectorRows;
+    glass::RemoteInfo remoteInfo;
 
     std::vector<TrackItem> visibleTracks(bool subtitles) const {
         const auto& source = subtitles ? subTracks : audioTracks;
@@ -1394,7 +1405,7 @@ private:
             }
         } else if (shown == PopupKind::Info) {
             const int popW = std::min(width - inset * 2, ip(640));
-            const int popH = std::min(ip(430), std::max(ip(230), static_cast<int>(barRect.top) - inset - ip(12)));
+            const int popH = std::min(ip(glass::infoCardHeightFor(remoteInfo)), std::max(ip(230), static_cast<int>(barRect.top) - inset - ip(12)));
             const int px = std::clamp<int>(static_cast<int>(infoBtnRect.right) - popW, inset, std::max(inset, width - inset - popW));
             const int py = std::max(inset, static_cast<int>(barRect.top) - ip(12) - popH);
             popupRect = {px, py, px + popW, py + popH};
@@ -2427,7 +2438,7 @@ private:
                 drawSlider(g, sr, f, iPicSlider0 + i, ca, true, true);
             }
         } else if (shown == PopupKind::Info) {
-            glass::paintInfoRows(g, box, dpiScale(), inspectorRows, inkTone(243), inkTone(168), ca);
+            glass::paintInfoRows(g, box, dpiScale(), inspectorRows, remoteInfo, inkTone(243), inkTone(168), ca);
         }
         g.Restore(saved);
     }

@@ -1,9 +1,23 @@
+import { powerMonitor } from "electron";
 import type { RemoteHostActionResponse, RemoteHostConnectRequest, RemoteHostState } from "../../shared/types";
-import { connectRemoteHost, disconnectRemoteHost, getRemoteHostState, testRemoteHost } from "../remote-host";
+import {
+  connectRemoteHost,
+  disconnectRemoteHost,
+  getRemoteHostState,
+  handleRemoteHostWake,
+  onRemoteHostStateChange,
+  testRemoteHost,
+} from "../remote-host";
 import { errorMessage, type IpcContext } from "./shared";
 
 export function registerRemoteHostIpcHandlers(ctx: IpcContext): void {
-  const { handleTrusted } = ctx;
+  const { handleTrusted, getMainWindow } = ctx;
+
+  onRemoteHostStateChange?.((state) => {
+    const win = getMainWindow();
+    if (win && !win.isDestroyed()) win.webContents.send("lumex:remoteHostState", state);
+  });
+  powerMonitor?.on?.("resume", () => handleRemoteHostWake?.());
 
   handleTrusted("lumex:getRemoteHostState", (): RemoteHostState => getRemoteHostState());
 

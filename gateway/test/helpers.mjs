@@ -131,12 +131,12 @@ export async function startHarness({ limits = {}, verifyPassword, setPassword = 
       fs.rmSync(stateDir, { recursive: true, force: true });
     },
     request: (opts) => request(port, opts),
-    async login({ rememberDevice = false, password = PASSWORD, jar = new Map() } = {}) {
+    async login({ rememberDevice = false, password = PASSWORD, jar = new Map(), headers = {} } = {}) {
       const page = await h.request({ path: "/login", jar });
       const csrf = /name="csrfToken" value="([^"]+)"/.exec(page.body)[1];
       const res = await h.request({
         method: "POST", path: "/login", jar, json: { password, rememberDevice },
-        headers: { origin: ORIGIN, "x-lumex-csrf": csrf },
+        headers: { origin: ORIGIN, "x-lumex-csrf": csrf, ...headers },
       });
       return { res, jar, session: res.json && res.json.session };
     },

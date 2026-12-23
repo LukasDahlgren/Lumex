@@ -23,6 +23,7 @@ const sharedInputs = [
   "node_modules/.package-lock.json",
   "electron-builder.yml",
   "build",
+  "native/remote-connection.h",
   "native/skip-join.h",
   "resources-bin",
   "scripts/after-pack.cjs",
