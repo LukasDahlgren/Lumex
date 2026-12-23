@@ -17,6 +17,8 @@ const MAX_BYTES = 80 * 1024 ** 2;
 // truncated; the reader treats the rest as a cache miss and continues from the provider.
 const MAX_PLAIN = MAX_BYTES - 64 * 1024;
 const MEDIA_KINDS = new Set<Kind>(["start", "resume"]);
+/** Each attempt to derive the key runs rclone for up to 5 s, so a failed one waits this long to retry. */
+const DERIVE_RETRY_MS = 60_000;
 let shared: SharedCache | undefined;
 
 /** Bind devices to the same crypt library without reading the config or contacting the provider.
@@ -230,7 +232,10 @@ async function* decrypt(key: Buffer, reader: ReadableStreamDefaultReader<Uint8Ar
 }
 
 export class SharedCache {
-  private secret?: Promise<Buffer | undefined>;
+  private secret?: Buffer;
+  private deriving?: Promise<Buffer | undefined>;
+  /** Set once an attempt failed: when the next one may start. */
+  private retryAt?: number;
   private readonly controller = new AbortController();
   private disabledUntil = 0;
   private uploading = 0;
@@ -241,9 +246,26 @@ export class SharedCache {
 
   stop(): void { this.controller.abort(); }
 
+  /**
+   * The derived key, memoized once it succeeds. Callers share one attempt at a time. Only the first
+   * is waited for: after a failure, lookups miss at once while the next attempt runs a minute later.
+   */
+  private secretOrMiss(): Buffer | Promise<Buffer | undefined> | undefined {
+    if (this.secret) return this.secret;
+    if (this.deriving) return this.retryAt === undefined ? this.deriving : undefined;
+    if (this.retryAt !== undefined && Date.now() < this.retryAt) return;
+    const attempt = this.deriving = (async () => this.derive())().catch(() => undefined).then((secret) => {
+      this.deriving = undefined;
+      if (secret) this.secret = secret;
+      else this.retryAt = Date.now() + DERIVE_RETRY_MS;
+      return secret;
+    });
+    return this.retryAt === undefined ? attempt : undefined;
+  }
+
   private async identity(kind: Kind, name: string, revision: string) {
     if (Date.now() < this.disabledUntil || this.controller.signal.aborted) return;
-    const secret = await (this.secret ??= this.derive());
+    const secret = await this.secretOrMiss();
     if (!secret) return;
     const mac = (...parts: string[]) => createHmac("sha256", secret).update(JSON.stringify(parts)).digest();
     // "v2" keeps v1 whole-object entries from being fetched only to fail authentication.

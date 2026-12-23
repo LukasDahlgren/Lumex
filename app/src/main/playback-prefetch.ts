@@ -8,7 +8,7 @@ import { prefetchMemoryPlan } from "./playback-memory";
 import { HEAD_CACHE_BYTES, MAX_CUES_CACHE_BYTES } from "./playback-range-cache";
 import { tracePlayback } from "./playback-trace";
 import { hasActivePlayers } from "./player";
-import { clearPendingPlayStart, hasCachedPrefetchTarget, isPlaybackBackedOff, notePlayPrefetchStart, prefetchPlaybackTarget, seedPlaybackTarget, takeDiskServedBytes, updatePrefetchPriorities } from "./rclone";
+import { clearPendingPlayStart, hasCachedPrefetchTarget, isPlaybackBackedOff, notePlayPrefetchStart, prefetchPlaybackTarget, seedPlaybackTarget, takeCacheServed, updatePrefetchPriorities } from "./rclone";
 import { isSharedCacheEnabled } from "./shared-cache";
 import { sharingActivity } from "./sharing-activity";
 import { getResumePoint, getResumeStart } from "./resume-position";
@@ -44,8 +44,8 @@ const MAX_SPECULATIVE_STARTS_PER_WINDOW = 12;
 const MAX_SPECULATIVE_BYTES_PER_WINDOW = 512 * 1024 * 1024;
 /** Minimum gap before re-starting a speculative prefetch for the same movie (blocks hover ping-pong). */
 const SPECULATIVE_REPREFETCH_MIN_MS = 30_000;
-/** Re-verify persisted shared-cache seed entries after this long in case the bucket LRU evicted them. */
-const SEED_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+/** Re-verify seeded movies after this long in case the bucket LRU evicted them (two small lookups each). */
+const SEED_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const SEED_CACHE_SAVE_DEBOUNCE_MS = 1_500;
 const SEED_CACHE_FILENAME = "shared-seed-cache.json";
 
@@ -73,8 +73,8 @@ let backgroundQueue: Array<{ path: string; priority: BackgroundPriority }> = [];
 let upNextPaths = new Set<string>();
 /** The episode pointed at while a page's own preload was still running. */
 let waitingPeek: string | null = null;
-/** Movies whose header and start window are already in the shared cache this session. */
-const seeded = new Set<string>();
+/** When each movie's header and start window were last found or stored in the shared cache this session. */
+const seeded = new Map<string, number>();
 let persistedSeeds: Map<string, SeedCacheRecord> | null = null;
 let seedSaveTimer: NodeJS.Timeout | null = null;
 let batteryChecker: () => boolean = () => false;
@@ -119,7 +119,9 @@ function loadPersistedSeeds(): Map<string, SeedCacheRecord> {
 }
 
 function isMovieSeeded(item: { Path: string; Size?: number; ModTime?: string }): boolean {
-  if (seeded.has(item.Path)) return true;
+  const at = seeded.get(item.Path);
+  if (at !== undefined && Date.now() - at < SEED_CACHE_TTL_MS) return true;
+  seeded.delete(item.Path);
   const entry = loadPersistedSeeds().get(item.Path);
   if (!entry) return false;
   if (entry.key !== seedVersionKey(item) || Date.now() - entry.at >= SEED_CACHE_TTL_MS) {
@@ -145,7 +147,7 @@ function flushPersistedSeeds(): void {
 }
 
 function recordSeededMovie(relPath: string): void {
-  seeded.add(relPath);
+  seeded.set(relPath, Date.now());
   if (!seedCachePath()) return;
   const item = getLibrarySnapshot().files.find((entry) => entry.Path === relPath);
   if (!item) return;
@@ -193,11 +195,14 @@ function recordSpeculativePrefetch(relPath: string | undefined, estimatedBytes: 
   return entry;
 }
 
-/** The allowance guards Drive, so give back what the host cache on this disk served. */
-function refundDiskReads(entry: { at: number; bytes: number }, servedBytes: number, fullBytes: number): void {
-  entry.bytes = Math.max(0, entry.bytes - servedBytes);
+/**
+ * The allowance guards Drive, so give back what this device's disk and the shared cache served.
+ * A preload that read nothing from Drive gives back its start too.
+ */
+function refundCachedReads(entry: { at: number; bytes: number }, served: { bytes: number; fromDrive: boolean }, ok: boolean): void {
+  entry.bytes = Math.max(0, entry.bytes - served.bytes);
   const at = speculativeHistory.indexOf(entry);
-  if (servedBytes >= fullBytes && at >= 0) speculativeHistory.splice(at, 1);
+  if (ok && !served.fromDrive && at >= 0) speculativeHistory.splice(at, 1);
 }
 
 function isVideoName(name: string): boolean {
@@ -308,7 +313,7 @@ function runPrefetch(relPath: string, startSec: number, priority: PrefetchPriori
   const job: ActiveJob = { relPath, startSec, origin: priority, priority, compact: !windowBytes, abort };
   activeJob = job;
   tracePlayback(`prefetch (${priority}): starting ${relPath} at ${Math.round(startSec)}s (window ${windowBytes / 1024 / 1024} MiB)`);
-  if (historyEntry) takeDiskServedBytes?.(relPath); // Forget what earlier reads left.
+  if (historyEntry) takeCacheServed?.(relPath); // Forget what earlier reads left.
   const run = priority === "seed"
     ? seedPlaybackTarget(relPath, { windowBytes, signal: abort.signal }).then((result) => {
       tracePlayback(`prefetch (seed): ${result} ${relPath}`);
@@ -325,8 +330,8 @@ function runPrefetch(relPath: string, startSec: number, priority: PrefetchPriori
       if (historyEntry) historyEntry.bytes = Math.min(historyEntry.bytes, 16 * 1024 * 1024);
       return false;
     }
-    const served = historyEntry ? takeDiskServedBytes?.(relPath) ?? 0 : 0;
-    if (historyEntry && served > 0) refundDiskReads(historyEntry, served, windowBytes || HEAD_CACHE_BYTES);
+    const served = historyEntry ? takeCacheServed?.(relPath) : undefined;
+    if (historyEntry && served?.bytes) refundCachedReads(historyEntry, served, ok);
     if (activeJob !== job) return false;
     activeJob = null;
     if (job.upgrade) {
@@ -515,7 +520,7 @@ export function scheduleContinueWatchingPrefetch(): void {
   }
   // Then store every other movie's start in the shared cache, newest first, so any cold Play
   // can start from the bucket. Episodes stay out, like Favorites. Skip while on battery power
-  // and skip movies already confirmed in the persisted 7-day seed cache.
+  // and skip movies confirmed in the shared cache within the last day.
   if (isSharedCacheEnabled() && !isOnBattery()) {
     const seeds = files.filter((item) => isVideoName(item.Name) && !getLocalLibraryEntry(item.Path) &&
       !continuing.has(item.Path) && !isMovieSeeded(item) && !getOverride(item.Path)?.archived &&

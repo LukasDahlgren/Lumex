@@ -23,7 +23,7 @@ export {
   notePlayPrefetchStart,
   prefetchPlaybackTarget,
   seedPlaybackTarget,
-  takeDiskServedBytes,
+  takeCacheServed,
   updatePrefetchPriorities,
 } from "./rclone/prefetch";
 

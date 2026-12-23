@@ -249,3 +249,47 @@ test("usage is optional: an older server without the route doesn't switch the ca
   const current = new SharedCache(connection, async () => Buffer.alloc(32), async () => Response.json({ bytes: 10, limit: 100 }));
   assert.deepEqual(await current.usage(), { bytes: 10, limit: 100 });
 });
+
+test("a failed key derivation is retried a minute later, once for all callers, without delaying lookups", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"] });
+  for (const failure of ["undefined", "rejected"]) {
+    const secret = crypto.randomBytes(32);
+    const attempts = [];
+    const derive = () => {
+      const attempt = Promise.withResolvers();
+      attempts.push(attempt);
+      return attempt.promise;
+    };
+    let lookups = 0;
+    const cache = new SharedCache(connection, derive, async () => { lookups++; return Response.json({}); });
+    const has = () => cache.has("start", "movie.mkv", "v/1");
+
+    // The first attempt is shared and waited for, as at launch.
+    const first = [has(), has()];
+    await new Promise(setImmediate);
+    assert.equal(attempts.length, 1);
+    if (failure === "undefined") attempts[0].resolve(undefined);
+    else attempts[0].reject(new Error("rclone timed out"));
+    assert.deepEqual(await Promise.all(first), [false, false]);
+    assert.equal(lookups, 0, "no key, no lookup");
+
+    t.mock.timers.tick(59_000);
+    assert.equal(await has(), false);
+    assert.equal(attempts.length, 1, "no new rclone process within a minute");
+
+    // A retry runs in the background: lookups miss at once instead of waiting up to 5 s for rclone.
+    t.mock.timers.tick(2_000);
+    assert.deepEqual(await Promise.all([has(), has(), has()]), [false, false, false]);
+    assert.equal(attempts.length, 2, "concurrent callers share one attempt");
+    assert.equal(lookups, 0);
+    attempts[1].resolve(secret);
+    await new Promise(setImmediate);
+
+    assert.equal(await has(), false, "a real lookup, which this server answers with a miss");
+    assert.equal(lookups, 1);
+    t.mock.timers.tick(10 * 60_000);
+    await has();
+    assert.equal(attempts.length, 2, "a success is kept for the session");
+    assert.equal(lookups, 2);
+  }
+});

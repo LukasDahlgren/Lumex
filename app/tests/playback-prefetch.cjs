@@ -36,7 +36,7 @@ function fixture(t, opts = {}) {
       updatePrefetchPriorities: (continuing, favorites) => Object.assign(state, { continuing, favorites }),
       hasCachedPrefetchTarget: (p, start, bytes) => warm.has(p + ":" + bytes),
       notePlayPrefetchStart: (p, startSec) => { state.playStarts.push([p, startSec]); },
-      takeDiskServedBytes: () => state.diskServed ?? 0,
+      takeCacheServed: () => state.served ?? { bytes: 0, fromDrive: true },
       clearPendingPlayStart: () => { state.playStartsCleared += 1; },
       seedPlaybackTarget: (p, options) => new Promise((resolve) => {
         calls.push({ path: p, seed: true, ...options, finish(result = "stored") { resolve(result); } });
@@ -320,15 +320,44 @@ test("persisted seed cache skips already-seeded movies across restarts and re-se
   await next("stored");
   f.advance(2000);
 
-  // Advancing past the 7-day TTL re-verifies seeds.
-  f.resetPrefetchCoordinator();
-  f.warm.clear();
-  f.advance(8 * 24 * 60 * 60 * 1000);
-  f.calls.length = 0;
-  f.scheduleContinueWatchingPrefetch();
-  f.advance(1500);
-  for (let i = 0; i < 3; i++) await next();
-  assert.equal(f.calls.filter((c) => c.seed).length, 1, "expired seeds resume after 7 days");
+  // The bucket may have evicted them since: the marks hold for a day, then are checked again.
+  const relaunch = async (ms) => {
+    f.resetPrefetchCoordinator();
+    f.warm.clear();
+    f.advance(ms);
+    f.calls.length = 0;
+    f.scheduleContinueWatchingPrefetch();
+    f.advance(1500);
+    for (let i = 0; i < 3; i++) await next();
+    return f.calls.filter((c) => c.seed).length;
+  };
+  assert.equal(await relaunch(24 * 60 * 60 * 1000 - 60_000), 0, "seeds within the last day are trusted");
+  assert.equal(await relaunch(120_000), 1, "expired seeds are checked again after a day");
+});
+
+test("an app left running checks its in-memory seed marks again after a day", async (t) => {
+  const f = fixture(t);
+  f.state.shared = true;
+  const seeds = async () => {
+    f.calls.length = 0;
+    f.scheduleContinueWatchingPrefetch();
+    f.advance(1500);
+    for (let i = 0; i < 10 && f.calls.length; i++) {
+      const call = f.calls.at(-1);
+      if (call.done) break;
+      call.done = true;
+      call.finish(call.seed ? "present" : true);
+      await tick();
+      f.advance(900);
+    }
+    return f.calls.filter((c) => c.seed).map((c) => c.path);
+  };
+  assert.deepEqual(await seeds(), ["B.mkv", "A.mkv", "C.mkv", "Page.mkv"]);
+  assert.deepEqual(await seeds(), [], "marked this session");
+  f.advance(24 * 60 * 60 * 1000 - 60_000);
+  assert.deepEqual(await seeds(), [], "still within a day");
+  f.advance(120_000);
+  assert.deepEqual(await seeds(), ["B.mkv", "A.mkv", "C.mkv", "Page.mkv"], "checked again after a day");
 });
 
 test("background library seeding pauses on battery power while Continue Watching and Favorites still run", async (t) => {
@@ -468,10 +497,10 @@ test("TV episode readiness follows only its own RAM job", async (t) => {
   assert.equal(f.calls[2].signal.aborted, true);
 });
 
-test("preloads served by this device's disk do not use up the speculative Drive allowance", async (t) => {
-  const started = async (diskServed) => {
+test("preloads served by this device's disk or the shared cache do not use up the speculative Drive allowance", async (t) => {
+  const started = async (served) => {
     const f = fixture(t);
-    f.state.diskServed = diskServed;
+    f.state.served = served;
     let count = 0;
     for (let i = 0; i < 20; i += 1) {
       f.requestMoviePrefetch("Page.mkv", "page");
@@ -487,8 +516,17 @@ test("preloads served by this device's disk do not use up the speculative Drive 
     t.mock.timers.reset();
     return count;
   };
-  assert.ok(await started(0) < 12, "Drive reads stop at the allowance");
-  assert.equal(await started(48 * 1024 * 1024), 20);
+  // Each page is charged 48 MiB of window plus 12 MiB of header and seek index.
+  assert.equal(await started(undefined), 8, "Drive reads stop at the byte allowance");
+  assert.equal(await started({ bytes: 52 * 1024 * 1024, fromDrive: false }), 20, "nothing read from Drive costs nothing");
+  // A window that fell back to Drive partway keeps its start and the bytes Drive may have sent.
+  assert.equal(await started({ bytes: 40 * 1024 * 1024, fromDrive: true }), 12, "the start cap applies, not the byte cap");
+  assert.equal(await started({ bytes: 20 * 1024 * 1024, fromDrive: true }), 12);
+  assert.equal(await started({ bytes: 10 * 1024 * 1024, fromDrive: true }), 10, "only the cached bytes are refunded");
+  // Not a byte threshold: a bucket index and Cues can outweigh the window while Drive sent its end,
+  // and a full bucket window falls short of it when the header was already in RAM.
+  assert.equal(await started({ bytes: 52 * 1024 * 1024, fromDrive: true }), 12);
+  assert.equal(await started({ bytes: 40 * 1024 * 1024, fromDrive: false }), 20);
 });
 
 const MiB = 1024 ** 2;
