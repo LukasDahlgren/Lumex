@@ -177,10 +177,10 @@ window.createLumexShows = (app) => {
     return filter === SHOW_FILTER || String(filter || "").startsWith(SHOW_PAGE_PREFIX);
   }
 
-  /** Opens a show at its next episode, or at `movie`'s. Back returns to where the page was. */
+  /** Opens a show at the start of its next episode's season, or of `movie`'s. Back returns to where the page was. */
   function openShow(key, movie = null) {
     if (movie || app.activeFilter !== SHOW_PAGE_PREFIX + key) {
-      Object.assign(pageState, { key: "", markup: "", openAt: movie?.episode || null });
+      Object.assign(pageState, { key: "", markup: "", openSeason: movie?.episode?.season ?? null });
     }
     // Back from a show opened out of a search returns to that search.
     app.navigateToView(null, SHOW_PAGE_PREFIX + key, { keepSearch: true });
@@ -301,8 +301,8 @@ window.createLumexShows = (app) => {
 
   /* ---------- Views rendered into #movieList ---------- */
 
-  /** `anchor` is the episode at the shelf's left edge ({ key, offset }), null until the page picks one. */
-  const pageState = { key: "", season: null, showAll: false, anchor: null, openAt: null, markup: "", descriptions: new Map(), guides: new Map() };
+  /** `anchor` is the episode at the shelf's left edge ({ key, offset }), null at the season's first episode. */
+  const pageState = { key: "", season: null, showAll: false, anchor: null, openSeason: null, markup: "", descriptions: new Map(), guides: new Map() };
   /** Longer seasons can be opened out into a list. */
   const SHELF_ONLY_EPISODES = 12;
 
@@ -552,10 +552,9 @@ window.createLumexShows = (app) => {
     }
     const next = nextEpisode(show)?.movie.episode;
     if (pageState.key !== key) {
-      const { openAt } = pageState;
       Object.assign(pageState, {
-        key, showAll: false, openAt: null, season: (openAt || next)?.season ?? show.seasons[0],
-        anchor: openAt && { key: episodeKey(openAt), offset: 0 },
+        key, showAll: false, anchor: null, openSeason: null,
+        season: pageState.openSeason ?? next?.season ?? show.seasons[0],
       });
     }
     const guide = episodeGuide(show);
@@ -603,27 +602,27 @@ window.createLumexShows = (app) => {
     if (comparable === pageState.markup && list.querySelector?.(".show-page")) return;
     pageState.markup = comparable;
     list.innerHTML = markup;
-    pageState.anchor ||= { key: next && next.season === season ? episodeKey(next) : "", offset: 0 };
     const strip = list.querySelector?.(".home-row-strip");
     if (strip) holdShelfPosition(strip);
   }
 
   /**
-   * Keeps the same episode at the shelf's left edge across renders, so the page opens at the next episode
-   * and stays there when TMDB's missing episodes are slotted in before it.
+   * Keeps the same episode at the shelf's left edge across renders, also when TMDB's missing episodes are
+   * slotted in before it. A shelf at its start stays at the start.
    */
   function holdShelfPosition(strip) {
     const cards = [...strip.children];
     const leftEdge = () => strip.getBoundingClientRect().left + (parseFloat(getComputedStyle(strip).paddingLeft) || 0);
     const place = () => {
-      const card = cards.find((el) => el.dataset.episodeKey === pageState.anchor.key);
+      const card = pageState.anchor && cards.find((el) => el.dataset.episodeKey === pageState.anchor.key);
       if (card) strip.scrollLeft += card.getBoundingClientRect().left - leftEdge() - pageState.anchor.offset;
     };
     strip.addEventListener("scroll", () => {
       if (!strip.clientWidth) return;
       const edge = leftEdge();
       const card = cards.find((el) => el.getBoundingClientRect().right > edge + 1);
-      if (card) pageState.anchor = { key: card.dataset.episodeKey, offset: card.getBoundingClientRect().left - edge };
+      pageState.anchor = card && strip.scrollLeft > 1
+        ? { key: card.dataset.episodeKey, offset: card.getBoundingClientRect().left - edge } : null;
     }, { passive: true });
     if (strip.clientWidth) return place();
     // Rendered under an open episode page, where nothing has a size yet.
