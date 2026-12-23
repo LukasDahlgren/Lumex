@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from typing import Literal
 
 LIMIT = 5_000_000_000
-DAYS = {"index": 90, "subtitle": 90, "start": 30, "resume": 7, "tmdb": 7}
+DAYS = {"index": 90, "subtitle": 90, "start": 30, "resume": 2, "tmdb": 7}
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS shared_cache (
     object_id uuid PRIMARY KEY,
@@ -58,10 +58,18 @@ def key(object_id):
 def prune(conn, incoming=0):
     # Independent lock: object deletion must never block normal library sync.
     conn.execute("SELECT pg_advisory_xact_lock(17687102)")
+    # Apply shortened lifetimes to rows stored under older limits. A completed row expires at most
+    # five minutes after created + its lifetime, so this touches nothing once caught up.
+    conn.execute("""UPDATE shared_cache c SET expires = c.created + d.days * interval '1 day'
+        FROM unnest(%s::text[], %s::int[]) AS d(kind, days)
+        WHERE c.kind = d.kind AND c.expires > c.created + d.days * interval '1 day' + interval '5 minutes'""",
+                 (list(DAYS), list(DAYS.values())))
     total = conn.execute("SELECT COALESCE(sum(bytes), 0) AS n FROM shared_cache").fetchone()["n"] + incoming
+    # Expired rows first, then resume windows, openings, and the small kinds last; least recently used first.
     rows = conn.execute("""SELECT object_id, bytes, expires <= now() AS expired FROM shared_cache
         WHERE created < now() - interval '5 minutes' AND (expires <= now() OR %s)
-        ORDER BY expired DESC, touched ASC""", (total > LIMIT,)).fetchall()
+        ORDER BY expired DESC, CASE kind WHEN 'resume' THEN 0 WHEN 'start' THEN 1 ELSE 2 END, touched ASC""",
+        (total > LIMIT,)).fetchall()
     for row in rows:
         if not row["expired"] and total <= LIMIT:
             break

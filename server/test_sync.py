@@ -471,6 +471,70 @@ class SyncTests(unittest.TestCase):
             self.assertEqual(storage.return_value.delete_object.call_count, 3)
             self.assertEqual(post("usage", {}), {"bytes": 150, "limit": 200})  # Only the new reservation remains.
 
+    def cache_row(self, conn, kind, touched_hours, expires="now() + interval '1 day'", created="now() - interval '1 hour'"):
+        # Durations are code-owned literals in these tests, never request input.
+        object_id = uuid.uuid4()
+        conn.execute(f"""INSERT INTO shared_cache(object_id, slot, version, kind, bytes, created, touched, expires, ready)
+            VALUES (%s, %s, %s, %s, 100, {created}, now() - %s * interval '1 hour', {expires}, true)""",
+                     (object_id, uuid.uuid4().hex * 2, "b" * 64, kind, touched_hours))
+        return object_id
+
+    def test_shared_cache_evicts_expired_then_resume_then_start_then_small_kinds(self):
+        cache = backend.shared_cache
+        with patch.object(cache, "storage") as storage, patch.object(cache, "LIMIT", 600):
+            deleted = lambda: [c.kwargs["Key"] for c in storage.return_value.delete_object.call_args_list]
+            with backend.cache_connection() as conn:
+                # Oldest use first: kind, not age, decides which goes for space.
+                index = self.cache_row(conn, "index", 6)
+                subtitle = self.cache_row(conn, "subtitle", 5)
+                tmdb = self.cache_row(conn, "tmdb", 4)
+                start = self.cache_row(conn, "start", 3)
+                older_resume = self.cache_row(conn, "resume", 2)
+                resume = self.cache_row(conn, "resume", 1)
+                expired_index = self.cache_row(conn, "index", 0, expires="now() - interval '1 second'")
+                self.assertTrue(cache.prune(conn))
+                self.assertEqual(deleted(), [cache.key(expired_index)])  # An expired row goes before any live one, even one used later.
+                self.assertTrue(cache.prune(conn, 200))
+                self.assertEqual(deleted()[1:], [cache.key(older_resume), cache.key(resume)])
+                self.assertTrue(cache.prune(conn, 300))
+                self.assertEqual(deleted()[3:], [cache.key(start)])
+                self.assertTrue(cache.prune(conn, 600))
+                self.assertEqual(deleted()[4:], [cache.key(index), cache.key(subtitle), cache.key(tmdb)])
+                self.assertFalse(cache.prune(conn, 601))
+
+    def test_shared_cache_resume_lasts_two_days_and_old_rows_are_shortened(self):
+        cache = backend.shared_cache
+        payload = {"slot": "a" * 64, "version": "b" * 64, "kind": "resume", "bytes": 100}
+        with patch.object(cache, "storage") as storage:
+            storage.return_value.generate_presigned_url.return_value = "https://fixture"
+            reserved = self.client.post("/api/cache/reserve", headers=self.headers, json=payload).json()
+            self.client.post("/api/cache/complete/" + reserved["id"], headers=self.headers)
+            with backend.cache_connection() as conn:
+                hours = conn.execute("""SELECT extract(epoch FROM expires - now()) / 3600 AS h
+                    FROM shared_cache WHERE object_id = %s AND ready""", (reserved["id"],)).fetchone()["h"]
+                self.assertTrue(47 < hours <= 48, hours)
+                conn.execute("TRUNCATE shared_cache")
+                # Stored by a server that kept resume windows for 7 days.
+                stale = self.cache_row(conn, "resume", 1, created="now() - interval '3 days'",
+                                       expires="now() + interval '4 days'")
+                recent = self.cache_row(conn, "resume", 1, created="now() - interval '1 day'",
+                                        expires="now() + interval '6 days'")
+                start = self.cache_row(conn, "start", 1, created="now() - interval '1 day'",
+                                       expires="now() + interval '29 days'")
+            with backend.cache_connection() as conn:
+                cache.prune(conn)
+            with backend.cache_connection() as conn:
+                before = {r["object_id"]: r for r in conn.execute(
+                    "SELECT object_id, created, expires FROM shared_cache").fetchall()}
+                cache.prune(conn)
+                after = {r["object_id"]: r["expires"] for r in conn.execute(
+                    "SELECT object_id, expires FROM shared_cache").fetchall()}
+            storage.return_value.delete_object.assert_called_once_with(Bucket=cache.BUCKET, Key=cache.key(stale))
+            self.assertEqual(set(before), {recent, start})
+            self.assertEqual(before[recent]["expires"], before[recent]["created"] + timedelta(days=2))
+            self.assertGreater(before[start]["expires"], before[start]["created"] + timedelta(days=29))
+            self.assertEqual(after, {k: r["expires"] for k, r in before.items()})  # Idempotent.
+
     def test_playback_diagnostics_round_trip_and_retry(self):
         endpoint = "/api/diagnostics/playback"
         event = {"id": str(uuid.uuid4()), "occurredAt": "2026-12-01T00:00:00Z",
