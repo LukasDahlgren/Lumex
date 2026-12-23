@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from typing import Literal
 
-LIMIT = 5_000_000_000
+LIMIT = 10_000_000_000
 DAYS = {"index": 90, "subtitle": 90, "start": 30, "resume": 2, "tmdb": 7}
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS shared_cache (
