@@ -111,6 +111,8 @@ const api: LumexBridge = {
   connectRemoteHost: (req: RemoteHostConnectRequest) => ipcRenderer.invoke("lumex:connectRemoteHost", req),
   disconnectRemoteHost: () => ipcRenderer.invoke("lumex:disconnectRemoteHost"),
   testRemoteHost: () => ipcRenderer.invoke("lumex:testRemoteHost"),
+  connectSavedRemoteHost: (url: string) => ipcRenderer.invoke("lumex:connectSavedRemoteHost", url),
+  forgetRemoteHost: (url: string) => ipcRenderer.invoke("lumex:forgetRemoteHost", url),
   onRemoteHostState: (cb) => {
     const handler = (_event: IpcRendererEvent, state: RemoteHostState) => cb(state);
     ipcRenderer.on("lumex:remoteHostState", handler);

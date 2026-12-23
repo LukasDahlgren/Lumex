@@ -621,8 +621,10 @@ test("RemoteHostManager end-to-end: login, Drive+local movies, loopback streamin
       const disc = await manager2.disconnect();
       assert.equal(disc.ok, true);
       assert.equal(manager2.isEnabled(), false);
+      assert.equal(gw.events.logoutCount, 0, "disconnecting keeps the sign-in");
+      assert.equal((await manager2.forget(gw.origin)).error, undefined);
       assert.equal(fs.existsSync(path.join(dir, "remote-host.json")), false);
-      assert.ok(gw.events.logoutCount >= 1);
+      assert.equal(gw.events.logoutCount, 1);
     } finally {
       manager2.close();
     }
@@ -718,7 +720,7 @@ test("RemoteHostManager prefetchMovie deduplicates movieInfo and head/tail lease
 const PASSWORD = "super-secret-password-123";
 const FAST = {
   confirmMs: 10, retryMs: [20, 30, 40], unreachableMs: 150, idleCheckMs: 60_000,
-  probeTimeoutMs: 500, playRecheckMs: 100, logoutMs: 300,
+  probeTimeoutMs: 500, playRecheckMs: 100, leaveMs: 300,
 };
 
 async function until(check, label, timeoutMs = 3000) {
@@ -930,27 +932,100 @@ test("waking from sleep rechecks at once", async (t) => {
   await until(() => manager.getState().status === "reconnecting", "reconnecting");
 });
 
-test("disconnect logs out without a body, and quickly when the host is gone", async (t) => {
-  const { manager, gw, create } = await connected(t);
+for (const appDevices of [false, true]) {
+  test(`disconnect keeps the sign-in, and connecting again needs no password (${appDevices ? "new" : "rotating"} gateway)`, async (t) => {
+    const { manager, gw, create, config } = await connected(t, { gateway: { appDevices } });
+    const off = await manager.disconnect();
+    assert.equal(off.state.status, "off");
+    assert.equal(off.state.url, "");
+    assert.equal(manager.isEnabled(), false);
+    assert.deepEqual(await manager.buildLibraryFiles(), []);
+    assert.equal(gw.events.logoutCount, 0);
+    const [host] = off.state.savedHosts;
+    assert.deepEqual([host.url, host.remembered], [gw.origin, true]);
+    assert.ok(Date.parse(host.lastConnectedAt) > 0);
+    assert.equal(config().enabled, false);
+    assert.equal(config().rememberCookieEnc, undefined);
+    assert.doesNotMatch(JSON.stringify(config()), /remember-secret/, "never stored in plain text");
+    manager.close();
+
+    // After a restart it stays disconnected until asked.
+    gw.dropSessions();
+    const next = create();
+    assert.equal(next.manager.getState().status, "off");
+    const logins = gw.events.logins.length;
+    const res = await next.manager.connectSaved(gw.origin);
+    assert.equal(res.ok, true, res.error);
+    assert.equal(res.state.status, "connected");
+    assert.deepEqual(res.state.savedHosts, []);
+    assert.equal(gw.events.logins.length, logins);
+    assert.equal((await next.manager.buildLibraryFiles()).length, 2);
+    assert.equal(config().url, gw.origin);
+    next.manager.close();
+    assert.equal(create().manager.isEnabled(), true);
+  });
+}
+
+test("switching hosts keeps each sign-in", async (t) => {
+  const { manager, gw } = await connected(t);
+  const second = await startMockGateway();
+  t.after(() => second.close());
+  assert.equal((await manager.connect(second.origin, PASSWORD)).ok, true);
+  assert.deepEqual(manager.getState().savedHosts.map((h) => [h.url, h.remembered]), [[gw.origin, true]]);
+  const back = await manager.connectSaved(gw.origin);
+  assert.equal(back.ok, true, back.error);
+  assert.equal(back.state.url, gw.origin);
+  assert.deepEqual(back.state.savedHosts.map((h) => h.url), [second.origin]);
+  // The password for a saved host replaces its device instead of adding one.
+  assert.equal((await manager.connect(second.origin, PASSWORD)).ok, true);
+  assert.ok(second.events.logins[1].remember);
+});
+
+test("a saved host that revoked this computer asks for the password", async (t) => {
+  const { manager, gw } = await connected(t);
+  await manager.disconnect();
+  gw.revokeDevice();
+  const res = await manager.connectSaved(gw.origin);
+  assert.equal(res.ok, false);
+  assert.equal(res.state.status, "signed-out");
+  assert.equal(res.state.url, gw.origin);
+  const [host] = (await manager.disconnect()).state.savedHosts;
+  assert.equal(host.remembered, false);
+});
+
+test("a saved host that is away keeps its sign-in and connects when it is back", async (t) => {
+  const { manager, gw } = await connected(t);
+  await manager.disconnect();
+  await gw.stop();
+  const res = await manager.connectSaved(gw.origin);
+  assert.equal(res.ok, false);
+  assert.equal(res.state.status, "reconnecting");
+  assert.equal(res.state.remembered, true);
+  await gw.start();
+  await until(() => manager.getState().status === "connected", "recovery");
+});
+
+test("forget signs this computer out without a body, and quickly when the host is gone", async (t) => {
+  const { manager, gw, create, dir } = await connected(t);
+  await manager.disconnect();
   manager.close();
-  // A fresh app has no session or CSRF token yet, only the remembered device.
   const next = create();
-  assert.equal(next.manager.isEnabled(), true);
-  const res = await next.manager.disconnect();
+  const res = await next.manager.forget(gw.origin);
   assert.equal(res.error, undefined);
-  assert.equal(res.state.status, "off");
+  assert.deepEqual(res.state.savedHosts, []);
   assert.equal(gw.events.logoutCount, 1);
   assert.deepEqual(gw.events.logoutBodyBytes, [0]);
+  assert.equal(fs.existsSync(path.join(dir, "remote-host.json")), false);
+  assert.equal((await next.manager.connectSaved(gw.origin)).ok, false);
 
   const other = await connected(t);
+  await other.manager.disconnect();
   other.gw.setIntercept(() => true); // accepts connections, never answers
   const started = Date.now();
-  const gone = await other.manager.disconnect();
+  const gone = await other.manager.forget(other.gw.origin);
   assert.ok(Date.now() - started < 1500);
-  assert.equal(gone.ok, true);
   assert.match(gone.error, /didn't confirm/);
-  assert.equal(other.manager.isEnabled(), false);
-  assert.equal(fs.existsSync(path.join(other.dir, "remote-host.json")), false);
+  assert.deepEqual(gone.state.savedHosts, []);
 });
 
 test("a cookie that cannot be decrypted yet is kept and retried", async (t) => {
@@ -1048,5 +1123,10 @@ test("works against the real gateway: sign-in, POSTs, restart, host off, revoke 
 
   assert.equal((await manager.connect(origin, harness.PASSWORD)).ok, true);
   assert.equal((await manager.disconnect()).error, undefined);
-  assert.equal(h.gateway.devices.list().length, 0, "disconnect removes the device on the host");
+  assert.equal(h.gateway.devices.list().length, 1, "disconnect stays remembered on the host");
+  assert.equal((await manager.connectSaved(origin)).ok, true);
+  assert.equal(h.gateway.devices.list().length, 1);
+  await manager.disconnect();
+  assert.equal((await manager.forget(origin)).error, undefined);
+  assert.equal(h.gateway.devices.list().length, 0, "forget removes the device on the host");
 });

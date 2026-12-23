@@ -2,7 +2,9 @@ import { powerMonitor } from "electron";
 import type { RemoteHostActionResponse, RemoteHostConnectRequest, RemoteHostState } from "../../shared/types";
 import {
   connectRemoteHost,
+  connectSavedRemoteHost,
   disconnectRemoteHost,
+  forgetRemoteHost,
   getRemoteHostState,
   handleRemoteHostWake,
   onRemoteHostStateChange,
@@ -55,4 +57,15 @@ export function registerRemoteHostIpcHandlers(ctx: IpcContext): void {
       }
     },
   );
+
+  const savedHostAction = (channel: string, run: (url: string) => Promise<RemoteHostActionResponse>) =>
+    handleTrusted(channel, async (_event, url: unknown): Promise<RemoteHostActionResponse> => {
+      try {
+        return await run(typeof url === "string" ? url : "");
+      } catch (err) {
+        return { ok: false, state: getRemoteHostState(), error: errorMessage(err) };
+      }
+    });
+  savedHostAction("lumex:connectSavedRemoteHost", (url) => connectSavedRemoteHost(url));
+  savedHostAction("lumex:forgetRemoteHost", (url) => forgetRemoteHost(url));
 }

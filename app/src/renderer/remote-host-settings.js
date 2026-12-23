@@ -28,14 +28,56 @@ function initRemoteHostSettings(host) {
   const errorEl = $("remoteHostError");
   const connectGroup = $("remoteHostConnectGroup");
   const connectTitle = $("remoteHostConnectTitle");
+  const savedGroup = $("remoteHostSavedGroup");
+  const savedList = $("remoteHostSavedList");
 
   let busy = false;
   let currentState = null;
+  let savedKey = "";
 
   function setError(message) {
     if (!errorEl) return;
     errorEl.textContent = message || "";
     errorEl.hidden = !message;
+  }
+
+  /** Hosts used before. Labels come from what the user typed, and are only ever set as text. */
+  function renderSavedHosts(state) {
+    if (!savedGroup || !savedList) return;
+    const hosts = Array.isArray(state?.savedHosts) ? state.savedHosts : [];
+    savedGroup.hidden = !hosts.length;
+    const key = JSON.stringify([busy, hosts]);
+    if (key === savedKey) return; // keeps focus and hover while the state updates
+    savedKey = key;
+    savedList.replaceChildren(...hosts.map((saved) => {
+      const make = (tag, className, text) => {
+        const node = document.createElement(tag);
+        node.className = className;
+        if (text) node.textContent = text;
+        return node;
+      };
+      const row = make("div", "settings-card-row setup-settings-row");
+      const text = make("span", "settings-check-text");
+      const last = saved.lastConnectedAt ? new Date(saved.lastConnectedAt).toLocaleDateString(undefined, { dateStyle: "medium" }) : "";
+      const hint = [saved.remembered ? "Signed in" : "Password needed", last && `Last used ${last}`].filter(Boolean).join(" · ");
+      text.append(make("strong", "", saved.hostLabel), make("span", "folder-hint", hint));
+      const button = (className, label, title, run) => {
+        const node = make("button", className, label);
+        node.type = "button";
+        node.title = title;
+        node.disabled = busy;
+        node.setAttribute("aria-label", `${label} ${saved.hostLabel}`);
+        node.addEventListener("click", () => void run(saved));
+        return node;
+      };
+      const actions = make("div", "remote-host-actions");
+      actions.append(
+        button("btn", saved.remembered ? "Connect" : "Sign in", saved.remembered ? "Connect without the password" : "Sign in with the password", handleSavedConnect),
+        button("btn btn-danger-ghost", "Forget", "Remove this host and sign this computer out there", handleForget),
+      );
+      row.append(text, actions);
+      return row;
+    }));
   }
 
   function renderState(state) {
@@ -52,7 +94,9 @@ function initRemoteHostSettings(host) {
     }
     // Written only on change, so the live region does not repeat itself.
     const title = view?.settings.title || "Not connected";
-    const meta = view?.settings.meta || "Connect to another computer running Lumex Browser Access over HTTPS.";
+    const meta = view?.settings.meta || (state?.savedHosts?.length
+      ? "Connect to a saved host, or sign in to another computer below."
+      : "Connect to another computer running Lumex Browser Access over HTTPS.");
     if (statusTitle && statusTitle.textContent !== title) statusTitle.textContent = title;
     if (statusMeta && statusMeta.textContent !== meta) statusMeta.textContent = meta;
     if (statusActions) statusActions.hidden = !view;
@@ -72,6 +116,7 @@ function initRemoteHostSettings(host) {
       refreshBtn.disabled = busy;
     }
     if (disconnectBtn) disconnectBtn.disabled = busy;
+    renderSavedHosts(state);
   }
 
   async function refresh() {
@@ -154,6 +199,56 @@ function initRemoteHostSettings(host) {
       await loadLibrary(false);
     } catch (err) {
       setError(err?.message || "Could not disconnect from remote host.");
+    } finally {
+      busy = false;
+      renderState(currentState);
+    }
+  }
+
+  function askPassword(url) {
+    if (urlInput) urlInput.value = url;
+    passwordInput?.focus();
+  }
+
+  async function handleSavedConnect(saved) {
+    if (busy) return;
+    setError("");
+    if (!saved.remembered && !currentState?.enabled) {
+      askPassword(saved.url);
+      return;
+    }
+    busy = true;
+    renderState(currentState);
+    let state = null;
+    try {
+      const res = await lumex.connectSavedRemoteHost(saved.url);
+      state = res?.state || null;
+      renderState(state);
+      if (res?.ok) showToast(`Connected to ${saved.hostLabel}`, "ok");
+      else if (!state?.enabled) setError(res?.error || "Could not connect to the remote host.");
+      // Even a host that is away replaces the library; its status and retries show from here on.
+      await loadLibrary(false);
+    } catch (err) {
+      setError(err?.message || "Could not connect to the remote host.");
+    } finally {
+      busy = false;
+      renderState(currentState);
+      if (state?.status === "signed-out") askPassword(saved.url);
+    }
+  }
+
+  async function handleForget(saved) {
+    if (busy) return;
+    setError("");
+    busy = true;
+    renderState(currentState);
+    try {
+      const res = await lumex.forgetRemoteHost(saved.url);
+      renderState(res?.state || null);
+      if (urlInput?.value === saved.url) urlInput.value = "";
+      showToast(res?.error || `Forgot ${saved.hostLabel}`, res?.error ? "warn" : "ok");
+    } catch (err) {
+      setError(err?.message || "Could not forget the host.");
     } finally {
       busy = false;
       renderState(currentState);

@@ -7244,7 +7244,7 @@ body.keyboard-nav .episode-file-choice:focus-visible { background: var(--pop-hov
   appearance: none; border: 1px solid var(--border); border-radius: 999px; background: var(--surface);
   color: var(--text-2); font: inherit; font-size: 11.5px; cursor: default; -webkit-app-region: no-drag;
 }
-:is(.remote-host-chip, .remote-host-actions, .remote-host-actions .btn, .remote-host-banner .btn)[hidden] { display: none; }
+:is(.remote-host-chip, .remote-host-actions, .remote-host-actions .btn, #remoteHostSavedGroup, .remote-host-banner .btn)[hidden] { display: none; }
 .remote-host-chip:hover, body.keyboard-nav .remote-host-chip:focus-visible { background: var(--surface-hover); color: var(--text); outline: none; }
 .remote-host-chip .remote-host-dot { width: 6px; height: 6px; margin-top: 0; }
 .remote-host-chip-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

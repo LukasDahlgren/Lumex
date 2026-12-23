@@ -666,9 +666,13 @@
               </div>
               <div class="remote-host-actions" id="remoteHostStatusActions" hidden>
                 <button class="btn" id="remoteHostRefreshBtn" type="button">Refresh</button>
-                <button class="btn btn-danger-ghost" id="remoteHostDisconnectBtn" type="button" title="Forget this host and sign this computer out there">Disconnect</button>
+                <button class="btn btn-danger-ghost" id="remoteHostDisconnectBtn" type="button" title="Stop using this host. It stays saved, so you can connect again without the password">Disconnect</button>
               </div>
             </div>
+          </div>
+          <div class="settings-group" id="remoteHostSavedGroup" hidden>
+            <h5 class="settings-card-title">Saved hosts</h5>
+            <div class="settings-card" id="remoteHostSavedList"></div>
           </div>
           <div class="settings-group" id="remoteHostConnectGroup">
             <h5 class="settings-card-title" id="remoteHostConnectTitle">Connect to host</h5>
@@ -686,7 +690,7 @@
                 <div class="remote-host-connect-row">
                   <button class="btn btn-primary" id="remoteHostConnectBtn" type="button">Connect</button>
                 </div>
-                <p class="folder-hint">Uses the host's HTTPS Web Share Gateway and streams original files directly to this app's player. Your password is used once to sign in and is never saved. The host remembers this computer until you revoke it there or disconnect here; the sign-in is kept encrypted by your operating system.</p>
+                <p class="folder-hint">Uses the host's HTTPS Web Share Gateway and streams original files directly to this app's player. Your password is used once to sign in and is never saved. The host remembers this computer until you revoke it there or forget the host here; the sign-in is kept encrypted by your operating system.</p>
               </div>
             </div>
           </div>

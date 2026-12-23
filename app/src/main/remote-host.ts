@@ -69,6 +69,7 @@ const STREAM_KEEPALIVE_MS = 10_000; // a host that vanished mid-stream then show
 const RATE_WINDOW_MS = 4_000;
 const RATE_IDLE_MS = 2_000; // no bytes for this long means the player's buffer is full, not a slow link
 const MAX_UNLOCK_ATTEMPTS = 5;
+const MAX_SAVED_HOSTS = 20;
 
 const DEFAULT_TIMINGS = {
   /** Wait before rechecking a failed request, so one hiccup never shows as a lost connection. */
@@ -80,7 +81,8 @@ const DEFAULT_TIMINGS = {
   probeTimeoutMs: 8_000,
   /** How long Play waits for a recheck while the host is away. */
   playRecheckMs: 2_500,
-  logoutMs: 4_000,
+  /** Longest wait for the host when leaving or forgetting it. */
+  leaveMs: 4_000,
 };
 
 /** Result of asking the host whether it is there and still accepts this device. */
@@ -99,6 +101,18 @@ interface StoredRemoteHostConfig {
   enabled: boolean;
   url: string;
   rememberCookieEnc?: string;
+  /** Hosts used before, newest first, with the sign-ins that still work there. */
+  saved?: Array<{ url: string; rememberCookieEnc?: string; lastConnectedAt?: string }>;
+}
+
+/** A host this computer used before and is not connected to now. */
+interface SavedHost {
+  origin: string;
+  hostLabel: string;
+  /** The sign-in, encrypted for disk and, when it was needed this run, in plain text. Either can be missing. */
+  enc: string;
+  cookie: string;
+  lastConnectedAt: string | null;
 }
 
 export interface RemoteHostSecretStore {
@@ -517,6 +531,7 @@ export class RemoteHostManager {
   /** The cookie that is safely on disk, and its encrypted form. */
   private storedCookie = "";
   private storedCookieEnc = "";
+  private savedHosts: SavedHost[] = [];
 
   private link: "connecting" | "connected" | "lost" | "host-off" = "connecting";
   private unreachable = false;
@@ -580,12 +595,25 @@ export class RemoteHostManager {
       const file = this.configPath();
       if (!fs.existsSync(file)) return;
       const raw = JSON.parse(fs.readFileSync(file, "utf8")) as Partial<StoredRemoteHostConfig>;
-      if (!raw || typeof raw !== "object" || raw.enabled !== true || typeof raw.url !== "string") return;
+      if (!raw || typeof raw !== "object") return;
+      for (const item of Array.isArray(raw.saved) ? raw.saved.slice(0, MAX_SAVED_HOSTS) : []) {
+        const host = normalizeRemoteHostUrl(typeof item?.url === "string" ? item.url : "", this.allowInsecure);
+        if (!host.ok || this.savedHosts.some((h) => h.origin === host.origin)) continue;
+        this.savedHosts.push({
+          origin: host.origin,
+          hostLabel: host.hostLabel,
+          enc: typeof item.rememberCookieEnc === "string" ? item.rememberCookieEnc : "",
+          cookie: "",
+          lastConnectedAt: typeof item.lastConnectedAt === "string" && Number.isFinite(Date.parse(item.lastConnectedAt)) ? item.lastConnectedAt : null,
+        });
+      }
+      if (raw.enabled !== true || typeof raw.url !== "string") return;
       const normalized = normalizeRemoteHostUrl(raw.url, this.allowInsecure);
       if (!normalized.ok) return;
       this.enabled = true;
       this.origin = normalized.origin;
       this.hostLabel = normalized.hostLabel;
+      this.savedHosts = this.savedHosts.filter((h) => h.origin !== this.origin);
       if (typeof raw.rememberCookieEnc === "string" && raw.rememberCookieEnc) {
         this.lockedCookieEnc = raw.rememberCookieEnc;
         this.unlockStoredCookie();
@@ -614,31 +642,53 @@ export class RemoteHostManager {
     }
   }
 
+  /** Returns "" when the OS cannot encrypt right now. */
+  private encryptCookie(cookie: string): string {
+    if (!this.secrets.isAvailable()) return "";
+    try {
+      return this.secrets.encrypt(cookie);
+    } catch (err) {
+      diagnosticLog("app", `[RemoteHost] Could not encrypt remember cookie: ${err instanceof Error ? err.message : String(err)}`);
+      return "";
+    }
+  }
+
   private saveConfig(): void {
     const file = this.configPath();
-    if (!this.enabled || !this.origin) {
+    const active = this.enabled && Boolean(this.origin);
+    if (!active) {
       this.storedCookie = "";
       this.storedCookieEnc = "";
+    }
+    if (!active && !this.savedHosts.length) {
       try { fs.unlinkSync(file); } catch { /* already gone */ }
       return;
     }
     let enc = "";
-    if (!this.rememberCookie) {
+    if (!active) {
+      enc = "";
+    } else if (!this.rememberCookie) {
       enc = this.lockedCookieEnc;
     } else if (this.rememberCookie === this.storedCookie) {
       enc = this.storedCookieEnc;
-    } else if (this.secrets.isAvailable()) {
-      try {
-        enc = this.secrets.encrypt(this.rememberCookie);
-      } catch (err) {
-        diagnosticLog("app", `[RemoteHost] Could not encrypt remember cookie: ${err instanceof Error ? err.message : String(err)}`);
-      }
+    } else {
+      enc = this.encryptCookie(this.rememberCookie);
+    }
+    for (const host of this.savedHosts) {
+      if (!host.enc && host.cookie) host.enc = this.encryptCookie(host.cookie);
     }
     const payload: StoredRemoteHostConfig = {
       version: 1,
-      enabled: true,
-      url: this.origin,
+      enabled: active,
+      url: active ? this.origin : "",
       ...(enc ? { rememberCookieEnc: enc } : {}),
+      ...(this.savedHosts.length ? {
+        saved: this.savedHosts.map((h) => ({
+          url: h.origin,
+          ...(h.enc ? { rememberCookieEnc: h.enc } : {}),
+          ...(h.lastConnectedAt ? { lastConnectedAt: h.lastConnectedAt } : {}),
+        })),
+      } : {}),
     };
     try {
       fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -696,6 +746,12 @@ export class RemoteHostManager {
       movieCount: this.moviesById.size,
       lastSyncedAt: this.lastSyncedAt,
       error: this.isDown() && this.enabled ? this.problemText() : null,
+      savedHosts: this.savedHosts.map((h) => ({
+        url: h.origin,
+        hostLabel: h.hostLabel,
+        remembered: Boolean(h.enc || h.cookie),
+        lastConnectedAt: h.lastConnectedAt,
+      })),
     };
   }
 
@@ -1302,7 +1358,8 @@ export class RemoteHostManager {
     let nextCsrf = "";
     // Signing in again to the same host: show it the old device so it is replaced, not listed twice.
     if (origin === this.origin && !this.rememberCookie) this.unlockStoredCookie();
-    const oldRemember = origin === this.origin ? this.rememberCookie : "";
+    const savedHost = this.savedHosts.find((h) => h.origin === origin);
+    const oldRemember = origin === this.origin ? this.rememberCookie : savedHost ? this.savedHostCookie(savedHost) : "";
     try {
       const loginBody = Buffer.from(JSON.stringify({ password, rememberDevice: true }), "utf8");
       const loginRes = await this.requestBuffered("POST", "/login", {
@@ -1358,23 +1415,15 @@ export class RemoteHostManager {
       };
     }
 
-    // Switching hosts? Cleanly release any previous remote streams and caches first.
-    this.releaseAllLeases();
-    this.clearArtCache();
-    this.movieInfoCache.clear();
-    this.movieInfoInFlight.clear();
-    this.library = null;
-    this.moviesById.clear();
-
+    // Switching hosts keeps the previous one's sign-in; signing in again to the same host replaces it.
+    await this.leaveHost(origin !== this.origin);
+    this.savedHosts = this.savedHosts.filter((h) => h.origin !== origin);
     this.enabled = true;
     this.origin = origin;
     this.hostLabel = hostLabel;
     this.sessionCookie = nextSession;
     this.rememberCookie = nextRemember;
     this.csrfToken = nextCsrf;
-    this.lockedCookieEnc = "";
-    this.unlockFailures = 0;
-    this.resetConnection();
     this.saveConfig();
     this.publishState();
 
@@ -1404,71 +1453,133 @@ export class RemoteHostManager {
     this.libraryFetchInFlight = null;
   }
 
-  /** Tell the host to forget this device. Returns whether it confirmed. */
-  private async logout(): Promise<boolean> {
-    const epoch = this.epoch;
-    if (this.sessionCookie && !this.csrfToken) await this.ensureSession();
-    for (let tries = 0; tries < 2; tries += 1) {
-      if (epoch !== this.epoch) return false; // timed out meanwhile; never sign out of the next host
-      const cookies = this.sentCookies(true);
-      if (!cookies.header) return true; // the host already dropped it
-      // The gateway refuses a logout that has a body.
-      const res = await this.requestBuffered("POST", "/logout", {
-        headers: { Accept: "application/json", "Content-Length": "0", ...this.postHeaders() },
-        cookies,
-        timeoutMs: this.timings.logoutMs,
-        untracked: true,
+  /**
+   * Stop using the current host: release its streams and drop everything held in memory for it. `keep` moves
+   * it to the saved hosts with its sign-in, so it can be connected again without the password.
+   */
+  private async leaveHost(keep: boolean): Promise<void> {
+    this.stopTimers();
+    this.releaseAllLeases();
+    if (keep && this.origin && this.sessionRestoreInFlight) {
+      // An older gateway may be replacing the remember cookie right now. Saving the old one would lose the sign-in.
+      let timer: NodeJS.Timeout | undefined;
+      const limit = new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, this.isDown() ? Math.min(1_500, this.timings.leaveMs) : this.timings.leaveMs);
       });
-      if (res.status === 200) return true;
-      if ((res.status !== 401 && res.status !== 403) || (await this.ensureSession()) !== "ok") return false;
+      await Promise.race([this.sessionRestoreInFlight.catch(() => undefined), limit]);
+      clearTimeout(timer);
     }
-    return false;
+    if (keep && this.origin) {
+      const origin = this.origin;
+      this.savedHosts = [{
+        origin,
+        hostLabel: this.hostLabel,
+        enc: this.lockedCookieEnc || (this.rememberCookie && this.rememberCookie === this.storedCookie ? this.storedCookieEnc : ""),
+        cookie: this.rememberCookie,
+        lastConnectedAt: this.lastOkAtMs ? new Date(this.lastOkAtMs).toISOString() : null,
+      }, ...this.savedHosts.filter((h) => h.origin !== origin)].slice(0, MAX_SAVED_HOSTS);
+    }
+    this.enabled = false;
+    this.origin = "";
+    this.hostLabel = "";
+    this.sessionCookie = "";
+    this.rememberCookie = "";
+    this.storedCookie = "";
+    this.storedCookieEnc = "";
+    this.lockedCookieEnc = "";
+    this.unlockFailures = 0;
+    this.csrfToken = "";
+    this.lastOkAtMs = 0;
+    this.lastSyncedAt = null;
+    this.lastFetchedMs = 0;
+    this.library = null;
+    this.moviesById.clear();
+    this.movieInfoCache.clear();
+    this.movieInfoInFlight.clear();
+    this.clearArtCache();
+    this.resetConnection();
   }
 
+  /** Stop using the host but stay remembered there, so connectSaved() needs no password. */
   async disconnect(): Promise<RemoteHostActionResponse> {
     this.ensureConfigLoaded();
-    const hostLabel = this.hostLabel;
-    const wasDown = this.isDown();
     this.disconnecting = true;
-    let forgotten = true;
     try {
-      this.stopTimers();
-      this.releaseAllLeases();
-      if (!this.rememberCookie) this.unlockStoredCookie();
-      if (this.origin && (this.sessionCookie || this.rememberCookie)) {
-        // Best effort: a host that does not answer must not hold up disconnecting here.
-        let timer: NodeJS.Timeout | undefined;
-        const limit = new Promise<boolean>((resolve) => {
-          timer = setTimeout(() => resolve(false), wasDown ? Math.min(1_500, this.timings.logoutMs) : this.timings.logoutMs);
-        });
-        forgotten = await Promise.race([this.logout().catch(() => false), limit]);
-        clearTimeout(timer);
-      }
-      this.enabled = false;
-      this.origin = "";
-      this.hostLabel = "";
-      this.sessionCookie = "";
-      this.rememberCookie = "";
-      this.lockedCookieEnc = "";
-      this.unlockFailures = 0;
-      this.csrfToken = "";
-      this.lastSyncedAt = null;
-      this.lastFetchedMs = 0;
-      this.library = null;
-      this.moviesById.clear();
-      this.movieInfoCache.clear();
-      this.clearArtCache();
-      this.resetConnection();
+      await this.leaveHost(true);
       this.saveConfig();
       this.closeProxyServer();
     } finally {
       this.disconnecting = false;
     }
     this.publishState();
+    return { ok: true, state: this.getState() };
+  }
+
+  /** Connect to a host used before with the sign-in it still remembers. */
+  async connectSaved(rawUrl: string): Promise<RemoteHostActionResponse> {
+    this.ensureConfigLoaded();
+    const normalized = normalizeRemoteHostUrl(rawUrl, this.allowInsecure);
+    const find = () => this.savedHosts.find((h) => normalized.ok && h.origin === normalized.origin);
+    if (!find()) return { ok: false, state: this.getState(), error: "That host is no longer saved." };
+    await this.leaveHost(true);
+    const host = find();
+    if (!host) return { ok: false, state: this.getState(), error: "That host is no longer saved." };
+    this.savedHosts = this.savedHosts.filter((h) => h !== host);
+    this.enabled = true;
+    this.origin = host.origin;
+    this.hostLabel = host.hostLabel;
+    this.rememberCookie = host.cookie;
+    if (host.cookie) {
+      this.storedCookie = host.enc ? host.cookie : "";
+      this.storedCookieEnc = host.enc;
+    } else {
+      this.lockedCookieEnc = host.enc;
+      this.needsAuth = !host.enc;
+    }
+    this.saveConfig();
+    this.publishState();
+    await this.ensureProxyServer();
+    const outcome = await this.retryNow();
+    return outcome === "ok"
+      ? { ok: true, state: this.getState() }
+      : { ok: false, state: this.getState(), error: this.problemText(outcome) };
+  }
+
+  private savedHostCookie(host: SavedHost): string {
+    if (!host.cookie && host.enc && this.secrets.isAvailable()) {
+      try { host.cookie = this.secrets.decrypt(host.enc); } catch { /* locked; the caller goes on without it */ }
+    }
+    return host.cookie;
+  }
+
+  /** Remove a saved host here and ask it to forget this computer. */
+  async forget(rawUrl: string): Promise<RemoteHostActionResponse> {
+    this.ensureConfigLoaded();
+    const normalized = normalizeRemoteHostUrl(rawUrl, this.allowInsecure);
+    const host = this.savedHosts.find((h) => normalized.ok && h.origin === normalized.origin);
+    if (!host) return { ok: true, state: this.getState() };
+    const signedIn = Boolean(host.enc || host.cookie);
+    const cookie = this.savedHostCookie(host);
+    this.savedHosts = this.savedHosts.filter((h) => h !== host);
+    this.saveConfig();
+    this.publishState();
+    // The remember cookie alone identifies the device, so no session or CSRF token is needed. The gateway
+    // refuses a logout that has a body.
+    const confirmed = !signedIn || (Boolean(cookie) && await this.requestBuffered("POST", "/logout", {
+      origin: host.origin,
+      headers: {
+        Accept: "application/json",
+        "Content-Length": "0",
+        Origin: host.origin,
+        "Sec-Fetch-Site": "same-origin",
+        Cookie: `${COOKIE_REMEMBER}=${cookie}`,
+      },
+      timeoutMs: this.timings.leaveMs,
+    }).then((res) => res.status === 200, () => false));
     return {
       ok: true,
       state: this.getState(),
-      ...(forgotten ? {} : { error: `Disconnected, but ${hostLabel} didn't confirm. Remove this computer in Sharing on the host.` }),
+      ...(confirmed ? {} : { error: `Forgot ${host.hostLabel} here, but it didn't confirm. Revoke this computer in Sharing on the host.` }),
     };
   }
 
@@ -2974,6 +3085,8 @@ export const handleRemoteHostWake = (): void => defaultManager.handleWake();
 export const connectRemoteHost = (url: string, password: string): Promise<RemoteHostActionResponse> =>
   defaultManager.connect(url, password);
 export const disconnectRemoteHost = (): Promise<RemoteHostActionResponse> => defaultManager.disconnect();
+export const connectSavedRemoteHost = (url: string): Promise<RemoteHostActionResponse> => defaultManager.connectSaved(url);
+export const forgetRemoteHost = (url: string): Promise<RemoteHostActionResponse> => defaultManager.forget(url);
 export const testRemoteHost = (): Promise<RemoteHostActionResponse> => defaultManager.testConnection();
 export const getRemoteLibraryFiles = (forceRefresh = false): Promise<LibraryFilePayload[]> =>
   defaultManager.buildLibraryFiles(forceRefresh);

@@ -379,6 +379,16 @@ export interface RemoteHostState {
   movieCount: number;
   lastSyncedAt: string | null;
   error: string | null;
+  /** Hosts used before and not connected now, newest first. */
+  savedHosts: SavedRemoteHost[];
+}
+
+export interface SavedRemoteHost {
+  url: string;
+  hostLabel: string;
+  /** True when a sign-in is kept, so connecting needs no password unless the host revoked it. */
+  remembered: boolean;
+  lastConnectedAt: string | null;
 }
 
 export interface RemoteHostConnectRequest {
@@ -1180,6 +1190,8 @@ export interface LumexBridge {
   connectRemoteHost: (req: RemoteHostConnectRequest) => Promise<RemoteHostActionResponse>;
   disconnectRemoteHost: () => Promise<RemoteHostActionResponse>;
   testRemoteHost: () => Promise<RemoteHostActionResponse>;
+  connectSavedRemoteHost: (url: string) => Promise<RemoteHostActionResponse>;
+  forgetRemoteHost: (url: string) => Promise<RemoteHostActionResponse>;
   onRemoteHostState: (cb: (state: RemoteHostState) => void) => () => void;
   getLibrary: () => Promise<LibraryResponse>;
   syncDrive: () => Promise<LibraryResponse>;
