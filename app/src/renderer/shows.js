@@ -152,18 +152,17 @@ window.createLumexShows = (app) => {
   }
 
   /**
-   * Continue Watching with one entry per show: its resumable episode, or the next episode after one
-   * that was finished. Movies keep their own entries. Each item gets `_continueAt` for ordering.
+   * Continue Watching with one entry per show that has an episode stopped partway. A next episode
+   * that was never started stays out; its show leads the TV Shows shelf instead. Movies keep their
+   * own entries. Each item gets `_continueAt` for ordering.
    */
   function continueWatching(movies) {
     const out = movies.filter((m) => !isEpisode(m) && app.hasResumeTimestamp(m));
     for (const m of out) m._continueAt = m.progress?.lastPlayedAt || "";
     for (const show of buildShows().values()) {
-      if (!show.lastPlayedAt) continue;
       const next = nextEpisode(show);
-      if (!next || next.movie.archived) continue;
-      next.movie._continueAt = next.resume ? (next.movie.progress?.lastPlayedAt || show.lastPlayedAt) : show.lastPlayedAt;
-      next.movie._upNext = !next.resume;
+      if (!next?.resume) continue;
+      next.movie._continueAt = next.movie.progress?.lastPlayedAt || show.lastPlayedAt;
       out.push(next.movie);
     }
     return out;
@@ -272,9 +271,13 @@ window.createLumexShows = (app) => {
       </button>`;
   }
 
-  /** The TV Shows shelf on Home: show posters, most recently watched first. */
+  /**
+   * The TV Shows shelf on Home: started shows with an episode left to watch, most recently watched
+   * first, then shows never started, then finished ones and those without episodes.
+   */
   function homeRowHtml() {
-    const shows = sortedShows("watched");
+    const rank = new Map([...buildShows().values()].map((show) => [show, !nextEpisode(show) ? 2 : show.lastPlayedAt ? 0 : 1]));
+    const shows = sortedShows("watched").sort((a, b) => rank.get(a) - rank.get(b));
     if (!shows.length) return "";
     return `
       <section class="home-row" data-home-row="shows" aria-labelledby="homeRowTitle-shows">
@@ -292,7 +295,7 @@ window.createLumexShows = (app) => {
   /** Extra line on a landscape Continue Watching card for an episode. */
   function landscapeMetaHtml(m) {
     if (!isEpisode(m)) return "";
-    const label = [m._upNext ? "Up next" : "", episodeCode(m.episode), m.episode.episodeTitle].filter(Boolean).join(" · ");
+    const label = [episodeCode(m.episode), m.episode.episodeTitle].filter(Boolean).join(" · ");
     return `<div class="card-art-row"><span class="card-art-meta">${app.escapeHtml(label)}</span></div>`;
   }
 

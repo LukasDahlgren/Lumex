@@ -506,15 +506,19 @@ const showFixture = (t, episodes) => {
 };
 const watched = (lastPlayedAt) => ({ positionSec: 0, watched: true, lastPlayedAt });
 
-test("Continue Watching preloads the next episode of a show, one entry per show", async (t) => {
-  const f = showFixture(t, [
+test("the next episode of a started show preloads, after anything in Continue Watching", async (t) => {
+  const episodes = [
     ["Show.S01E10.mkv", null],
     ["Show.S01E09.mkv", null],
     ["Show.S01E08.mkv", watched("2026-12-20")],
     ["Show.S00E01.mkv", null],
-    ["Other.S01E01.mkv", { positionSec: 200, durationSec: 3000, lastPlayedAt: "2026-12-10" }],
     ["Unplayed.S01E01.mkv", null],
-  ]);
+  ];
+  const partway = showFixture(t, [...episodes, ["Other.S01E01.mkv", { positionSec: 200, durationSec: 3000, lastPlayedAt: "2026-12-10" }]]);
+  partway.scheduleContinueWatchingPrefetch();
+  assert.deepEqual([...partway.state.continuing], ["Other.S01E01.mkv"]);
+  t.mock.timers.reset();
+  const f = showFixture(t, episodes);
   f.scheduleContinueWatchingPrefetch();
   f.advance(1500);
   assert.deepEqual([...f.state.continuing], ["Show.S01E09.mkv"]);

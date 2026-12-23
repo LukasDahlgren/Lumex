@@ -427,8 +427,8 @@ interface ShelfItem {
 }
 
 /**
- * What Continue Watching shows, most recent first: resumable movies, and one episode per started show.
- * Mirrors nextEpisode and continueWatching in shows.js.
+ * What is worth preloading, most recent first: everything in Continue Watching, then the next episode
+ * of each started show without a resumable one. Mirrors nextEpisode and continueWatching in shows.js.
  */
 function continueShelf(items: ShelfItem[]): Array<{ path: string; at: string; upNext: boolean }> {
   const playedAt = (item: ShelfItem) => item.progress?.lastPlayedAt || "";
@@ -473,7 +473,7 @@ function continueShelf(items: ShelfItem[]): Array<{ path: string; at: string; up
     const next = order.slice(last + 1).find(unwatched) ?? order.find(unwatched) ?? episodes.find(unwatched);
     if (next) shelf.push({ path: next.path, at: showAt, upNext: true });
   }
-  return shelf.sort((a, b) => b.at.localeCompare(a.at));
+  return shelf.sort((a, b) => Number(a.upNext) - Number(b.upNext) || b.at.localeCompare(a.at));
 }
 
 /** Rebuild the idle queue from the current shelf membership, without restarting warm movies. */

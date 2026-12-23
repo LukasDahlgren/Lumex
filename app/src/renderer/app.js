@@ -1134,8 +1134,7 @@ function movieItemScope(item) {
 function activateMovieItem(item, movie, idx) {
   // Enter on an arrow-key selection has no focused card.
   const onShowPage = Boolean((item || $("movieList").querySelector(`[data-idx="${idx}"]`))?.matches(".episode-card"));
-  // An "Up next" episode in Continue Watching starts playing, like a resumable card.
-  if (onShowPage || (isContinueWatchingItem(item) && (resumePosition(movie.progress) || (LumexShows.isEpisode(movie) && movie._upNext)))) {
+  if (onShowPage || (isContinueWatchingItem(item) && resumePosition(movie.progress))) {
     if (playback.launchingMoviePath === movie.path || focusLivePlayback(movie)) return;
     // An external player we cannot raise: show the movie page rather than starting a second copy.
     if (playback.activePlayback.some((entry) => entry.path === movie.path)) {
@@ -1787,7 +1786,7 @@ function renderMovies(opts = {}) {
     if (activeAll.length > 0) {
       const livePaths = new Set(playback.activePlayback.map((session) => session.path));
       // The movie in the player leads the shelf; the rest follow the last time they played.
-      // One entry per show (its resumable or next episode) alongside movies with a resume point.
+      // One entry per show (its resumable episode) alongside movies with a resume point.
       const continueMovies = LumexShows.continueWatching(activeAll)
         .sort((a, b) => (livePaths.has(b.path) - livePaths.has(a.path))
           || (b._continueAt || "").localeCompare(a._continueAt || ""));

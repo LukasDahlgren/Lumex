@@ -90,17 +90,35 @@ test("next episode: resume first, then the one after the last played, never a sp
   assert.equal(shows.nextEpisode(shows.buildShows(movies).get("show")), null);
 });
 
-test("Continue Watching has one entry per started show and keeps movies with resume points", () => {
+test("Continue Watching lists a show only while an episode is partway, and keeps movies with resume points", () => {
   const a1 = ep("Alpha", 1, 1, watched("2026-02-01T10:00:00Z"));
   const a2 = ep("Alpha", 1, 2);
-  const b1 = ep("Beta", 1, 1); // never started: not in Continue Watching
+  const b1 = ep("Beta", 1, 1);
   const movie = { path: "Film.mkv", name: "Film.mkv", isVideo: true, episode: null, progress: { positionSec: 300, lastPlayedAt: "2026-02-02" } };
   const movies = [a1, a2, b1, movie];
   const { shows } = load(movies);
-  const items = shows.continueWatching(movies);
-  assert.deepEqual(plain(items.map((m) => m.path).sort()), [a2.path, movie.path].sort());
-  assert.equal(a2._upNext, true);
-  assert.equal(a2._continueAt, "2026-02-01T10:00:00Z");
+  const paths = () => plain(shows.continueWatching(movies).map((m) => m.path).sort());
+  assert.deepEqual(paths(), [movie.path], "a next episode nobody started is not listed");
+  a2.progress = { watched: false, positionSec: 600, durationSec: 2700, lastPlayedAt: "2026-02-03" };
+  shows.invalidate();
+  assert.deepEqual(paths(), [a2.path, movie.path].sort());
+  assert.equal(a2._continueAt, "2026-02-03");
+  a2.progress = watched("2026-02-03");
+  shows.invalidate();
+  assert.deepEqual(paths(), [movie.path]);
+});
+
+test("the Home TV Shows shelf leads with shows that have a next episode, then unstarted, then finished", () => {
+  const movies = [
+    ep("Finished", 1, 1, watched("2026-05-01")),
+    ep("Another New", 1, 1),
+    ep("Older", 1, 1, watched("2026-03-01")), ep("Older", 1, 2),
+    ep("Partway", 1, 1, { watched: false, positionSec: 600, durationSec: 2700, lastPlayedAt: "2026-04-01" }),
+    ep("Brand New", 1, 1),
+  ];
+  const { shows } = load(movies);
+  const keys = [...shows.homeRowHtml().matchAll(/data-show-key="([^"]+)"/g)].map((match) => match[1]);
+  assert.deepEqual(keys, ["partway", "older", "another new", "brand new", "finished"]);
 });
 
 test("movie lists leave episodes to TV Shows except in folders, search, history and archived", () => {
