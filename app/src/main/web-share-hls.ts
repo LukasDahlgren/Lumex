@@ -108,6 +108,7 @@ import {
 } from "./web-share-hls-playlist";
 import { ContinuousHlsSession, HANDOFF_MAX_SEGMENTS, SEGMENT_FIRST_BYTE_TIMEOUT_MS } from "./web-share-hls-session";
 import { HlsSourceCache } from "./web-share-hls-source-cache";
+import { toolBuildIdentity } from "./web-share-hls-tool-id";
 import { isWebShareProfiling, profileEvent, registerProfileSessions } from "./web-share-profile";
 import {
   Semaphore,
@@ -244,7 +245,7 @@ export interface WebShareHlsOptions {
 
 // ---------- Constants ----------
 
-type InspectionRead = (start: number, end: number) => Promise<Buffer>;
+type InspectionRead = (start: number, end: number, signal?: AbortSignal) => Promise<Buffer>;
 const MAX_INSPECTION_RANGE_BYTES = 25 * 1024 * 1024;
 
 const MAX_PROBE_OUTPUT = 2 * 1024 * 1024;
@@ -489,6 +490,8 @@ export class WebShareHls implements WebShareStreaming {
       // Checked once per run: do it now instead of during the first Play.
       if (bin) void Promise.allSettled([canEncodeRawNvenc(bin, false, "h264_nvenc"), detectToneMapSupport(bin), detectFlacSupport(bin)]);
     }
+    // Read once per run, so the first start does not wait for it.
+    for (const bin of [opts.ffprobePath ?? findFfprobe(), opts.ffmpegPath ?? findFfmpeg()]) if (bin) void toolBuildIdentity(bin);
     if (isWebShareProfiling()) registerProfileSessions(() => [...this.sessions].map((s) => s.profileSnapshot()));
   }
 
@@ -544,10 +547,10 @@ export class WebShareHls implements WebShareStreaming {
     // retain their parsed results, without retaining the raw probe and Cues buffers.
     const ranges: { start: number; end: number; bytes: Buffer }[] = [];
     let remaining = MAX_INSPECTION_RANGE_BYTES;
-    const read: InspectionRead = async (start, end) => {
+    const read: InspectionRead = async (start, end, signal) => {
       const hit = ranges.find((range) => range.start <= start && range.end >= end);
       if (hit) return hit.bytes.subarray(start - hit.start, end - hit.start + 1);
-      const bytes = await readRange(source, start, end);
+      const bytes = await readRange(source, start, end, signal);
       if (bytes.length > 0 && bytes.length === end - start + 1 && bytes.length <= remaining) {
         ranges.push({ start, end, bytes });
         remaining -= bytes.length;
@@ -934,7 +937,7 @@ export class WebShareHls implements WebShareStreaming {
     // With its init stored, the master need not wait for this pipeline's own.
     const initKey = `${variantName(variant)}|${tc.capKey}`;
     if (!entry.inits.has(initKey) && !entry.pendingInits.has(initKey)) {
-      const init = await this.storedInit(source, this.storedInitName(source, plan, layout, variant, tc.options));
+      const init = await this.storedInit(source, await this.storedInitName(source, plan, layout, variant, tc.options));
       if (init && !entry.inits.has(initKey)) entry.inits.set(initKey, Promise.resolve(init));
     }
     signal.throwIfAborted();
@@ -1060,8 +1063,10 @@ export class WebShareHls implements WebShareStreaming {
       onInit: inits.has(initKey) ? undefined : (init) => {
         if (!inits.has(initKey)) {
           inits.set(initKey, Promise.resolve(init));
-          const name = this.storedInitName(o.source, plan, o.layout, variant, tc?.options);
-          if (name && extractInitSegment(init)?.length === init.length) o.source.derived!.write(name, init);
+          if (o.source.derived && extractInitSegment(init)?.length === init.length) {
+            void this.storedInitName(o.source, plan, o.layout, variant, tc?.options)
+              .then((name) => { if (name) o.source.derived!.write(name, init); }, () => {});
+          }
         }
         finishInit?.();
       },
@@ -1828,17 +1833,34 @@ export class WebShareHls implements WebShareStreaming {
   private async runProbe(source: WebShareSource, profiles: Map<number, string>, read?: InspectionRead, signal?: AbortSignal): Promise<MoviePlan> {
     const bin = this.opts.ffprobePath ?? findFfprobe();
     if (!bin) throw new Error("FFprobe is not available");
-    const storedName = source.derived && `probe|${toolIdentity(bin)}|${buildProbeArgs().join(" ")}`;
+    const tool = source.derived && await toolBuildIdentity(bin);
+    // An unknown FFprobe build stores and reuses nothing.
+    const storedName = tool && `probe|${tool}|${buildProbeArgs().join(" ")}`;
     const stored = storedName && await source.derived!.read(storedName);
     signal?.throwIfAborted();
     if (stored) return this.planFromProbe(JSON.parse(stored.toString("utf8")) as ProbeOutput, source, profiles);
     const shared = storedName
-      ? source.derived!.readShared?.(storedName, signal).then((data) => data && JSON.parse(data.toString("utf8")) as ProbeOutput)
-        .catch(() => undefined)
+      ? source.derived!.readShared?.(storedName, signal).then(usableProbe).catch(() => undefined)
       : undefined;
-    // Read either way: the header is checked here, and the index readers use the same bytes.
+    // Without a usable shared result the header is checked here, and the index readers use the same bytes.
     const prefixEnd = Math.min(source.size, PROBE_PREFIX_BYTES) - 1;
-    const prefix = await (read ? read(0, prefixEnd) : readRange(source, 0, prefixEnd, signal));
+    const stopPrefix = new AbortController();
+    const prefixSignal = signal ? AbortSignal.any([signal, stopPrefix.signal]) : stopPrefix.signal;
+    const reading = read ? read(0, prefixEnd, prefixSignal) : readRange(source, 0, prefixEnd, prefixSignal);
+    // A usable shared result ends the wait, like a stored one: the source's header was checked
+    // when it was opened (driveMovieReady). Its prefix read is stopped, not left downloading.
+    let early: ProbeOutput | undefined;
+    if (shared) {
+      const prefixDone = reading.then(() => undefined);
+      early = await Promise.race([prefixDone, shared.then((hit) => hit ?? prefixDone)]);
+    }
+    if (early) {
+      stopPrefix.abort();
+      reading.catch(() => {});
+      signal?.throwIfAborted();
+      return this.planFromProbe(early, source, profiles);
+    }
+    const prefix = await reading;
     signal?.throwIfAborted();
     // The same passive header gate as playback, before any parser sees the bytes.
     assertVideoHeader(prefix.subarray(0, HEADER_BYTES), source.name);
@@ -1896,13 +1918,15 @@ export class WebShareHls implements WebShareStreaming {
    * exact worker arguments and, for NVENC, the driver that writes the parameter sets. Undefined when
    * it is not stored; VideoToolbox decoding also uses making the init as its trial.
    */
-  private storedInitName(source: WebShareSource, plan: MoviePlan, layout: MatroskaLayout, variant: VariantKey, tc?: SegmentTranscodeOptions): string | undefined {
+  private async storedInitName(source: WebShareSource, plan: MoviePlan, layout: MatroskaLayout, variant: VariantKey, tc?: SegmentTranscodeOptions): Promise<string | undefined> {
     if (!source.derived || tc?.hardwareDecode) return undefined;
     const bin = this.ffmpeg();
+    const tool = await toolBuildIdentity(bin);
+    if (!tool) return undefined;
     const inputs = tc?.gpu
       ? [hlsGpuTranscodeOptions(this.gpuTranscode(plan, layout, variant, tc, layout.segments[0])), nvencDriverIdentity()]
       : this.segmentArgs(plan, variant, tc);
-    const hash = createHash("sha256").update(JSON.stringify([inputs, toolIdentity(bin)])).digest("hex");
+    const hash = createHash("sha256").update(JSON.stringify([inputs, tool])).digest("hex");
     return `init|${variantName(variant)}|${hash}`;
   }
 
@@ -2263,7 +2287,7 @@ export class WebShareHls implements WebShareStreaming {
   }
 
   private async makeInit(entry: MovieEntry, source: WebShareSource, plan: MoviePlan, layout: MatroskaLayout, variant: VariantKey, transcode?: SegmentTranscodeOptions, signal?: AbortSignal): Promise<Buffer> {
-    const storedName = this.storedInitName(source, plan, layout, variant, transcode);
+    const storedName = await this.storedInitName(source, plan, layout, variant, transcode);
     const stored = await this.storedInit(source, storedName);
     if (stored) return stored;
     signal?.throwIfAborted();
@@ -2598,8 +2622,15 @@ async function sharedOrMade<T>(
   return first;
 }
 
-/** Changes when an update replaces the tool, so results of the old one are not reused. */
-function toolIdentity(file: string): string {
+/** A usable shared ffprobe output: a JSON object. */
+function usableProbe(data: Buffer | undefined): ProbeOutput | undefined {
+  if (!data) return undefined;
+  const parsed: unknown = JSON.parse(data.toString("utf8"));
+  return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as ProbeOutput : undefined;
+}
+
+/** Changes when the file is replaced (size or date); for a per-machine driver file. */
+function fileIdentity(file: string): string {
   try {
     const stat = fs.statSync(file);
     return `${stat.size}:${Math.round(stat.mtimeMs)}`;
@@ -2609,7 +2640,7 @@ function toolIdentity(file: string): string {
 }
 
 function nvencDriverIdentity(): string {
-  return toolIdentity(path.join(process.env.SystemRoot || "C:\\Windows", "System32", "nvEncodeAPI64.dll"));
+  return fileIdentity(path.join(process.env.SystemRoot || "C:\\Windows", "System32", "nvEncodeAPI64.dll"));
 }
 
 /** How a segment request was served (diagnostics). */

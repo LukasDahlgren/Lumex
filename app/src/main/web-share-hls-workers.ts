@@ -90,7 +90,12 @@ export function abortError(): Error {
 export async function readRange(source: WebShareSource, start: number, end: number, signal?: AbortSignal): Promise<Buffer> {
   if (end < start) return Buffer.alloc(0);
   signal?.throwIfAborted();
-  const stream = await source.createStream(start, end);
+  const stream = await source.createStream(start, end, signal);
+  // Stopped while the stream was opening: the listener below would never fire.
+  if (signal?.aborted) {
+    stream.destroy();
+    throw abortError();
+  }
   const want = end - start + 1;
   const chunks: Buffer[] = [];
   let got = 0;
