@@ -1,6 +1,6 @@
 # Security roadmap
 
-Open hardening work only. The threat model is a malicious movie file: downloaded, uploaded to the cloud, then probed, cleaned, played, or shared to a TV. For what is already in place, see [media-safety.md](../reference/media-safety.md); for how it was verified, see [platform-verification.md](../development/platform-verification.md) and git history.
+Open hardening work only. The threat model is a malicious movie file: downloaded, uploaded to the cloud, then probed, cleaned, played, or shared to a TV. For what is already in place, see [media-safety.md](../reference/media-safety.md); for manual checks still to do, see [platform-verification.md](../development/platform-verification.md).
 
 Status as of 2026-12-21.
 
@@ -23,12 +23,7 @@ The strict capability-free worker cannot load `nvcuda.dll`, so NVDEC decoding ha
 - **Main-process raw-frame relay:** TV and Web Sharing on Windows now use the same split as downloads (see [media-safety.md](../reference/media-safety.md)): encoder detection probes NVENC only in the raw-frame worker, and the movie container and audio are parsed only in strict workers. Raw frames pass through the Electron main process (about 600 MB/s per direction for 4K 10-bit), which limits uncapped 4K 10-bit to about 24–28 fps and keeps the main event loop busy while a 4K stream runs. A broker helper process (or a shared-memory ring validated by the parent) would take that load off the main process.
 - **CET hardware:** strict CET mode with the NVIDIA driver has only run on a non-CET CPU, where it is not enforced. Run `npm run test:win-nvdec` on a CET-capable machine. A failure there makes the one-frame trials fail and downloads and Sharing fall back to CPU decoding; the fix would be CET compatibility mode for `--nvdec` only.
 
-### 4. Hardware and manual verification
-
-- **CET-capable CPU:** everything else was verified on a non-CET CPU. Confirm `EnableUserShadowStack=1` and `EnableUserShadowStackStrictMode=1` on an 11th-gen+ Intel or AMD Zen 3+ machine.
-- **Background Deep Clean queue:** run a real Drive movie through it, quit mid-run and relaunch, and check "Only start when nothing is playing" with a movie playing.
-
-### 5. Player access to the desktop
+### 4. Player access to the desktop
 
 A compromised player could copy the screen, because its window needs the user's desktop (see [media-safety.md](../reference/media-safety.md#windows-workers-with-win32k-access)). It has no network access. Closing this means moving window ownership to the parent process and decoding in a worker on a private desktop, as the GPU workers now do.
 
@@ -43,11 +38,10 @@ Seatbelt profiles are built in `app/src/main/sandbox.ts`. Every worker starts th
 
 ### 1. Player profile: remaining system access
 
-`sysctl-read` and `file-read-metadata` are now allowlists (see [platform verification](../development/platform-verification.md), 2026-12-07). What remains:
+`sysctl-read` and `file-read-metadata` are now allowlists. What remains:
 
 - **Microphone (Seatbelt cannot block it):** `(deny default)` denies `device-microphone`, and coreaudiod checks it, but only when a client opens input first. A sandboxed probe that starts an output queue (as the player always does) and then an input queue received live microphone samples. `apply-message-filter` on `com.apple.audio.audiohald`, which could separate input from output messages, makes `sandbox_init` fail with `EPERM` for unprivileged processes. Allowing `com.apple.audio.SandboxHelper` does not restore the check. What blocks recording today is TCC: it attributes the request to Lumex.app, which is hardened and has no `com.apple.security.device.audio-input` entitlement, so `tccd` refuses without a prompt ("Policy disallows prompt"). `scripts/verify-mac-signature.cjs` now fails packaging if Lumex.app loses the hardened runtime or any bundle in it gains a microphone or camera entitlement. Source runs (`npm run dev`, `npm run test:mac-player`) are attributed to the terminal app and inherit its microphone grant. Next: take `audiohald` away from the process that parses movies. Have the player send decoded PCM over its socket to the parent (or to a small output-only helper) for playback, so a compromised decoder has no CoreAudio connection at all.
 - **`launchservicesd`:** still needed for `NSApplication` foreground activation and focus. App and URL launching already fail (`lsd.modifydb`, `lsd.mapdb` and `quarantine-resolver` are denied), but the raw Mach/XPC surface is reachable. Removing it means moving window ownership to the parent process (e.g. `CALayerHost`/`IOSurface`).
-- **Packaged check for the new allowlists:** the `(with report)` captures ran from the source tree and from a packaged-like layout in a temporary folder, not from `/Applications`. From a CI DMG, play a local movie and a Drive movie with subtitles, switch audio output devices, toggle fullscreen and confirm the sandbox log shows no new player `file-read-metadata` or `sysctl-read` denials beyond those listed in platform verification.
 
 ### 2. Memory watchdog resolution
 
@@ -56,11 +50,3 @@ The kernel cap (2× each budget) stops runaway allocation, but the normal limit 
 ### 3. Player libraries still from Homebrew
 
 Lumex Player's libmpv, the FFmpeg inside it and everything that parses movie-supplied data are now pinned, built from source and linked into `libmpv.2.dylib` (`app/scripts/build-mac-libmpv.sh`): libass, FreeType, HarfBuzz, FriBidi, libunibreak and uchardet. Still copied from whatever Homebrew has at release time: libplacebo (with shaderc), vulkan-loader, MoltenVK, little-cms2 and zimg. They render and scale decoded frames and do not read the container, subtitles or fonts. Next: pin them too. libplacebo needs shaderc/glslang and the Vulkan headers built from source, and lcms2 has to move with it because libplacebo links it as well; zimg needs autotools. The release cache key includes their Homebrew versions, and `MPV-PROVENANCE.txt` records them.
-
-### 4. Manual verification
-
-- **TCC from a packaged app:** the test runs from the terminal, so the responsible process is the terminal host. With Lumex granted Downloads access, confirm a worker cannot read another file there.
-- **Deep Clean queue:** upload the fixture with Deep clean, confirm Cleaned then Deep Cleaned, VideoToolbox in the job log, RSS and CPU within budget, and Cmd+Q mid-run returning the entry to Queued.
-- **Packaged build without Homebrew FFmpeg:** install the CI DMG, Deep Clean the fixture and cast a movie over DLNA.
-- **AV1 from Drive in a packaged build:** the pinned libmpv passed the other packaged checks on v2.0.10 (see [platform verification](../development/platform-verification.md)). AV1 was tested only with generated fixtures. Play a real AV1 movie when one is in the library; on M1/M2 it decodes in software. A movie that fails with "decoder not found" or "Protocol not found" means the allowlist in `build-mac-libmpv.sh` needs that component.
-- **Player reads with Homebrew installed:** the player no longer reads Homebrew, `/usr/local` or most of `/Library/Preferences` (verified from source, see [platform verification](../development/platform-verification.md)). From a packaged DMG, play a movie with subtitles, switch audio devices, and confirm the sandbox log shows no player denials in those folders.

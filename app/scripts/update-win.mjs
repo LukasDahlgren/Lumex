@@ -2,6 +2,7 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { bundleFingerprint, canQuickPackage, quickPackageWindows, recordInstalled } from "./quick-package.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const appRoot = path.resolve(__dirname, "..");
@@ -18,16 +19,18 @@ const skipGateway = args.has("--skip-gateway");
 const forceBrowserShare = args.has("--browser");
 const BROWSER_SHARE_ARG = "--browser-share";
 const SHOW_WINDOW_ARG = "--show-window";
-// --fast skips the NSIS installer (~45s) and copies the unpacked app over the existing install.
+// --full repackages everything even when only app code changed.
+const forceFull = args.has("--full");
+// For full builds, --fast skips the NSIS installer (~45s) and copies the unpacked app over the existing install.
 // It does not refresh the uninstall entry's version and leaves files later builds no longer ship.
 const fast = args.has("--fast");
 const installDir = path.join(process.env.LOCALAPPDATA || "", "Programs", "Lumex");
 const installedExe = path.join(installDir, "Lumex.exe");
 // Keep accepting the legacy flag. The emitting build already checks types.
 for (const arg of args) {
-  if (!["--no-launch", "--skip-typecheck", "--fast", "--skip-gateway", "--browser"].includes(arg)) {
+  if (!["--no-launch", "--skip-typecheck", "--fast", "--skip-gateway", "--browser", "--full"].includes(arg)) {
     console.error(`Unknown option: ${arg}`);
-    console.error("Use: npm run update:win -- [--fast] [--no-launch] [--browser] [--skip-gateway] [--skip-typecheck]");
+    console.error("Use: npm run update:win -- [--full] [--fast] [--no-launch] [--browser] [--skip-gateway] [--skip-typecheck]");
     process.exit(1);
   }
 }
@@ -245,46 +248,85 @@ function updateGatewayIfInstalled() {
   }
 }
 
-if (useFast) {
-  console.log("[update:win] Cleaning old builds, building, and packaging the unpacked app...");
-  runTool("npm", ["run", "clean"]);
-  runTool("npm", ["run", "build"]);
-  runTool("npx", ["electron-builder", "--win", "--dir", "--x64", "--publish", "never"], builderEnv);
-
-  stopRunningLumex();
-
-  console.log(`[update:win] Copying the unpacked app over ${installDir}...`);
+/** Copies `source` over the install. Returns 0 on success, otherwise robocopy's exit code. */
+function copyOverInstall(source) {
   const copy = spawnSync(
     "robocopy",
-    [path.join(releaseDir, "win-unpacked"), installDir, "/E", "/R:3", "/W:1", "/NFL", "/NDL", "/NJH", "/NJS", "/NP"],
+    [source, installDir, "/E", "/R:3", "/W:1", "/NFL", "/NDL", "/NJH", "/NJS", "/NP"],
     { stdio: "inherit", windowsHide: true },
   );
   // robocopy exit codes 0-7 mean success; 8 and above mean at least one file failed to copy.
-  if (copy.status === null || copy.status >= 8) {
-    console.error(`[update:win] Copy failed (robocopy exit ${copy.status}). Run without --fast to reinstall.`);
-    process.exit(1);
+  return copy.status !== null && copy.status < 8 ? 0 : copy.status;
+}
+
+function installFullBuild() {
+  if (useFast) {
+    console.log("[update:win] Cleaning old builds, building, and packaging the unpacked app...");
+    runTool("npm", ["run", "clean"]);
+    runTool("npm", ["run", "build"]);
+    runTool("npx", ["electron-builder", "--win", "--dir", "--x64", "--publish", "never"], builderEnv);
+
+    stopRunningLumex();
+
+    console.log(`[update:win] Copying the unpacked app over ${installDir}...`);
+    const status = copyOverInstall(path.join(releaseDir, "win-unpacked"));
+    if (status !== 0) {
+      console.error(`[update:win] Copy failed (robocopy exit ${status}). Run with --full and without --fast to reinstall.`);
+      process.exit(1);
+    }
+  } else {
+    console.log("[update:win] Cleaning old builds, typechecking, and building NSIS installer...");
+    runTool("npm", ["run", "clean"]);
+    runTool("npm", ["run", "build"]);
+    runTool("npx", ["electron-builder", "--win", "nsis", "--config.compression=store", "--x64", "--publish", "never"], builderEnv);
+
+    const setupFile = existsSync(releaseDir)
+      ? readdirSync(releaseDir).find((f) => f.endsWith("-setup.exe"))
+      : null;
+
+    if (!setupFile) {
+      console.error("[update:win] Could not find *-setup.exe in app/release/");
+      process.exit(1);
+    }
+
+    stopRunningLumex();
+
+    const setupPath = path.join(releaseDir, setupFile);
+    console.log(`[update:win] Silently installing ${setupFile} in place...`);
+    execFileSync(setupPath, ["/S"], { stdio: "inherit" });
   }
-} else {
-  console.log("[update:win] Cleaning old builds, typechecking, and building NSIS installer...");
+}
+
+/** Returns false when quick packaging or copying fails, so the caller can fall back to a full build. */
+async function installQuickBuild() {
+  console.log("[update:win] Only app code changed: rebuilding app.asar (use --full to repackage everything)...");
   runTool("npm", ["run", "clean"]);
   runTool("npm", ["run", "build"]);
-  runTool("npx", ["electron-builder", "--win", "nsis", "--config.compression=store", "--x64", "--publish", "never"], builderEnv);
-
-  const setupFile = existsSync(releaseDir)
-    ? readdirSync(releaseDir).find((f) => f.endsWith("-setup.exe"))
-    : null;
-
-  if (!setupFile) {
-    console.error("[update:win] Could not find *-setup.exe in app/release/");
-    process.exit(1);
+  const output = path.join(releaseDir, "win-quick");
+  try {
+    await quickPackageWindows(installDir, output);
+  } catch (error) {
+    console.warn(`[update:win] Quick packaging failed (${error.message}); doing a full build instead.`);
+    return false;
   }
 
   stopRunningLumex();
 
-  const setupPath = path.join(releaseDir, setupFile);
-  console.log(`[update:win] Silently installing ${setupFile} in place...`);
-  execFileSync(setupPath, ["/S"], { stdio: "inherit" });
+  console.log(`[update:win] Copying Lumex.exe and app.asar over ${installDir}...`);
+  const status = copyOverInstall(output);
+  if (status !== 0) {
+    console.warn(`[update:win] Copy failed (robocopy exit ${status}); doing a full build instead.`);
+    return false;
+  }
+  return true;
 }
+
+// Taken before building, so a file edited during the build forces a full build next time.
+const fingerprint = bundleFingerprint();
+const quick = !forceFull && existsSync(installedExe) && canQuickPackage(installDir, fingerprint)
+  && await installQuickBuild();
+if (!quick) installFullBuild();
+recordInstalled(path.join(releaseDir, quick ? "win-quick" : "win-unpacked"), fingerprint);
 
 updateGatewayIfInstalled();
 

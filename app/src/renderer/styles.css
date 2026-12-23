@@ -6531,6 +6531,9 @@ body.keyboard-nav .add-movie-body .add-options-stack .confirm-check:focus-visibl
   /* Movie page artwork fades up from black once decoded; the hero glows softly while it waits. */
   .movie-page-backdrop.is-active:not(.is-loaded) { opacity: 0; }
 
+  :is(.show-hero-art img, .show-logo) { transition: opacity 600ms ease; }
+  :is(.show-hero-art img, .show-logo):not(.is-loaded) { opacity: 0; }
+
   .movie-page-poster { transition: opacity 300ms ease; }
   .movie-cast-photo img { transition: opacity 300ms ease; }
   .movie-cast-photo img:not(.is-loaded) { opacity: 0; }
@@ -7067,55 +7070,74 @@ body.keyboard-nav .show-card:focus-visible .card-badges { opacity: 1; transform:
 
 .movie-sheet.is-grid.is-show-page { display: block; }
 
-.show-page { display: flex; flex-direction: column; gap: 18px; }
+/* The show page fills the pane: its artwork runs under the header and out to the pane's edges. */
+.container:has(> .movie-sheet.is-show-page:not([hidden])) { max-width: none; transition: none; }
+.show-page {
+  --show-bleed: 20px;
+  /* At least the container padding and header above the page; the pane clips what is left over. */
+  --show-art-rise: 64px;
+  position: relative;
+  isolation: isolate;
+}
+/* Windows keeps the header in the caption strip, outside the pane. */
+body.platform-win32 .show-page { --show-art-rise: 16px; }
+/* A banner above the page pushes the artwork down with it. */
+.container:has(> :is(.setup-banner, .dlna-approval-banner):not([hidden])) .show-page { --show-art-rise: 0px; }
 .show-hero {
   position: relative;
-  overflow: hidden;
-  border-radius: var(--radius-lg);
-  border: 1px solid var(--border);
-  background: var(--surface-2);
+  display: flex;
+  align-items: flex-end;
+  gap: 22px;
+  min-height: clamp(280px, min(34vw, 42vh), 560px);
+  padding-bottom: 28px;
 }
-.show-hero-backdrop {
+.show-hero.is-plain { min-height: 0; padding-top: 8px; }
+.show-hero-art {
   position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  opacity: 0.32;
+  z-index: -1;
+  inset: calc(-1 * var(--show-art-rise)) calc(-1 * var(--show-bleed)) -24px;
+  overflow: hidden;
+  pointer-events: none;
 }
-.show-hero.has-backdrop::after {
+.show-hero-art img { width: 100%; height: 100%; object-fit: cover; object-position: center 25%; }
+.show-hero-art::after {
   content: "";
   position: absolute;
   inset: 0;
-  background: linear-gradient(90deg, rgba(0, 0, 0, 0.82) 0%, rgba(0, 0, 0, 0.55) 55%, rgba(0, 0, 0, 0.25) 100%);
-  pointer-events: none;
+  background: linear-gradient(0deg, var(--pane-bg) 0%, rgba(14, 14, 14, 0.6) 32%, transparent 70%),
+    linear-gradient(90deg, rgba(0, 0, 0, 0.66) 0%, transparent 70%),
+    linear-gradient(180deg, rgba(0, 0, 0, 0.4) 0, transparent 90px);
 }
-.show-hero-body {
-  position: relative;
-  z-index: 1;
-  display: flex;
-  gap: 22px;
-  align-items: flex-end;
-  padding: 22px;
-}
-.show-hero-poster { flex: 0 0 132px; width: 132px; }
-.show-hero-poster .poster-fallback { color: var(--muted); }
-.show-hero-info { min-width: 0; display: flex; flex-direction: column; gap: 8px; }
-.show-title { margin: 0; font-size: 22px; font-weight: 650; letter-spacing: -0.015em; outline: none; overflow-wrap: anywhere; }
-.show-meta { margin: 0; font-size: 12px; color: var(--text-2); }
+.show-hero-poster { flex: 0 0 132px; width: 132px; aspect-ratio: 2 / 3; object-fit: cover; border-radius: var(--radius-md); }
+.show-hero-info { min-width: 0; }
+.show-title { margin: 0; font-size: clamp(26px, 3.4vw, 48px); font-weight: 680; line-height: 1.06; letter-spacing: -0.02em; outline: none; overflow-wrap: anywhere; }
+.show-logo { display: block; width: auto; height: clamp(64px, 8vw, 104px); max-width: min(380px, 100%); object-fit: contain; object-position: left bottom; filter: drop-shadow(0 1px 6px rgba(0, 0, 0, 0.55)); }
+/* The name stays for screen readers, and shows again if the logo fails to load. */
+.show-logo:not(.is-failed) + span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.show-hero .movie-page-facts { margin-top: 12px; }
 .show-overview {
-  margin: 0;
-  max-width: 68ch;
+  margin: 9px 0 0;
+  max-width: 510px;
   font-size: 13px;
-  line-height: 1.55;
-  color: var(--text-2);
+  line-height: 1.5;
+  color: #cfcfcf;
   display: -webkit-box;
   -webkit-line-clamp: 4;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
-.show-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
-.show-actions .btn { min-height: 32px; display: inline-flex; align-items: center; gap: 7px; }
+.show-empty { margin: 0; font-size: 12px; color: var(--text-2); }
+
+.show-seasons { display: flex; flex-wrap: wrap; gap: 4px 18px; min-width: 0; font-size: 15px; font-weight: 600; letter-spacing: -0.01em; color: var(--muted); }
+.show-season,
+.show-all { padding: 2px 0; border: 0; background: none; color: inherit; font: inherit; letter-spacing: inherit; cursor: default; outline: none; transition: color 0.14s ease; }
+.show-season:hover,
+body.keyboard-nav .show-season:focus-visible,
+.show-season.active { color: var(--text); }
+.show-episode-tools { display: flex; align-items: center; gap: 14px; margin-left: auto; }
+.show-all { font-size: 12px; font-weight: 550; color: var(--text-2); }
+.show-all:hover,
+body.keyboard-nav .show-all:focus-visible { color: var(--text); }
 
 .show-season-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
 .show-season-tab {
@@ -7135,50 +7157,47 @@ body.keyboard-nav .show-card:focus-visible .card-badges { opacity: 1; transform:
 body.keyboard-nav .show-season-tab:focus-visible { background: var(--surface-hover); color: var(--text); border-color: var(--border-strong); }
 .search-type-filter { margin-bottom: 14px; }
 .search-type-filter[hidden] { display: none; }
-.show-season-tab.is-missing:not(.active) { background: none; color: var(--muted); }
 .show-season-tab.active { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
-.show-season-heading { margin: 0; font-size: 14px; font-weight: 600; }
 
-.episode-list {
-  display: flex;
-  flex-direction: column;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  background: var(--surface-2);
-  overflow: hidden;
-}
-.episode-row {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  min-height: 54px;
-  padding: 8px 10px 8px 16px;
-  border-top: 1px solid var(--divider);
-  cursor: default;
-  outline: none;
-}
-.episode-row:first-child { border-top: none; }
-.episode-row:hover,
-.episode-row.selected,
-body.keyboard-nav .episode-row:focus-visible { background: var(--surface-hover); }
-.episode-num { flex: 0 0 34px; font-size: 13px; font-variant-numeric: tabular-nums; color: var(--muted); text-align: right; }
-.episode-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+/* The shelf runs out to the pane's edges, lined up with the text above it at rest. */
+.show-page .home-row-strip { margin: -2px calc(-1 * var(--show-bleed)) 0; padding-inline: var(--show-bleed); scroll-padding-inline: var(--show-bleed); }
+.episode-card { outline: none; }
+.episode-card .card-poster { aspect-ratio: 16 / 9; border-radius: var(--radius-md); }
+.episode-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .episode-title { font-size: 13px; font-weight: 550; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.episode-row.is-watched .episode-title { color: var(--text-2); font-weight: 500; }
+.episode-num { margin-right: 8px; font-family: var(--font-mono); font-size: 11.5px; font-weight: 400; color: var(--muted); }
+.episode-overview { margin: 0; font-size: 12px; line-height: 1.5; color: var(--text-2); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.episode-sub { font-family: var(--font-mono); font-size: 11px; color: var(--muted); }
+.episode-card:is(.is-watched, .is-missing) .episode-title { color: var(--text-2); font-weight: 500; }
+.episode-card.is-missing .episode-overview { color: var(--muted); }
+.episode-card.is-missing .card-poster img { filter: grayscale(0.7) brightness(0.5); }
+.episode-card.is-missing:hover .card-poster img { filter: none; }
+
+.episode-play,
+.episode-watched { position: absolute; z-index: 4; display: grid; place-items: center; padding: 0; opacity: 0; cursor: default; outline: none; transition: opacity 0.14s ease, background 0.14s ease, color 0.14s ease, transform 0.14s ease; }
+.episode-play { inset: 0; width: 40px; height: 40px; margin: auto; border-radius: 50%; }
+.episode-play:not(.card-play-btn) { border: 1px solid rgba(255, 255, 255, 0.24); background: rgba(0, 0, 0, 0.62); color: #fff; }
+.episode-play:not(.card-play-btn):hover,
+body.keyboard-nav .episode-play:not(.card-play-btn):focus-visible { background: rgba(24, 24, 24, 0.9); }
+.episode-watched { top: 8px; right: 8px; width: 26px; height: 26px; border: 0; border-radius: 50%; background: rgba(0, 0, 0, 0.62); color: #d6d6d6; }
+.episode-watched:hover,
+body.keyboard-nav .episode-watched:focus-visible { background: rgba(24, 24, 24, 0.9); color: #fff; }
+.episode-watched.is-on { color: var(--green); }
+.episode-card:hover :is(.episode-play, .episode-watched),
+body.keyboard-nav .episode-card:is(.selected, :focus-visible, :has(:focus-visible)) :is(.episode-play, .episode-watched),
+.episode-watched.is-on { opacity: 1; }
+
+/* Show all: the same cards laid out as rows. */
+.episode-list { display: flex; flex-direction: column; gap: 2px; }
+.episode-list .episode-card { display: grid; grid-template-columns: 176px minmax(0, 1fr); gap: 18px; align-items: center; margin: 0 -10px; padding: 9px 10px; border-radius: var(--radius-md); }
+.episode-list .episode-card:hover,
+.episode-list .episode-card.selected,
+body.keyboard-nav .episode-list .episode-card:focus-visible { background: var(--surface-hover); }
+.episode-list .episode-main { max-width: 620px; }
 .episode-file-choice { flex: 0 0 auto; display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border: none; border-radius: var(--pop-control-radius); background: none; color: var(--text); font: inherit; font-size: 13px; text-align: left; cursor: default; overflow-wrap: anywhere; }
 .episode-file-choice:hover,
 body.keyboard-nav .episode-file-choice:focus-visible { background: var(--pop-hover); }
 .episode-file-choice small { font-size: 11px; color: var(--muted); }
-.episode-row.is-missing .episode-title { color: var(--muted); font-weight: 500; }
-.episode-status { flex: 0 0 auto; padding-right: 6px; font-size: 11px; color: var(--muted); }
-.episode-sub { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.episode-progress { height: 3px; max-width: 220px; margin-top: 3px; border-radius: 999px; background: rgba(255, 255, 255, 0.16); overflow: hidden; }
-.episode-progress > span { display: block; height: 100%; background: var(--text); border-radius: inherit; }
-.episode-btn { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; }
-.episode-row:hover .episode-btn,
-.episode-row:focus-within .episode-btn,
-.episode-btn.is-on { opacity: 1; }
-.episode-watched-btn.is-on { color: var(--green); }
 
 .classify-mode { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 0; padding: 0; border: none; font-size: 13px; }
 .classify-mode label { display: inline-flex; align-items: center; gap: 7px; cursor: default; }
@@ -7194,12 +7213,13 @@ body.keyboard-nav .episode-file-choice:focus-visible { background: var(--pop-hov
 .classify-note:empty { display: none; }
 
 @media (max-width: 640px) {
-  .show-hero-body { flex-direction: column; align-items: flex-start; }
-  .show-hero-poster { flex-basis: auto; width: 104px; }
+  .show-page { --show-bleed: 14px; --show-art-rise: 100px; }
+  .show-page .home-row-strip.is-landscape { grid-auto-columns: min(var(--shelf-card-w), 78vw); }
+  .episode-list .episode-card { grid-template-columns: 120px minmax(0, 1fr); gap: 12px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .show-card .card-poster, .show-season-tab { transition: none; }
+  .show-card .card-poster, :is(.show-season-tab, .show-season, .show-all, .episode-play, .episode-watched) { transition: none; }
   .show-card:hover .card-poster, body.keyboard-nav .show-card:focus-visible .card-poster { transform: none; }
 }
 

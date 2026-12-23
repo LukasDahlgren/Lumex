@@ -377,7 +377,7 @@ test("movie-page.js loads only the active backdrop eagerly and patches async sec
       getDriveThroughput: () => new Promise((r) => { resolveThroughput = r; }),
     },
     ICONS: { warning: "!", play: ">", star: "*", tv: "T", folder: "F", edit: "E", info: "I", copy: "C", download: "D", eye: "W", reset: "R", archive: "A", unarchive: "U", trash: "X", chevronRight: ">", chevronLeft: "<", film: "M", clock: "K", external: "O", link: "L" },
-    LumexShows: { isEpisode: () => false, TV_ICON: "TV" },
+    LumexShows: { isEpisode: () => false, showForMovie: () => null, TV_ICON: "TV" },
     mainPane: { scrollLeft: 0, scrollTop: 0, scrollTo() {} },
     lastOpeningBackdropByPath: new Map(),
     escapeHtml: (s) => String(s ?? ""),

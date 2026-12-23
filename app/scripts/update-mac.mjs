@@ -3,6 +3,7 @@ import { existsSync, readdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { bundleFingerprint, canQuickPackage, quickPackageMac, recordInstalled } from "./quick-package.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const appRoot = path.resolve(__dirname, "..");
@@ -20,15 +21,17 @@ if (process.arch !== "arm64") {
 const args = new Set(process.argv.slice(2));
 const noLaunch = args.has("--no-launch");
 const skipGateway = args.has("--skip-gateway");
+// --full repackages and re-signs everything even when only app code changed.
+const forceFull = args.has("--full");
 // --browser relaunches with Browser access on even if the running app was not started that way.
 const forceBrowserShare = args.has("--browser");
 const BROWSER_SHARE_ARG = "--browser-share";
 // Keep accepting the legacy flag. The emitting build already checks types.
-// --fast is accepted for parity with update:win; macOS already copies the unpacked app.
+// --fast is accepted for parity with update:win; macOS picks the quick path on its own.
 for (const arg of args) {
-  if (!["--no-launch", "--skip-typecheck", "--fast", "--skip-gateway", "--browser"].includes(arg)) {
+  if (!["--no-launch", "--skip-typecheck", "--fast", "--skip-gateway", "--browser", "--full"].includes(arg)) {
     console.error(`Unknown option: ${arg}`);
-    console.error("Use: npm run update:mac -- [--no-launch] [--browser] [--skip-gateway] [--skip-typecheck]");
+    console.error("Use: npm run update:mac -- [--full] [--no-launch] [--browser] [--skip-gateway] [--skip-typecheck]");
     process.exit(1);
   }
 }
@@ -110,40 +113,57 @@ function updateGatewayIfInstalled() {
   }
 }
 
-console.log("[update:mac] Cleaning old builds, typechecking, and building Lumex.app...");
-run("npm", ["run", "clean"]);
-run("npm", ["run", "build"]);
-run("npx", ["electron-builder", "--mac", "--dir", `--${process.arch}`, "--publish", "never"], {
-  CSC_IDENTITY_AUTO_DISCOVERY: "false",
-});
+function buildFullApp() {
+  console.log("[update:mac] Cleaning old builds, typechecking, and building Lumex.app...");
+  run("npm", ["run", "clean"]);
+  run("npm", ["run", "build"]);
+  run("npx", ["electron-builder", "--mac", "--dir", `--${process.arch}`, "--publish", "never"], {
+    CSC_IDENTITY_AUTO_DISCOVERY: "false",
+  });
 
-const releaseDir = path.join(appRoot, "release");
-const macDirs = existsSync(releaseDir)
-  ? readdirSync(releaseDir).filter((d) => d.startsWith("mac"))
-  : [];
-
-let builtApp = null;
-for (const dir of macDirs) {
-  const candidate = path.join(releaseDir, dir, "Lumex.app");
-  if (existsSync(candidate)) {
-    builtApp = candidate;
-    break;
+  const releaseDir = path.join(appRoot, "release");
+  const macDirs = existsSync(releaseDir)
+    ? readdirSync(releaseDir).filter((d) => d.startsWith("mac"))
+    : [];
+  for (const dir of macDirs) {
+    const candidate = path.join(releaseDir, dir, "Lumex.app");
+    if (existsSync(candidate)) return candidate;
   }
-}
 
-if (!builtApp) {
   console.error("[update:mac] Could not find Lumex.app in app/release/");
   process.exit(1);
 }
 
-stopRunningLumex();
+/** Returns null when quick packaging fails, so the caller can fall back to a full build. */
+async function buildQuickApp(installedApp) {
+  console.log("[update:mac] Only app code changed: rebuilding app.asar (use --full to repackage everything)...");
+  run("npm", ["run", "clean"]);
+  run("npm", ["run", "build"], { LUMEX_SKIP_NATIVE_PLAYER: "1" });
+  const output = path.join(appRoot, "release", "mac-quick", "Lumex.app");
+  try {
+    await quickPackageMac(installedApp, output);
+    return output;
+  } catch (error) {
+    console.warn(`[update:mac] Quick packaging failed (${error.message}); doing a full build instead.`);
+    return null;
+  }
+}
 
 const targetDir = existsSync("/Applications") ? "/Applications" : path.join(os.homedir(), "Applications");
 const targetApp = path.join(targetDir, "Lumex.app");
 
+// Taken before building, so a file edited during the build forces a full build next time.
+const fingerprint = bundleFingerprint();
+let builtApp = null;
+if (!forceFull && canQuickPackage(targetApp, fingerprint)) builtApp = await buildQuickApp(targetApp);
+builtApp ??= buildFullApp();
+
+stopRunningLumex();
+
 console.log(`[update:mac] Replacing ${targetApp}...`);
 run("rm", ["-rf", targetApp]);
 run("ditto", [builtApp, targetApp]);
+recordInstalled(builtApp, fingerprint);
 
 // Remove stale ~/Applications/Lumex.app wrapper if we installed into /Applications
 const homeApp = path.join(os.homedir(), "Applications", "Lumex.app");

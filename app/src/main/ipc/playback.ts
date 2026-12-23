@@ -412,13 +412,13 @@ export function registerPlaybackIpcHandlers(ctx: IpcContext): void {
 
   // Proactively fetches a Drive movie's header, Cues, bounded start/resume window, and sidecars into
   // RAM (and warms the Windows HDR display check if the movie is HDR) ahead of a likely Play click.
-  handleTrusted("lumex:prefetchMovie", async (_event, relPath: string, reason?: "page" | "hover"): Promise<void> => {
+  handleTrusted("lumex:prefetchMovie", async (_event, relPath: string, reason?: "page" | "hover" | "peek"): Promise<void> => {
     const cleanPath = sanitizeRelPath(relPath);
     if (!cleanPath || getLocalLibraryEntry(cleanPath)) return;
-    const priority = reason === "page" ? "page" : "hover";
+    const priority = reason === "page" || reason === "peek" ? reason : "hover";
     const remoteMovieId = parseRemoteMovieId?.(cleanPath);
     if (remoteMovieId) {
-      void prefetchRemoteMovie?.(remoteMovieId, priority);
+      void prefetchRemoteMovie?.(remoteMovieId, priority === "page" ? "page" : "hover");
       const win = getMainWindow();
       const cached = getCachedRemoteMovie?.(remoteMovieId);
       if (win && !win.isDestroyed() && cached) {

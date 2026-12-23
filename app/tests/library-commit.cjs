@@ -28,7 +28,7 @@ function appFixture(files) {
       addEventListener(type, fn, capture) { if (!capture) (this.listeners[type] ||= []).push(fn); },
       dispatchEvent(event) { for (const fn of this.listeners[event.type] || []) fn(event); },
       setAttribute() {}, focus() {}, select() {}, blur() {}, scrollTo() {}, matches: () => false,
-      append() {}, after() {}, appendChild(child) { child.parentElement = this; return child; },
+      append() {}, after() {}, replaceChildren() { this.innerHTML = ""; }, appendChild(child) { child.parentElement = this; return child; },
       showModal() { this.open = true; }, close() { this.open = false; },
       contains: () => false, querySelector: () => null, querySelectorAll: () => [],
     };
@@ -73,7 +73,7 @@ function appFixture(files) {
   vm.runInContext(source.slice(0, source.indexOf("/* Boot */")) + `
     window.testApi = { loadLibrary, renderMovies, navigateBack, openMoviePage, movies: () => allMovies };
   })();`, context);
-  return { api: context.window.testApi, list: nodes.get("movieList"), nodes, bridge };
+  return { api: context.window.testApi, list: nodes.get("movieList"), nodes, bridge, context: Object.assign(context, { makeNode }) };
 }
 
 test("Home renders Continue Watching, generated shelves and All Movies as markup", async () => {
@@ -130,22 +130,65 @@ test("library search shows one card per matching show, filters by kind, and Back
   assert.equal(count(shows), 1);
 });
 
-test("an episode page leads with the episode, not the show, before and after the show's description arrives", async () => {
-  const { api, nodes, bridge } = appFixture([{ path: "Andor/S01E06.mkv", name: "Andor.S01E06.mkv", size: 1, isVideo: true,
-    episode: { show: "Andor", showKey: "andor", showYear: "", season: 1, episode: 6, episodeTitle: "The Eye", source: "auto" } }]);
-  bridge.getShowDescription = async () => ({ originalTitle: "Andor", overview: "Series text", year: "2022", genres: [], cast: ["Diego Luna"], backdropUrls: [], details: {} });
+test("an episode has no page of its own: it opens its show, and plays from there", async () => {
+  const episode = { show: "Andor", showKey: "andor", showYear: "", season: 2, episode: 6, episodeTitle: "The Eye", source: "auto" };
+  const { api, list, nodes, bridge, context } = appFixture([
+    { path: "Andor/S01E01.mkv", name: "Andor.S01E01.mkv", size: 1, isVideo: true, episode: { ...episode, season: 1, episode: 1 } },
+    { path: "Andor/S02E06.mkv", name: "Andor.S02E06.mkv", size: 1, isVideo: true, episode },
+    { path: "Andor/S02E07.mkv", name: "Andor.S02E07.mkv", size: 1, isVideo: true, archived: true, episode: { ...episode, episode: 7 } },
+    { path: "Movie.2024.mkv", name: "Movie.2024.mkv", size: 1, isVideo: true },
+  ]);
+  const played = [];
+  bridge.playMovie = async (file) => { played.push(file); return { ok: true }; };
+  bridge.getActivePlayback = async () => [];
   await api.loadLibrary(false);
-  const movie = api.movies()[0];
-  api.openMoviePage(movie);
-  const html = () => nodes.get("moviePageContent").innerHTML;
-  for (let i = 0; i < 2; i++) {
-    assert.match(html(), /<h1 id="moviePageTitle" tabindex="-1">The Eye<\/h1>/);
-    assert.match(html(), /data-page-action="open-show" data-show="andor"[^>]*>Andor<\/button> · S01E06/);
-    await new Promise(setImmediate);
-  }
-  assert.match(html(), /Series text/);
-  assert.match(html(), /About the show/);
-  assert.equal(movie.originalTitle || "", "", "the show's name does not become the episode's");
+  const byPath = (file) => api.movies().find((movie) => movie.path === file);
+  const card = (file, onShowPage) => ({
+    dataset: { idx: String(context.window._renderedMovies.findIndex((movie) => movie.path === file)) },
+    matches: (selector) => onShowPage && selector === ".episode-card",
+    classList: { remove() {} }, isConnected: false,
+    closest: () => null, getBoundingClientRect: () => ({ left: 0, top: 0 }),
+  });
+  const on = (type, item) => list.dispatchEvent({ type, preventDefault() {}, target: { closest: (selector) => (selector.includes(".movie-card[data-idx]") ? item : null) } });
+  const menuFor = (item) => {
+    let menu;
+    context.document.createElement = () => (menu = Object.assign(context.makeNode(), { querySelector: () => context.makeNode(), remove() {} }));
+    context.document.body.appendChild = () => {};
+    on("contextmenu", item);
+    return Object.fromEntries([...menu.innerHTML.matchAll(/data-context-action="([\w-]+)" class="movie-menu-item.*?<span>(.*?)<\/span>/g)].map((m) => [m[1], m[2]]));
+  };
+
+  context.window._renderedMovies = api.movies();
+  assert.equal(menuFor(card("Movie.2024.mkv"))["open-page"], "Movie page");
+  assert.equal(menuFor(card("Movie.2024.mkv")).delete, undefined, "a movie keeps these on its page");
+  assert.equal(menuFor(card("Andor/S02E06.mkv"))["open-page"], "Show page");
+  assert.equal(menuFor(card("Andor/S02E06.mkv")).delete, undefined, "nor does an episode outside its show's page list them");
+  assert.equal(menuFor(card("Andor/S02E07.mkv"))["open-page"], "Episode details", "archived episodes are not on the show page");
+
+  api.openMoviePage(byPath("Andor/S02E06.mkv"));
+  assert.equal(nodes.get("moviePageContent").innerHTML, "");
+  assert.match(list.innerHTML, /class="show-page"/);
+  assert.match(list.innerHTML, /data-episode-key="2:6"/, "the show opens at the episode's season");
+
+  const menu = menuFor(card("Andor/S02E06.mkv", true));
+  assert.equal(menu["open-page"], undefined, "already on the show page");
+  for (const action of ["folders", "edit", "classify", "copy", "download", "archive", "delete", "share-tv"]) assert.ok(menu[action], action);
+  assert.equal(menu.details, undefined);
+
+  on("click", card("Andor/S02E06.mkv", true));
+  await new Promise(setImmediate);
+  assert.deepEqual(played, ["Andor/S02E06.mkv"]);
+});
+
+test("a movie page whose file is set as an episode gives way to the show", async () => {
+  const file = { path: "Eye.mkv", name: "Eye.mkv", size: 1, isVideo: true };
+  const { api, list, nodes } = appFixture([file]);
+  await api.loadLibrary(false);
+  api.openMoviePage(api.movies()[0]);
+  assert.match(nodes.get("moviePageContent").innerHTML, /id="moviePageTitle"/);
+  file.episode = { show: "Andor", showKey: "andor", showYear: "", season: 1, episode: 6, source: "manual" };
+  await api.loadLibrary(false);
+  assert.match(list.innerHTML, /class="show-page"/);
 });
 
 /* commitLibraryList against a small DOM that understands the markup used below. */

@@ -2,7 +2,7 @@
 
 A small Node.js service that runs outside Electron. Caddy sends public browser traffic to it. It handles the password login, sessions, CSRF and throttling. It forwards only authenticated, allowlisted requests to the Lumex host, and it fails closed.
 
-Phase 3 of [the public Web Share plan](../docs/plans/public-web-share.md) connects this service to the desktop viewer and Caddy. See [Windows staging](../deploy/windows/web-share/README.md) for private setup.
+See [Windows hosting](../deploy/windows/web-share/README.md) for setup and the [Web Share backlog](../docs/plans/web-share.md) for decisions and open work.
 
 ```text
 Browser ─HTTPS→ Caddy ─→ gateway 127.0.0.1:47101 ─signed context→ Lumex host 127.0.0.1:47102

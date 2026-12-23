@@ -159,7 +159,7 @@ const api: LumexBridge = {
   playMovie: (relPath: string, opts?: { resume?: boolean }) => ipcRenderer.invoke("lumex:playMovie", relPath, opts),
   ensureStream: (relPath?: string) => ipcRenderer.invoke("lumex:ensureStream", relPath),
   prewarmStream: () => ipcRenderer.invoke("lumex:prewarmStream"),
-  prefetchMovie: (relPath: string, reason?: "page" | "hover") =>
+  prefetchMovie: (relPath: string, reason?: "page" | "hover" | "peek") =>
     ipcRenderer.invoke("lumex:prefetchMovie", relPath, reason),
   cancelMoviePrefetch: (relPath?: string) =>
     ipcRenderer.invoke("lumex:cancelMoviePrefetch", relPath),

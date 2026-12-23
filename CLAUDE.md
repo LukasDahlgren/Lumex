@@ -25,5 +25,5 @@ Lumex is an Electron desktop media player/library (Windows and macOS) that strea
 - **Playback:** use a small local fixture for routine testing. Keep Drive library scans explicit.
 - **Don't disturb the user's machine:** leave installed app instances and active transfers running while verifying source changes.
 - **No window-launching tests:** never run `test:mac-player`, `test:folders-ui`, `test:window-controls`, `npm run dev` or `npm start` unless the user asks in the current task. Use headless suites and name the windowed suite worth running in the handoff.
-- **Cross-platform:** for any desktop change, consider how paths, permissions, native UI, media, subprocesses, and packaging differ on Windows and macOS. If a change can only be verified on one OS, add an entry to `docs/development/platform-verification.md` naming the platform tested and one concrete check for the other.
+- **Cross-platform:** for any desktop change, consider how paths, permissions, native UI, media, subprocesses, and packaging differ on Windows and macOS. Add to `docs/development/platform-verification.md` only what a person must check on the other platform; the rules are in [AGENTS.md](AGENTS.md#windows-and-macos-verification).
 - **Commits:** only commit when asked. Never commit secrets or `.env`-style files.

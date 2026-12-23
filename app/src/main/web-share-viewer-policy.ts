@@ -2,8 +2,8 @@
  * Viewer policy for browser sessions (public Web Share, Phase 2). Pure: no store, Electron or
  * network access, so the same checks can run on every transport and in tests.
  *
- * - Route allowlist: exact method + path + query keys from docs/plans/public-web-share.md
- *   ("Initial route contract"). Everything else is denied before any handler runs.
+ * - Route allowlist: exact method + path + query keys, matching gateway/README.md
+ *   ("Browser routes"). Everything else is denied before any handler runs.
  * - Session context: the gateway-to-host BrowserSessionContext, validated and failing closed.
  * - Capabilities: WEB_SHARE_PERMISSIONS by role. Every session resolves to "viewer" in v1; no
  *   network, paired device or legacy canUpload grant can produce the admin role.

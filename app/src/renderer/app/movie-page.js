@@ -23,6 +23,9 @@ const {
  * is a remembered page that Back is returning to (see moviePageSnapshot).
  */
 function openMoviePage(movie, returnIdx = -1, transfer = null, discover = null, restore = null) {
+  // Episodes live on their show's page. Archived ones are not listed there, so they keep a page.
+  const show = transfer || discover ? null : LumexShows.showForMovie(movie);
+  if (show) return LumexShows.openShow(show.key, movie);
   const from = host.moviePage;
   if (!restore) {
     host.lastBack.at = -Infinity;
@@ -106,6 +109,34 @@ function openMoviePage(movie, returnIdx = -1, transfer = null, discover = null, 
   }
   $("moviePageTitle").focus({ preventScroll: true });
   mainPane.scrollTo(0, restore?.scrollY || 0);
+}
+
+/** File and library actions as [action, label, icon], grouped: organize / info / progress / destructive. */
+function movieOptionGroups(movie) {
+  if (isRemoteMovie(movie)) return [[["details", "File details", ICONS.info]]];
+  const local = isLocalMovie(movie);
+  const missing = isMovieMissing(movie);
+  const episode = LumexShows.isEpisode(movie);
+  return [
+    [
+      ["folders", "Manage folders", ICONS.folder],
+      ["edit", episode ? "Edit title and file" : "Edit movie", ICONS.edit],
+      ...(movie.isVideo !== false ? [["classify", episode ? "Edit episode info…" : "Movie or TV episode…", LumexShows.TV_ICON]] : []),
+    ],
+    [
+      ["details", "File details", ICONS.info],
+      ["copy", local ? "Copy local file path" : "Copy stream URL", ICONS.copy],
+      ...(!local && !missing ? [["download", "Download", ICONS.download]] : []),
+    ],
+    [
+      ...(hasResumeTimestamp(movie) ? [["reset-progress", "Reset timestamp", ICONS.reset]] : []),
+      ["archive", movie.archived ? "Restore from archive" : "Archive", movie.archived ? ICONS.unarchive : ICONS.archive],
+    ],
+    [
+      ["delete", local ? `Remove local ${episode ? "episode" : "movie"}` : "Delete from cloud storage", ICONS.trash],
+      ...(missing ? [["remove-cache", "Remove missing entry", ICONS.trash]] : []),
+    ],
+  ];
 }
 
 /** What openMoviePage needs to bring a page back the way it was left. */
@@ -523,6 +554,9 @@ function renderMoviePage() {
   const movie = host.moviePageMovie(page);
   if (!movie) return moviePageBack();
   const transfer = movie.transfer || null;
+  // Set as an episode while its page was open, or an episode whose transfer just finished.
+  const show = transfer || page.discover ? null : LumexShows.showForMovie(movie);
+  if (show) return LumexShows.openShow(show.key, movie);
   const heading = LumexShows.isEpisode(movie) ? LumexShows.episodeHeading(movie) : null;
   const { title, year } = movie._parsed;
   const poster = safeImageUrl(movie.poster);
@@ -622,22 +656,8 @@ function renderMoviePage() {
   const missing = isMovieMissing(movie);
   const action = (name, label, icon, variant = "", pressed) =>
     `<button class="btn ${variant}" type="button" data-page-action="${name}"${pressed === undefined ? "" : ` aria-pressed="${pressed}"`}>${icon}<span>${escapeHtml(label)}</span></button>`;
-  // A divider goes before each of these: organize / info / progress / destructive.
-  const PAGE_OPTION_GROUP_STARTS = new Set(["details", hasResumeTimestamp(movie) ? "reset-progress" : "archive", "delete"]);
-  const options = remote
-    ? [["details", "File details", ICONS.info]]
-    : [
-      ["folders", "Manage folders", ICONS.folder],
-      ["edit", "Edit movie", ICONS.edit],
-      ...(movie.isVideo !== false ? [["classify", LumexShows.isEpisode(movie) ? "Edit episode info…" : "Movie or TV episode…", LumexShows.TV_ICON]] : []),
-      ["details", "File details", ICONS.info],
-      ["copy", local ? "Copy local file path" : "Copy stream URL", ICONS.copy],
-      ...(!local && !missing ? [["download", "Download", ICONS.download]] : []),
-      ...(hasResumeTimestamp(movie) ? [["reset-progress", "Reset timestamp", ICONS.reset]] : []),
-      ["archive", movie.archived ? "Restore from archive" : "Archive", movie.archived ? ICONS.unarchive : ICONS.archive],
-      ["delete", local ? "Remove local movie" : "Delete from cloud storage", ICONS.trash],
-      ...(missing ? [["remove-cache", "Remove missing entry", ICONS.trash]] : []),
-    ];
+  const optionGroups = movieOptionGroups(movie);
+  const options = optionGroups.flat();
   const fileDetailsHtml = page.discover ? "" : renderMovieFileDetails(movie, page.fileDetailsExpanded, action);
   const bandwidthHtml = shouldShowBandwidthWarning(page, movie) ? renderBandwidthWarning(movie) : "";
   const similarHtml = renderSimilarMovies(page.similar);
@@ -694,7 +714,7 @@ function renderMoviePage() {
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
       </button>
       ${transfer || page.discover ? "" : `<div id="moviePageOptions" class="movie-page-options" popover="auto" role="group" aria-label="More movie actions">
-        ${options.map(([name, label, icon]) => `${PAGE_OPTION_GROUP_STARTS.has(name) && name !== options[0][0] ? `<div class="movie-menu-sep" role="separator"></div>` : ""}<button type="button" class="movie-menu-item${(name === "delete" || name === "remove-cache") ? " danger" : ""}" data-page-action="${name}"${name === "folders" ? " autofocus" : ""}>${icon}${escapeHtml(label)}</button>`).join("")}
+        ${optionGroups.map((group) => group.map(([name, label, icon]) => `<button type="button" class="movie-menu-item${(name === "delete" || name === "remove-cache") ? " danger" : ""}" data-page-action="${name}"${name === "folders" ? " autofocus" : ""}>${icon}${escapeHtml(label)}</button>`).join("")).join('<div class="movie-menu-sep" role="separator"></div>')}
       </div>`}
       <div class="movie-page-intro">
         ${poster ? `<img class="movie-page-poster${imageLoadedClass(poster)}" src="${escapeHtml(poster)}" alt="" referrerpolicy="no-referrer">` : ""}
@@ -777,6 +797,7 @@ return {
   /** Last Drive throughput estimate ({ bitsPerSecond }), or null before one is measured. */
   get driveThroughput() { return driveThroughput; },
   moviePageBack, moviePageSnapshot,
+  movieOptionGroups,
   openMoviePage,
   closeMoviePage,
   renderMoviePage,

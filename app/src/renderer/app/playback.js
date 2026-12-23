@@ -65,20 +65,36 @@ function cancelPagePrefetch(path) {
   if (pagePrefetchPath === path) pagePrefetchPath = "";
 }
 
+let showPrefetch = null;
+/** An open show preloads the episode its Play button starts. Called on every render, with null when no show is open. */
+function syncShowPrefetch(movie) {
+  const path = isPrefetchableDriveMovie(movie) ? movie.path : "";
+  if (path === (showPrefetch?.path || "")) return;
+  if (showPrefetch) {
+    clearTimeout(showPrefetch.timer);
+    if (Date.now() - showPrefetch.openedAt < 1500) lumex.cancelMoviePrefetch?.(showPrefetch.path).catch(() => {});
+  }
+  if (!path) { showPrefetch = null; return; }
+  prewarmStreamFor(movie);
+  const timer = setTimeout(() => lumex.prefetchMovie?.(path, "page").catch(() => {}), PAGE_PREFETCH_DWELL_MS);
+  showPrefetch = { path, timer, openedAt: Date.now() };
+}
+
 function cancelHoverPrefetch() {
   clearTimeout(hoverPrefetchTimer);
   hoverPrefetchTimer = 0;
   hoverPrefetchPath = "";
 }
-function scheduleHoverPrefetch(movie) {
+/** `reason` is "peek" for a show page's episodes: browsing a season should cost little. */
+function scheduleHoverPrefetch(movie, reason = "hover") {
   if (!isPrefetchableDriveMovie(movie)) { cancelHoverPrefetch(); return; }
-  if (hoverPrefetchPath === movie.path && hoverPrefetchTimer) return;
+  if (hoverPrefetchPath === movie.path) return;
   cancelHoverPrefetch();
   const targetPath = movie.path;
   hoverPrefetchPath = targetPath;
   hoverPrefetchTimer = setTimeout(() => {
     hoverPrefetchTimer = 0;
-    lumex.prefetchMovie?.(targetPath, "hover").catch(() => {});
+    lumex.prefetchMovie?.(targetPath, reason).catch(() => {});
   }, HOVER_PREFETCH_DWELL_MS);
 }
 
@@ -459,6 +475,7 @@ return {
   cancelPagePrefetch,
   scheduleHoverPrefetch,
   cancelHoverPrefetch,
+  syncShowPrefetch,
 };
 }
 

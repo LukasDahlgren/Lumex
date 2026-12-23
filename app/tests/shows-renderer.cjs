@@ -168,7 +168,7 @@ test("episode titles and codes", () => {
   assert.equal(shows.episodeDisplayTitle({ show: "Lost", season: 1, episode: 1, episodeTitle: "Pilot" }), "Lost – S01E01 – Pilot");
 });
 
-test("episode rows expose direct Resume and generic Play as separate actions", () => {
+test("episode cards expose direct Resume and generic Play as separate actions", () => {
   const started = ep("Show", 1, 1, { positionSec: 600, durationSec: 2700 });
   const unstarted = ep("Show", 1, 2);
   const { shows } = load([started, unstarted], { activeFilter: "show:show" });
@@ -198,10 +198,10 @@ test("the show page lists TMDB episodes the library lacks, without making them p
   await new Promise(setImmediate);
   assert.ok(renders > 0);
   shows.render(list);
-  const missing = list.innerHTML.match(/episode-row is-missing/g);
+  const missing = list.innerHTML.match(/episode-card is-missing/g);
   assert.equal(missing.length, 1, "a multi-episode file covers its range");
   assert.match(list.innerHTML, /aria-label="S01E02 Title 2, Not downloaded"/);
-  assert.match(list.innerHTML, /3 episodes downloaded · 1 missing/);
+  assert.match(list.innerHTML, /title="Season 1: 3 of 4 downloaded, 0 watched"/);
   assert.match(list.innerHTML, />Title 1</, "files without a title use TMDB's");
   assert.ok(list.innerHTML.indexOf("Title 1<") < list.innerHTML.indexOf("Title 2<") && list.innerHTML.indexOf("Title 2<") < list.innerHTML.indexOf("Title 5<"));
   assert.match(list.innerHTML, /data-action="play" data-idx="2" aria-label="Play S01E05"/, "indexes still count files only");
@@ -210,6 +210,50 @@ test("the show page lists TMDB episodes the library lacks, without making them p
   shows.render(list);
   assert.match(list.innerHTML, /S02E01 &#60;b&#62;Later&#60;\/b&#62;, Airs 2999-01-01/);
   assert.doesNotMatch(list.innerHTML, /season-watched|data-idx/);
+});
+
+test("episodes show TMDB's still, synopsis and runtime, and the show's artwork when there is no still", async () => {
+  const movies = [ep("Andor", 1, 1), ep("Andor", 1, 2)];
+  const guide = [1, 2, 3].map((n) => ({ season: 1, episode: n, title: `Title ${n}`, airDate: "2022-09-21", runtime: 2400,
+    overview: `Plot <${n}>`, stillUrl: n === 2 ? "" : `https://image.tmdb.org/t/p/w500/still${n}.jpg` }));
+  const { shows } = load(movies, {
+    activeFilter: "show:andor",
+    lumex: {
+      getShowEpisodes: async () => ({ episodes: guide }),
+      getShowDescription: async () => ({ logoUrl: "https://image.tmdb.org/t/p/w500/logo.png", backdropUrls: ["https://image.tmdb.org/t/p/w1280/hero.jpg"],
+        cardBackdropUrl: "https://image.tmdb.org/t/p/w780/card.jpg", year: "2022", genres: ["Drama"] }),
+    },
+  });
+  const list = { classList: { add() {}, remove() {} }, innerHTML: "" };
+  shows.render(list);
+  await new Promise(setImmediate);
+  shows.render(list);
+  const cards = list.innerHTML.split('class="movie-card episode-card').slice(1);
+  assert.deepEqual(cards.map((card) => /src="[^"]*\/([^"/]+)"/.exec(card)[1]), ["still1.jpg", "card.jpg", "still3.jpg"]);
+  assert.match(cards[0], /Plot &#60;1&#62;/);
+  assert.match(cards[0], /40 min/);
+  assert.match(cards[2], /Not downloaded · 40 min/);
+  assert.match(list.innerHTML, /show-logo[^>]*logo\.png/);
+  assert.match(list.innerHTML, /<span>Andor<\/span><\/h2>/, "the title stays readable beside the logo");
+  assert.doesNotMatch(list.innerHTML, /data-show-action="toggle-all"/, "short seasons stay on the shelf");
+});
+
+test("a long season can be opened out into a list and closed again", () => {
+  const { shows } = load(Array.from({ length: 13 }, (_, i) => ep("Long", 1, i + 1)), {
+    activeFilter: "show:long", $: () => ({ querySelector: () => null }),
+  });
+  const list = { classList: { add() {}, remove() {} }, innerHTML: "" };
+  const toggle = () => {
+    shows.handleListClick({ target: { closest: (s) => s === "[data-show-action]" ? { dataset: { showAction: "toggle-all" } } : null } });
+    shows.render(list);
+  };
+  shows.render(list);
+  assert.match(list.innerHTML, /home-row-strip/);
+  toggle();
+  assert.match(list.innerHTML, /class="episode-list"/);
+  assert.doesNotMatch(list.innerHTML, /home-row-strip/);
+  toggle();
+  assert.match(list.innerHTML, /home-row-strip/);
 });
 
 test("a TMDB show opens as a preview, can be added without files, and later takes in its episodes", async () => {

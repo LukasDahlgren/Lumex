@@ -372,6 +372,8 @@ export async function getShowEpisodes(show: string, year = "", persist = true): 
             title: typeof entry.name === "string" ? entry.name.trim().slice(0, 200) : "",
             airDate: typeof entry.air_date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(entry.air_date) ? entry.air_date : "",
             runtime: Math.max(0, tmdbNumber(entry.runtime)) * 60,
+            overview: typeof entry.overview === "string" ? entry.overview.trim().slice(0, 1000) : "",
+            stillUrl: tmdbImagePath(entry.still_path) ? `https://image.tmdb.org/t/p/w500${entry.still_path}` : "",
           });
         }
       }

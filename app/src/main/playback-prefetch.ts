@@ -1,5 +1,6 @@
 import path from "node:path";
-import { resolveEpisode } from "../shared/episodes";
+import { makeShowKey, resolveEpisode, type EpisodeInfo } from "../shared/episodes";
+import type { MovieProgress } from "../shared/types";
 import { getProgress } from "./cloud-sync";
 import { getDataDir, VIDEO_EXTS } from "./config";
 import { readJsonFile, writeJsonAtomic } from "./json-file";
@@ -12,9 +13,9 @@ import { isSharedCacheEnabled } from "./shared-cache";
 import { sharingActivity } from "./sharing-activity";
 import { getResumePoint, getResumeStart } from "./resume-position";
 import { findSidecarSubtitles } from "./sidecar-subtitles";
-import { getLibrarySnapshot, getLocalLibraryEntry, getOverride } from "./store";
+import { getLibrarySnapshot, getLocalLibraryEntry, getLocalLibraryItemsWithStatus, getOverride } from "./store";
 
-export type PrefetchPriority = "play" | "episode" | "tv-episode" | "page" | "hover" | "continue" | "favorite" | "seed";
+export type PrefetchPriority = "play" | "episode" | "tv-episode" | "page" | "hover" | "peek" | "continue" | "favorite" | "seed";
 type BackgroundPriority = "continue" | "favorite" | "seed";
 
 const PRIORITY_RANK: Record<PrefetchPriority, number> = {
@@ -24,6 +25,8 @@ const PRIORITY_RANK: Record<PrefetchPriority, number> = {
   continue: 1,
   "tv-episode": 2,
   hover: 3,
+  /** Pointing at one of a show's episodes: just the header and seek index, unless it resumes partway. */
+  peek: 3,
   page: 4,
   episode: 5,
   play: 6,
@@ -66,6 +69,10 @@ interface ActiveJob {
 let activeJob: ActiveJob | null = null;
 let hasPendingPlayStart = false;
 let backgroundQueue: Array<{ path: string; priority: BackgroundPriority }> = [];
+/** Continue Watching episodes offered as next rather than resumed. */
+let upNextPaths = new Set<string>();
+/** The episode pointed at while a page's own preload was still running. */
+let waitingPeek: string | null = null;
 /** Movies whose header and start window are already in the shared cache this session. */
 const seeded = new Set<string>();
 let persistedSeeds: Map<string, SeedCacheRecord> | null = null;
@@ -161,7 +168,8 @@ function pruneSpeculativeHistory(now: number): void {
   }
 }
 
-function speculativeDelay(relPath: string, estimatedBytes: number): number {
+/** `reserve` keeps one start and that many bytes of the allowance free for something likelier. */
+function speculativeDelay(relPath: string, estimatedBytes: number, reserve = 0): number {
   const now = Date.now();
   const prev = lastSpeculativeStartAt.get(relPath);
   if (prev !== undefined && now - prev < SPECULATIVE_REPREFETCH_MIN_MS) return prev + SPECULATIVE_REPREFETCH_MIN_MS - now;
@@ -169,7 +177,8 @@ function speculativeDelay(relPath: string, estimatedBytes: number): number {
 
   let totalBytes = 0;
   for (const entry of speculativeHistory) totalBytes += entry.bytes;
-  if (speculativeHistory.length >= MAX_SPECULATIVE_STARTS_PER_WINDOW || totalBytes + estimatedBytes > MAX_SPECULATIVE_BYTES_PER_WINDOW) {
+  if (speculativeHistory.length + (reserve ? 1 : 0) >= MAX_SPECULATIVE_STARTS_PER_WINDOW ||
+      totalBytes + estimatedBytes + reserve > MAX_SPECULATIVE_BYTES_PER_WINDOW) {
     return speculativeHistory[0].at + SPECULATIVE_WINDOW_MS - now + 1;
   }
   return 0;
@@ -230,11 +239,18 @@ function runPrefetch(relPath: string, startSec: number, priority: PrefetchPriori
   }
   let windowBytes = priority === "favorite" ? 0 : prefetchMemoryPlan().windowMiB * 1024 * 1024;
   if (tvEpisode) windowBytes = tvWindowBytes;
+  if (priority === "peek" && startSec === 0) {
+    windowBytes = 0;
+    sidecars = [];
+  }
 
   // Take ownership BEFORE testing coverage. Even if the window looks warm, a pending fill
   // (including sidecars) must survive page teardown and final playback confirmation.
   if (activeJob) {
-    if (PRIORITY_RANK[priority] < PRIORITY_RANK[activeJob.priority]) return false;
+    if (PRIORITY_RANK[priority] < PRIORITY_RANK[activeJob.priority]) {
+      if (priority === "peek" && activeJob.priority === "page" && activeJob.relPath !== relPath) waitingPeek = relPath;
+      return false;
+    }
     if (tvEpisode && activeJob.relPath === relPath) return activeJob.tvReady ?? false;
     // A seed only fills the bucket and then drops its RAM, so a page or Play replaces it.
     if (activeJob.relPath === relPath && activeJob.origin !== "seed") {
@@ -262,7 +278,8 @@ function runPrefetch(relPath: string, startSec: number, priority: PrefetchPriori
   let historyEntry: { at: number; bytes: number } | undefined;
   if (priority !== "play" && priority !== "seed") {
     const headerBytes = HEAD_CACHE_BYTES + MAX_CUES_CACHE_BYTES;
-    let delay = speculativeDelay(relPath, windowBytes + headerBytes);
+    const reserve = priority === "peek" ? prefetchMemoryPlan().windowMiB * 1024 * 1024 + headerBytes : 0;
+    let delay = speculativeDelay(relPath, windowBytes + headerBytes, reserve);
     // When the remaining byte allowance cannot cover another full page, a header can
     // still save two round trips. The same per-path cooldown and start cap apply.
     if (delay && priority === "page" && !speculativeDelay(relPath, headerBytes)) {
@@ -317,6 +334,7 @@ function runPrefetch(relPath: string, startSec: number, priority: PrefetchPriori
     } else if (!ok && job.priority !== "play") {
       failedUntil.set(relPath, Date.now() + FAILURE_COOLDOWN_MS);
     }
+    if (waitingPeek && !activeJob) requestMoviePrefetch(waitingPeek, "peek");
     scheduleNextBackground(BACKGROUND_GAP_MS);
     return ok;
   });
@@ -350,7 +368,8 @@ function scheduleNextBackground(delayMs: number): void {
       } else {
         // Match the shelf: a title stopped in the first 10 s still resumes (from 0).
         const progress = getProgress(path);
-        if (getResumePoint(progress) <= 0 || path === lastPlayed) continue;
+        if (path === lastPlayed) continue;
+        if (getResumePoint(progress) <= 0 && (!upNextPaths.has(path) || progress?.watched)) continue;
         runPrefetch(path, getResumeStart(progress), priority, findSidecarSubtitles(path, files).map((sub) => sub.relPath));
       }
     }
@@ -376,6 +395,7 @@ export function requestMoviePrefetch(
   const startSec = priority === "tv-episode" ? 0
     : startOverride !== undefined ? Math.max(0, startOverride) : getResumeStart(getProgress(relPath));
   const sidecars = priority === "tv-episode" ? [] : findSidecarSubtitles(relPath, libraryFiles).map((sub) => sub.relPath);
+  waitingPeek = null;
   if (priority === "play") {
     clearBackgroundTimer();
     backgroundQueue = [];
@@ -399,28 +419,90 @@ export function noteMoviePlayed(relPath: string): void {
   lastPlayed = relPath;
 }
 
+interface ShelfItem {
+  path: string;
+  name: string;
+  progress: MovieProgress | null | undefined;
+  episode: EpisodeInfo | null;
+}
+
+/**
+ * What Continue Watching shows, most recent first: resumable movies, and one episode per started show.
+ * Mirrors nextEpisode and continueWatching in shows.js.
+ */
+function continueShelf(items: ShelfItem[]): Array<{ path: string; at: string; upNext: boolean }> {
+  const playedAt = (item: ShelfItem) => item.progress?.lastPlayedAt || "";
+  const resumable = (item: ShelfItem) => getResumePoint(item.progress) > 0;
+  const shelf = items.filter((item) => !item.episode && resumable(item))
+    .map((item) => ({ path: item.path, at: playedAt(item), upNext: false }));
+  // A yearless episode joins the one show that has the same name and a year.
+  const yeared = new Map<string, Set<string>>();
+  for (const { episode } of items) {
+    if (!episode?.showYear) continue;
+    const base = makeShowKey(episode.show);
+    yeared.set(base, (yeared.get(base) ?? new Set()).add(episode.showKey));
+  }
+  const shows = new Map<string, Array<ShelfItem & { episode: EpisodeInfo }>>();
+  for (const item of items) {
+    if (!item.episode) continue;
+    const { showKey } = item.episode;
+    const joined = yeared.get(showKey);
+    const key = joined?.size === 1 ? [...joined][0] : showKey;
+    const list = shows.get(key) ?? [];
+    list.push({ ...item, episode: item.episode });
+    shows.set(key, list);
+  }
+  const seasonOrder = (season: number) => season === 0 ? Number.MAX_SAFE_INTEGER : season;
+  for (const episodes of shows.values()) {
+    const showAt = episodes.reduce((at, item) => playedAt(item) > at ? playedAt(item) : at, "");
+    if (!showAt) continue;
+    const resume = episodes.filter(resumable).sort((a, b) => playedAt(b).localeCompare(playedAt(a)))[0];
+    if (resume) {
+      shelf.push({ path: resume.path, at: playedAt(resume) || showAt, upNext: false });
+      continue;
+    }
+    episodes.sort((a, b) => seasonOrder(a.episode.season) - seasonOrder(b.episode.season) || a.episode.episode - b.episode.episode ||
+      a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }));
+    const regular = episodes.filter((item) => item.episode.season !== 0);
+    const order = regular.length ? regular : episodes;
+    let last = -1;
+    order.forEach((item, i) => {
+      if (playedAt(item) && playedAt(item) >= (last < 0 ? "" : playedAt(order[last]))) last = i;
+    });
+    const unwatched = (item: ShelfItem) => !item.progress?.watched;
+    const next = order.slice(last + 1).find(unwatched) ?? order.find(unwatched) ?? episodes.find(unwatched);
+    if (next) shelf.push({ path: next.path, at: showAt, upNext: true });
+  }
+  return shelf.sort((a, b) => b.at.localeCompare(a.at));
+}
+
 /** Rebuild the idle queue from the current shelf membership, without restarting warm movies. */
 export function scheduleContinueWatchingPrefetch(): void {
   if (hasActivePlayback()) return;
   const plan = prefetchMemoryPlan();
   const files = getLibrarySnapshot().files;
-  const resumes: Array<{ path: string; lastPlayedAt: string }> = [];
+  const shelfItems: ShelfItem[] = [];
   const favorites: Array<{ path: string; title: string }> = [];
   for (const item of files) {
     if (!isVideoName(item.Name) || getLocalLibraryEntry(item.Path)) continue;
     const override = getOverride(item.Path);
     if (override?.archived) continue;
-    const progress = getProgress(item.Path);
-    if (getResumePoint(progress) > 0) {
-      resumes.push({ path: item.Path, lastPlayedAt: progress?.lastPlayedAt || "" });
-    }
-    if (override?.favorite && !resolveEpisode(item.Path, override.media)) {
+    const episode = resolveEpisode(item.Path, override?.media);
+    shelfItems.push({ path: item.Path, name: item.Name, progress: getProgress(item.Path), episode });
+    if (override?.favorite && !episode) {
       favorites.push({ path: item.Path, title: override.title || item.Name });
     }
   }
-  resumes.sort((a, b) => b.lastPlayedAt.localeCompare(a.lastPlayedAt));
+  // Local episodes need no preload, but one can be the next in its show.
+  for (const local of getLocalLibraryItemsWithStatus()) {
+    const override = getOverride(local.path);
+    const episode = resolveEpisode(local.path, override?.media);
+    if (episode && !override?.archived) shelfItems.push({ path: local.path, name: local.name, progress: getProgress(local.path), episode });
+  }
+  const shelf = continueShelf(shelfItems).filter((entry) => !getLocalLibraryEntry(entry.path)).slice(0, plan.continueCount);
+  upNextPaths = new Set(shelf.filter((entry) => entry.upNext).map((entry) => entry.path));
   favorites.sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: "base", numeric: true }));
-  const continuing = new Set(resumes.slice(0, plan.continueCount).map((entry) => entry.path));
+  const continuing = new Set(shelf.map((entry) => entry.path));
   const favoritePaths = favorites.map((entry) => entry.path);
   updatePrefetchPriorities(continuing, new Set(favoritePaths), files);
   backgroundQueue = [];
@@ -459,6 +541,7 @@ export function cancelTvEpisodePrefetch(relPath: string): void {
 
 /** Cancels a speculative page/hover prefetch (e.g. when leaving a movie page immediately). */
 export function cancelSpeculativeMoviePrefetch(relPath?: string): void {
+  waitingPeek = null;
   if (!activeJob || activeJob.priority === "play") return;
   if (relPath !== undefined && activeJob.relPath !== relPath) return;
   if (activeJob.origin === "continue" || activeJob.origin === "favorite" || activeJob.origin === "seed") {
@@ -475,6 +558,7 @@ export function cancelSpeculativeMoviePrefetch(relPath?: string): void {
 export function cancelAllSpeculativePrefetches(includePlay = false): void {
   clearBackgroundTimer();
   backgroundQueue = [];
+  waitingPeek = null;
   if (seedSaveTimer) flushPersistedSeeds();
   if (includePlay && hasPendingPlayStart) {
     hasPendingPlayStart = false;
@@ -498,6 +582,7 @@ export function resetPrefetchCoordinator(): void {
   failedUntil.clear();
   lastSpeculativeStartAt.clear();
   speculativeHistory.length = 0;
+  upNextPaths.clear();
   seeded.clear();
   persistedSeeds = null;
   batteryChecker = () => false;

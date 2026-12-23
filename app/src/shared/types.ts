@@ -122,6 +122,9 @@ export interface ShowGuideEpisode {
   airDate: string;
   /** Seconds; 0 when unknown. */
   runtime: number;
+  overview: string;
+  /** 16:9 frame from the episode, or "" when TMDB has none. */
+  stillUrl: string;
 }
 
 export interface ShowEpisodeGuide {
@@ -1184,8 +1187,8 @@ export interface LumexBridge {
   ensureStream: (relPath?: string) => Promise<StreamEnsureResponse>;
   /** Starts the local stream server ahead of a likely Drive play. Requests no movie data. */
   prewarmStream: () => Promise<void>;
-  /** Proactively prefetches a Drive movie's header, index, and bounded start/resume window into RAM. */
-  prefetchMovie: (relPath: string, reason?: "page" | "hover") => Promise<void>;
+  /** Proactively prefetches a Drive movie's header, index, and bounded start/resume window into RAM; "peek" leaves out the window at the start. */
+  prefetchMovie: (relPath: string, reason?: "page" | "hover" | "peek") => Promise<void>;
   /** Cancels an in-flight speculative prefetch (e.g. when quickly leaving a movie page). */
   cancelMoviePrefetch: (relPath?: string) => Promise<void>;
   /** Schedules sequential one-shot RAM pre-warming for top Continue Watching Drive movies. */

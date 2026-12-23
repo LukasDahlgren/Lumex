@@ -12,7 +12,7 @@ function initMovieActions(host) {
 const {
   $, lumex, ICONS, LumexShows, mainPane, lastOpeningBackdropByPath,
   escapeHtml, formatResumeClock, resumePosition,
-  currentMovie, isContinueWatchingItem, isRemoteMovie = () => false, markImageLoaded, navigateBack, openCleanConfirmModal, openFolderPicker,
+  currentMovie, isContinueWatchingItem, isLocalMovie, isMovieMissing, isRemoteMovie = () => false, markImageLoaded, navigateBack, openCleanConfirmModal, openFolderPicker,
   playEnter, pollMeta, removeFromCache, renderBadges, renderMovies, scrollRowStrip, searchLibraryFor,
   showToast, showUndoToast, toggleArchiveMovie, validateLibrarySelection,
 } = host;
@@ -328,6 +328,17 @@ function runMovieAction(action, movie, btn = null) {
   }
 }
 
+/** An episode has no page of its own, so on its show's page the menu carries the actions a movie keeps on its page. */
+function episodeMenuGroups(movie) {
+  if (isRemoteMovie(movie)) return [];
+  const options = host.movieOptionGroups(movie).map((group) => group
+    .filter(([action]) => action !== "details")
+    .map(([action, label, icon]) => ({ action, label, icon, cls: action === "delete" || action === "remove-cache" ? "danger" : "" })));
+  if (window.LumexSkipMarkers) options[1].push({ action: "skip-markers", icon: ICONS.clock, label: "Skip markers" });
+  if (!isLocalMovie(movie) && !isMovieMissing(movie)) options[1].push({ action: "share-tv", icon: ICONS.tv, label: "Share to TV" });
+  return options;
+}
+
 function openMovieContextMenu(item, x, y) {
   closeMovieContextMenu();
   const idx = Number(item.dataset.idx);
@@ -356,7 +367,9 @@ function openMovieContextMenu(item, x, y) {
         ...(!remote ? [{ action: "play-start", icon: ICONS.reset, label: "Play from start" }] : []),
       ]
       : [{ action: "play", icon: ICONS.play, label: "Play", cls: "primary" }],
-    [{ action: "open-page", icon: ICONS.info, label: "Movie page" }],
+    ...(item.matches(".episode-card") ? episodeMenuGroups(movie)
+      : LumexShows.showForMovie(movie) ? [[{ action: "open-page", icon: LumexShows.TV_ICON, label: "Show page" }]]
+      : [[{ action: "open-page", icon: ICONS.info, label: LumexShows.isEpisode(movie) ? "Episode details" : "Movie page" }]]),
   ];
   if (resume && !remote && !liveSession && isContinueWatchingItem(item)) {
     groups.push([{ action: "remove-continue", icon: ICONS.closeSm, label: "Remove from Continue Watching", cls: "subtle" }]);
@@ -463,20 +476,22 @@ function openMovieContextMenu(item, x, y) {
   menu.querySelector("button").focus({ preventScroll: true });
 }
 
-for (const type of ["pointerover", "focusin"]) {
+// pointermove, not pointerover: a card that scrolls in under a still pointer was not pointed at.
+for (const type of ["pointermove", "focusin"]) {
   $("movieList").addEventListener(type, (e) => {
+    const reason = e.target.closest?.(".episode-card") ? "peek" : "hover";
     const btn = e.target.closest?.('button:is([data-action="play"], [data-action="resume"])[data-idx]');
     if (btn) {
       const movie = window._renderedMovies?.[Number(btn.dataset.idx)];
       host.prewarmStreamFor(movie);
-      host.scheduleHoverPrefetch(movie);
+      host.scheduleHoverPrefetch(movie, reason);
       return;
     }
     const item = e.target.closest?.(".movie-card[data-idx], .movie-row[data-idx]");
-    if (item && isContinueWatchingItem(item)) {
+    if (item && (isContinueWatchingItem(item) || item.matches(".episode-card"))) {
       const movie = window._renderedMovies?.[Number(item.dataset.idx)];
       host.prewarmStreamFor(movie);
-      host.scheduleHoverPrefetch(movie);
+      host.scheduleHoverPrefetch(movie, reason);
     }
   });
 }

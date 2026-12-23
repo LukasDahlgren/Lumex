@@ -75,6 +75,35 @@ export interface MediaCache {
   write(kind: Exclude<Kind, "tmdb">, offset: number, data: Buffer): void;
 }
 
+/** What the HLS pipeline stores per movie is at most an init segment (4 MiB). */
+const MAX_DERIVED_BYTES = 4 * 1024 ** 2;
+
+export interface SharedDerived {
+  read(name: string, signal?: AbortSignal): Promise<Buffer | undefined>;
+  /** Keeps what is already stored under that name. */
+  write(name: string, data: Buffer): void;
+}
+
+/**
+ * Small results computed from one movie version (its ffprobe output and init segments), for hosts
+ * without a disk cache and after a restart. They are "index" objects under names of their own, so
+ * every deployed server accepts them and keeps them as long as the seek index.
+ */
+export function sharedDerived(movie: { relPath: string; size: number; modTime?: string }, client = shared): SharedDerived | undefined {
+  if (!client || !movie.modTime || !(movie.size > 0)) return;
+  const revision = JSON.stringify([movie.size, movie.modTime]);
+  const slot = (name: string) => JSON.stringify(["derived", movie.relPath, name]);
+  return {
+    read: (name, signal) => client.read("index", slot(name), revision, MAX_DERIVED_BYTES, signal),
+    write: (name, data) => {
+      if (data.length > MAX_DERIVED_BYTES) return;
+      void client.has("index", slot(name), revision).then((stored) => {
+        if (!stored) return client.write("index", slot(name), revision, data);
+      });
+    },
+  };
+}
+
 /** Bytes stored against the server's limit, or undefined when the server can't say. */
 export function sharedCacheUsage(signal?: AbortSignal): Promise<{ bytes: number; limit: number } | undefined> {
   return shared ? shared.usage(signal) : Promise.resolve(undefined);

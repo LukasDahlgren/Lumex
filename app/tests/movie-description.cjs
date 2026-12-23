@@ -429,16 +429,17 @@ test("the show episode guide covers every regular season and skips specials", as
     if (!append) return Response.json({ seasons: Array.from({ length: 13 }, (_, i) => ({ season_number: i })) });
     appended.push(append);
     return Response.json(Object.fromEntries(append.split(",").map((key) => [key, { episodes: [
-      { episode_number: 1, name: " Pilot ", air_date: "2020-01-02", runtime: 40 },
-      { episode_number: 2, name: null, air_date: null, runtime: null },
+      { episode_number: 1, name: " Pilot ", air_date: "2020-01-02", runtime: 40, overview: " A start. ", still_path: "/still.jpg" },
+      { episode_number: 2, name: null, air_date: null, runtime: null, still_path: "bad path" },
       { episode_number: "bad" },
     ] }])));
   });
   const guide = await getShowEpisodes("Guide Show");
   assert.equal(appended.length, 2);
   assert.equal(guide.episodes.length, 24);
-  assert.deepEqual(guide.episodes[0], { season: 1, episode: 1, title: "Pilot", airDate: "2020-01-02", runtime: 2400 });
-  assert.deepEqual(guide.episodes.at(-1), { season: 12, episode: 2, title: "", airDate: "", runtime: 0 });
+  assert.deepEqual(guide.episodes[0], { season: 1, episode: 1, title: "Pilot", airDate: "2020-01-02", runtime: 2400,
+    overview: "A start.", stillUrl: "https://image.tmdb.org/t/p/w500/still.jpg" });
+  assert.deepEqual(guide.episodes.at(-1), { season: 12, episode: 2, title: "", airDate: "", runtime: 0, overview: "", stillUrl: "" });
   assert.equal(await getShowEpisodes("Unknown Show"), null);
 
   const { episodeForPath } = require("../dist/main/media-title");

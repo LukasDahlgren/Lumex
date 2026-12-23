@@ -4,7 +4,7 @@
     Staged rollback and removal procedure for Lumex Web Share Windows hosting.
 
 .DESCRIPTION
-    Supports two modes aligned with docs/plans/public-web-share.md:
+    Supports two modes:
 
       -Mode TrialRollback (default):
           Removes ONLY the trial inbound firewall rules and (when -RollbackDns is passed)

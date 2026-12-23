@@ -1122,13 +1122,22 @@ function movieItemScope(item) {
   return item?.closest("[data-home-row]")?.dataset.homeRow || "list";
 }
 
-/** Continue Watching cards resume playback directly (or raise the open player); every other card opens the movie page. */
+/**
+ * Continue Watching cards and a show page's episodes play directly (or raise the open player); every
+ * other card opens its page: the movie's, or the episode's show.
+ */
 function activateMovieItem(item, movie, idx) {
+  // Enter on an arrow-key selection has no focused card.
+  const onShowPage = Boolean((item || $("movieList").querySelector(`[data-idx="${idx}"]`))?.matches(".episode-card"));
   // An "Up next" episode in Continue Watching starts playing, like a resumable card.
-  if (isContinueWatchingItem(item) && (resumePosition(movie.progress) || (LumexShows.isEpisode(movie) && movie._upNext))) {
+  if (onShowPage || (isContinueWatchingItem(item) && (resumePosition(movie.progress) || (LumexShows.isEpisode(movie) && movie._upNext)))) {
     if (playback.launchingMoviePath === movie.path || focusLivePlayback(movie)) return;
     // An external player we cannot raise: show the movie page rather than starting a second copy.
-    if (playback.activePlayback.some((entry) => entry.path === movie.path)) { openMoviePage(movie, idx); return; }
+    if (playback.activePlayback.some((entry) => entry.path === movie.path)) {
+      if (onShowPage) showToast("Already playing in another player", "info");
+      else openMoviePage(movie, idx);
+      return;
+    }
     playMovie(movie, null, { resume: Boolean(resumePosition(movie.progress)), scope: movieItemScope(item) });
     return;
   }
@@ -1166,7 +1175,7 @@ const moviePageUi = window.LumexMoviePage.init({
   get updatePlaybackIndicators() { return updatePlaybackIndicators; },
 });
 const {
-  moviePageBack, moviePageSnapshot, openMoviePage, closeMoviePage, renderMoviePage, renderMovieFileDetails, moviePagePlayLabel, movieAverageBitrate, refreshDriveThroughput,
+  moviePageBack, moviePageSnapshot, movieOptionGroups, openMoviePage, closeMoviePage, renderMoviePage, renderMovieFileDetails, moviePagePlayLabel, movieAverageBitrate, refreshDriveThroughput,
 } = moviePageUi;
 /* Backdrop rotation and ambient glow (app/ambient.js) */
 const { reducedMotion, scheduleBackdropRotation, showBackdrop, updateAmbientGlow } = window.LumexAmbient.init({
@@ -1288,10 +1297,10 @@ document.addEventListener("auxclick", (event) => {
 const SWIPE_BACK_DISTANCE = 150;
 let swipeGesture = null;
 
-/** A swipe that starts over something that can still scroll left scrolls it instead. */
-function canScrollLeft(target) {
+/** A swipe that starts over a sideways-scrolling row only scrolls it, even once the row is at its start. */
+function scrollsSideways(target) {
   for (let el = target instanceof Element ? target : null; el && el !== document.body; el = el.parentElement) {
-    if (el.scrollLeft > 0 && el.scrollWidth > el.clientWidth && /auto|scroll/.test(getComputedStyle(el).overflowX)) return true;
+    if (el.scrollWidth > el.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(el).overflowX)) return true;
   }
   return false;
 }
@@ -1302,7 +1311,7 @@ document.addEventListener("wheel", (event) => {
   const scale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? window.innerWidth : 1;
   if (!swipeGesture) {
     swipeGesture = {
-      eligible: hasBackTarget() && !canScrollLeft(event.target),
+      eligible: hasBackTarget() && !scrollsSideways(event.target),
       dx: 0, dy: 0, done: false, timer: 0,
     };
   }
@@ -1322,7 +1331,7 @@ document.addEventListener("wheel", (event) => {
 const movieActions = window.LumexMovieActions.init({
   $, lumex, ICONS, LumexShows, mainPane, lastOpeningBackdropByPath,
   escapeHtml, formatResumeClock, resumePosition,
-  currentMovie, isContinueWatchingItem, isRemoteMovie, markImageLoaded, navigateBack, openCleanConfirmModal, openFolderPicker,
+  currentMovie, isContinueWatchingItem, isLocalMovie, isMovieMissing, isRemoteMovie, markImageLoaded, movieOptionGroups, navigateBack, openCleanConfirmModal, openFolderPicker,
   playEnter, pollMeta, removeFromCache, renderBadges, renderMovies, scrollRowStrip, searchLibraryFor,
   showToast, showUndoToast, toggleArchiveMovie, validateLibrarySelection,
   get allMovies() { return allMovies; },
@@ -1453,6 +1462,14 @@ function syncHomeRowScrollButtons() {
 }
 
 window.addEventListener("resize", syncHomeRowScrollButtons);
+
+/** Keeps the scroll buttons of freshly rendered shelves in step with their position. */
+function wireRowStrips(list) {
+  list.querySelectorAll(".home-row-strip").forEach((strip) => {
+    strip.addEventListener("scroll", syncHomeRowScrollButtons, { passive: true });
+  });
+  queueMicrotask(syncHomeRowScrollButtons);
+}
 
 /* Home shelf card art (app/card-art.js) */
 const { cardArtFor, renderCardArtMedia, renderCardArtTitle, handleCardArtImageError } = window.LumexCardArt.init({
@@ -1628,6 +1645,7 @@ function renderMovies(opts = {}) {
   syncDiscoverVisibility();
   // Progress and override edits change movies in place; regroup shows on every render.
   LumexShows.invalidate();
+  playback.syncShowPrefetch(!activeFolder && !isLibrarySearch() ? LumexShows.pageEpisode(activeFilter) : null);
 
   const now = Date.now();
   renderFolders(now);
@@ -1659,6 +1677,7 @@ function renderMovies(opts = {}) {
     filterWrap.hidden = true;
     list.classList.toggle("is-show-page", isShowPage);
     LumexShows.render(list);
+    if (isShowPage) wireRowStrips(list);
     renderMoviePage();
     if (selectedIdx >= (window._renderedMovies || []).length) selectedIdx = -1;
     if (restoreControlFocus && !isShowPage) $(focusedControlId)?.focus({ preventScroll: true });
@@ -1739,10 +1758,7 @@ function renderMovies(opts = {}) {
       if (controlsSlot && libraryControls) controlsSlot.appendChild(libraryControls);
       if (restoreControlFocus) $(focusedControlId)?.focus({ preventScroll: true });
 
-      list.querySelectorAll(".home-row-strip").forEach((strip) => {
-        strip.addEventListener("scroll", syncHomeRowScrollButtons, { passive: true });
-      });
-      queueMicrotask(syncHomeRowScrollButtons);
+      wireRowStrips(list);
 
       if (keepContextMenu) {
         movieActions.movieContextTarget = selectedIdx >= 0

@@ -186,7 +186,12 @@ export interface WebShareSource {
   version?: string;
   createStream(start: number, end: number, signal?: AbortSignal): Readable | Promise<Readable>;
   /** Small results computed from this movie version, kept between runs. Names must cover every input. */
-  derived?: { read(name: string): Promise<Buffer | undefined>; write(name: string, data: Buffer): void };
+  derived?: {
+    read(name: string): Promise<Buffer | undefined>;
+    /** The same from the network. It can be slower than computing the result, so never wait for it alone. */
+    readShared?(name: string, signal?: AbortSignal): Promise<Buffer | undefined>;
+    write(name: string, data: Buffer): void;
+  };
 }
 
 export interface WebShareQualityCap {
@@ -1827,11 +1832,27 @@ export class WebShareHls implements WebShareStreaming {
     const stored = storedName && await source.derived!.read(storedName);
     signal?.throwIfAborted();
     if (stored) return this.planFromProbe(JSON.parse(stored.toString("utf8")) as ProbeOutput, source, profiles);
+    const shared = storedName
+      ? source.derived!.readShared?.(storedName, signal).then((data) => data && JSON.parse(data.toString("utf8")) as ProbeOutput)
+        .catch(() => undefined)
+      : undefined;
+    // Read either way: the header is checked here, and the index readers use the same bytes.
     const prefixEnd = Math.min(source.size, PROBE_PREFIX_BYTES) - 1;
     const prefix = await (read ? read(0, prefixEnd) : readRange(source, 0, prefixEnd, signal));
     signal?.throwIfAborted();
     // The same passive header gate as playback, before any parser sees the bytes.
     assertVideoHeader(prefix.subarray(0, HEADER_BYTES), source.name);
+    const parsed = await sharedOrMade(shared, async (makeSignal) => {
+      const output = await this.probePrefix(bin, prefix, makeSignal);
+      const made = JSON.parse(output.toString("utf8")) as ProbeOutput;
+      if (storedName) source.derived!.write(storedName, output);
+      return made;
+    }, signal);
+    signal?.throwIfAborted();
+    return this.planFromProbe(parsed, source, profiles);
+  }
+
+  private async probePrefix(bin: string, prefix: Buffer, signal?: AbortSignal): Promise<Buffer> {
     const release = await this.acquireShort(signal);
     let stop = () => {};
     try {
@@ -1852,10 +1873,7 @@ export class WebShareHls implements WebShareStreaming {
       clearTimeout(timer);
       signal?.throwIfAborted();
       if (code !== 0 || length > MAX_PROBE_OUTPUT) throw new Error("Could not inspect the movie's streams");
-      const output = Buffer.concat(chunks);
-      const plan = this.planFromProbe(JSON.parse(output.toString("utf8")) as ProbeOutput, source, profiles);
-      if (storedName) source.derived!.write(storedName, output);
-      return plan;
+      return Buffer.concat(chunks);
     } finally {
       signal?.removeEventListener("abort", stop);
       release();
@@ -1889,8 +1907,7 @@ export class WebShareHls implements WebShareStreaming {
   }
 
   private async storedInit(source: WebShareSource, name: string | undefined): Promise<Buffer | undefined> {
-    const init = name ? await source.derived?.read(name) : undefined;
-    return init && extractInitSegment(init)?.length === init.length ? init : undefined;
+    return wholeInit(name ? await source.derived?.read(name) : undefined);
   }
 
   private layout(entry: MovieEntry, source: WebShareSource, plan: MoviePlan, signal?: AbortSignal, movieId?: string, read?: InspectionRead): Promise<MatroskaLayout> {
@@ -2249,6 +2266,12 @@ export class WebShareHls implements WebShareStreaming {
     const storedName = this.storedInitName(source, plan, layout, variant, transcode);
     const stored = await this.storedInit(source, storedName);
     if (stored) return stored;
+    signal?.throwIfAborted();
+    const shared = storedName ? source.derived!.readShared?.(storedName, signal).then(wholeInit, () => undefined) : undefined;
+    return sharedOrMade(shared, (makeSignal) => this.runInit(entry, source, plan, layout, variant, storedName, transcode, makeSignal), signal);
+  }
+
+  private async runInit(entry: MovieEntry, source: WebShareSource, plan: MoviePlan, layout: MatroskaLayout, variant: VariantKey, storedName: string | undefined, transcode?: SegmentTranscodeOptions, signal?: AbortSignal): Promise<Buffer> {
     const seg = layout.segments[0];
     const end = Math.min(seg.byteEnd, seg.byteStart + INIT_INPUT_BYTES) - 1;
     const release = await this.acquireShort(signal);
@@ -2551,6 +2574,28 @@ function nvdecSourceFor(plan: MoviePlan): NvdecSource | undefined {
     width: v.width,
     height: v.height,
   };
+}
+
+/** An init segment that is complete, with nothing after it. */
+function wholeInit(data: Buffer | undefined): Buffer | undefined {
+  return data && extractInitSegment(data)?.length === data.length ? data : undefined;
+}
+
+/** What `make` returns, or the shared result when it arrives first. `make` is then stopped through its signal. */
+async function sharedOrMade<T>(
+  shared: Promise<T | undefined> | undefined, make: (signal?: AbortSignal) => Promise<T>, signal?: AbortSignal,
+): Promise<T> {
+  if (!shared) return make(signal);
+  // It may have arrived already: then nothing needs to start.
+  const ready = await Promise.race([shared, Promise.resolve(undefined)]);
+  if (ready !== undefined) return ready;
+  const abort = new AbortController();
+  const made = make(signal ? AbortSignal.any([signal, abort.signal]) : abort.signal);
+  const first = await Promise.race([shared, made]);
+  if (first === undefined) return made;
+  made.catch(() => {});
+  abort.abort();
+  return first;
 }
 
 /** Changes when an update replaces the tool, so results of the old one are not reused. */

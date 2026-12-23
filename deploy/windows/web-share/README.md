@@ -1,6 +1,6 @@
 # Lumex Web Share — Windows Hosting (Phase 3)
 
-Self-hosted Windows edge, service isolation, firewall, Cloudflare DNS-only updater, health check, emergency shutdown, rollback, and offline validation for public Web Share (see [public-web-share.md](../../../docs/plans/public-web-share.md)).
+Self-hosted Windows edge, service isolation, firewall, Cloudflare DNS-only updater, health check, emergency shutdown, rollback, and offline validation for public Web Share (see the [Web Share backlog](../../../docs/plans/web-share.md)).
 
 > Public access stays **off by default**. None of the scripts in this directory alter home router settings, publish DNS, enable inbound firewall rules, or launch Lumex Desktop unless explicitly invoked with opt-in actions.
 
@@ -106,15 +106,6 @@ Use trusted, administrator-controlled installations of Node.js 24.7+ with Argon2
    - Trial rollback: `Rollback-Remove.ps1 -Mode TrialRollback -RollbackDns` + remove router TCP 443 forward.
    - Full removal: `Rollback-Remove.ps1 -Mode FullRemove -PurgeData`.
 
-## Windows-Only Verification Checks (for Parent / `docs/development/platform-verification.md`)
+## Verification
 
-Offline validation on macOS verified the Caddyfile adaptation, live TLS SNI/Host rejection, header stripping, `X-Lumex-Edge-Key` injection, single-peer `X-Forwarded-For`, method/path/route allowlists, byte ranges/`416`/`HEAD`, opt-in HSTS, fail-closed `503` responses, and redacted JSON access logs against Caddy v2.11.9 and the loopback mocks. The following Windows-native behaviors could not be executed on macOS and require verification on Windows before release:
-
-| Area | Windows check to run (elevated PowerShell, private staging first) |
-| --- | --- |
-| PowerShell syntax & `-WhatIf` dry-run | Run `Setup-PrivateStaging.ps1`, `Install-Services.ps1`, `Configure-Firewall.ps1 -Action Prepare`, `Emergency-Shutdown.ps1`, and `Rollback-Remove.ps1` with `-WhatIf` on Windows PowerShell 5.1 (and PowerShell 7 if installed) to verify clean parsing and zero unintended mutations. |
-| Restricted service SIDs & ACL isolation | After running `Setup-PrivateStaging.ps1` and `Install-Services.ps1`, verify `sc.exe qsidtype LumexWebShareCaddy` and `sc.exe qsidtype LumexWebShareGateway` both report `RESTRICTED`, both start cleanly under `NT SERVICE\*`, and verify `icacls` confirms Caddy cannot read `shared-auth\backend-service-key.txt` or `gateway\`, neither service can read `dns-updater\` or `%APPDATA%\rclone\rclone.conf`, and `Users` cannot read any directory under `C:\ProgramData\Lumex\web-share\`. |
-| Windows Defender Firewall scoping | Run `Configure-Firewall.ps1 -Action Prepare` then `-Action Status`: confirm IPv4 TCP 443 allow rule is created **Disabled**, scoped to exact `caddy.exe` and `Private` profile with `RemoteAddress=0.0.0.0-255.255.255.255`, and the IPv6 TCP 443 block rule (`::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff`) is **Enabled**. Windows Firewall rejects `/0` prefixes. Confirm ports `80`, `47100`, `47101`, `47102` remain unaffected. |
-| Host-only health & loopback binds | Run `Check-Health.ps1 -Hostname 'lumex-staging.local' -AllowSelfSignedCert`: confirm `47101` and `47102` bind strictly to `127.0.0.1`, port `2019` (Caddy admin) is closed, TLS expiry check succeeds, and closing Lumex Desktop reports `INFO` without launching Lumex. |
-| Cloudflare DNS updater offline mock test | Start a local mock Cloudflare HTTP server on `127.0.0.1` and run `Update-CloudflareDns.ps1` with `-ApiBaseUrl http://127.0.0.1:<port>` and `-AllowNonPublicIp` across `Check`, `Update -DryRun`, `Update -CreateIfMissing`, `Update`, and `Rollback`, plus verify refusal on apex domain and non-public IP without `-AllowNonPublicIp`. |
-| Windows lifecycle & emergency rollback | Confirm reboot + sign-in leaves Lumex Desktop closed (no auto-start), verify locked-screen playback, sleep/wake recovery, `Emergency-Shutdown.ps1 -Mode Full` leaves Lumex Desktop playback uninterrupted, and `Rollback-Remove.ps1 -Mode FullRemove -PurgeData` cleanly removes only Lumex Web Share services, firewall rules, and staging data. |
+The production deployment passed `Check-Health.ps1` 9/9 on 2026-12-20, along with the PowerShell 5.1 and 7 dry runs. Not run yet: `Emergency-Shutdown.ps1 -Mode Full` during desktop playback, and `Rollback-Remove.ps1 -Mode FullRemove -PurgeData`, which should remove only the Web Share services, firewall rules and data. Lock, sleep and reboot checks are in [platform verification](../../../docs/development/platform-verification.md).

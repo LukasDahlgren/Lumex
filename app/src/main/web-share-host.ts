@@ -101,6 +101,7 @@ import { openCachedRange } from "./web-share-host-cache";
 import type { HostCacheMovie } from "./web-share-host-cache-fill";
 import { activeHostCache, startHostCache } from "./web-share-host-cache-service";
 import { HEADER_BYTES } from "./media-safety";
+import { sharedDerived } from "./shared-cache";
 import {
   ensureVerifiedHeader,
   inFlightHeaderChecks,
@@ -869,15 +870,30 @@ function hostCacheVersion(entry: SharedEntry): string | undefined {
   return entry.modTime ? activeHostCache()?.versionOf(entry.relPath, entry.size, entry.modTime) : undefined;
 }
 
-/** Where the HLS pipeline keeps a Drive movie's inspection and init segments between runs. */
+/** Where the HLS pipeline keeps a Drive movie's inspection and init segments between runs: on disk, in the shared cache, or both. */
 function derivedResults(entry: SharedEntry): Pick<WebShareSource, "derived"> {
   const cache = activeHostCache();
   const version = hostCacheVersion(entry);
-  if (!cache || !version) return {};
+  const shared = sharedDerived(entry);
+  const disk = cache && version ? {
+    read: (name: string) => cache.readDerived(version, name).catch(() => undefined),
+    write: (name: string, data: Buffer) => { void cache.writeDerived(version, name, data).catch(() => {}); },
+  } : undefined;
+  if (!disk && !shared) return {};
   return {
     derived: {
-      read: (name) => cache.readDerived(version, name).catch(() => undefined),
-      write: (name, data) => { void cache.writeDerived(version, name, data).catch(() => {}); },
+      read: async (name) => disk?.read(name),
+      ...(shared ? {
+        readShared: async (name: string, signal?: AbortSignal) => {
+          const data = await shared.read(name, signal);
+          if (data) disk?.write(name, data);
+          return data;
+        },
+      } : {}),
+      write: (name, data) => {
+        disk?.write(name, data);
+        shared?.write(name, data);
+      },
     },
   };
 }

@@ -21,7 +21,8 @@ function fixture(t, opts = {}) {
     "./store": {
       getLibrarySnapshot: () => ({ files }),
       getLocalLibraryEntry: (p) => p === "Local.mkv",
-      getOverride: (p) => ({ favorite: p !== "Page.mkv", archived: p === "Archived.mkv" }),
+      getLocalLibraryItemsWithStatus: () => [],
+      getOverride: (p) => state.overrides?.[p] ?? ({ favorite: p !== "Page.mkv", archived: p === "Archived.mkv" }),
     },
     "./config": { VIDEO_EXTS: new Set([".mkv"]), ...(opts.dataDir ? { getDataDir: () => opts.dataDir } : {}) },
     "./cloud-sync": { getProgress: (p) => state.progress?.[p] ?? (p === "Resume.mkv" ? { positionSec: 120, durationSec: 600 } : null) },
@@ -488,4 +489,126 @@ test("preloads served by this device's disk do not use up the speculative Drive 
   };
   assert.ok(await started(0) < 12, "Drive reads stop at the allowance");
   assert.equal(await started(48 * 1024 * 1024), 20);
+});
+
+const MiB = 1024 ** 2;
+const showFixture = (t, episodes) => {
+  const f = fixture(t);
+  f.files.length = 0;
+  f.state.progress = {};
+  f.state.overrides = {};
+  for (const [Path, progress, override = {}] of episodes) {
+    f.files.push({ Path, Name: Path, Size: 1, ModTime: "2026-12-01T00:00:00Z" });
+    if (progress) f.state.progress[Path] = progress;
+    f.state.overrides[Path] = override;
+  }
+  return f;
+};
+const watched = (lastPlayedAt) => ({ positionSec: 0, watched: true, lastPlayedAt });
+
+test("Continue Watching preloads the next episode of a show, one entry per show", async (t) => {
+  const f = showFixture(t, [
+    ["Show.S01E10.mkv", null],
+    ["Show.S01E09.mkv", null],
+    ["Show.S01E08.mkv", watched("2026-12-20")],
+    ["Show.S00E01.mkv", null],
+    ["Other.S01E01.mkv", { positionSec: 200, durationSec: 3000, lastPlayedAt: "2026-12-10" }],
+    ["Unplayed.S01E01.mkv", null],
+  ]);
+  f.scheduleContinueWatchingPrefetch();
+  f.advance(1500);
+  assert.deepEqual([...f.state.continuing], ["Show.S01E09.mkv"]);
+  assert.deepEqual([f.calls[0].path, f.calls[0].startSec, f.calls[0].windowBytes], ["Show.S01E09.mkv", 0, 48 * MiB]);
+});
+
+test("Continue Watching prefers a show's resumable episode and skips watched, archived and local ones", (t) => {
+  const resume = showFixture(t, [
+    ["Show.S01E01.mkv", { positionSec: 200, durationSec: 3000, lastPlayedAt: "2026-12-10" }],
+    ["Show.S01E02.mkv", { positionSec: 300, durationSec: 3000, lastPlayedAt: "2026-12-11" }],
+    ["Show.S01E03.mkv", null],
+  ]);
+  resume.scheduleContinueWatchingPrefetch();
+  assert.deepEqual([...resume.state.continuing], ["Show.S01E02.mkv"]);
+  t.mock.timers.reset();
+  const skip = showFixture(t, [
+    ["Show.S01E01.mkv", watched("2026-12-10")],
+    ["Show.S01E02.mkv", { watched: true }],
+    ["Show.S01E03.mkv", null, { archived: true }],
+    ["Show.S01E04.mkv", null],
+  ]);
+  skip.scheduleContinueWatchingPrefetch();
+  assert.deepEqual([...skip.state.continuing], ["Show.S01E04.mkv"]);
+  // Marked watched before the queue got to it.
+  skip.state.progress["Show.S01E04.mkv"] = watched("2026-12-21");
+  skip.advance(1500);
+  assert.equal(skip.calls.length, 0);
+});
+
+test("pointing at an episode loads its header, or the full window when it resumes partway", async (t) => {
+  const f = showFixture(t, [
+    ["Show.S01E01.mkv", null],
+    ["Show.S01E02.mkv", { positionSec: 200, durationSec: 3000, lastPlayedAt: "2026-12-10" }],
+  ]);
+  f.requestMoviePrefetch("Show.S01E01.mkv", "peek");
+  assert.deepEqual([f.calls[0].windowBytes, f.calls[0].sidecars], [0, []]);
+  f.requestMoviePrefetch("Show.S01E01.mkv", "play");
+  f.calls[0].finish();
+  await tick();
+  assert.equal(f.calls[1].windowBytes, 48 * MiB, "Play goes on to the full window");
+  f.calls[1].finish();
+  await tick();
+  f.requestMoviePrefetch("Show.S01E02.mkv", "peek");
+  assert.equal(f.calls[2].windowBytes, 48 * MiB);
+});
+
+test("a pointed-at episode waits for the show's own preload, and only the last one runs", async (t) => {
+  const f = showFixture(t, [["Show.S01E01.mkv"], ["Show.S01E02.mkv"], ["Show.S01E03.mkv"]]);
+  f.requestMoviePrefetch("Show.S01E01.mkv", "page");
+  f.requestMoviePrefetch("Show.S01E02.mkv", "peek");
+  f.requestMoviePrefetch("Show.S01E03.mkv", "peek");
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0].signal.aborted, false);
+  f.calls[0].finish();
+  await tick();
+  assert.deepEqual(f.calls.map((call) => call.path), ["Show.S01E01.mkv", "Show.S01E03.mkv"]);
+});
+
+test("browsing episodes always leaves room for the one the show will play", async (t) => {
+  const f = showFixture(t, Array.from({ length: 21 }, (_, i) => [`Show.S01E${String(i + 1).padStart(2, "0")}.mkv`]));
+  for (let i = 1; i <= 20; i++) {
+    f.requestMoviePrefetch(f.files[i].Path, "peek");
+    f.calls.at(-1).finish();
+    await tick();
+  }
+  assert.equal(f.calls.length, 11);
+  f.requestMoviePrefetch(f.files[0].Path, "page");
+  assert.deepEqual([f.calls.at(-1).path, f.calls.at(-1).windowBytes], [f.files[0].Path, 48 * MiB]);
+});
+
+test("an open show preloads its Play episode after the dwell, once, and cancels when left right away", (t) => {
+  const vm = require("node:vm");
+  const source = moduleSource("playback.js");
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
+  const calls = [];
+  const ctx = vm.createContext({
+    setTimeout, clearTimeout, Date, isLocalMovie: (m) => Boolean(m.local), isMovieMissing: () => false,
+    lumex: { prefetchMovie: async (...args) => calls.push(args), cancelMoviePrefetch: async (p) => calls.push(["cancel", p]), prewarmStream: async () => {} },
+  });
+  vm.runInContext(source.slice(source.indexOf("const STREAM_PREWARM_INTERVAL_MS"), source.indexOf("function liveControllablePlayback")), ctx);
+  const episode = (path, extra) => ({ path, isVideo: true, ...extra });
+  ctx.syncShowPrefetch(episode("E1"));
+  ctx.syncShowPrefetch(episode("E1"));
+  t.mock.timers.tick(350);
+  ctx.syncShowPrefetch(episode("E1"));
+  t.mock.timers.tick(350);
+  assert.deepEqual(calls, [["E1", "page"]]);
+  ctx.syncShowPrefetch(null);
+  assert.deepEqual(calls.splice(0), [["E1", "page"], ["cancel", "E1"]]);
+  ctx.syncShowPrefetch(episode("E2"));
+  t.mock.timers.tick(2000);
+  ctx.syncShowPrefetch(null);
+  assert.deepEqual(calls.splice(0), [["E2", "page"]], "a real visit keeps what it loaded");
+  ctx.syncShowPrefetch(episode("E3", { local: true }));
+  t.mock.timers.tick(2000);
+  assert.deepEqual(calls, []);
 });

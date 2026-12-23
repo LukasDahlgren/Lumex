@@ -3,7 +3,7 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const { test } = require("node:test");
 const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
-const { SharedCache, mediaCache, configureSharedCache } = require(path.join(dist, "main/shared-cache"));
+const { SharedCache, mediaCache, configureSharedCache, sharedDerived } = require(path.join(dist, "main/shared-cache"));
 const connection = { url: "https://sync.example", token: "fixture" };
 
 test("the private bucket only receives ciphertext and cache hits authenticate both content and range", async () => {
@@ -73,6 +73,54 @@ test("no cache for local, disabled or unversioned media, and older sync servers 
   assert.equal(await cache.read("index", "test", "1", 10), undefined);
   await cache.write("index", "test", "1", Buffer.from("data"));
   assert.equal(calls, 1);
+});
+
+test("derived results are shared per movie version and name, apart from the seek index, and uploaded once", async () => {
+  const secret = crypto.randomBytes(32);
+  const objects = new Map();
+  const slots = new Map();
+  const kinds = [];
+  const request = async (target, options) => {
+    const url = String(target);
+    if (objects.has(url)) {
+      if (options.method !== "PUT") return new Response(objects.get(url), { headers: { "content-length": String(objects.get(url).length) } });
+      const parts = [];
+      for await (const chunk of options.body) parts.push(chunk);
+      objects.set(url, Buffer.concat(parts));
+      return new Response(null);
+    }
+    const route = new URL(url).pathname;
+    if (route.includes("/complete/")) return new Response(null, { status: 204 });
+    const { slot, version, kind } = JSON.parse(options.body);
+    if (route.endsWith("/reserve")) {
+      const id = crypto.randomUUID();
+      const object = "https://fixture.t3.storageapi.dev/preload/v1/" + id;
+      objects.set(object, Buffer.alloc(0));
+      slots.set(slot, { version, object });
+      kinds.push(kind);
+      return Response.json({ url: object, id });
+    }
+    const hit = slots.get(slot);
+    return Response.json(hit?.version === version ? { url: hit.object, bytes: objects.get(hit.object).length } : {});
+  };
+  const client = () => new SharedCache(connection, async () => secret, request);
+  const settle = async (cache) => { await new Promise((r) => setTimeout(r, 20)); await cache.settled(); };
+  const movie = { relPath: "movie.mkv", size: 123, modTime: "date" };
+  const first = client();
+  await first.write("index", "movie.mkv", JSON.stringify([123, "date"]), Buffer.from("seek index"));
+  sharedDerived(movie, first).write("probe|a", Buffer.from("probe"));
+  await settle(first);
+  const second = client(); // Another start, or another device.
+  const derived = sharedDerived(movie, second);
+  assert.equal(String(await derived.read("probe|a")), "probe");
+  assert.equal(await derived.read("probe|b"), undefined);
+  assert.equal(await sharedDerived({ ...movie, modTime: "later" }, second).read("probe|a"), undefined);
+  derived.write("probe|a", Buffer.from("probe"));
+  await settle(second);
+  assert.deepEqual(kinds, ["index", "index"], "only kinds that deployed servers accept, and no second upload");
+  assert.equal(String(await second.read("index", "movie.mkv", JSON.stringify([123, "date"]), 100)), "seek index");
+  assert.equal(sharedDerived({ ...movie, modTime: "" }, second), undefined);
+  assert.equal(sharedDerived(movie), undefined, "off without a sync server");
 });
 
 // A fake bucket serving one stored object, optionally rewritten or released record by record.

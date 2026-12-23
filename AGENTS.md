@@ -35,4 +35,7 @@ When the user says one of these names (with or without the `@`), they mean that 
 # Windows and macOS verification
 
 - For desktop changes of any size, check whether paths, permissions, native UI, media, subprocesses, or packaging can behave differently on Windows and macOS.
-- When a platform-sensitive change can only be verified on one OS, add or update an entry in [platform verification](docs/development/platform-verification.md) before handing it back. Record the platform tested and one concrete check for the other platform. If the check passes later, record the result and link the CI run or name the machine tested.
+- Run the headless suites first. Most changes need no entry in [platform verification](docs/development/platform-verification.md); say in the handoff what you tested and on which OS.
+- Add an entry only when a failure on the other OS, a phone, a TV or an installed release is plausible **and** only a person can check it there. Do not add one for anything a headless suite covers, code that runs on one platform and was checked there, or developer-only tools.
+- Extend the existing entry for that area instead of adding a new one. Put it under the platform or device that still needs the check, in one or two sentences: what to do and what should happen. Keep test logs, measurements and implementation notes out.
+- Delete an entry when its check passes, and when you change or remove the feature it describes. Do not record passes there; git keeps the history.

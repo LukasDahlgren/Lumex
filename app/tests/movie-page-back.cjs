@@ -34,6 +34,7 @@ function fixture(movies) {
     refreshDriveThroughput() {},
     loadSimilarMovies() {},
     lumex: {},
+    LumexShows: { showForMovie: () => null },
     clearTimeout,
     setTimeout,
     libraryScrollTop: () => mainPane.scrollTop,

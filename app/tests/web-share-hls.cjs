@@ -1227,6 +1227,45 @@ describe("FFmpeg integration", { skip: canIntegrate ? false : "ffmpeg/ffprobe or
     }
   });
 
+  test("shared inspection and init replace the workers when they arrive first, and never hold up a start", async () => {
+    const mkv = path.join(tmpRoot, "derived.mkv");
+    assert.equal(spawnSync(ffmpeg, ["-v", "error", "-y", "-i", fixture, "-c", "copy", mkv]).status, 0);
+    const base = localSource(mkv);
+    const stored = new Map();
+    let workers = [];
+    const run = async (readShared) => {
+      const writes = [];
+      workers = [];
+      const host = new hls.WebShareHls({
+        openSource: async () => ({
+          ...base, local: false,
+          derived: { read: async () => undefined, readShared, write: (name, data) => { writes.push(name); stored.set(name, data); } },
+        }),
+        ffmpegPath: ffmpeg, ffprobePath: ffprobe,
+        launch: (command, args) => { workers.push(command); return { command, args, env: process.env, cleanup() {} }; },
+      });
+      try {
+        await readAll(await host.hls("fx", "master.m3u8", new URLSearchParams()));
+        return { init: await readAll(await host.hls("fx", "a0-copy/init.mp4", new URLSearchParams())), writes };
+      } finally {
+        host.close();
+      }
+    };
+    const made = await run(() => new Promise(() => {}));
+    assert.deepEqual(workers, [ffprobe, ffmpeg]);
+    assert.deepEqual(made.writes.map((name) => name.split("|")[0]).sort(), ["init", "probe"], "a lookup that never answers is not waited for");
+    const hit = await run(async (name) => stored.get(name));
+    assert.ok(hit.init.equals(made.init));
+    assert.deepEqual(hit.writes, []);
+    // The init is not held up for its lookup, so FFmpeg may start and is then stopped.
+    assert.ok(!workers.includes(ffprobe), "an inspection that arrived during the header read starts no worker");
+    for (const bad of [async () => { throw new Error("offline"); }, async () => Buffer.from("not a result")]) {
+      const again = await run(bad);
+      assert.ok(again.init.equals(made.init));
+      assert.equal(again.writes.length, 2, "an unusable result is made again");
+    }
+  });
+
   test("text subtitles extract to WebVTT; cancelled segments free their worker slots", async (t) => {
     const srtFile = path.join(tmpRoot, "subs.srt");
     fs.writeFileSync(srtFile, "1\n00:00:01,000 --> 00:00:02,500\nHello <i>world</i>\n\n2\n00:00:30,000 --> 00:00:31,000\nSecond\n");
