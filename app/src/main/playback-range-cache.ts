@@ -120,6 +120,8 @@ export interface PrefetchOptions {
   shared?: MediaCache;
   /** End of the bytes that `open` reads from this device's disk without a gap from a position. */
   diskCoveredTo?: (position: number) => number;
+  /** Told how many media bytes the shared cache supplied, as they are put in RAM. */
+  onSharedBytes?: (bytes: number) => void;
   /** Expected playback start position in seconds (0 for beginning). */
   startSec: number;
   /** Maximum media window size in bytes (bounded). */
@@ -1083,7 +1085,7 @@ export class PlaybackRangeCache {
    * prefix stays and the caller continues from the provider at the first missing byte.
    */
   private async fillFromShared(kind: "start" | "resume", start: number, capacity: number,
-    opened: SharedStream, abort: AbortController): Promise<boolean> {
+    opened: SharedStream, abort: AbortController, onBytes?: (bytes: number) => void): Promise<boolean> {
     const partial = this.windows.find((win) => win.kind === kind && win.start === start &&
       win.capacity === capacity && !win.fill && !win.complete && win.data && win.length > 0);
     if (!partial) this.evictOldestWindowIfFull();
@@ -1121,6 +1123,7 @@ export class PlaybackRangeCache {
           ? record.copy(win.data, win.length, from, Math.min(record.length, from + capacity - win.length)) : 0;
         offset += record.length;
         win.length += copied;
+        if (copied) onBytes?.(copied);
         this.notify();
         if (win.length >= capacity) { complete = true; break; }
       }
@@ -1235,7 +1238,7 @@ export class PlaybackRangeCache {
    * Proactively fetches the header, Matroska Cues, and a bounded start or resume media window into
    * RAM. Every upstream request is bounded and stops cleanly at `windowBytes` or on `signal` abort.
    */
-  async prefetch({ startSec, windowBytes, signal, shared, diskCoveredTo }: PrefetchOptions): Promise<boolean> {
+  async prefetch({ startSec, windowBytes, signal, shared, diskCoveredTo, onSharedBytes }: PrefetchOptions): Promise<boolean> {
     if (this.disposed || signal?.aborted) return false;
     const onAbort = () => this.cancelSpeculativePrefetch();
     signal?.addEventListener("abort", onAbort, { once: true });
@@ -1273,6 +1276,8 @@ export class PlaybackRangeCache {
         const data = await index;
         if (this.disposed || signal?.aborted || generation !== this.generation) return false;
         saveIndex = !data || !this.restoreIndex(shared, data);
+        // The header and seek index it restored, not the metadata around them.
+        if (!saveIndex) onSharedBytes?.(this.headLength + (this.cuesCache?.length ?? 0));
       }
       // 1. Header (bounded up to HEAD_CACHE_BYTES) + index check.
       if (!this.headComplete) {
@@ -1364,7 +1369,7 @@ export class PlaybackRangeCache {
         } else {
           sharedHit = true;
           sharedShort = opened.length < needed;
-          if (await this.fillFromShared(winKind, winStart, needed, opened, abort)) return true;
+          if (await this.fillFromShared(winKind, winStart, needed, opened, abort, onSharedBytes)) return true;
           if (this.disposed || signal?.aborted) return false;
         }
       }

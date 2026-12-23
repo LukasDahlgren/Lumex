@@ -1040,6 +1040,104 @@ test("proactive prefetch caches start window and sidecar subtitle in RAM with bo
   assert.deepEqual(opens, [], "already-cached target must not reopen upstream");
 });
 
+test("a preload counts the media bytes the shared cache and this disk supplied, each once, and notes any Drive read", { timeout: 30_000 }, async (t) => {
+  const { streamState } = require(path.join(dist, "main/rclone/state.js"));
+  const prefetch = require(path.join(dist, "main/rclone/prefetch.js"));
+  const shared = require(path.join(dist, "main/shared-cache.js"));
+  const { HostCache, MIN_FREE_BYTES } = require(path.join(dist, "main/web-share-host-cache.js"));
+  const MiB = 1024 * 1024;
+  const size = 12 * MiB;
+  const cuesAt = 10 * MiB + 12345;
+  const file = matroskaWithCuesAt(size, cuesAt);
+  const asked = [];
+  const server = http.createServer((req, res) => {
+    const [, from, to] = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range);
+    const end = to ? Math.min(Number(to), size - 1) : size - 1;
+    asked.push([Number(from), end]);
+    res.writeHead(206, { "content-range": `bytes ${from}-${end}/${size}`, "content-length": end - from + 1 });
+    res.end(file.subarray(Number(from), end + 1));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const before = { ...streamState };
+  Object.assign(streamState, {
+    streamBackendPort: server.address().port, streamRcdAuthHeader: "Basic x",
+    streamProc: { exitCode: null, signalCode: null, killed: false },
+    ensureStreamServer: async () => ({ ok: true, port: 0, streamBase: "" }),
+  });
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-served-"));
+  t.after(() => {
+    prefetch.setPlaybackDiskCache(() => null);
+    prefetch.disposeRangeCache();
+    prefetch.updatePrefetchPriorities(new Set(), new Set(), []);
+    for (const key of ["streamBackendPort", "streamRcdAuthHeader", "streamProc", "ensureStreamServer"]) streamState[key] = before[key];
+    server.closeAllConnections();
+    server.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+  const relPath = "Counted.mkv";
+  const item = { Path: relPath, Name: relPath, Size: size, ModTime: "2026-12-01T00:00:00Z" };
+  prefetch.updatePrefetchPriorities(new Set(), new Set(), [item]);
+  // The bucket: whole index objects, and windows streamed in 1 MiB records that can fail after `cut` bytes.
+  const objects = new Map();
+  let cut;
+  t.mock.method(shared, "mediaCache", (entry) => entry && ({
+    size: entry.Size,
+    read: async (kind, offset) => objects.get(kind + offset),
+    has: async (kind, offset) => objects.has(kind + offset),
+    write: (kind, offset, data) => objects.set(kind + offset, Buffer.from(data)),
+    stream: async (kind, offset) => {
+      const data = objects.get(kind + offset);
+      if (!data) return;
+      const limit = Math.min(data.length, cut ?? data.length);
+      return { length: data.length, records: (async function* () {
+        for (let at = 0; at < limit; at += MiB) yield data.subarray(at, Math.min(limit, at + MiB));
+        if (limit < data.length) throw new Error("record failed authentication");
+      })() };
+    },
+  }));
+  const windowBytes = 8 * MiB;
+  const preload = async () => {
+    prefetch.disposeRangeCache(relPath);
+    asked.length = 0;
+    prefetch.takeCacheServed(relPath);
+    assert.equal(await prefetch.prefetchPlaybackTarget(relPath, { startSec: 0, windowBytes }), true);
+    return prefetch.takeCacheServed(relPath);
+  };
+
+  // A miss reads everything from Drive and stores the index and the start window.
+  assert.deepEqual(await preload(), { bytes: 0, fromDrive: true });
+  assert.deepEqual([...objects.keys()].sort(), ["index0", "start" + 4 * MiB]);
+  const index = objects.get("index0");
+  const cuesBytes = index.length - 4 - index.readUInt32BE() - 4 * MiB;
+  assert.ok(cuesBytes > 0);
+
+  // A full hit: header, seek index and start window, and nothing from Drive.
+  assert.deepEqual(await preload(), { bytes: 4 * MiB + cuesBytes + 4 * MiB, fromDrive: false });
+  assert.deepEqual(asked, []);
+
+  // The window fails after 3 MiB: only those count, and Drive sends the rest.
+  cut = 3 * MiB;
+  assert.deepEqual(await preload(), { bytes: 4 * MiB + cuesBytes + 3 * MiB, fromDrive: true });
+  assert.deepEqual(asked, [[7 * MiB, 8 * MiB - 1]]);
+  cut = undefined;
+
+  // The disk holds the header, Cues and part of the window, too little to skip the bucket. The bucket
+  // window covers those disk bytes again, but they are read from the bucket only and counted once.
+  const disk = await HostCache.open(tmp, Buffer.alloc(32, 7), 100 * MiB, async () => MIN_FREE_BYTES + 1024 * MiB);
+  const version = disk.versionOf(relPath, size, item.ModTime);
+  const put = (start, end) => disk.write(version, "meta", start, end - start, async function* () { yield file.subarray(start, end); });
+  await put(0, 6 * MiB);
+  await put(cuesAt, size);
+  prefetch.setPlaybackDiskCache(() => disk);
+  assert.deepEqual(await preload(), { bytes: 4 * MiB + (size - cuesAt) + 4 * MiB, fromDrive: false });
+  assert.deepEqual(asked, []);
+
+  // With the bucket's window gone, the disk serves its part and Drive the rest.
+  objects.delete("start" + 4 * MiB);
+  assert.deepEqual(await preload(), { bytes: 4 * MiB + (size - cuesAt) + 2 * MiB, fromDrive: true });
+  assert.deepEqual(asked, [[6 * MiB, 8 * MiB - 1]]);
+});
+
 test("verifyOwnedCacheDir rejects symlinks and accepts real private directories", (t) => {
   const { verifyOwnedCacheDir } = require(path.join(dist, "main/native-mac-player.js"));
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-cache-verify-"));

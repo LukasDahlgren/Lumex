@@ -107,6 +107,23 @@ export function takeDiskServedBytes(relPath: string): number {
   return bytes;
 }
 
+/** Media bytes of each movie that preloads took from the shared cache since they were last taken. */
+const sharedServed = new Map<string, number>();
+/** Movies with a range opened on Drive since they were last taken. */
+const driveRead = new Set<string>();
+
+/**
+ * What a movie's reads took from this device's disk and the shared cache, and whether any of them
+ * went to Drive, since this was last called. The two counts never cover the same bytes.
+ */
+export function takeCacheServed(relPath: string): { bytes: number; fromDrive: boolean } {
+  const bytes = takeDiskServedBytes(relPath) + (sharedServed.get(relPath) ?? 0);
+  const fromDrive = driveRead.has(relPath);
+  sharedServed.delete(relPath);
+  driveRead.delete(relPath);
+  return { bytes, fromDrive };
+}
+
 /** A movie range that begins with whatever the host cache holds of it and continues from Drive. */
 export async function openMovieRange(
   relPath: string,
@@ -114,12 +131,16 @@ export async function openMovieRange(
   end?: number,
   options?: { signal?: AbortSignal; timeoutMs?: number; urgent?: boolean },
 ): Promise<RangeResponse> {
-  const drive = () => openDriveRange(relPath, start, end, options);
+  const drive = () => {
+    driveRead.add(relPath);
+    return openDriveRange(relPath, start, end, options);
+  };
   const disk = onDisk(relPath);
   if (!disk || options?.signal?.aborted || playbackBackoffError()) return drive();
   const { cache, version, item } = disk;
   const stop = Math.min(end === undefined ? item.Size : end + 1, item.Size);
   const body = openCachedRange(cache, version, start, stop, async (from, _to, signal) => {
+    driveRead.add(relPath);
     const response = await openBackendRange(relPath, from, end, { signal, timeoutMs: options?.timeoutMs });
     signal.addEventListener("abort", () => response.destroy(), { once: true });
     if (validRange(response, from, item.Size) !== undefined) return response;
@@ -616,6 +637,7 @@ export async function prefetchPlaybackTarget(relPath: string, options: PrefetchT
       windowBytes,
       shared,
       ...(disk ? { diskCoveredTo: (position: number) => disk.cache.coveredTo(disk.version, position) } : {}),
+      onSharedBytes: (bytes: number) => sharedServed.set(clean, (sharedServed.get(clean) ?? 0) + bytes),
       signal: options.signal,
     });
     if (ok && cleanSidecars.length && !options.signal?.aborted) {
