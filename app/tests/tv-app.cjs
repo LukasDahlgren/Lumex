@@ -1205,7 +1205,7 @@ test("TV hosts: a legacy IndexedDB backup restores as a saved computer; an expli
 
 test("TV app: Setup, Settings and the offline banner have the saved-computer controls", () => {
   const html = fs.readFileSync(path.join(TV_DIR, "index.html"), "utf8");
-  for (const id of ["savedHosts", "savedHostList", "setupCancel", "setupLead", "setHosts", "setAddHost", "offlineTitle", "offlineHint"]) {
+  for (const id of ["savedHosts", "savedHostList", "foundTitle", "searchAgain", "foundHostList", "setupCancel", "setupLead", "setHosts", "setAddHost", "offlineTitle", "offlineHint"]) {
     assert.match(html, new RegExp(`id="${id}"`), `#${id}`);
   }
   assert.doesNotMatch(html, /id="setUnpair"/, "Disconnect lives on each computer's row");
@@ -1223,9 +1223,194 @@ test("tv:package without --profile or --tv assembles dist/tizen with flattened C
   assert.doesNotMatch(fs.readFileSync(path.join(out, "css", "tv.css"), "utf8"), /var\(/);
 });
 
+// ----- Finding Lumex on the home network -----
+
+/** A fake XMLHttpRequest that lists the network search in `scans`. Addresses without an answer stay silent, like an unused IP. */
+function scanXhr(answers, scans) {
+  return class {
+    open(method, url) { this.scan = { method, url, server: /^https?:\/\/[^/]+/.exec(url)[0], headers: {}, state: "open" }; }
+    setRequestHeader(k, v) { this.scan.headers[k] = v; }
+    send() {
+      const { scan } = this;
+      const reqPath = scan.url.slice(scan.server.length);
+      if (reqPath === "/api/session") scans.push(scan);
+      const answer = answers[scan.server];
+      if (!answer) return;
+      setImmediate(() => {
+        if (scan.state !== "open") return;
+        scan.state = "done";
+        this.readyState = 4;
+        try {
+          const out = answer(reqPath);
+          this.status = 200;
+          this.responseText = typeof out === "string" ? out : JSON.stringify(out);
+        } catch {
+          this.status = 0;
+          return this.onerror && this.onerror();
+        }
+        if (this.onreadystatechange) this.onreadystatechange();
+        if (this.onload) this.onload();
+      });
+    }
+    abort() { if (this.scan.state === "open") this.scan.state = "aborted"; }
+  };
+}
+
+const TV_IP = "192.168.1.30";
+const lan = (n, net = "192.168.1") => `http://${net}.${n}:47100`;
+const unpairedLumex = (hostName = "Lumex") => () => ({ paired: false, hostName, remoteOnly: true });
+
+function discoverApi(stored, answers, tvIp) {
+  const scans = [];
+  const timers = new Map();
+  let id = 0;
+  const { api } = loadMultiHostApi(stored, {}, {
+    XMLHttpRequest: scanXhr(answers, scans),
+    setTimeout: (fn) => { timers.set(id += 1, fn); return id; },
+    clearTimeout: (t) => { timers.delete(t); },
+    window: { localStorage: {}, webapis: tvIp ? { network: { getIp: tvIp } } : undefined },
+  });
+  /** Lets answers arrive, then times out whatever is still silent. */
+  const round = async () => {
+    for (let i = 0; i < 3; i += 1) await new Promise((r) => setImmediate(r));
+    for (const [t, fn] of Array.from(timers)) if (timers.delete(t)) fn();
+  };
+  return { api, scans, round, timers };
+}
+
+test("TV discovery: asks the TV's own network, a limited number at a time, and reports only Lumex", async () => {
+  const { api, scans, round, timers } = discoverApi({}, {
+    [lan(1)]: () => "<html>router</html>",
+    [lan(2)]: () => ({ paired: "yes" }),
+    [lan(3)]: () => { throw new TypeError("refused"); },
+    [lan(168)]: unpairedLumex("Living PC"),
+  }, () => TV_IP);
+  const found = [];
+  let done = 0;
+  api.discover(null, (h) => found.push({ ...h }), () => { done += 1; });
+  assert.equal(scans.length, 32, "not all at once");
+  for (let i = 0; i < 20 && !done; i += 1) {
+    assert.ok(scans.filter((s) => s.state === "open").length <= 32);
+    await round();
+  }
+  assert.equal(done, 1);
+  assert.equal(timers.size, 0);
+  assert.deepEqual(found, [{ server: lan(168), name: "Living PC", address: "192.168.1.168:47100" }]);
+  assert.equal(scans.length, 253, "every address but the TV's own, once");
+  assert.ok(!scans.some((s) => s.server === lan(30)));
+  for (const s of scans) {
+    assert.match(s.server, /^http:\/\/192\.168\.1\.\d+:47100$/);
+    assert.deepEqual([s.method, s.url, s.headers], ["GET", s.server + "/api/session", {}]);
+  }
+});
+
+test("TV discovery: likely addresses go first, saved computers are left out, and stopping aborts everything", async () => {
+  const stored = { hosts: [{ server: lan(20), credential: "secret" }], activeServer: null, lastServer: lan(77) };
+  const { api, scans, round, timers } = discoverApi(stored, { [lan(90)]: unpairedLumex() }, () => TV_IP);
+  const events = [];
+  const stop = api.discover(lan(90), () => events.push("found"), () => events.push("done"));
+  assert.deepEqual(scans.slice(0, 3).map((s) => s.server), [lan(90), lan(77), lan(1)]);
+  assert.ok(!scans.some((s) => s.server === lan(20)));
+  stop();
+  assert.ok(scans.every((s) => s.state === "aborted"));
+  assert.equal(timers.size, 0);
+  await round();
+  assert.equal(scans.length, 32);
+  assert.deepEqual(events, []);
+});
+
+test("TV discovery: without the TV's address it tries known networks and common ones, never a public one", async () => {
+  const denied = () => { throw new Error("SecurityError"); };
+  for (const tvIp of [undefined, denied, () => "", () => "0.0.0.0", () => "84.12.3.4", () => "127.0.0.1"]) {
+    const { api, scans, round } = discoverApi({ hosts: [{ server: lan(20, "192.168.50"), credential: "x" }], lastServer: "???" }, {}, tvIp);
+    let done = false;
+    api.discover(null, () => {}, () => { done = true; });
+    for (let i = 0; i < 60 && !done; i += 1) await round();
+    assert.ok(done);
+    const nets = Array.from(new Set(scans.map((s) => /^http:\/\/(\d+\.\d+\.\d+)\./.exec(s.server)[1])));
+    assert.deepEqual(nets, ["192.168.50", "192.168.1", "192.168.0", "10.0.0"]);
+  }
+});
+
+test("TV app: Setup finds the computer by itself, and choosing it asks for the code", async () => {
+  const answers = {};
+  const app = createMultiHostAppHarness({}, answers, TV_IP);
+  await app.advance(10);
+  assert.equal(app.byId("setup").hidden, false);
+  assert.match(app.byId("foundTitle").textContent, /^Looking for Lumex/);
+  assert.equal(app.doc.activeElement, app.byId("searchAgain"));
+  // TV access is enabled only after the first search came up empty.
+  await app.advance(13000);
+  assert.equal(app.byId("foundHostList").children.length, 0);
+  answers[lan(168)] = unpairedLumex();
+  await app.advance(20000);
+  const picks = app.byId("foundHostList").querySelectorAll("[data-server]");
+  assert.deepEqual(picks.map((b) => b.getAttribute("data-server")), [lan(168)]);
+  assert.deepEqual(picks[0].children.map((c) => c.textContent), ["Lumex", "192.168.1.168:47100"]);
+  assert.equal(app.byId("foundTitle").textContent, "Found on your network");
+  assert.equal(app.doc.activeElement, picks[0], "OK on the remote picks it");
+  const searched = app.scans.length;
+  await app.advance(60000);
+  assert.equal(app.scans.length, searched, "it stops looking once found");
+
+  picks[0].click();
+  await app.advance(10);
+  assert.equal(app.byId("stepCode").hidden, false);
+  assert.equal(app.byId("stepServer").hidden, true);
+  assert.deepEqual(app.requests.map((r) => [r.server, r.path, r.auth]), [[lan(168), "/api/session", "Bearer new"]]);
+  answers[lan(168)] = (p, body) => {
+    if (p !== "/api/pair") return sharingHost("Lumex", [])(p);
+    assert.equal(body.code, "123456");
+    return { ok: true, credential: "fresh", session: { paired: true, role: "player", hostName: "Lumex" } };
+  };
+  for (const d of "123456") app.pressKey("digit" + d);
+  await app.advance(10);
+  assert.equal(app.L.api.server, lan(168));
+  assert.equal(app.byId("setup").hidden, true);
+});
+
+test("TV app: the search never moves focus off the address field, gives up, and can be started again", async () => {
+  const answers = {};
+  const app = createMultiHostAppHarness({}, answers, TV_IP);
+  await app.advance(10);
+  await app.advance(5 * 60000);
+  assert.match(app.byId("foundTitle").textContent, /^No Lumex found/);
+  assert.equal(app.scans.length, 2530, "ten rounds, then quiet");
+  answers[lan(5)] = unpairedLumex();
+  app.byId("searchAgain").click();
+  app.byId("serverInput").focus();
+  await app.advance(20000);
+  assert.equal(app.byId("foundHostList").children.length, 1);
+  assert.equal(app.doc.activeElement, app.byId("serverInput"));
+});
+
+test("TV app: a saved computer with a new address is offered but gets no old credential; leaving Setup stops the search", async () => {
+  const moved = createMultiHostAppHarness({ hosts: [{ server: lan(20), credential: "secret" }], activeServer: lan(20) }, { [lan(44)]: unpairedLumex() }, TV_IP);
+  await moved.advance(10);
+  await moved.advance(20000);
+  assert.deepEqual(moved.byId("foundHostList").querySelectorAll("[data-server]").map((b) => b.getAttribute("data-server")), [lan(44)]);
+  moved.byId("foundHostList").querySelector("[data-server]").click();
+  await moved.advance(10);
+  assert.ok(moved.requests.filter((r) => r.server === lan(44)).every((r) => r.auth === "Bearer new"));
+
+  const adding = createMultiHostAppHarness({ hosts: [{ server: PC, credential: "pc" }], activeServer: PC }, { [PC]: sharingHost("PC", []) }, TV_IP);
+  await adding.advance(10);
+  assert.equal(adding.scans.length, 0, "no search while connected");
+  adding.byId("setAddHost").click();
+  assert.equal(adding.scans.length, 32);
+  adding.pressKey("back");
+  await adding.advance(60000);
+  assert.equal(adding.scans.length, 32);
+  assert.ok(adding.scans.every((s) => s.state === "aborted"));
+});
+
+test("TV app: config.xml asks for the privilege that reads the TV's own address", () => {
+  assert.match(fs.readFileSync(path.join(TV_DIR, "config.xml"), "utf8"), /privilege name="http:\/\/developer\.samsung\.com\/privilege\/network\.public"/);
+});
+
 // Minimal DOM + fake-clock harness for app.js. `hostAnswers[server](path)` returns a JSON body, or throws
 // to play a computer that is off. Recovered from the earlier preloading harness, routed per host.
-function createMultiHostAppHarness(stored, hostAnswers) {
+function createMultiHostAppHarness(stored, hostAnswers, tvIp) {
   let now = 10000;
   let nextTimerId = 1;
   const timers = new Map();
@@ -1417,7 +1602,7 @@ function createMultiHostAppHarness(stored, hostAnswers) {
 
   // Create screens and elements referenced by app.js and player.js
   const setup = make("section", { id: "setup", class: "screen", hidden: true });
-  for (const id of ["stepServer", "stepCode", "savedHosts", "savedHostList", "setupLead", "serverInput", "serverNext", "setupCancel", "codeBoxes", "pairBtn", "changeServer", "setupStatus"]) make("div", { id }, setup);
+  for (const id of ["stepServer", "stepCode", "savedHosts", "savedHostList", "setupLead", "foundTitle", "searchAgain", "foundHostList", "serverInput", "serverNext", "setupCancel", "codeBoxes", "pairBtn", "changeServer", "setupStatus"]) make("div", { id }, setup);
 
   const home = make("section", { id: "home", class: "screen", hidden: true });
   make("img", { id: "backdropA" }, home);
@@ -1471,6 +1656,7 @@ function createMultiHostAppHarness(stored, hostAnswers) {
 
   let local = JSON.stringify(stored);
   const requests = [];
+  const scans = [];
   const keyHandlers = [];
   let ssePush = null;
   const ctx = {
@@ -1493,6 +1679,7 @@ function createMultiHostAppHarness(stored, hostAnswers) {
     setInterval: fakeSetInterval,
     clearInterval: fakeClearInterval,
     Promise,
+    XMLHttpRequest: scanXhr(hostAnswers, scans),
     fetch: async (url, init = {}) => {
       const server = /^https?:\/\/[^/]+/.exec(url)[0];
       const reqPath = url.slice(server.length);
@@ -1530,6 +1717,7 @@ function createMultiHostAppHarness(stored, hostAnswers) {
       return { ok: true, status: 200, headers: { get: () => null }, text: async () => JSON.stringify(json), blob: async () => ({}) };
     },
   };
+  if (tvIp) ctx.window.webapis = { network: { getIp: () => tvIp } };
   ctx.window.window = ctx.window;
   vm.createContext(ctx);
   // Load api.js, then stub nav + engine, then load player.js and app.js
@@ -1569,7 +1757,7 @@ function createMultiHostAppHarness(stored, hostAnswers) {
   const emitSse = (event, data) => {
     if (ssePush) ssePush(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
   };
-  return { L: ctx.window.Lumex, doc, requests, advance, pressKey, flushMicrotasks, emitSse, saved: () => JSON.parse(local), byId: (id) => byId.get(id) };
+  return { L: ctx.window.Lumex, doc, requests, scans, advance, pressKey, flushMicrotasks, emitSse, saved: () => JSON.parse(local), byId: (id) => byId.get(id) };
 }
 
 function sharingHost(name, movies) {

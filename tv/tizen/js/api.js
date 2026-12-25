@@ -813,6 +813,119 @@
     });
   }
 
+  // ---------- Finding Lumex on the home network ----------
+
+  // The web platform has no network discovery, so the TV asks every address on its own network (a /24).
+  var SCAN_PARALLEL = 32;
+  var SCAN_TIMEOUT_MS = 1500;
+  var COMMON_NETWORKS = ["192.168.1.", "192.168.0.", "10.0.0."];
+
+  /** "192.168.1." for a private IPv4 address, else "". */
+  function networkOf(ip) {
+    return /^\d+(\.\d+){3}$/.test(ip) && isLocalName(ip) && ip.indexOf("127.") !== 0 ? ip.replace(/\d+$/, "") : "";
+  }
+
+  /** The TV's own address, or "" when the TV does not say (needs the network.public privilege). */
+  function tvAddress() {
+    try {
+      return String(window.webapis.network.getIp() || "");
+    } catch (e) {
+      return "";
+    }
+  }
+
+  /** Addresses worth asking, likeliest first, without the TV itself and computers it already knows. */
+  function scanTargets(first) {
+    var own = tvAddress();
+    var networks = [networkOf(own)];
+    if (!networks[0]) {
+      networks = config.hosts
+        .map(function (host) {
+          return host.server;
+        })
+        .concat(first || [], config.lastServer || [])
+        .map(function (server) {
+          return networkOf((parseAddress(server) || {}).host);
+        })
+        .concat(COMMON_NETWORKS);
+    }
+    var targets = [];
+    var seen = {};
+    function add(server) {
+      if (!server || seen[server] || findHost(server)) return;
+      seen[server] = true;
+      targets.push(server);
+    }
+    if (own) seen[normalizeServer(own)] = true;
+    add(first);
+    add(normalizeServer(config.lastServer));
+    networks.forEach(function (network) {
+      for (var i = 1; network && i < 255; i += 1) add("http://" + network + i + ":" + DEFAULT_PORT);
+    });
+    return targets;
+  }
+
+  /**
+   * Asks one address whether it is Lumex. done(name) gets the computer's name, or "" for anything else.
+   * Sends no credential: whatever answers here is not trusted yet. XHR, because Chromium 47 cannot abort
+   * a fetch. Returns a cancel function.
+   */
+  function askForLumex(server, done) {
+    var xhr = new XMLHttpRequest();
+    var timer = setTimeout(finish, SCAN_TIMEOUT_MS);
+    function cancel() {
+      clearTimeout(timer);
+      xhr.onload = xhr.onerror = null;
+      xhr.abort();
+    }
+    function finish() {
+      var session = null;
+      try {
+        if (xhr.status === 200) session = JSON.parse(xhr.responseText);
+      } catch (e) {
+        // Some other device answered.
+      }
+      cancel();
+      done(session && typeof session.paired === "boolean" && typeof session.hostName === "string" ? session.hostName || "Lumex" : "");
+    }
+    xhr.onload = xhr.onerror = finish;
+    xhr.open("GET", server + "/api/session", true);
+    xhr.send();
+    return cancel;
+  }
+
+  /**
+   * Looks for Lumex computers this TV is not paired with. onFound({ server, name, address }) runs for each
+   * one as it answers, then onDone(). `first` is an address to try before the rest. Returns a stop function.
+   */
+  function discover(first, onFound, onDone) {
+    var targets = scanTargets(first);
+    var cancels = {};
+    var waiting = targets.length;
+    var next = 0;
+    function askNext() {
+      if (next >= targets.length) return;
+      var server = targets[next];
+      next += 1;
+      cancels[server] = askForLumex(server, function (name) {
+        delete cancels[server];
+        waiting -= 1;
+        askNext();
+        if (name) onFound({ server: server, name: name, address: addressOf(server) });
+        if (!waiting) onDone();
+      });
+    }
+    for (var i = 0; i < SCAN_PARALLEL; i += 1) askNext();
+    return function () {
+      next = targets.length;
+      waiting = -1;
+      Object.keys(cancels).forEach(function (server) {
+        cancels[server]();
+      });
+      cancels = {};
+    };
+  }
+
   /**
    * Probes saved hosts in parallel and resolves { host, session } for the first one in priority order
    * (active, then most recently used) that answers and still knows this TV, or null. Hosts that answer
@@ -887,6 +1000,7 @@
     removeHost: removeHost,
     checkHost: checkHost,
     findOnlineHost: findOnlineHost,
+    discover: discover,
     pref: function (key, fallback) {
       var prefs = config.prefs || {};
       return prefs[key] === undefined ? fallback : prefs[key];

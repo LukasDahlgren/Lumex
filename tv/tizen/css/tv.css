@@ -398,13 +398,26 @@ body.is-old-tv .ambient-glow {
 }
 
 .host-btn-name {
-  display: block;
+  display: inline-block;
   font-size: 28px;
   font-weight: 600;
 }
 
+/* Full width like the computers below it, so Up and Down always stop here. */
+.search-btn:not(:focus) {
+  background: transparent;
+}
+
+.search-btn .host-btn-name {
+  font-size: 24px;
+  font-weight: 400;
+  line-height: 36px;
+}
+
+/* Next to the name, so several computers fit on the screen. */
 .host-btn-addr {
-  display: block;
+  float: right;
+  line-height: 36px;
   color: var(--text-2);
   font-size: 22px;
 }

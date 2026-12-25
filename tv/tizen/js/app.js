@@ -1761,6 +1761,7 @@
   /** Forgets everything loaded from the current computer before connecting to another one (or none). */
   function resetSession() {
     epoch += 1;
+    stopSearch();
     deferredProgress = Object.create(null);
     deferredContinue = false;
     progressRevisions = Object.create(null);
@@ -1790,18 +1791,62 @@
   var setupAdding = false;
   var setupLeadHtml = null;
 
+  function hostPick(server, name, address) {
+    return h("button", { class: "host-btn", type: "button", "data-focus": true, "data-server": server }, [
+      h("span", { class: "host-btn-name", text: name }),
+      name !== address ? h("span", { class: "host-btn-addr", text: address }) : null,
+    ]);
+  }
+
   function renderSavedHosts(hosts) {
     var list = $("savedHostList");
     list.innerHTML = "";
     hosts.forEach(function (host) {
-      list.appendChild(
-        h("button", { class: "host-btn", type: "button", "data-focus": true, "data-server": host.server }, [
-          h("span", { class: "host-btn-name", text: host.label }),
-          host.label !== host.address ? h("span", { class: "host-btn-addr", text: host.address }) : null,
-        ])
-      );
+      list.appendChild(hostPick(host.server, host.label, host.address));
     });
     $("savedHosts").hidden = !hosts.length;
+  }
+
+  // Setup keeps looking for a while, because people often open the TV app before they enable TV access.
+  var SEARCH_ROUNDS = 10;
+  var SEARCH_PAUSE_MS = 4000;
+  var stopScan = null;
+  var scanTimer = null;
+
+  function stopSearch() {
+    clearTimeout(scanTimer);
+    if (stopScan) stopScan();
+    stopScan = null;
+  }
+
+  function startSearch() {
+    stopSearch();
+    var list = $("foundHostList");
+    var found = 0;
+    var round = 0;
+    list.innerHTML = "";
+    $("foundTitle").textContent = "Looking for Lumex on your network…";
+    function look() {
+      round += 1;
+      stopScan = api.discover(
+        pendingServer,
+        function (host) {
+          var btn = hostPick(host.server, host.name, host.address);
+          list.appendChild(btn);
+          found += 1;
+          $("foundTitle").textContent = "Found on your network";
+          // Offer the first one, unless the user has already moved somewhere else.
+          if (found === 1 && document.activeElement === $("searchAgain")) nav.focus(btn);
+        },
+        function () {
+          stopScan = null;
+          if (found) return;
+          if (round < SEARCH_ROUNDS) scanTimer = setTimeout(look, SEARCH_PAUSE_MS);
+          else $("foundTitle").textContent = "No Lumex found on your network.";
+        }
+      );
+    }
+    look();
   }
 
   function showServerStep(message, tone) {
@@ -1813,14 +1858,14 @@
     $("setupCancel").hidden = !setupAdding;
     if (setupLeadHtml === null) setupLeadHtml = $("setupLead").innerHTML;
     if (setupAdding || hosts.length) {
-      $("setupLead").textContent = "To add another computer, open Lumex on it, turn on TV access under Sharing, and enter the address it shows.";
+      $("setupLead").textContent = "To add a computer, enable TV access in Lumex on it.";
     } else {
       $("setupLead").innerHTML = setupLeadHtml;
     }
     $("serverInput").value = setupAdding || hosts.length ? "" : addressOf(api.lastServer);
     setupStatus(message || "", tone || (message ? "error" : ""));
-    if (hosts.length) nav.focus($("savedHostList").querySelector("[data-focus]"));
-    else nav.focus($("serverInput").value ? $("serverNext") : $("serverInput"));
+    nav.focus(hosts.length ? $("savedHostList").querySelector("[data-focus]") : $("searchAgain"));
+    startSearch();
   }
 
   /** The pairing screen, with saved computers to pick from. Drops the current connection. */
@@ -1837,6 +1882,7 @@
   }
 
   function cancelAddHost() {
+    stopSearch();
     setupAdding = false;
     L.showScreen("home");
     setTab("settings");
@@ -1856,10 +1902,10 @@
         if (my !== epoch || $("setup").hidden) return;
         if (err && err.code === "unpaired") {
           api.removeHost(server);
-          showServerStep(label + " no longer knows this TV. Enter its address below to pair again.");
+          showServerStep(label + " no longer knows this TV. Choose it here to pair again.");
           return;
         }
-        setupStatus(label + " isn't answering. Check that TV access is on and the TV is on the same network.", "error");
+        setupStatus(label + " isn't answering. Check that TV access is on. If its address changed, choose it under Found on your network.", "error");
       }
     );
   }
@@ -1877,9 +1923,16 @@
       setupStatus("Enter the address shown in Lumex, like 192.168.1.20:47100.", "error");
       return;
     }
-    setupStatus("Looking for Lumex…");
+    askForCode(server);
+  }
+
+  /** Checks that Lumex answers there, then asks for its pairing code. */
+  function askForCode(server) {
+    setupStatus("Connecting to Lumex…");
     api.probe(server).then(
       function () {
+        if ($("setup").hidden) return;
+        stopSearch();
         pendingServer = server;
         code = "";
         renderCode();
@@ -2096,7 +2149,7 @@
     if (!hosts.length) return hostsBefore ? "This TV needs to be paired with Lumex again." : "";
     if (server) return labelFor(server) + " isn't answering. Is TV access on?";
     if (hosts.length === 1) return "Lumex is not answering at " + hosts[0].address + ". Is TV access on?";
-    return "None of your computers are sharing right now. Turn on TV access on one of them, or pick it below.";
+    return "None of your computers are sharing right now. Turn on TV access on one of them, then choose it here.";
   }
 
   /**
@@ -2227,6 +2280,11 @@
       var btn = event.target && typeof event.target.closest === "function" ? event.target.closest("[data-server]") : null;
       if (btn) connectSaved(btn.getAttribute("data-server"));
     });
+    $("foundHostList").addEventListener("click", function (event) {
+      var btn = event.target && typeof event.target.closest === "function" ? event.target.closest("[data-server]") : null;
+      if (btn) askForCode(btn.getAttribute("data-server"));
+    });
+    $("searchAgain").addEventListener("click", startSearch);
     $("setupCancel").addEventListener("click", cancelAddHost);
 
     function cardFromEvent(event) {

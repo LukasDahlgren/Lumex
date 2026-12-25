@@ -59,8 +59,8 @@ This builds the app, signs it into `app/dist/tizen/Lumex.wgt`, installs it and s
 
 ### 5. Pair the TV with Lumex
 
-1. On your computer, open **Sharing** in Lumex and press **Enable TV access**. It shows a TV address such as `192.168.1.20:47100` and a 6-digit pairing code. If Windows asks, allow Lumex on private networks.
-2. On the TV, open Lumex, enter that address and press **Continue**.
+1. On your computer, open **Sharing** in Lumex and press **Enable TV access**. It shows a 6-digit pairing code and a TV address such as `192.168.1.20:47100`. If Windows asks, allow Lumex on private networks.
+2. On the TV, open Lumex. It looks for your computer and lists it within about 15 seconds. Press OK on it. If it does not show up, enter the TV address instead and press **Continue**.
 3. Type the pairing code with the remote's number keys.
 
 The TV stores its device credential in local storage and backs it up in IndexedDB when available. It never saves the six-digit code. If a developer install wipes all app data or the host revokes access, pair again. You can disconnect it from the TV app's Settings, or remove it from the paired devices under **TV access**.
@@ -72,7 +72,8 @@ The TV cannot use the Browser access domain. That address goes through the publi
 The TV remembers every computer it has paired with, for example a Windows PC and a Mac. Each one keeps its own credential.
 
 - **On launch** the TV tries the computer it used last. If that one doesn't answer, it connects to another saved computer that is sharing. Setup appears only when none of them answers.
-- **Setup** lists the saved computers above the address field. Press one to connect without pairing again.
+- **Setup** lists the saved computers first. Press one to connect without pairing again. New ones on the network are listed under **Found on your network**.
+- **If a computer's address changes**, it shows up as a new one. Choose it and enter the pairing code. The TV does not send the old pairing to a new address by itself.
 - **Settings → Computers** shows which computer is connected. **Switch** moves to another saved one, **Disconnect** forgets just that computer, and **Add computer** pairs a new one without dropping the others. Return goes back.
 - If the connected computer stops sharing while another saved one is sharing, the offline banner names it, so you can switch in Settings. The TV never switches by itself in the middle of a session.
 
@@ -80,7 +81,7 @@ Computers show their address until Lumex sends a computer name.
 
 ## Troubleshooting
 
-- **"No Lumex at that address":** check that **TV access** is on and that the TV and the computer are on the same network. Use the IP address. `lumex.local` may not resolve on the TV. On Windows, also check that Windows Firewall allows Lumex on private networks (port 47100).
+- **The TV does not find your computer, or says "No Lumex at that address":** check that **TV access** is on and that the TV and the computer are on the same network. The TV only searches its own network (addresses that share its first three numbers) on port 47100, so enter the address if yours is set up differently. Use the IP address. `lumex.local` may not resolve on the TV. On Windows, also check that Windows Firewall allows Lumex on private networks (port 47100).
 - **Install fails with a certificate error (often error 1010):** the certificate does not include this TV. Connect to the TV with `sdb connect`, then make a new distributor certificate in Certificate Manager so the TV's DUID is added.
 - **Install fails with `install failed[118]` and no second code on a 2017 TV (Tizen 3.0):** the TV does not accept the current Samsung certificate, even with the right DUID. Sign with a plain Tizen certificate instead (a UE55MU6195 installed this way, 2026-12-15):
   ```sh
