@@ -709,22 +709,6 @@ test("withMdnsUrl prepends http://<hostName>:<port>/ in front of the IP URL with
   assert.equal(extractBoundEndpoint(stopped), null);
 });
 
-test("custom domain + LAN listener: the HTTPS domain stays primary and drives the pairing link", () => {
-  const state = {
-    running: true,
-    port: 47100,
-    urls: ["https://lumex.example.com/", "http://192.168.1.20:47100/"],
-    pairingCode: "123456",
-    devices: [],
-  };
-  // No mDNS in custom-domain mode: the order is unchanged and the link points at the domain.
-  const decorated = withMdnsUrl(state, null);
-  assert.deepEqual(decorated.urls, ["https://lumex.example.com/", "http://192.168.1.20:47100/"]);
-  assert.equal(decorated.pairingLink, "https://lumex.example.com/#pair=123456");
-  // The LAN URL is still discoverable as the bound endpoint.
-  assert.deepEqual(extractBoundEndpoint(state), { address: "192.168.1.20", port: 47100 });
-});
-
 test("openPlaybackRangeStream serves ranges in-process without loopback proxy sockets and tracks active requests", async (t) => {
   const http = require("node:http");
   const { spawn } = require("node:child_process");

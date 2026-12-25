@@ -7319,7 +7319,7 @@ body.keyboard-nav .setup-choice:focus-visible { background: var(--surface-hover)
   .setup-spinner { animation: none; }
 }
 
-/* Sharing page: Browser access, TV app & remotes (LAN), DLNA. Each service is a section with the
+/* Sharing page: Browser access, TV access (LAN), DLNA. Each service is a section with the
    same head (icon tile, title, dot status, actions) over one settings card. No outlined pills:
    state is a dot plus text, tags are plain mono text, row actions stay bare until hover. */
 .sharing-page { min-width: 0; }
@@ -7780,7 +7780,7 @@ body.keyboard-nav .web-share-password-input:focus-visible,
   gap: 8px;
 }
 
-/* TV app & remotes: devices beside the pairing card */
+/* TV access: devices beside the pairing card */
 .sharing-layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 260px;

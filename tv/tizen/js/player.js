@@ -536,7 +536,7 @@
     showError(message);
   }
 
-  /** True when the host did not answer at all (Web Sharing off, computer asleep, network down). */
+  /** True when the host did not answer at all (TV access off, computer asleep, network down). */
   function hostGone(err) {
     if (!err) return false;
     return err.code === "network" || err.code === "timeout" || err.status === 502 || err.status === 503 || err.status === 504;
@@ -554,7 +554,7 @@
     setStatus("error", message);
     el.errorText.textContent =
       message === "offline"
-        ? "Lumex isn't answering. Check that Web Sharing is on, then try again."
+        ? "Lumex isn't answering. Check that TV access is on, then try again."
         : "This movie could not be played." + (message ? " (" + message + ")" : "");
     el.error.hidden = false;
     updateSpinner();

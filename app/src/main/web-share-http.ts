@@ -3,7 +3,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { WEB_SHARE_COOKIE } from "../shared/web-share-protocol";
-import { normalizeClientIp, parseIpv4Octets } from "./lan-network";
+import { normalizeClientIp } from "./lan-network";
 
 const MAX_BODY_BYTES = 16 * 1024;
 
@@ -34,27 +34,9 @@ const WEB_SHARE_PERMISSIONS_POLICY = [
   "display-capture", "accelerometer", "gyroscope", "magnetometer", "publickey-credentials-get",
 ].map((feature) => `${feature}=()`).join(", ");
 
-/** Tailscale's tailnet range (CGNAT 100.64.0.0/10). Web Sharing only; DLNA stays RFC 1918. */
-export function isTailnetIpv4(raw: string | undefined): boolean {
-  const octets = parseIpv4Octets(raw);
-  return !!octets && octets[0] === 100 && octets[1] >= 64 && octets[1] <= 127;
-}
-
-/**
- * Web Sharing client check: RFC 1918 IPv4, 127.0.0.1, or a Tailscale peer (so the phone can reach
- * the share off-site through the tailnet). Returns the normalized IPv4 or null.
- */
-export function normalizeWebShareClientIp(raw: string | undefined): string | null {
-  const lan = normalizeClientIp(raw);
-  if (lan) return lan;
-  if (typeof raw !== "string") return null;
-  const ip = raw.trim().replace(/^::ffff:/i, "");
-  return isTailnetIpv4(ip) ? ip : null;
-}
-
-/** Only RFC 1918 IPv4, 127.0.0.1 and Tailscale peers (incl. IPv4-mapped IPv6) may connect. */
+/** Only RFC 1918 IPv4 and 127.0.0.1 (incl. IPv4-mapped IPv6) may connect. */
 export function isAllowedClient(remoteAddress: string | undefined): boolean {
-  return normalizeWebShareClientIp(remoteAddress) !== null;
+  return normalizeClientIp(remoteAddress) !== null;
 }
 
 /** Validate and normalize an optional custom HTTPS domain (e.g. "lumex.lukasdahlgren.com"). */
@@ -69,29 +51,17 @@ export function normalizeCustomDomain(raw: unknown): string | undefined {
 }
 
 /**
- * DNS-rebinding defence: the Host header must name this server by one of its bound IPs, localhost,
- * a single-label `*.local` mDNS name (with the actual port, implicit only for port 80), or the
- * configured custom HTTPS domain (implicit port, 443, or the actual port).
+ * DNS-rebinding defence: the Host header must name this server by its bound IP, localhost, or a
+ * single-label `*.local` mDNS name, with the actual port (implicit only for port 80).
  */
-export function isAllowedHost(
-  hostHeader: string | undefined,
-  bindAddress: string | readonly string[],
-  port: number,
-  customDomain?: string,
-): boolean {
+export function isAllowedHost(hostHeader: string | undefined, bindAddress: string, port: number): boolean {
   if (typeof hostHeader !== "string" || !hostHeader || hostHeader.length > 255) return false;
   const m = /^([a-z0-9.-]+)(?::(\d{1,5}))?$/.exec(hostHeader.trim().toLowerCase());
   if (!m) return false;
   const name = m[1];
-  const explicitPort = m[2] !== undefined ? Number(m[2]) : undefined;
-  const allowedDomain = normalizeCustomDomain(customDomain);
-  if (allowedDomain && name === allowedDomain) {
-    return explicitPort === undefined || explicitPort === 443 || explicitPort === port;
-  }
-  const hostPort = explicitPort ?? 80;
+  const hostPort = m[2] !== undefined ? Number(m[2]) : 80;
   if (hostPort !== port) return false;
-  if (name === "localhost") return true;
-  if (typeof bindAddress === "string" ? name === bindAddress : bindAddress.includes(name)) return true;
+  if (name === "localhost" || name === bindAddress) return true;
   return /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.local$/.test(name);
 }
 
@@ -210,15 +180,14 @@ export function endQuietly(res: http.ServerResponse): void {
   }
 }
 
-export function buildCookie(credential: string, guest: boolean, secure = false): string {
+export function buildCookie(credential: string, guest: boolean): string {
   const parts = [`${WEB_SHARE_COOKIE}=${credential}`, "Path=/", "HttpOnly", "SameSite=Strict"];
-  if (secure) parts.push("Secure");
   if (!guest) parts.push(`Max-Age=${TRUSTED_COOKIE_MAX_AGE_S}`);
   return parts.join("; ");
 }
 
-export function clearCookie(secure = false): string {
-  return `${WEB_SHARE_COOKIE}=; Path=/; HttpOnly; SameSite=Strict${secure ? "; Secure" : ""}; Max-Age=0`;
+export function clearCookie(): string {
+  return `${WEB_SHARE_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`;
 }
 
 export function readJsonBody(req: http.IncomingMessage): Promise<unknown> {

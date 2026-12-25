@@ -14,7 +14,6 @@ Open cleanup and refactoring work. Finished work is in git history.
 - **Tizen HLS fallback** in `tv/tizen/js/player.js`. Needs a check on the TV. The server's HLS stays, because browsers use it.
 - **`&subtitle=` burn-in** (Tizen player, `web-share.ts`, `web-share-hls.ts`). It also serves DVD and DVB subtitles, so a passing PGS test alone does not retire it.
 - **Older sync servers.** `sync-engine.ts` still accepts servers without the newer domains (`LEGACY_SYNC_DOMAINS`). Drop that once the current server is deployed on Railway.
-- **LAN custom domain** (`customDomain`, `cloudflareTokenFile`, `web-share-dns.ts`). Ignored on a host with the gateway configured. Remove it if no host runs without the gateway.
 
 ## Keep
 

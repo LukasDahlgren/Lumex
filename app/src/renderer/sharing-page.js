@@ -344,7 +344,7 @@ function initSharingPage(host) {
     const tv = Boolean(activity?.dlnaRunning ?? (dlnaState?.status === "running"));
     const active = [];
     if (viewer) active.push("Browser access");
-    if (web) active.push("TV app & remotes");
+    if (web) active.push("TV access");
     if (tv) active.push("DLNA");
     if (active.length === 0) {
       summary.textContent = "All sharing is off. Enable browser access below to watch from any browser.";
@@ -439,7 +439,7 @@ function initSharingPage(host) {
     if (clients.length) {
       empty?.remove();
     } else if (!activity.dlnaRunning && !activity.webRunning) {
-      renderEmpty("Start TV app to connect a Samsung TV or phone remote.");
+      renderEmpty("Enable TV access to connect a Samsung TV or phone remote.");
     } else if (activity.webRunning && activity.dlnaRunning) {
       renderEmpty("No local devices online. Pair a TV app or remote, or pick Lumex in your TV's DLNA player.");
     } else if (activity.webRunning) {

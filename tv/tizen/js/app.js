@@ -459,7 +459,7 @@
       if (r) frag.appendChild(r);
     });
     if (!frag.childNodes.length) {
-      frag.appendChild(h("p", { class: "empty", text: "Nothing is shared yet. In Lumex on your computer, choose what Web Sharing shows." }));
+      frag.appendChild(h("p", { class: "empty", text: "Nothing is shared yet. In Lumex on your computer, choose which movies to share." }));
     }
     shelvesTrack.appendChild(frag);
     scheduleVisibleImages(shelves);
@@ -1394,7 +1394,7 @@
           L.toast(
             alt
               ? alt.label + " is sharing. Switch to it in Settings."
-              : "Lumex isn't sharing right now. Turn on Web Sharing on your computer."
+              : "Lumex isn't sharing right now. Turn on TV access on your computer."
           );
         }
       );
@@ -1642,7 +1642,7 @@
     $("offlineTitle").textContent = several ? api.hostLabel + " isn't sharing right now" : "Lumex isn't sharing right now";
     $("offlineHint").textContent = alt
       ? alt.label + " is sharing. Switch to it in Settings."
-      : "Turn on Web Sharing on your computer. The TV reconnects by itself.";
+      : "Turn on TV access on your computer. The TV reconnects by itself.";
     if (state.tab === "settings" && !$("home").hidden) renderHosts();
   }
 
@@ -1813,7 +1813,7 @@
     $("setupCancel").hidden = !setupAdding;
     if (setupLeadHtml === null) setupLeadHtml = $("setupLead").innerHTML;
     if (setupAdding || hosts.length) {
-      $("setupLead").textContent = "To add another computer, open Lumex on it, turn on Web Sharing, and enter the address it shows.";
+      $("setupLead").textContent = "To add another computer, open Lumex on it, turn on TV access under Sharing, and enter the address it shows.";
     } else {
       $("setupLead").innerHTML = setupLeadHtml;
     }
@@ -1859,15 +1859,20 @@
           showServerStep(label + " no longer knows this TV. Enter its address below to pair again.");
           return;
         }
-        setupStatus(label + " isn't answering. Check that Web Sharing is on and the TV is on the same network.", "error");
+        setupStatus(label + " isn't answering. Check that TV access is on and the TV is on the same network.", "error");
       }
     );
   }
 
   var pendingServer = null;
+  var LAN_ONLY = "The TV only connects on your home network, not through a web address. Enter the TV address shown in Lumex, like 192.168.1.20:47100.";
 
   function submitServer() {
     var server = api.normalizeServer($("serverInput").value);
+    if (!server && api.isOutsideAddress($("serverInput").value)) {
+      setupStatus(LAN_ONLY, "error");
+      return;
+    }
     if (!server) {
       setupStatus("Enter the address shown in Lumex, like 192.168.1.20:47100.", "error");
       return;
@@ -1884,7 +1889,7 @@
         nav.focus($("codeBoxes"));
       },
       function () {
-        setupStatus("No Lumex at that address. Check that Web Sharing is on and the TV is on the same network.", "error");
+        setupStatus("No Lumex at that address. Check that TV access is on and the TV is on the same network.", "error");
       }
     );
   }
@@ -2006,7 +2011,7 @@
           renderHosts();
           L.toast(label + " no longer knows this TV. Add it again to pair.");
         } else {
-          L.toast(label + " isn't answering. Is Web Sharing on?");
+          L.toast(label + " isn't answering. Is TV access on?");
         }
       }
     );
@@ -2089,9 +2094,9 @@
       return server ? labelFor(server) + " no longer knows this TV. Pair it again." : "This TV needs to be paired with Lumex again.";
     }
     if (!hosts.length) return hostsBefore ? "This TV needs to be paired with Lumex again." : "";
-    if (server) return labelFor(server) + " isn't answering. Is Web Sharing on?";
-    if (hosts.length === 1) return "Lumex is not answering at " + hosts[0].address + ". Is Web Sharing on?";
-    return "None of your computers are sharing right now. Turn on Web Sharing on one of them, or pick it below.";
+    if (server) return labelFor(server) + " isn't answering. Is TV access on?";
+    if (hosts.length === 1) return "Lumex is not answering at " + hosts[0].address + ". Is TV access on?";
+    return "None of your computers are sharing right now. Turn on TV access on one of them, or pick it below.";
   }
 
   /**
@@ -2294,7 +2299,7 @@
 
     applyReducedMotion(api.pref("reducedMotion", defaultReducedMotion));
       if (api.listHosts().length) start();
-      else showSetup();
+      else showSetup(api.droppedOutsideHost ? LAN_ONLY + " Then pair again." : "");
     });
   }
 

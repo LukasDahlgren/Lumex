@@ -446,12 +446,12 @@ function renderDlnaState(state = dlnaState) {
     : localStarting
       ? "Starting…"
       : localOn
-        ? "Stop TV app"
-        : "Start TV app";
+        ? "Disable TV access"
+        : "Enable TV access";
   (sharingToggleLabel || sharingToggleBtn).textContent = localLabel;
   sharingToggleBtn.title = localOn
-    ? (webShareUrl || "Stop TV app & remotes (LAN)")
-    : "Start TV app & remotes (LAN)";
+    ? (webShareUrl || "Stop the TV app and phone remotes from connecting")
+    : "Let the TV app and phone remotes connect on your home network";
 
   const localPill = $("sharingLocalStatusPill");
   if (localPill) {
@@ -1347,7 +1347,7 @@ if (sharingToggleBtn && lumex.getDlnaState) {
       const display = webShareUrl.replace(/^https?:\/\//, "").replace(/\/$/, "");
       wsUrls.textContent = running ? display || `Port ${state.port ?? ""}`.trim() : "Off";
       wsUrls.title = (state.urls || []).join("\n");
-      // The raw LAN IP (for typing on a TV) when the primary link is a name (custom domain or lumex.local).
+      // The raw LAN IP (for typing on a TV) when the primary link is a name (lumex.local).
       const lanUrl = running && Array.isArray(state.urls)
         ? state.urls.find((u) => u !== webShareUrl && /^http:\/\/\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\/$/.test(u)) || ""
         : "";

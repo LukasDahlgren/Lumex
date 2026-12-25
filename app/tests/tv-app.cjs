@@ -590,10 +590,17 @@ test("TV player: WebVTT parsing and time formatting", () => {
   assert.equal(L.api.normalizeServer("192.168.1.20"), "http://192.168.1.20:47100");
   assert.equal(L.api.normalizeServer("http://Lumex.local:8080/x"), "http://lumex.local:8080");
   assert.equal(L.api.normalizeServer("bad host"), null);
-  assert.equal(L.api.normalizeServer("Lumex.Example.com"), "https://lumex.example.com", "a domain uses HTTPS");
-  assert.equal(L.api.normalizeServer("https://lumex.example.com/"), "https://lumex.example.com");
+  // Home network only: the Browser access domain and public addresses are refused, whatever the scheme or port.
+  for (const outside of ["Lumex.Example.com", "https://lumex.example.com/", "http://lumex.example.com:47100", "8.8.8.8", "172.32.0.1", "100.108.87.46"]) {
+    assert.equal(L.api.normalizeServer(outside), null, outside);
+    assert.equal(L.api.isOutsideAddress(outside), true, outside);
+  }
+  for (const local of ["10.0.0.4", "172.20.1.2", "192.168.1.20:47100", "lumex.local", "mediapc"]) {
+    assert.ok(L.api.normalizeServer(local), local);
+    assert.equal(L.api.isOutsideAddress(local), false, local);
+  }
+  assert.equal(L.api.isOutsideAddress("bad host"), false);
   assert.equal(L.api.normalizeServer("lumex.local"), "http://lumex.local:47100");
-  assert.equal(L.api.normalizeServer("http://lumex.example.com"), "http://lumex.example.com:47100");
 });
 
 // A tiny DOM for nav.js: [attr] selectors, fixed rects, and a count of layout reads.
@@ -776,7 +783,7 @@ test("TV api: large art blob URLs are evicted and revoked, but never while shown
     Promise,
   });
   ctx.document.getElementsByTagName = () => Array.from(shown, (src) => ({ getAttribute: () => src }));
-  ctx.window.localStorage.getItem = () => JSON.stringify({ server: "http://tv.test:47100", credential: "c" });
+  ctx.window.localStorage.getItem = () => JSON.stringify({ server: "http://tv.local:47100", credential: "c" });
   // api.js read the config at load; reload it with a server configured.
   vm.runInContext(fs.readFileSync(path.join(TV_DIR, "js", "api.js"), "utf8"), ctx, { filename: "api.js" });
   const api = ctx.window.Lumex.api;
@@ -813,7 +820,7 @@ test("TV api: with an image token, posters and art are plain URLs (no fetch, no 
     clearTimeout,
     Promise,
   });
-  ctx.window.localStorage.getItem = () => JSON.stringify({ server: "http://tv.test:47100", credential: "c" });
+  ctx.window.localStorage.getItem = () => JSON.stringify({ server: "http://tv.local:47100", credential: "c" });
   vm.runInContext(fs.readFileSync(path.join(TV_DIR, "js", "api.js"), "utf8"), ctx, { filename: "api.js" });
   const api = ctx.window.Lumex.api;
   assert.equal(api.imageUrl("/api/poster/m1"), null, "no token yet");
@@ -822,10 +829,10 @@ test("TV api: with an image token, posters and art are plain URLs (no fetch, no 
   const lib = api.library();
   const early = await api.image("/api/poster/m1");
   await lib;
-  assert.equal(early, "http://tv.test:47100/i/tok_en-123/poster/m1");
+  assert.equal(early, "http://tv.local:47100/i/tok_en-123/poster/m1");
   assert.equal(created, 0, "no blob was fetched");
-  assert.equal(api.imageUrl("/api/art/m1/backdrop"), "http://tv.test:47100/i/tok_en-123/art/m1/backdrop");
-  assert.equal(await api.image("/api/art/m1/logo", true), "http://tv.test:47100/i/tok_en-123/art/m1/logo");
+  assert.equal(api.imageUrl("/api/art/m1/backdrop"), "http://tv.local:47100/i/tok_en-123/art/m1/backdrop");
+  assert.equal(await api.image("/api/art/m1/logo", true), "http://tv.local:47100/i/tok_en-123/art/m1/logo");
   assert.equal(api.imageUrl("/api/library"), null, "only posters and art");
   assert.equal(api.imageUrl("/elsewhere/api/poster/m1"), null);
   assert.ok(!calls.some((u) => u.includes("/api/poster/") || u.includes("/api/art/")), "images never went through fetch");
@@ -833,7 +840,7 @@ test("TV api: with an image token, posters and art are plain URLs (no fetch, no 
   // session() refreshes it; an unpaired answer drops it.
   sessionBody = { paired: true, hostName: "Lumex", imageToken: "fresh" };
   await api.session();
-  assert.equal(api.imageUrl("/api/poster/m1"), "http://tv.test:47100/i/fresh/poster/m1");
+  assert.equal(api.imageUrl("/api/poster/m1"), "http://tv.local:47100/i/fresh/poster/m1");
   sessionBody = { paired: false, hostName: "Lumex" };
   await api.session();
   assert.equal(api.imageUrl("/api/poster/m1"), null);
@@ -857,7 +864,7 @@ test("TV api: a host without image tokens keeps the blob path", async () => {
     clearTimeout,
     Promise,
   });
-  ctx.window.localStorage.getItem = () => JSON.stringify({ server: "http://tv.test:47100", credential: "c" });
+  ctx.window.localStorage.getItem = () => JSON.stringify({ server: "http://tv.local:47100", credential: "c" });
   vm.runInContext(fs.readFileSync(path.join(TV_DIR, "js", "api.js"), "utf8"), ctx, { filename: "api.js" });
   const api = ctx.window.Lumex.api;
   const lib = api.library();
@@ -1756,6 +1763,35 @@ test("TV app: with every saved computer off, Setup lists them and Disconnect kee
   assert.deepEqual(buttons.map((b) => b.getAttribute("data-server")), [PC, MAC]);
   assert.match(app.byId("setupStatus").textContent, /None of your computers/);
   assert.equal(app.byId("serverInput").value, "", "the address field is for a new computer");
+});
+
+test("TV app: a computer saved under a web address is forgotten without contacting it, and Setup says why", async () => {
+  const DOMAIN = "https://lumex.example.com";
+  const contacted = [];
+  const app = createMultiHostAppHarness({
+    hosts: [{ server: DOMAIN, credential: "secret", lastUsedAt: 2 }], activeServer: DOMAIN, lastServer: DOMAIN, server: DOMAIN, credential: "secret",
+  }, { [DOMAIN]: (path) => { contacted.push(path); return {}; } });
+  await app.advance(10);
+  assert.deepEqual(contacted, [], "the credential is never sent to the old address");
+  assert.equal(app.byId("setup").hidden, false);
+  assert.match(app.byId("setupStatus").textContent, /only connects on your home network.*pair again/);
+  assert.equal(app.byId("serverInput").value, "");
+  // Typing the domain again explains the same thing instead of "No Lumex at that address".
+  app.byId("serverInput").value = "lumex.example.com";
+  app.byId("serverNext").click();
+  await app.flushMicrotasks();
+  assert.match(app.byId("setupStatus").textContent, /not through a web address/);
+  assert.deepEqual(contacted, []);
+});
+
+test("TV app: a home-network computer still connects when another was saved under a web address", async () => {
+  const DOMAIN = "https://lumex.example.com";
+  const app = createMultiHostAppHarness({
+    hosts: [{ server: DOMAIN, credential: "old", lastUsedAt: 2 }, { server: PC, credential: "pc", lastUsedAt: 1 }], activeServer: DOMAIN,
+  }, { [PC]: sharingHost("Living PC", []) });
+  await app.advance(10);
+  assert.equal(app.L.api.server, PC);
+  assert.deepEqual(Array.from(app.L.api.listHosts(), (h) => h.server), [PC]);
 });
 
 test("TV Info refreshes live transfer rate only while visible", async () => {

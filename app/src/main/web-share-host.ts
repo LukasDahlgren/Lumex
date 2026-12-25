@@ -90,7 +90,6 @@ import {
   warmArtDiskCache,
 } from "./web-share-tmdb";
 import { isRfc1918Ipv4, startWebShareMdns, type WebShareMdnsHandle } from "./web-share-mdns";
-import { lanAddressFromUrls, syncCloudflareARecord } from "./web-share-dns";
 import type { WebShareTrustData, WebShareTrustStore } from "./web-share-pairing";
 import { WebShareViewerLists, type ViewerListsData } from "./web-share-viewer-lists";
 import type { WebShareViewerCatalog, WebShareViewerDownload, WebShareViewerStreaming } from "./web-share-viewer";
@@ -1690,9 +1689,8 @@ export function initWebShareTrust(): void {
 
 /** Also holds `hostCacheGb` (web-share-host-cache-service.ts). */
 interface WebShareHostSettings {
+  /** Browser access hostname, only for showing its public link. The TV listener never uses it. */
   customDomain?: string;
-  /** Cloudflare API token file (Zone.DNS edit). When set, sharing points the domain's A record here. */
-  cloudflareTokenFile?: string;
 }
 
 function readHostSettings(): WebShareHostSettings | null {
@@ -1705,45 +1703,12 @@ export function getConfiguredCustomDomain(): string | undefined {
   return normalizeCustomDomain(readHostSettings()?.customDomain);
 }
 
-function getCloudflareTokenFile(): string | undefined {
-  const file = readHostSettings()?.cloudflareTokenFile;
-  return typeof file === "string" && file.trim() ? file.trim() : undefined;
-}
-
-// Last address the A record was confirmed to point at during this sharing session.
-let dnsSyncedAddress: string | null = null;
-let dnsSyncInFlight: string | null = null;
-
-function syncDomainToLan(domain: string, tokenFile: string, urls: readonly string[], generation: number): void {
-  const address = lanAddressFromUrls(urls);
-  if (!address || address === dnsSyncedAddress || address === dnsSyncInFlight) return;
-  dnsSyncInFlight = address;
-  void syncCloudflareARecord({ domain, address, tokenFile }).then((result) => {
-    if (dnsSyncInFlight === address) dnsSyncInFlight = null;
-    if (generation !== hostGeneration) return;
-    if (result.status === "updated" || result.status === "unchanged") dnsSyncedAddress = address;
-    const detail =
-      result.status === "updated"
-        ? `${result.previous} -> ${result.address}`
-        : result.status === "unchanged"
-          ? `already ${result.address}`
-          : result.reason;
-    diagnosticLog("app", `[WebShare DNS] ${domain}: ${result.status} (${detail})`);
-  });
-}
-
 export async function startWebShareHost(
   onState: (s: WebShareState) => void,
 ): Promise<WebShareState> {
   const generation = ++hostGeneration;
   await stopWebShareHostMdns();
   clearSessionCaches();
-
-  const gatewayConfigured = !!process.env.LUMEX_GATEWAY_SERVICE_KEY_FILE || fs.existsSync(viewerKeyFile());
-  const customDomain = gatewayConfigured ? undefined : getConfiguredCustomDomain();
-  const dnsTokenFile = customDomain ? getCloudflareTokenFile() : undefined;
-  // Re-check on every start: another machine may have taken the record since.
-  dnsSyncedAddress = null;
 
   const wrappedOnState = (state: WebShareState): void => {
     if (!state.running) {
@@ -1752,9 +1717,6 @@ export async function startWebShareHost(
       void stopWebShareHostMdns();
       onState(state);
       return;
-    }
-    if (customDomain && dnsTokenFile && generation === hostGeneration) {
-      syncDomainToLan(customDomain, dnsTokenFile, state.urls, generation);
     }
     onState(withMdnsUrl(state, activeMdns?.hostName));
   };
@@ -1785,9 +1747,6 @@ export async function startWebShareHost(
     openPoster,
     openArt,
     streaming: hls,
-    ...(customDomain
-      ? { bindAddress: "127.0.0.1", customDomain, trustLoopbackProxy: true, lanAddress: "auto" as const }
-      : {}),
     onProgress,
     readTrackMemory,
     readSubtitlePosition,
@@ -1852,10 +1811,6 @@ export async function startWebShareHost(
   const hostAlive = () => generation === hostGeneration;
   warmPosterDiskCache(currentEntries, getWebSharePosterCacheDir(), hostAlive);
   void warmArtDiskCache(currentEntries, getWebShareArtCacheDir(), hostAlive);
-
-  // Custom-domain mode: no mDNS. It would put lumex.local ahead of the HTTPS domain (and the pairing
-  // link), and the LAN listener can move between addresses while sharing runs.
-  if (customDomain) return state;
 
   const bound = extractBoundEndpoint(state);
   if (!bound) return state;

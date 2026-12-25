@@ -571,7 +571,9 @@ body.is-old-tv .ambient-glow {
 }
 
 .title-text {
-  margin: 0;
+  /* The clamp clips at the box edge: leave room for the tails of g, p and y, without moving what follows. */
+  margin: 0 0 -0.14em;
+  padding-bottom: 0.14em;
   font-size: 68px;
   font-weight: 750;
   line-height: 1.05;
@@ -1122,7 +1124,9 @@ body.is-old-tv .ambient-glow {
 }
 
 .detail-title h1 {
-  margin: 0;
+  /* The clamp clips at the box edge: leave room for the tails of g, p and y, without moving what follows. */
+  margin: 0 0 -0.14em;
+  padding-bottom: 0.14em;
   font-size: 72px;
   font-weight: 700;
   line-height: 1.08;

@@ -30,7 +30,7 @@ import {
   type WebShareTransfer,
   type WebShareUploadUrlRequest,
 } from "../shared/web-share-protocol";
-import { isRfc1918Ipv4, normalizeClientIp, selectPrivateLanAddress } from "./lan-network";
+import { normalizeClientIp, selectPrivateLanAddress } from "./lan-network";
 import { qrSvgFor } from "./qr-code";
 import { parseQuality } from "./web-share-hls-playlist";
 import { sharingActivity, type SharingStreamHandle } from "./sharing-activity";
@@ -47,8 +47,6 @@ import {
   clearCookie,
   endQuietly,
   isAllowedHost,
-  normalizeCustomDomain,
-  normalizeWebShareClientIp,
   parseByteRange,
   parseCookies,
   readJsonBody,
@@ -70,9 +68,7 @@ export {
   WEB_SHARE_CSP,
   isAllowedClient,
   isAllowedHost,
-  isTailnetIpv4,
   normalizeCustomDomain,
-  normalizeWebShareClientIp,
   parseByteRange,
   resolveStaticPath,
 } from "./web-share-http";
@@ -240,26 +236,14 @@ export interface WebShareStartOptions extends WebShareDependencies {
   hostName?: string;
   /** Defaults to WEB_SHARE_DEFAULT_PORT. 0 picks a free port (tests). */
   port?: number;
-  /** Optional custom HTTPS hostname (e.g. "lumex.lukasdahlgren.com") served via a local TLS proxy. */
-  customDomain?: string;
-  /** Trust X-Forwarded-For and X-Forwarded-Proto from a loopback reverse proxy (e.g. Caddy). */
-  trustLoopbackProxy?: boolean;
   /** Defaults to selectPrivateLanAddress(). Tests pass 127.0.0.1. */
   bindAddress?: string;
-  /**
-   * With customDomain: also listen directly on a private LAN IPv4 (same port, same handler) so LAN
-   * devices such as the TV app can connect without the TLS proxy. "auto" uses selectPrivateLanAddress()
-   * and follows LAN address changes without touching the loopback listener (a function does the same
-   * with an injected selector, for tests). Absent = loopback only. Never 0.0.0.0: only an RFC 1918
-   * address is accepted.
-   */
-  lanAddress?: string | "auto" | (() => string | null);
   onState?(state: WebShareState): void;
   now?: () => number;
   heartbeatMs?: number;
   /** Admin transfer SSE poll interval while jobs are active and authorized clients are connected (default 1500ms). */
   transfersPollMs?: number;
-  /** Poll interval for LAN address changes; false disables. Default 5 s when bindAddress is not injected or the LAN address is followed. */
+  /** Poll interval for LAN address changes; false disables. Default 5 s when bindAddress is not injected. */
   watchNetworkMs?: number | false;
   /** Extra pairing options (limits, clock, host id) when the pairing manager is first created. */
   pairingOptions?: Omit<WebSharePairingOptions, "store">;
@@ -392,7 +376,6 @@ interface RequestContext {
   req: http.IncomingMessage;
   res: http.ServerResponse;
   ip: string;
-  secure: boolean;
   pathname: string;
   search: URLSearchParams;
   credential?: string;
@@ -429,11 +412,7 @@ function closeServer(server: http.Server): Promise<void> {
 
 class WebShareServer {
   readonly server: http.Server;
-  readonly customDomain?: string;
   port = 0;
-  /** Extra direct-LAN listener (customDomain mode only). Shares every map below with `server`. */
-  private lanServer: http.Server | null = null;
-  lanAddress: string | null = null;
   private readonly pagesRoot: string;
   private readonly sse = new Map<string, Set<SseClient>>();
   private readonly mediaStreams = new Map<string, Set<Readable>>();
@@ -464,7 +443,6 @@ class WebShareServer {
     private readonly pairing: WebSharePairing,
     private readonly now: () => number,
   ) {
-    this.customDomain = normalizeCustomDomain(opts.customDomain);
     this.pagesRoot = safeRealpath(path.resolve(opts.pagesDir));
     this.server = this.createHttpServer();
     this.transfers = new WebShareTransferAdmin(opts, opts.transfersPollMs ?? DEFAULT_TRANSFERS_POLL_MS);
@@ -493,34 +471,6 @@ class WebShareServer {
     });
   }
 
-  /**
-   * Move the direct-LAN listener to `address` (null closes it). Only the LAN listener and its
-   * connections are touched; the loopback listener keeps serving the proxy. Listen failures leave
-   * no LAN listener (sharing continues over the custom domain) and are retried by the watcher.
-   */
-  async setLanAddress(address: string | null): Promise<void> {
-    const next = address && isRfc1918Ipv4(address) && address !== this.bindAddress ? address : null;
-    if (this.closed || (next === this.lanAddress && (next === null || this.lanServer))) return;
-    const old = this.lanServer;
-    this.lanServer = null;
-    this.lanAddress = null;
-    if (old) await closeServer(old);
-    if (!next || this.closed || !this.port) return;
-    const srv = this.createHttpServer();
-    try {
-      await listenOn(srv, next, this.port);
-    } catch {
-      await closeServer(srv);
-      return;
-    }
-    if (this.closed) {
-      await closeServer(srv);
-      return;
-    }
-    this.lanServer = srv;
-    this.lanAddress = next;
-  }
-
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
@@ -543,10 +493,7 @@ class WebShareServer {
     this.imageTokens.clear();
     this.imageTokenDevices.clear();
     sharingActivity.clearSource("web");
-    const lan = this.lanServer;
-    this.lanServer = null;
-    this.lanAddress = null;
-    await Promise.all([closeServer(this.server), lan ? closeServer(lan) : Promise.resolve()]);
+    await closeServer(this.server);
   }
 
   onlinePlayerIds(): Set<string> {
@@ -570,37 +517,13 @@ class WebShareServer {
   private async handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     setSecurityHeaders(res);
     try {
-      const rawIp = normalizeWebShareClientIp(req.socket.remoteAddress);
-      if (!rawIp) {
+      // Home network only. The socket address decides; X-Forwarded-* headers are never trusted.
+      const ip = normalizeClientIp(req.socket.remoteAddress);
+      if (!ip) {
         res.shouldKeepAlive = false;
         return sendJson(res, 403, { error: "forbidden" });
       }
-      let ip = rawIp;
-      let secure = false;
-      // Proxy headers count only when the peer is loopback AND the socket arrived on the loopback
-      // listener; direct LAN connections can never claim another IP or HTTPS.
-      if (
-        this.opts.trustLoopbackProxy
-        && rawIp === "127.0.0.1"
-        && normalizeClientIp(req.socket.localAddress) === "127.0.0.1"
-      ) {
-        const xff = req.headers["x-forwarded-for"];
-        const xffStr = Array.isArray(xff) ? xff[xff.length - 1] : xff;
-        if (typeof xffStr === "string" && xffStr.trim()) {
-          const parts = xffStr.split(",").map((s) => s.trim()).filter(Boolean);
-          const forwardedIp = parts.length ? normalizeWebShareClientIp(parts[parts.length - 1]) : null;
-          if (!forwardedIp) {
-            res.shouldKeepAlive = false;
-            return sendJson(res, 403, { error: "forbidden" });
-          }
-          ip = forwardedIp;
-        }
-        const proto = req.headers["x-forwarded-proto"];
-        const protoStr = Array.isArray(proto) ? proto[0] : proto;
-        secure = typeof protoStr === "string" && protoStr.trim().toLowerCase() === "https";
-      }
-      const hostAddresses = this.lanAddress ? [this.bindAddress, this.lanAddress] : this.bindAddress;
-      if (!isAllowedHost(req.headers.host, hostAddresses, this.port, this.customDomain)) {
+      if (!isAllowedHost(req.headers.host, this.bindAddress, this.port)) {
         return sendJson(res, 421, { error: "misdirected" });
       }
       const method = req.method || "";
@@ -639,7 +562,7 @@ class WebShareServer {
            pathname.startsWith("/api/stream/"))) {
         return sendJson(res, 403, { error: "forbidden" });
       }
-      if (this.applyCors(req, res, pathname, secure)) {
+      if (this.applyCors(req, res, pathname)) {
         if (method === "OPTIONS") return this.answerPreflight(res);
       } else if (method === "OPTIONS") {
         res.setHeader("Allow", "GET, HEAD, POST");
@@ -652,14 +575,14 @@ class WebShareServer {
       if (device && rotated) {
         // The device's secret was replaced for this sharing session; the client stores the new one.
         if (bearer) res.setHeader(WEB_SHARE_CREDENTIAL_HEADER, rotated);
-        else res.setHeader("Set-Cookie", buildCookie(rotated, device.guest, secure));
+        else res.setHeader("Set-Cookie", buildCookie(rotated, device.guest));
         credential = rotated;
       }
       if (browserRestricted && !bearer && device?.role === "player" && pathname !== "/api/unpair") {
         // Retire the browser player record itself, not just its cookie, so the same secret
         // cannot be replayed later as a native Bearer credential.
         this.pairing.revoke(device.deviceId);
-        res.setHeader("Set-Cookie", clearCookie(secure));
+        res.setHeader("Set-Cookie", clearCookie());
         // A page visit continues as an unpaired browser so it can pair as a remote or follow a QR invite.
         if (method !== "GET" || pathname !== "/") return sendJson(res, 403, { error: "forbidden" });
         device = null;
@@ -669,7 +592,6 @@ class WebShareServer {
         req,
         res,
         ip,
-        secure,
         pathname,
         search: url.searchParams,
         credential,
@@ -697,11 +619,11 @@ class WebShareServer {
    * may read responses, but never with cookies (no Allow-Credentials), so a web page elsewhere gains
    * nothing it could not do without a browser. Returns true when the request is such a call.
    */
-  private applyCors(req: http.IncomingMessage, res: http.ServerResponse, pathname: string, secure: boolean): boolean {
+  private applyCors(req: http.IncomingMessage, res: http.ServerResponse, pathname: string): boolean {
     const origin = req.headers.origin;
     if (typeof origin !== "string" || !origin || origin.length > 255) return false;
     if (!pathname.startsWith("/api/") && !/^\/(?:media|file|live|hls|subs|i)\//.test(pathname)) return false;
-    const sameOrigin = `${secure ? "https" : "http"}://${String(req.headers.host).toLowerCase()}`;
+    const sameOrigin = `http://${String(req.headers.host).toLowerCase()}`;
     if (origin === sameOrigin) return false;
     res.setHeader("Access-Control-Allow-Origin", origin);
     res.setHeader("Access-Control-Expose-Headers", `${WEB_SHARE_CREDENTIAL_HEADER}, X-Lumex-Start-Sec`);
@@ -830,7 +752,7 @@ class WebShareServer {
         ...this.imageTokenField(ctx.device.deviceId),
       };
     } else {
-      if (ctx.credential !== undefined && !ctx.bearer) ctx.res.setHeader("Set-Cookie", clearCookie(ctx.secure));
+      if (ctx.credential !== undefined && !ctx.bearer) ctx.res.setHeader("Set-Cookie", clearCookie());
       session = { paired: false, hostName };
     }
     sendJson(ctx.res, 200, this.opts.browserGatewayEnabled?.() && !ctx.bearer ? { ...session, remoteOnly: true } : session);
@@ -1420,7 +1342,7 @@ class WebShareServer {
     const appClient = ctx.bearer === true;
     // Cross-site defence in depth (SameSite=Strict + custom header already force a failed preflight).
     const origin = req.headers.origin;
-    const expectedOrigin = `${ctx.secure ? "https" : "http"}://${String(req.headers.host).toLowerCase()}`;
+    const expectedOrigin = `http://${String(req.headers.host).toLowerCase()}`;
     if (!appClient && origin !== undefined && origin !== expectedOrigin) {
       return sendJson(res, 403, { error: "forbidden" });
     }
@@ -1469,7 +1391,7 @@ class WebShareServer {
     switch (pathname) {
       case "/api/unpair":
         this.pairing.revoke(device.deviceId);
-        if (!ctx.bearer) res.setHeader("Set-Cookie", clearCookie(ctx.secure));
+        if (!ctx.bearer) res.setHeader("Set-Cookie", clearCookie());
         return sendJson(res, 200, { ok: true });
       case "/api/command":
         return this.handleCommand(ctx, device, body);
@@ -1564,7 +1486,7 @@ class WebShareServer {
       const out: PairResponse = { ok: false, error: result.error };
       return sendJson(ctx.res, status, out);
     }
-    if (!appClient) ctx.res.setHeader("Set-Cookie", buildCookie(result.credential, result.device.guest, ctx.secure));
+    if (!appClient) ctx.res.setHeader("Set-Cookie", buildCookie(result.credential, result.device.guest));
     const out: PairResponse = {
       ok: true,
       ...(appClient ? { credential: result.credential } : {}),
@@ -1602,7 +1524,7 @@ class WebShareServer {
     }
     // Same origin the screen is using (Host was validated by isAllowedHost), so the phone lands on
     // the address this household already uses, e.g. lumex.local.
-    const origin = `${ctx.secure ? "https" : "http"}://${String(ctx.req.headers.host).toLowerCase()}`;
+    const origin = `http://${String(ctx.req.headers.host).toLowerCase()}`;
     const url = `${origin}/#${CONNECT_LINK_PARAM}=${invite.token}`;
     let qr;
     try {
@@ -1634,7 +1556,7 @@ class WebShareServer {
     }
     const credential = result.credential ?? ctx.credential;
     if (result.credential) {
-      ctx.res.setHeader("Set-Cookie", buildCookie(result.credential, result.device.guest, ctx.secure));
+      ctx.res.setHeader("Set-Cookie", buildCookie(result.credential, result.device.guest));
     }
     for (const c of this.sse.get(result.screenId) ?? []) {
       if (c.role === "player") writeEvent(c.res, "phoneConnected", { name: result.device.name });
@@ -1826,14 +1748,7 @@ function buildState(): WebShareState {
   const port = active?.port;
   const host = active?.bindAddress;
   const httpUrl = (h: string) => (port === 80 ? `http://${h}/` : `http://${h}:${port}/`);
-  // Custom domain first (browsers); the direct LAN address second so it can be typed on a TV.
-  const urls = !active
-    ? []
-    : active.customDomain
-      ? [`https://${active.customDomain}/`, ...(active.lanAddress ? [httpUrl(active.lanAddress)] : [])]
-      : host
-        ? [httpUrl(host)]
-        : [];
+  const urls = host ? [httpUrl(host)] : [];
   return {
     running: Boolean(active),
     ...(active ? { port } : {}),
@@ -1901,40 +1816,15 @@ export async function startWebShare(opts: WebShareStartOptions): Promise<WebShar
     await srv.close();
     return buildState();
   }
-  const lanOpt = opts.lanAddress;
-  const selectLan = lanOpt === "auto" ? selectPrivateLanAddress : typeof lanOpt === "function" ? lanOpt : null;
-  if (srv.customDomain && lanOpt) {
-    await srv.setLanAddress(selectLan ? selectLan() : (lanOpt as string));
-    if (generation !== startGeneration) {
-      await srv.close();
-      return buildState();
-    }
-  }
   active = srv;
   // Trusted browsers get a fresh secret the first time they connect in this session.
   pairing!.beginSession();
   pairing!.issueCode();
 
-  const followLan = srv.customDomain && selectLan ? selectLan : null;
-  const watchMs = opts.watchNetworkMs ?? (opts.bindAddress && !followLan ? false : DEFAULT_NETWORK_WATCH_MS);
+  const watchMs = opts.watchNetworkMs ?? (opts.bindAddress ? false : DEFAULT_NETWORK_WATCH_MS);
   if (watchMs) {
-    let rebinding = false;
     networkTimer = setInterval(() => {
-      if (!active) return;
-      if (followLan) {
-        // Custom-domain mode: move only the LAN listener; the proxy path stays up.
-        const current = followLan();
-        if (rebinding || current === active.lanAddress) return;
-        rebinding = true;
-        const server = active;
-        const before = server.lanAddress;
-        void server.setLanAddress(current).finally(() => {
-          rebinding = false;
-          if (active === server && server.lanAddress !== before) emitState();
-        });
-        return;
-      }
-      if (selectPrivateLanAddress() !== active.bindAddress) void handleWebShareNetworkChange();
+      if (active && selectPrivateLanAddress() !== active.bindAddress) void handleWebShareNetworkChange();
     }, watchMs);
     networkTimer.unref?.();
   }

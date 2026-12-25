@@ -1,6 +1,6 @@
 # Lumex on a Samsung TV
 
-The Lumex TV app (`tv/tizen/`) is a Tizen web app for Samsung TVs from 2017 on (Tizen 3.0 and newer). It connects to Lumex's Web Sharing on your computer, so the TV gets the same library, artwork, Continue Watching, Watchlist and Favorites as the desktop app.
+The Lumex TV app (`tv/tizen/`) is a Tizen web app for Samsung TVs from 2017 on (Tizen 3.0 and newer). It connects to **TV access** in Lumex on your computer, over your home network only, so the TV gets the same library, artwork, Continue Watching, Watchlist and Favorites as the desktop app.
 
 What it does:
 
@@ -59,11 +59,13 @@ This builds the app, signs it into `app/dist/tizen/Lumex.wgt`, installs it and s
 
 ### 5. Pair the TV with Lumex
 
-1. On your Mac, open Lumex and turn on **Web Sharing**. It shows an address such as `192.168.1.20:47100` and a 6-digit pairing code.
+1. On your computer, open **Sharing** in Lumex and press **Enable TV access**. It shows a TV address such as `192.168.1.20:47100` and a 6-digit pairing code. If Windows asks, allow Lumex on private networks.
 2. On the TV, open Lumex, enter that address and press **Continue**.
 3. Type the pairing code with the remote's number keys.
 
-The TV stores its device credential in local storage and backs it up in IndexedDB when available. It never saves the six-digit code. If a developer install wipes all app data or the host revokes access, pair again. You can disconnect it from the TV app's Settings, or remove it from the trusted devices in Web Sharing.
+The TV stores its device credential in local storage and backs it up in IndexedDB when available. It never saves the six-digit code. If a developer install wipes all app data or the host revokes access, pair again. You can disconnect it from the TV app's Settings, or remove it from the paired devices under **TV access**.
+
+The TV cannot use the Browser access domain. That address goes through the public login gateway, which only accepts password sign-ins, and the TV app refuses it. A TV that was paired through a domain in an older version has to be paired again with the TV address.
 
 ### More than one computer
 
@@ -78,7 +80,7 @@ Computers show their address until Lumex sends a computer name.
 
 ## Troubleshooting
 
-- **"No Lumex at that address":** check that Web Sharing is on and that the TV and the Mac are on the same network. Use the IP address. `lumex.local` may not resolve on the TV.
+- **"No Lumex at that address":** check that **TV access** is on and that the TV and the computer are on the same network. Use the IP address. `lumex.local` may not resolve on the TV. On Windows, also check that Windows Firewall allows Lumex on private networks (port 47100).
 - **Install fails with a certificate error (often error 1010):** the certificate does not include this TV. Connect to the TV with `sdb connect`, then make a new distributor certificate in Certificate Manager so the TV's DUID is added.
 - **Install fails with `install failed[118]` and no second code on a 2017 TV (Tizen 3.0):** the TV does not accept the current Samsung certificate, even with the right DUID. Sign with a plain Tizen certificate instead (a UE55MU6195 installed this way, 2026-12-15):
   ```sh

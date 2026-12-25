@@ -26,7 +26,7 @@
           <p class="saved-hosts-title">Saved computers</p>
           <div class="saved-host-list" id="savedHostList"></div>
         </div>
-        <p class="setup-lead" id="setupLead">On your computer, open Lumex and turn on <strong>Web Sharing</strong>. Enter the address it shows.</p>
+        <p class="setup-lead" id="setupLead">On your computer, open <strong>Sharing</strong> in Lumex and enable <strong>TV access</strong>. Enter the TV address it shows.</p>
         <label class="field">
           <span>Lumex address</span>
           <input id="serverInput" type="text" data-focus data-autofocus placeholder="192.168.1.20:47100" autocomplete="off" spellcheck="false" />
@@ -35,7 +35,7 @@
         <button class="btn btn-ghost btn-wide" id="setupCancel" data-focus type="button" hidden>Back</button>
       </div>
       <div class="setup-step" id="stepCode" hidden>
-        <p class="setup-lead">In Lumex on your computer, open <strong>Web Sharing</strong> and read the 6-digit pairing code. Type it with the number keys on your remote.</p>
+        <p class="setup-lead">In Lumex on your computer, find the 6-digit pairing code under <strong>TV access</strong>. Type it with the number keys on your remote.</p>
         <div class="code-boxes" id="codeBoxes" data-focus tabindex="-1" aria-label="Pairing code"></div>
         <button class="btn btn-primary btn-wide" id="pairBtn" data-focus type="button">Pair this TV</button>
         <button class="btn btn-ghost btn-wide" id="changeServer" data-focus type="button">Change address</button>
@@ -252,7 +252,7 @@
     <span class="offline-dot" aria-hidden="true"></span>
     <div>
       <strong id="offlineTitle">Lumex isn't sharing right now</strong>
-      <span id="offlineHint">Turn on Web Sharing on your computer. The TV reconnects by itself.</span>
+      <span id="offlineHint">Turn on TV access on your computer. The TV reconnects by itself.</span>
     </div>
   </div>
 

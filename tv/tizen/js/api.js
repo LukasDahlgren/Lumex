@@ -23,6 +23,7 @@
       cfg.hosts = cfg.hosts.filter(function (h) {
         return h && typeof h.server === "string" && h.server && typeof h.credential === "string" && h.credential;
       });
+      dropOutsideHosts(cfg);
       if (cfg.activeServer && !findIn(cfg.hosts, cfg.activeServer)) cfg.activeServer = null;
       return cfg;
     }
@@ -32,7 +33,22 @@
     }
     var out = { hosts: hosts, activeServer: hosts.length ? hosts[0].server : null, lastServer: cfg.lastServer || cfg.server || "" };
     if (cfg.prefs) out.prefs = cfg.prefs;
+    dropOutsideHosts(out);
+    if (!out.hosts.length) out.activeServer = null;
     return out;
+  }
+
+  // Set when a computer saved under a web address was forgotten, so Setup can say why.
+  var droppedOutsideHost = false;
+
+  /** Older builds could pair through a public domain. Those pairings cannot work any more. */
+  function dropOutsideHosts(cfg) {
+    var kept = cfg.hosts.filter(function (h) {
+      return !isOutsideAddress(h.server);
+    });
+    if (kept.length !== cfg.hosts.length) droppedOutsideHost = true;
+    cfg.hosts = kept;
+    if (isOutsideAddress(cfg.lastServer)) cfg.lastServer = "";
   }
 
   /** True when this config says something on purpose (even "no hosts"), so a backup must not override it. */
@@ -136,31 +152,34 @@
     }
   }
 
-  /**
-   * "192.168.1.20", "192.168.1.20:47100" or "http://lumex.local:47100/" -> "http://host:port".
-   * A domain name ("lumex.example.com") or "https://..." -> "https://host", for Web Sharing behind
-   * a custom HTTPS domain, where Lumex only listens on the host computer itself.
-   */
-  function normalizeServer(input) {
-    var s = String(input || "").trim().toLowerCase();
-    if (!s) return null;
-    var scheme = null;
-    var sm = /^(https?):\/\//.exec(s);
-    if (sm) {
-      scheme = sm[1];
-      s = s.slice(sm[0].length);
-    }
-    s = s.replace(/\/.*$/, "");
+  /** True for a name or address on the home network: a private IPv4, "lumex.local" or a bare computer name. */
+  function isLocalName(host) {
+    if (/^[\d.]+$/.test(host)) return /^(?:10\.\d+|127\.0|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d+\.\d+$/.test(host);
+    return /\.local$/.test(host) || host.indexOf(".") < 0;
+  }
+
+  /** Splits a typed address into { host, port }, or null when it is not an address at all. */
+  function parseAddress(input) {
+    var s = String(input || "").trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
     var m = /^([a-z0-9.-]+)(?::(\d{1,5}))?$/.exec(s);
     if (!m) return null;
-    var host = m[1];
-    if (!scheme) {
-      var local = m[2] || /^\d+\.\d+\.\d+\.\d+$/.test(host) || /\.local$/.test(host) || host.indexOf(".") < 0;
-      scheme = local ? "http" : "https";
-    }
-    var port = m[2] ? Number(m[2]) : scheme === "http" ? DEFAULT_PORT : 0;
-    if (m[2] && !(port > 0 && port < 65536)) return null;
-    return scheme + "://" + host + (port ? ":" + port : "");
+    var port = m[2] ? Number(m[2]) : DEFAULT_PORT;
+    return port > 0 && port < 65536 ? { host: m[1], port: port } : null;
+  }
+
+  /**
+   * "192.168.1.20", "192.168.1.20:47100" or "http://lumex.local:47100/" -> "http://host:port".
+   * Lumex only accepts the TV on the home network, so anything else is null and never sees a credential.
+   */
+  function normalizeServer(input) {
+    var a = parseAddress(input);
+    return a && isLocalName(a.host) ? "http://" + a.host + ":" + a.port : null;
+  }
+
+  /** A web or public address, such as the Browser access domain. The TV cannot connect there. */
+  function isOutsideAddress(input) {
+    var a = parseAddress(input);
+    return Boolean(a && !isLocalName(a.host));
   }
 
   function ApiError(status, code) {
@@ -843,6 +862,10 @@
   L.api = {
     restoreSettings: restoreSettings,
     normalizeServer: normalizeServer,
+    isOutsideAddress: isOutsideAddress,
+    get droppedOutsideHost() {
+      return droppedOutsideHost;
+    },
     get server() {
       return config.activeServer || null;
     },

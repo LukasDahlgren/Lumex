@@ -23,7 +23,6 @@ const { WebSharePairing, hashDeviceSecret, parseCredential } = pairingMod;
 const {
   startWebShare, stopWebShare, getWebShareState, revokeWebShareDevice, handleWebShareNetworkChange,
   isAllowedClient, isAllowedHost, parseByteRange, resolveStaticPath, sanitizeLibrary,
-  isTailnetIpv4, normalizeWebShareClientIp,
 } = ws;
 const { normalizeClientIp: lanNormalizeClientIp } = require(path.join(distMain, "lan-network.js"));
 
@@ -439,27 +438,18 @@ test("revoke and dropGuests notify listeners", () => {
 
 // ---------- pure server checks ----------
 
-test("only RFC 1918, loopback and Tailscale IPv4 clients are allowed", () => {
+test("only home-network (RFC 1918) and loopback IPv4 clients are allowed", () => {
   for (const ip of [
     "192.168.1.20", "10.1.2.3", "172.16.0.1", "172.31.255.255", "::ffff:192.168.0.2", "127.0.0.1",
-    "100.64.0.1", "100.108.87.46", "100.127.255.254", "::ffff:100.120.241.109",
   ]) {
     assert.equal(isAllowedClient(ip), true, ip);
   }
   for (const ip of [
-    "8.8.8.8", "::ffff:8.8.8.8", "100.63.255.255", "100.128.0.1", "100.064.0.1", "169.254.1.1", "172.32.0.1",
+    "8.8.8.8", "::ffff:8.8.8.8", "100.64.0.1", "::ffff:100.108.87.46", "100.63.255.255", "100.128.0.1", "100.064.0.1", "169.254.1.1", "172.32.0.1",
     "::1", "fd00::1", "fd7a:115c:a1e0::1", "", undefined,
   ]) {
     assert.equal(isAllowedClient(ip), false, String(ip));
   }
-  assert.equal(normalizeWebShareClientIp("::ffff:100.108.87.46"), "100.108.87.46");
-});
-
-test("Tailscale peers are a Web Sharing allowance only: the shared LAN check (DLNA) still rejects them", () => {
-  assert.equal(lanNormalizeClientIp("100.108.87.46"), null);
-  assert.equal(lanNormalizeClientIp("::ffff:100.64.0.1"), null);
-  assert.equal(isTailnetIpv4("100.108.87.46"), true);
-  assert.equal(isTailnetIpv4("192.168.1.20"), false);
 });
 
 test("Host header allowlist defends against DNS rebinding", () => {
@@ -470,17 +460,9 @@ test("Host header allowlist defends against DNS rebinding", () => {
   assert.equal(isAllowedHost("lumex.local", "192.168.1.20", 47100), false);
   assert.equal(isAllowedHost("evil.example:47100", "192.168.1.20", 47100), false);
   assert.equal(isAllowedHost("192.168.1.21:47100", "192.168.1.20", 47100), false);
-  // Loopback (proxy) + direct LAN listener: both bound IPs and the custom domain, nothing else.
-  const both = ["127.0.0.1", "192.168.1.20"];
-  assert.equal(isAllowedHost("192.168.1.20:47100", both, 47100, "lumex.example.com"), true);
-  assert.equal(isAllowedHost("127.0.0.1:47100", both, 47100, "lumex.example.com"), true);
-  assert.equal(isAllowedHost("lumex.example.com", both, 47100, "lumex.example.com"), true);
-  assert.equal(isAllowedHost("localhost:47100", both, 47100, "lumex.example.com"), true);
-  assert.equal(isAllowedHost("lumex.local:47100", both, 47100, "lumex.example.com"), true);
-  assert.equal(isAllowedHost("192.168.1.20:47101", both, 47100, "lumex.example.com"), false);
-  assert.equal(isAllowedHost("192.168.1.21:47100", both, 47100, "lumex.example.com"), false);
-  assert.equal(isAllowedHost("evil.example.com", both, 47100, "lumex.example.com"), false);
-  assert.equal(isAllowedHost("lumex.example.com.evil.com", both, 47100, "lumex.example.com"), false);
+  // Never a domain, not even with the right port.
+  assert.equal(isAllowedHost("lumex.example.com", "192.168.1.20", 47100), false);
+  assert.equal(isAllowedHost("lumex.example.com:47100", "192.168.1.20", 47100), false);
   assert.equal(isAllowedHost("a.b.local:47100", "192.168.1.20", 47100), false);
   assert.equal(isAllowedHost("[::1]:47100", "192.168.1.20", 47100), false);
   assert.equal(isAllowedHost(undefined, "192.168.1.20", 47100), false);
@@ -1047,71 +1029,27 @@ test("pairing over HTTP is rate limited per IP (429)", async (t) => {
   assert.deepEqual(limited.json, { ok: false, error: "rate_limited" });
 });
 
-test("custom HTTPS domain behind loopback proxy: Host allowlist, LAN-only X-Forwarded-For, Secure cookie", async (t) => {
-  const state = await startTestServer({
-    opts: {
-      customDomain: "lumex.lukasdahlgren.com",
-      trustLoopbackProxy: true,
-    },
+test("a local reverse proxy cannot publish the TV listener: domains are refused and proxy headers ignored", async (t) => {
+  const { port, state } = await startTestServer({
+    // Options from older versions must have no effect.
+    opts: { customDomain: "lumex.example.com", trustLoopbackProxy: true, lanAddress: "auto" },
   });
   t.after(() => stopWebShare({ silent: true }));
-  assert.deepEqual(state.state.urls, ["https://lumex.lukasdahlgren.com/"]);
-
-  // Wrong host -> 421.
-  const badHost = await request(state.port, {
-    reqPath: "/api/session",
-    headers: { Host: "evil.example.com", "X-Forwarded-For": "192.168.8.42", "X-Forwarded-Proto": "https" },
+  assert.deepEqual(state.urls, [`http://127.0.0.1:${port}/`]);
+  const proxy = { "X-Forwarded-For": "192.168.8.42", "X-Forwarded-Proto": "https" };
+  for (const Host of ["lumex.example.com", `lumex.example.com:${port}`]) {
+    const res = await request(port, { reqPath: "/api/session", headers: { ...proxy, Host } });
+    assert.equal(res.status, 421, Host);
+  }
+  const origin = await request(port, {
+    method: "POST", reqPath: "/api/pair",
+    headers: { ...proxy, Origin: `https://127.0.0.1:${port}`, "x-lumex-csrf": "1" },
+    body: { code: state.pairingCode, role: "remote", deviceName: "Phone" },
   });
-  assert.equal(badHost.status, 421);
-
-  // Public IP in X-Forwarded-For -> 403 even from loopback proxy.
-  const pubIp = await request(state.port, {
-    reqPath: "/api/session",
-    headers: { Host: "lumex.lukasdahlgren.com", "X-Forwarded-For": "8.8.8.8", "X-Forwarded-Proto": "https" },
-  });
-  assert.equal(pubIp.status, 403);
-
-  // Valid private LAN IP + custom domain + https proto -> 200 and Secure cookie on pair.
-  const okSession = await request(state.port, {
-    reqPath: "/api/session",
-    headers: { Host: "lumex.lukasdahlgren.com", "X-Forwarded-For": "192.168.8.42", "X-Forwarded-Proto": "https" },
-  });
-  assert.equal(okSession.status, 200);
-
-  const pair = await request(state.port, {
-    method: "POST",
-    reqPath: "/api/pair",
-    headers: {
-      Host: "lumex.lukasdahlgren.com",
-      Origin: "https://lumex.lukasdahlgren.com",
-      "X-Forwarded-For": "192.168.8.42",
-      "X-Forwarded-Proto": "https",
-      "x-lumex-csrf": "1",
-    },
-    body: { code: state.state.pairingCode, role: "player", deviceName: "Other Mac" },
-  });
-  assert.equal(pair.status, 200);
-  assert.match(pair.headers["set-cookie"][0], /;\s*Secure\b/);
-
-  // http:// Origin is rejected when the request arrived over HTTPS.
-  const wrongOrigin = await request(state.port, {
-    method: "POST",
-    reqPath: "/api/pair",
-    headers: {
-      Host: "lumex.lukasdahlgren.com",
-      Origin: "http://lumex.lukasdahlgren.com",
-      "X-Forwarded-For": "192.168.8.42",
-      "X-Forwarded-Proto": "https",
-      "x-lumex-csrf": "1",
-    },
-    body: { code: state.state.pairingCode, role: "player", deviceName: "Other Mac" },
-  });
-  assert.equal(wrongOrigin.status, 403);
+  assert.equal(origin.status, 403, "X-Forwarded-Proto must not make an https origin match");
 });
 
-// Needs a real private LAN IPv4 on this machine: macOS has no 127.0.0.2, and a non-loopback peer is
-// exactly what proves proxy headers are ignored on the LAN listener.
-const { selectPrivateLanAddress, isRfc1918Ipv4: lanIsRfc1918Ipv4, normalizeClientIp } = require(path.join(distMain, "lan-network.js"));
+const { isRfc1918Ipv4: lanIsRfc1918Ipv4, normalizeClientIp } = require(path.join(distMain, "lan-network.js"));
 
 test("lan-network isRfc1918Ipv4 is the strict shared check (also used by mDNS)", () => {
   for (const ok of ["10.0.0.1", "10.255.255.254", "172.16.0.1", "172.31.255.254", "192.168.0.1", "::ffff:192.168.1.5", "::FFFF:10.1.2.3"]) {
@@ -1124,171 +1062,6 @@ test("lan-network isRfc1918Ipv4 is the strict shared check (also used by mDNS)",
   assert.equal(normalizeClientIp("::ffff:192.168.1.5"), "192.168.1.5");
   assert.equal(normalizeClientIp("010.0.0.1"), null);
 });
-// On Windows a LAN bind raises a Defender prompt for node.exe, so opt in there with LUMEX_TEST_LAN=1.
-const LAN_IP = process.platform === "win32" && process.env.LUMEX_TEST_LAN !== "1" ? null : selectPrivateLanAddress();
-
-test("custom domain + direct LAN listener: both paths work, LAN peers cannot claim proxy headers", { skip: LAN_IP ? false : "no private LAN IPv4 (or Windows without LUMEX_TEST_LAN=1)" }, async (t) => {
-  const domain = "lumex.lukasdahlgren.com";
-  const { port, state } = await startTestServer({
-    opts: { customDomain: domain, trustLoopbackProxy: true, lanAddress: LAN_IP },
-  });
-  t.after(() => stopWebShare({ silent: true }));
-  assert.deepEqual(state.urls, [`https://${domain}/`, `http://${LAN_IP}:${port}/`]);
-  assert.deepEqual(getWebShareState().urls, state.urls);
-
-  // Host-header defence on both listeners.
-  for (const address of ["127.0.0.1", LAN_IP]) {
-    const evil = await request(port, { address, reqPath: "/api/session", host: "evil.example.com" });
-    assert.equal(evil.status, 421, address);
-    const wrongIp = await request(port, { address, reqPath: "/api/session", host: `192.168.250.250:${port}` });
-    assert.equal(wrongIp.status, 421, address);
-  }
-
-  // Loopback proxy path: custom domain Host, forwarded LAN client, HTTPS -> Secure cookie.
-  const proxied = await request(port, {
-    method: "POST",
-    reqPath: "/api/pair",
-    headers: {
-      Host: domain,
-      Origin: `https://${domain}`,
-      "X-Forwarded-For": "192.168.8.42",
-      "X-Forwarded-Proto": "https",
-    },
-    body: { code: state.pairingCode, role: "player", deviceName: "Laptop" },
-  });
-  assert.equal(proxied.status, 200, proxied.body.toString());
-  assert.match(proxied.headers["set-cookie"][0], /;\s*Secure\b/);
-  const proxiedDevice = getWebShareState().devices.find((d) => d.name === "Laptop");
-  assert.ok(proxiedDevice);
-  ws.newWebSharePairingCode();
-
-  // Direct LAN: plain Host works.
-  const session = await request(port, { address: LAN_IP, reqPath: "/api/session" });
-  assert.equal(session.status, 200);
-
-  // A public forwarded IP is rejected through the proxy but simply ignored from a LAN peer.
-  const proxiedPublic = await request(port, {
-    reqPath: "/api/session",
-    headers: { Host: domain, "X-Forwarded-For": "8.8.8.8", "X-Forwarded-Proto": "https" },
-  });
-  assert.equal(proxiedPublic.status, 403);
-  const lanSpoof = await request(port, {
-    address: LAN_IP,
-    reqPath: "/api/session",
-    headers: { "X-Forwarded-For": "8.8.8.8", "X-Forwarded-Proto": "https" },
-  });
-  assert.equal(lanSpoof.status, 200);
-
-  // Spoofed X-Forwarded-Proto from a LAN peer: no Secure cookie, and an https Origin does not match.
-  const lanSpoofOrigin = await request(port, {
-    method: "POST",
-    reqPath: "/api/pair",
-    address: LAN_IP,
-    headers: { Origin: `https://${LAN_IP}:${port}`, "X-Forwarded-Proto": "https", "X-Forwarded-For": "192.168.8.42" },
-    body: { code: getWebShareState().pairingCode, role: "remote", deviceName: "Phone" },
-  });
-  assert.equal(lanSpoofOrigin.status, 403);
-  const lanPair = await request(port, {
-    method: "POST",
-    reqPath: "/api/pair",
-    address: LAN_IP,
-    headers: { Origin: `http://${LAN_IP}:${port}`, "X-Forwarded-Proto": "https", "X-Forwarded-For": "192.168.8.42" },
-    body: { code: getWebShareState().pairingCode, role: "remote", deviceName: "Phone" },
-  });
-  assert.equal(lanPair.status, 200, lanPair.body.toString());
-  assert.doesNotMatch(lanPair.headers["set-cookie"][0], /Secure/);
-  ws.newWebSharePairingCode();
-
-  // TV app over direct LAN: Bearer pairing from an opaque origin, then authenticated API + CORS.
-  const tvPair = await request(port, {
-    method: "POST",
-    reqPath: "/api/pair",
-    address: LAN_IP,
-    headers: { Authorization: "Bearer new", Origin: "null" },
-    body: { code: getWebShareState().pairingCode, role: "player", deviceName: "Samsung TV" },
-  });
-  assert.equal(tvPair.status, 200, tvPair.body.toString());
-  assert.equal(tvPair.headers["set-cookie"], undefined);
-  assert.ok(tvPair.json.credential);
-  const tvLibrary = await request(port, {
-    address: LAN_IP,
-    reqPath: "/api/library",
-    headers: { Authorization: `Bearer ${tvPair.json.credential}`, Origin: "null" },
-  });
-  assert.equal(tvLibrary.status, 200, tvLibrary.body.toString());
-  assert.equal(tvLibrary.headers["access-control-allow-origin"], "null");
-
-  // Shared state: a device paired via the proxy is known on the LAN listener's server too.
-  assert.ok(getWebShareState().devices.some((d) => d.name === "Samsung TV"));
-
-  // Stopping closes both listeners and frees the LAN port.
-  await stopWebShare({ silent: true });
-  await new Promise((resolve, reject) => {
-    const probe = http.createServer();
-    probe.once("error", reject);
-    probe.listen({ port, host: LAN_IP, exclusive: true }, () => probe.close(resolve));
-  });
-  await assert.rejects(request(port, { reqPath: "/api/session" }));
-});
-
-test("custom domain: LAN address changes move only the LAN listener", { skip: LAN_IP ? false : "no private LAN IPv4 (or Windows without LUMEX_TEST_LAN=1)" }, async (t) => {
-  const domain = "lumex.lukasdahlgren.com";
-  let lan = LAN_IP;
-  const states = [];
-  const { port, state } = await startTestServer({
-    opts: {
-      customDomain: domain,
-      trustLoopbackProxy: true,
-      lanAddress: () => lan,
-      watchNetworkMs: 15,
-      onState: (s) => states.push(s),
-    },
-  });
-  t.after(async () => {
-    await stopWebShare({ silent: true });
-    ws.setWebShareStateListener(null);
-  });
-  const lanUrl = `http://${LAN_IP}:${port}/`;
-  assert.deepEqual(state.urls, [`https://${domain}/`, lanUrl]);
-  const until = async (pred) => {
-    const deadline = Date.now() + 2000;
-    while (!pred()) {
-      if (Date.now() > deadline) throw new Error("timeout");
-      await new Promise((r) => setTimeout(r, 10));
-    }
-  };
-  const proxied = () => request(port, { reqPath: "/api/session", headers: { Host: domain, "X-Forwarded-Proto": "https" } });
-
-  // LAN disappears: the LAN listener closes, sharing and the proxy path keep running.
-  lan = null;
-  await until(() => getWebShareState().urls.length === 1);
-  assert.equal(getWebShareState().running, true);
-  assert.deepEqual(states.at(-1).urls, [`https://${domain}/`]);
-  await assert.rejects(request(port, { address: LAN_IP, reqPath: "/api/session" }));
-  assert.equal((await proxied()).status, 200);
-
-  // A non-private address is never bound.
-  lan = "8.8.8.8";
-  await new Promise((r) => setTimeout(r, 60));
-  assert.deepEqual(getWebShareState().urls, [`https://${domain}/`]);
-
-  // LAN comes back: rebound on the same port, and the LAN Host is accepted again.
-  lan = LAN_IP;
-  await until(() => getWebShareState().urls.length === 2);
-  assert.deepEqual(getWebShareState().urls, [`https://${domain}/`, lanUrl]);
-  assert.equal((await request(port, { address: LAN_IP, reqPath: "/api/session" })).status, 200);
-  assert.equal((await proxied()).status, 200);
-  assert.equal(getWebShareState().running, true);
-});
-
-test("custom domain without a usable LAN address stays loopback-only", async (t) => {
-  const { state } = await startTestServer({
-    opts: { customDomain: "lumex.lukasdahlgren.com", trustLoopbackProxy: true, lanAddress: "8.8.8.8" },
-  });
-  t.after(() => stopWebShare({ silent: true }));
-  assert.deepEqual(state.urls, ["https://lumex.lukasdahlgren.com/"]);
-});
-
 test("POST /api/prefetch requires paired player role, validates input, and triggers/cancels prefetch", async (t) => {
   // Without prefetch callback configured, paired player gets 404.
   const noHook = await startTestServer();

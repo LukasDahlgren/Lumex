@@ -719,7 +719,7 @@ test("TV Sharing settings keep both restrictions and single-movie actions defer 
   assert.equal(Object.hasOwn(starts[0][1], "cleanedOnly"), false);
 });
 
-test("Start TV app and Start DLNA toggle independently", async () => {
+test("TV access and DLNA toggle independently", async () => {
   const dlnaCalls = [];
   const webCalls = [];
   let dlnaState = { status: "stopped", name: "Lumex" };
@@ -774,17 +774,17 @@ test("Start TV app and Start DLNA toggle independently", async () => {
   const toggleLabel = nodes.get("sharingToggleLabel");
   const dlnaBtn = nodes.get("sharingDlnaToggleBtn");
 
-  assert.equal(toggleLabel.textContent, "Start TV app");
-  assert.equal(toggleBtn.title, "Start TV app & remotes (LAN)");
+  assert.equal(toggleLabel.textContent, "Enable TV access");
+  assert.equal(toggleBtn.title, "Let the TV app and phone remotes connect on your home network");
   assert.equal(dlnaBtn.textContent, "Start DLNA");
   assert.equal(dlnaBtn.disabled, false);
 
-  // 1. Start TV app -> LAN TV app & remotes only; DLNA stays off.
+  // 1. Enable TV access -> LAN only; DLNA stays off.
   await toggleBtn.dispatch("click");
   assert.deepEqual(webCalls, [true]);
   assert.deepEqual(dlnaCalls, []);
   assert.equal(toggleBtn.classList.contains("is-running"), true);
-  assert.equal(toggleLabel.textContent, "Stop TV app");
+  assert.equal(toggleLabel.textContent, "Disable TV access");
   assert.equal(dlnaBtn.textContent, "Start DLNA");
   assert.equal(dlnaBtn.classList.contains("is-running"), false);
   assert.equal(dlnaBtn.disabled, false);
@@ -816,9 +816,9 @@ test("Start TV app and Start DLNA toggle independently", async () => {
   assert.equal(dlnaBtn.textContent, "Start DLNA");
   assert.equal(dlnaBtn.classList.contains("is-running"), false);
   assert.equal(toggleBtn.classList.contains("is-running"), true);
-  assert.equal(toggleLabel.textContent, "Stop TV app");
+  assert.equal(toggleLabel.textContent, "Disable TV access");
 
-  // 4. Turn DLNA back on, then Stop TV app -> DLNA stays running (decoupled).
+  // 4. Turn DLNA back on, then disable TV access -> DLNA stays running (decoupled).
   await dlnaBtn.dispatch("click");
   assert.equal(dlnaState.status, "running");
   assert.equal(webState.running, true);
@@ -827,7 +827,7 @@ test("Start TV app and Start DLNA toggle independently", async () => {
   assert.equal(dlnaState.status, "running");
   assert.equal(webState.running, false);
   assert.equal(toggleBtn.classList.contains("is-running"), false);
-  assert.equal(toggleLabel.textContent, "Start TV app");
+  assert.equal(toggleLabel.textContent, "Enable TV access");
   assert.equal(dlnaBtn.textContent, "Stop DLNA");
   assert.equal(dlnaBtn.disabled, false);
 
