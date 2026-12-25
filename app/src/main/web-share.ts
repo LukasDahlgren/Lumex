@@ -58,7 +58,7 @@ import {
   writeEvent,
 } from "./web-share-http";
 import type { TrackChoice } from "./movie-playback-settings";
-import { describeWebTrack, resolveWebTrack } from "./web-share-track-memory";
+import { applyTrackNames, describeWebTrack, resolveWebTrack, type TrackMemory } from "./web-share-track-memory";
 import { MOVIE_ID_RE, parseCommand, parsePlayerState, sanitizeLibrary, sanitizeMovieInfo } from "./web-share-sanitize";
 import { DEFAULT_TRANSFERS_POLL_MS, TRANSFER_PERMISSIONS, WebShareTransferAdmin, type TransferAdminResult } from "./web-share-transfer-admin";
 import { roleCan, webShareRoleFor } from "./web-share-viewer-policy";
@@ -134,7 +134,7 @@ export interface WebShareDependencies {
     meta?: WebShareProgressMeta,
   ): void;
   /** Optional: the desktop player's per-movie track memory (WebShareMovieInfo.remembered, POST /api/tracks). */
-  readTrackMemory?(movieId: string): { audio?: TrackChoice; subtitle?: TrackChoice } | null;
+  readTrackMemory?(movieId: string): TrackMemory | null;
   /** The desktop player's remembered subtitle height for this movie, if any. */
   readSubtitlePosition?(movieId: string): number | undefined;
   /** Resolve false when the movie is not shared. */
@@ -1107,6 +1107,8 @@ class WebShareServer {
       if (typeof audioTrackId === "string") remembered.audioTrackId = audioTrackId;
       if (subtitleTrackId !== undefined) remembered.subtitleTrackId = subtitleTrackId;
       if (Object.keys(remembered).length) clean.remembered = remembered;
+      clean.audioTracks = applyTrackNames(clean.audioTracks, "audio", memory.names);
+      clean.subtitleTracks = applyTrackNames(clean.subtitleTracks, "sub", memory.names);
     }
     const subtitlePosition = this.opts.readSubtitlePosition?.(movieId);
     if (subtitlePosition !== undefined) clean.subtitlePosition = subtitlePosition;

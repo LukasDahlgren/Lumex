@@ -202,6 +202,18 @@ CREATE TABLE IF NOT EXISTS movie_playback_settings (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- Names given to audio and subtitle tracks. An empty name marks a removed one, so an older rename
+-- arriving late from another device cannot bring it back.
+CREATE TABLE IF NOT EXISTS movie_track_names (
+    path TEXT NOT NULL,
+    track_key TEXT NOT NULL,
+    type TEXT NOT NULL,
+    track JSONB NOT NULL,
+    name TEXT NOT NULL,
+    event_at TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (path, track_key)
+);
+
 CREATE TABLE IF NOT EXISTS kv_state (
     key TEXT PRIMARY KEY,
     value JSONB NOT NULL,
@@ -243,7 +255,7 @@ REVISION_TABLES = {"library_files": "library", "overrides": "overrides", "media_
                    "posters": "posters", "movie_progress": "progress", "watch_history": "history",
                    "movie_folders": "folders", "movie_folder_members": "folders",
                    "watchlist_items": "watchlist", "discover_feedback": "discover",
-                   "movie_playback_settings": "playbackSettings"}
+                   "movie_playback_settings": "playbackSettings", "movie_track_names": "playbackSettings"}
 
 
 def _init_db():
@@ -625,7 +637,7 @@ def _clean_media(raw: Any) -> dict | None:
 
 MARKER_KEYS = ("introStart", "introEnd", "creditsStart")
 # Capabilities let newer clients tell this server from an older one (see SyncEngine.parseFeatures).
-SYNC_FEATURES = ["override-media", "override-markers", "playback-settings"]
+SYNC_FEATURES = ["override-media", "override-markers", "playback-settings", "track-names"]
 
 
 def _clean_track_text(raw: Any, max_len: int) -> str | None:
@@ -761,6 +773,14 @@ def _read_state(domains: set[str], history_limit: int = 200) -> dict:
                         tracks[r["path"]] = entry
                 sub_appearance = _clean_subtitle_appearance(kv.get("playbackSettings:subtitleAppearance"))
                 pb_state: dict[str, Any] = {"tracks": tracks}
+                cur.execute("SELECT path, track_key, type, track, name, event_at FROM movie_track_names ORDER BY path, event_at")
+                names: dict[str, list[dict[str, Any]]] = {}
+                for r in cur.fetchall():
+                    names.setdefault(r["path"], []).append({
+                        "key": r["track_key"], "type": r["type"], "track": r["track"], "name": r["name"],
+                        "updatedAt": r["event_at"].isoformat(),
+                    })
+                pb_state["trackNames"] = names
                 if sub_appearance is not None:
                     pb_state["subtitleAppearance"] = sub_appearance
                 state["playbackSettings"] = pb_state
@@ -1294,6 +1314,10 @@ def rename_movie(payload: dict[str, Any]):
                         (new_path, Jsonb(old_pb["audio"]) if old_pb.get("audio") is not None else None,
                          Jsonb(old_pb["subtitle"]) if old_pb.get("subtitle") is not None else None, old_pb["event_at"]),
                     )
+                cur.execute("SELECT 1 FROM movie_track_names WHERE path = %s LIMIT 1", (old_path,))
+                if cur.fetchone():
+                    cur.execute("DELETE FROM movie_track_names WHERE path = %s", (new_path,))
+                    cur.execute("UPDATE movie_track_names SET path = %s WHERE path = %s", (new_path, old_path))
                 cur.execute("""INSERT INTO movie_folder_members (folder_id, path)
                                SELECT folder_id, %s FROM movie_folder_members WHERE path = %s
                                ON CONFLICT DO NOTHING""", (new_path, old_path))
@@ -1312,6 +1336,7 @@ def delete_movie(payload: dict[str, Any]):
             cur.execute("DELETE FROM media_meta WHERE path = %s", (rel,))
             cur.execute("DELETE FROM movie_progress WHERE path = %s", (rel,))
             cur.execute("DELETE FROM movie_playback_settings WHERE path = %s", (rel,))
+            cur.execute("DELETE FROM movie_track_names WHERE path = %s", (rel,))
             cur.execute("DELETE FROM movie_folder_members WHERE path = %s", (rel,))
     return {"ok": True, "path": rel}
 
@@ -1901,6 +1926,29 @@ def _sync_playback_tracks(payload: dict[str, Any]):
     return {"ok": True, "path": rel}
 
 
+def _sync_track_name(payload: dict[str, Any]):
+    """One renamed track, matching TrackName in movie-playback-settings.ts. The newest rename wins."""
+    rel = _clean_path(payload.get("path"))
+    event = _event_time(payload.get("updatedAt"))
+    key, kind, name = payload.get("key"), payload.get("type"), payload.get("name")
+    track = _clean_track_choice(payload.get("track"))
+    if (not isinstance(key, str) or not re.fullmatch(r"[0-9a-f]{32}", key) or kind not in ("audio", "sub")
+            or not isinstance(name, str) or track is None or "off" in track):
+        raise HTTPException(400, "Invalid track name")
+    with db_connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO movie_track_names (path, track_key, type, track, name, event_at)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            ON CONFLICT (path, track_key) DO UPDATE SET
+                type = EXCLUDED.type, track = EXCLUDED.track, name = EXCLUDED.name, event_at = EXCLUDED.event_at
+            WHERE movie_track_names.event_at <= EXCLUDED.event_at
+            """,
+            (rel, key, kind, Jsonb(track), _media_text(name, 80), event),
+        )
+    return {"ok": True, "path": rel}
+
+
 def _sync_subtitle_appearance(payload: dict[str, Any]):
     cleaned = _clean_subtitle_appearance(payload)
     if cleaned is None:
@@ -1981,6 +2029,7 @@ def exchange(payload: dict[str, Any]):
         "/api/watchlist/migrate": _migrate_watchlist,
         "/api/playback-settings/migrate": _migrate_playback_settings,
         "/api/playback-settings/tracks": _sync_playback_tracks,
+        "/api/playback-settings/track-names": _sync_track_name,
         "/api/playback-settings/subtitle-appearance": _sync_subtitle_appearance,
         "/api/preferences": patch_preferences, "/api/preferences/seed": seed_preferences,
         "/api/library/upsert": upsert_library_file,

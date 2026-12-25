@@ -274,6 +274,25 @@ class ConditionalReadTests(unittest.TestCase):
         ):
             self.assertEqual(self.request(self.db.revisions.copy(), [bad_op], includePlaybackSettings=True).status_code, 400)
 
+    def test_track_names_validate_and_keep_the_newest(self):
+        name = {"path": "Movie.mkv", "key": "a" * 32, "type": "sub", "track": {"id": 3, "codec": "subrip"},
+                "name": " Commentary\n", "updatedAt": "2026-12-25T12:00:00.123Z"}
+        def send(**changes):
+            op = {"id": str(uuid.uuid4()), "endpoint": "/api/playback-settings/track-names", "payload": {**name, **changes}}
+            return self.request(self.db.revisions.copy(), [op], includePlaybackSettings=True)
+        response = send()
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertIn("track-names", response.json()["features"])
+        self.assertEqual(send(name="").status_code, 200)
+        inserts = [(query, params) for query, params in self.db.queries if "INSERT INTO movie_track_names" in query]
+        self.assertEqual([params[4] for _, params in inserts], ["Commentary", ""])
+        self.assertEqual(inserts[0][1][5].microsecond, 123000)
+        self.assertIn("WHERE movie_track_names.event_at <= EXCLUDED.event_at", inserts[0][0])
+        for bad in ({"path": "@local/Movie.mkv"}, {"key": "../x"}, {"type": "video"}, {"track": {"off": True}},
+                    {"track": None}, {"name": None}):
+            with self.subTest(bad=bad):
+                self.assertEqual(send(**bad).status_code, 400)
+
     def test_exchange_requires_revisions(self):
         response = self.client.post("/api/sync/exchange", headers=self.headers, json={"operations": []})
         self.assertEqual(response.status_code, 400)
@@ -421,7 +440,7 @@ class SyncTests(unittest.TestCase):
 
     def setUp(self):
         with backend.db_connection() as conn:
-            conn.execute("TRUNCATE shared_cache, library_files, overrides, media_meta, posters, movie_progress, watch_history, kv_state, sync_receipts, movie_folder_members, movie_folders, playback_diagnostics, watchlist_items, discover_feedback")
+            conn.execute("TRUNCATE shared_cache, library_files, overrides, media_meta, posters, movie_progress, watch_history, kv_state, sync_receipts, movie_folder_members, movie_folders, playback_diagnostics, watchlist_items, discover_feedback, movie_track_names")
 
     def op(self, endpoint, payload):
         return {"id": str(uuid.uuid4()), "endpoint": endpoint, "payload": payload}
@@ -901,6 +920,21 @@ class SyncTests(unittest.TestCase):
         self.exchange(self.op("/api/overrides", {"path": "Movie.mkv", "archived": True}))
         response = self.client.post("/api/sync/exchange", headers=self.headers, json={"operations": [], "revisions": known}).json()
         self.assertEqual(response["state"], {"overrides": {"Movie.mkv": {"title": "Original", "archived": True}}})
+
+    def test_track_names_round_trip_and_follow_the_movie(self):
+        def names():
+            return backend._read_state({"playbackSettings"})["playbackSettings"]["trackNames"]
+        def save(name, at):
+            backend._sync_track_name({"path": "A.mkv", "key": "b" * 32, "type": "audio", "track": {"id": 1}, "name": name, "updatedAt": at})
+        save("First", "2026-12-25T12:00:00.500Z")
+        save("Late but older", "2026-12-25T12:00:00.400Z")
+        [entry] = names()["A.mkv"]
+        self.assertEqual((entry["name"], entry["type"], entry["track"]), ("First", "audio", {"id": 1}))
+        self.assertEqual(datetime.fromisoformat(entry["updatedAt"]).microsecond, 500000)
+        backend.rename_movie({"oldPath": "A.mkv", "newPath": "B.mkv"})
+        self.assertEqual(list(names()), ["B.mkv"])
+        backend.delete_movie({"path": "B.mkv"})
+        self.assertEqual(names(), {})
 
     def test_conditional_playback_does_not_return_library_or_metadata(self):
         self.seed()

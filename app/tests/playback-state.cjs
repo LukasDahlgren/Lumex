@@ -295,3 +295,30 @@ test("only the lead episode warms in credits and it yields to playback", async t
   f.observers[0].buffering(false);
   assert.equal(events.length, 2);
 });
+
+test("a track renamed in the player is saved for the movie and sent back to the player", async (t) => {
+  const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "player-track-names-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const config = require(path.join(dist, "main/config"));
+  const getDataDir = config.getDataDir;
+  config.getDataDir = () => dir;
+  t.after(() => { config.getDataDir = getDataDir; });
+  const settings = require(path.join(dist, "main/movie-playback-settings"));
+  const f = fixture(t);
+  await f.player.launchPlayer("Film.mkv", "Film.mkv", "Film");
+  const [observer] = f.observers;
+  const tracks = [{ id: 1, type: "audio", lang: "eng" }, { id: 1, type: "sub" }];
+  const sent = () => f.commands.map((item) => item.command).filter((command) => command[1] === "lumex-track-names");
+  observer.loaded();
+  observer.settings({ tracks });
+  assert.deepEqual(sent(), [], "a movie without names needs no message");
+  observer.renameTrack("sub", "1", " Svenska ");
+  assert.deepEqual(sent(), [["script-message", "lumex-track-names", "sub", "1", "Svenska"]]);
+  assert.equal(settings.readMoviePlaybackSettings("Film.mkv").trackNames[0].name, "Svenska");
+  // Renamed on another computer while the movie plays here.
+  const [entry] = settings.readMoviePlaybackSettings("Film.mkv").trackNames;
+  settings.applySyncedTrackNames({ "Film.mkv": [{ ...entry, name: "Swedish", updatedAt: new Date(Date.parse(entry.updatedAt) + 1).toISOString() }] });
+  assert.deepEqual(sent().at(-1).slice(2), ["sub", "1", "Swedish"]);
+  observer.renameTrack("sub", "1", "");
+  assert.deepEqual(sent().at(-1), ["script-message", "lumex-track-names"]);
+});

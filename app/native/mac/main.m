@@ -237,6 +237,9 @@ static void disableScriptOption(mpv_handle *mpv, const char *option, const char 
 @property NSMutableDictionary<NSString *, NSNumber *> *picture;
 @property NSString *mediaTitle;
 @property (nonatomic) NSArray<NSDictionary *> *trackList;
+// Names the viewer gave tracks, by "audio:<id>" or "sub:<id>". Lumex stores them and sends them here.
+@property NSDictionary<NSString *, NSString *> *trackNames;
+- (void)renameTrack:(NSString *)key to:(NSString *)name;
 @property NSUInteger trackListRevision;     // bumped when the parsed track list changes
 @property NSUInteger sentTrackListRevision; // the revision last pushed to Lumex in a status notification
 // mpv's chapter-list, sent to Lumex when it changes; Lumex finds intro and credits markers in it.
@@ -628,6 +631,15 @@ static void mpvWakeup(void *ctx);
     if (_trackList == trackList || [_trackList isEqualToArray:trackList]) return;
     _trackList = [trackList copy];
     self.trackListRevision++;
+}
+
+/** Takes the new name at once; Lumex saves it and answers with setTrackNames. "" removes the name. */
+- (void)renameTrack:(NSString *)key to:(NSString *)name {
+    NSMutableDictionary *names = [self.trackNames mutableCopy] ?: [NSMutableDictionary new];
+    names[key] = name.length ? name : nil;
+    self.trackNames = names;
+    NSArray<NSString *> *parts = [key componentsSeparatedByString:@":"];
+    [self sendNotification:@"event" params:@{ @"type": @"rename-track", @"track": parts[0], @"id": parts[1], @"name": name }];
 }
 
 /** RPC status replies always carry the track list; notifications only when it changed. */
@@ -1152,6 +1164,9 @@ static void mpvWakeup(void *ctx);
             audioLanguage = @"en";
         }
         self.originalLanguage = audioLanguage;
+        // Track names belong to the previous movie.
+        [self.hud finishTrackRename:NO];
+        self.trackNames = nil;
         setStringPropertyAsync(self.mpv, "options/alang", audioLanguage.UTF8String);
         setStringPropertyAsync(self.mpv, "options/aid", initialTrack(params[@"aid"]).UTF8String);
         // The subtitle slots are options that would carry into the next movie. Free the secondary
@@ -1183,6 +1198,26 @@ static void mpvWakeup(void *ctx);
         [[self activeWindow] makeKeyAndOrderFront:nil];
         [NSApp activateIgnoringOtherApps:YES];
         self.desiredFullscreen = YES;
+        [self sendRpcResult:requestId result:@{ @"ok": @YES }];
+        return;
+    }
+
+    if ([method isEqualToString:@"setTrackNames"]) {
+        NSArray *list = [params[@"names"] isKindOfClass:NSArray.class] ? params[@"names"] : nil;
+        if (!list || list.count > 256) {
+            [self sendRpcError:requestId code:-32602 message:@"Invalid names"];
+            return;
+        }
+        NSMutableDictionary *names = [NSMutableDictionary new];
+        for (NSDictionary *entry in list) {
+            if (![entry isKindOfClass:NSDictionary.class] || ![@[@"audio", @"sub"] containsObject:entry[@"type"] ?: @""]) continue;
+            if (![entry[@"id"] isKindOfClass:NSNumber.class] || ![entry[@"name"] isKindOfClass:NSString.class]) continue;
+            NSString *trackId = [self validatedTrackValue:entry[@"id"]];
+            NSString *name = BoundedText(entry[@"name"], 80);
+            if (trackId && name.length) names[[NSString stringWithFormat:@"%@:%@", entry[@"type"], trackId]] = name;
+        }
+        self.trackNames = names;
+        [self.hud refreshTrackNames];
         [self sendRpcResult:requestId result:@{ @"ok": @YES }];
         return;
     }
@@ -1994,6 +2029,15 @@ static BOOL isClosePlayerShortcut(NSEvent *event) {
     return mods == NSEventModifierFlagCommand &&
         [event.charactersIgnoringModifiers.lowercaseString isEqualToString:@"w"];
 }
+static SEL editingShortcut(NSEvent *event) {
+    NSEventModifierFlags mods = event.modifierFlags &
+        (NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption | NSEventModifierFlagShift);
+    NSString *key = event.charactersIgnoringModifiers.lowercaseString;
+    if (mods == (NSEventModifierFlagCommand | NSEventModifierFlagShift) && [key isEqualToString:@"z"]) return NSSelectorFromString(@"redo:");
+    if (mods != NSEventModifierFlagCommand) return NULL;
+    NSDictionary *actions = @{@"a":@"selectAll:", @"c":@"copy:", @"v":@"paste:", @"x":@"cut:", @"z":@"undo:"};
+    return actions[key] ? NSSelectorFromString(actions[key]) : NULL;
+}
 - (void)closePlayer:(id)sender {
     if (self.stopping) return;
     [self.hud.popover close];
@@ -2097,6 +2141,11 @@ static BOOL isClosePlayerShortcut(NSEvent *event) {
         if (isClosePlayerShortcut(event)) {
             if (!event.isARepeat) [weakKeySelf closePlayer:nil];
             return nil;
+        }
+        // Typing a track name. The player has no Edit menu to supply the editing shortcuts.
+        if ([event.window.firstResponder isKindOfClass:NSText.class]) {
+            SEL edit = editingShortcut(event);
+            return edit && [NSApp sendAction:edit to:nil from:nil] ? nil : event;
         }
         if (event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) return event;
         NSDictionary *keys = @{@123:@"LEFT", @124:@"RIGHT", @125:@"DOWN", @126:@"UP", @53:@"ESC", @36:@"ENTER", @49:@"SPACE"};

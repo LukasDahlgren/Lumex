@@ -3237,6 +3237,10 @@ const AUDIO_EXTRA_LABELS = [
 function audioMenuLabels(tracks) {
   const out = new Map();
   for (const track of tracks) {
+    if (track.renamed) {
+      out.set(track.id, { label: track.label, note: "", codec: "" });
+      continue;
+    }
     const parts = String(track.label || "").split(" · ").map((p) => p.trim()).filter(Boolean);
     const language = parts[0] || "Audio";
     const extras = [];

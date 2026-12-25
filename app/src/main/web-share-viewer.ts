@@ -22,8 +22,7 @@ import type { MovieCopy, MovieCopyKind } from "../shared/types";
 import type { WebShareLibrary, WebShareMovieInfo, WebShareSourceVideo } from "../shared/web-share-protocol";
 import { MOVIE_ID_RE, sanitizeLibrary, sanitizeMovieInfo } from "./web-share-sanitize";
 import { parseViewerListBody, parseViewerTrackBody, roleCan } from "./web-share-viewer-policy";
-import { describeWebTrack, resolveWebTrack } from "./web-share-track-memory";
-import type { TrackChoice } from "./movie-playback-settings";
+import { applyTrackNames, describeWebTrack, resolveWebTrack, type TrackMemory } from "./web-share-track-memory";
 import { ViewerListsError, type ViewerListName, type WebShareViewerLists } from "./web-share-viewer-lists";
 
 // ---------- Read-only adapter contract ----------
@@ -185,8 +184,6 @@ function projectSourceVideo(raw: unknown): WebShareSourceVideo | undefined {
   return out;
 }
 
-type TrackMemory = { audio?: TrackChoice; subtitle?: TrackChoice };
-
 /** Movie info for a browser: delivery, tracks, playback, source video and the remembered track choice. */
 export function projectBrowserMovieInfo(info: WebShareMovieInfo, movieId: string, memory?: TrackMemory | null): BrowserMovieInfo | null {
   const clean = sanitizeMovieInfo(info, movieId);
@@ -203,8 +200,8 @@ export function projectBrowserMovieInfo(info: WebShareMovieInfo, movieId: string
   return {
     movieId: clean.movieId,
     delivery: clean.delivery,
-    audioTracks: clean.audioTracks,
-    subtitleTracks: clean.subtitleTracks,
+    audioTracks: applyTrackNames(clean.audioTracks, "audio", memory?.names),
+    subtitleTracks: applyTrackNames(clean.subtitleTracks, "sub", memory?.names),
     playback: clean.playback,
     ...(sourceVideo ? { sourceVideo } : {}),
     ...(clean.subtitlePosition !== undefined ? { subtitlePosition: clean.subtitlePosition } : {}),

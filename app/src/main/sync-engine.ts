@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { SyncStatus } from "../shared/types";
+import { TRACK_NAMES_ENDPOINT } from "./sync-events";
 export type { SyncStatus } from "../shared/types";
 
 export interface SyncOperation {
@@ -43,6 +44,7 @@ export interface SyncFeatures {
   overrideMedia?: boolean;
   overrideMarkers?: boolean;
   playbackSettings?: boolean;
+  trackNames?: boolean;
 }
 
 function parseFeatures(raw: unknown): SyncFeatures {
@@ -51,6 +53,7 @@ function parseFeatures(raw: unknown): SyncFeatures {
   if (names.includes("override-media")) features.overrideMedia = true;
   if (names.includes("override-markers")) features.overrideMarkers = true;
   if (names.includes("playback-settings")) features.playbackSettings = true;
+  if (names.includes("track-names")) features.trackNames = true;
   return features;
 }
 
@@ -144,6 +147,7 @@ export class SyncEngine {
     return this.pending.filter((op) => {
       if (isWatchlistSyncEndpoint(op.endpoint) && this.watchlistSupported !== true) return false;
       if (isPlaybackSettingsSyncEndpoint(op.endpoint) && this.playbackSettingsSupported !== true) return false;
+      if (op.endpoint === TRACK_NAMES_ENDPOINT && !this.features.trackNames) return false;
       return true;
     });
   }

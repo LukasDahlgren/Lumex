@@ -837,3 +837,32 @@ test("SyncEngine gates playback-settings operations until the server advertises 
   assert.equal(item.getStatus().pending, 0);
   assert.equal(applied.at(-1).playbackSettings.tracks["Movie.mkv"].audio.lang, "jpn");
 });
+
+test("SyncEngine holds track names until the server knows them", async (t) => {
+  const root = fixture(t);
+  let features = ["playback-settings"];
+  const received = [];
+  const item = new SyncEngine({
+    filename: path.join(root, "outbox.json"),
+    url: "http://localhost",
+    token: "fixture",
+    bootstrap: () => ({ library: { files: [] } }),
+    apply() {},
+    request: async (_url, options) => {
+      const batch = JSON.parse(options.body);
+      for (const op of batch.operations) received.push(op.endpoint);
+      const response = partialAnswer(batch, { ...state(), playbackSettings: { tracks: {} } }, { ...revisionMap(), playbackSettings: "1" });
+      return { ...response, json: async () => ({ ...await response.json(), features }) };
+    },
+  });
+  t.after(() => item.stop());
+  item.enqueue("/api/playback-settings/track-names", { path: "Movie.mkv", name: "Commentary" });
+  await item.flush();
+  assert.deepEqual(received.filter((endpoint) => endpoint.endsWith("track-names")), []);
+  assert.equal(item.getStatus().pending, 1);
+  assert.equal(item.getStatus().connected, true, "an older server must not fail the rest of the sync");
+  features = [...features, "track-names"];
+  await item.flush();
+  await item.flush();
+  assert.deepEqual(received.filter((endpoint) => endpoint.endsWith("track-names")), ["/api/playback-settings/track-names"]);
+});

@@ -160,7 +160,20 @@
 }
 @end
 
-@interface NativeHUD : NSView <NSPopoverDelegate>
+/** A track row in the Audio or Subtitles list. Right-click (or Control-click) renames it. */
+@interface TrackRowButton : NSButton
+@property (copy) NSString *parsedLabel; // the label Lumex made from the movie's own metadata
+@property (copy) NSString *trackTitle;
+@end
+@implementation TrackRowButton
+- (void)rightMouseDown:(NSEvent *)event { [NSApp sendAction:@selector(renameTrack:) to:self.target from:self]; }
+- (void)mouseDown:(NSEvent *)event {
+    if (event.modifierFlags & NSEventModifierFlagControl) [self rightMouseDown:event];
+    else [super mouseDown:event];
+}
+@end
+
+@interface NativeHUD : NSView <NSPopoverDelegate, NSTextFieldDelegate>
 @property (weak) Prototype *player;
 @property NSView *transport;
 @property NSArray<NSButton *> *transportButtons;
@@ -206,6 +219,9 @@
 @property CGFloat hudScale;
 @property NSPopover *popover;
 @property (weak) NSButton *activeTrackButton;
+@property (weak) NSStackView *trackChoices;   // the rows of the open track list
+@property (weak) TrackRowButton *renamingRow; // the row under renameField
+@property NSTextField *renameField;           // set only while a track is being renamed
 @property NSArray<NSSlider *> *pictureSliders;
 @property NSArray<NSTextField *> *pictureLabels;
 @property NSTextField *subtitlePositionLabel;
@@ -272,6 +288,8 @@
 - (void)moveUpNextSelection:(NSInteger)delta;
 - (void)activateSelectedUpNext;
 - (void)cancelUpNextAutoplay;
+- (void)refreshTrackNames;
+- (void)finishTrackRename:(BOOL)save;
 @end
 
 @implementation NativeHUD
@@ -1462,6 +1480,83 @@
     }
     [self updatePictureLabels];
 }
+// "sid:3" -> "sub:3", the key used in Prototype.trackNames. nil for Off, which has no name.
+static NSString *TrackNameKey(NSButton *row) {
+    NSArray<NSString *> *value = [row.identifier componentsSeparatedByString:@":"];
+    if (value.count != 2 || [value[1] isEqualToString:@"no"]) return nil;
+    return [NSString stringWithFormat:@"%@:%@", [value[0] isEqualToString:@"sid"] ? @"sub" : @"audio", value[1]];
+}
+- (void)labelTrackRow:(TrackRowButton *)row {
+    NSString *key = TrackNameKey(row);
+    NSString *name = key ? self.player.trackNames[key] : nil;
+    row.title = name ?: row.parsedLabel;
+    NSMutableArray *lines = [NSMutableArray arrayWithObject:row.title];
+    if (name) [lines addObject:row.parsedLabel];
+    if (row.trackTitle.length) [lines addObject:row.trackTitle];
+    row.toolTip = [lines componentsJoinedByString:@"\n"];
+    [row setAccessibilityLabel:row.title];
+}
+/** Shows new names in the open list. In place, so it keeps its scroll position. */
+- (void)refreshTrackNames {
+    for (NSView *row in self.trackChoices.arrangedSubviews)
+        if ([row isKindOfClass:TrackRowButton.class]) [self labelTrackRow:(TrackRowButton *)row];
+}
+/** Puts a text field over the row, holding the label it shows now. */
+- (void)renameTrack:(TrackRowButton *)row {
+    [self finishTrackRename:YES];
+    if (!TrackNameKey(row) || row.superview != self.trackChoices) return;
+    [self wake];
+    NSTextField *field = [NSTextField textFieldWithString:row.title];
+    field.font = row.font; field.bezelStyle = NSTextFieldRoundedBezel;
+    field.focusRingType = NSFocusRingTypeNone;
+    field.usesSingleLineMode = YES; field.cell.scrollable = YES;
+    field.placeholderString = row.parsedLabel;
+    [field setAccessibilityLabel:@"Track name"];
+    field.delegate = self;
+    field.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.trackChoices addSubview:field];
+    [NSLayoutConstraint activateConstraints:@[
+        [field.leadingAnchor constraintEqualToAnchor:row.leadingAnchor],
+        [field.widthAnchor constraintEqualToAnchor:row.widthAnchor],
+        [field.centerYAnchor constraintEqualToAnchor:row.centerYAnchor]
+    ]];
+    self.renameField = field; self.renamingRow = row;
+    row.alphaValue = 0;
+    [self.trackChoices layoutSubtreeIfNeeded];
+    [field scrollRectToVisible:field.bounds];
+    [field.window makeKeyWindow];
+    [field selectText:nil];
+}
+/** Ends a rename. No name, or the parsed label itself, gives the track its own label back. */
+- (void)finishTrackRename:(BOOL)save {
+    NSTextField *field = self.renameField;
+    if (!field) return;
+    TrackRowButton *row = self.renamingRow;
+    NSString *text = field.stringValue;
+    // Removing the field ends its editing, which must not come back here.
+    self.renameField = nil; self.renamingRow = nil;
+    field.delegate = nil;
+    [field removeFromSuperview];
+    row.alphaValue = 1;
+    NSString *key = row ? TrackNameKey(row) : nil;
+    if (!save || !key) return;
+    NSString *name = [BoundedText(text, 80) stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if ([text isEqualToString:row.title] || [name isEqualToString:row.title]) return;
+    if ([name isEqualToString:row.parsedLabel]) name = @"";
+    if (!name.length && !self.player.trackNames[key]) return;
+    [self.player renameTrack:key to:name];
+    [self refreshTrackNames];
+}
+- (BOOL)control:(NSControl *)control textView:(NSTextView *)textView doCommandBySelector:(SEL)selector {
+    if (control != self.renameField) return NO;
+    BOOL save = selector == @selector(insertNewline:);
+    if (!save && selector != @selector(cancelOperation:)) return NO;
+    [self finishTrackRename:save];
+    return YES;
+}
+- (void)controlTextDidEndEditing:(NSNotification *)notification {
+    if (self.renameField && notification.object == self.renameField) [self finishTrackRename:YES];
+}
 - (void)track:(NSButton *)s {
     NSArray *value = s.identifier ? [s.identifier componentsSeparatedByString:@":"] : @[];
     if (value.count == 2 && [value[0] isEqualToString:@"sid"]) [self.player selectSubtitle:value[1]];
@@ -1511,6 +1606,7 @@
     } completionHandler:nil];
 }
 - (void)popoverWillClose:(NSNotification *)notification {
+    if (notification.object == self.popover) [self finishTrackRename:YES];
     if (notification.object == self.popover && self.activeTrackButton) [self selectTrackButton:nil];
 }
 - (void)popoverDidClose:(NSNotification *)notification {
@@ -1804,6 +1900,7 @@
 }
 - (void)rebuildTrackMenu:(NSButton *)sender {
     if (!sender) return;
+    [self finishTrackRename:YES];
     BOOL updating = self.popover.shown && self.activeTrackButton == sender;
     BOOL sub = sender.tag == 2;
     BOOL showAll = sub ? self.showAllSubtitleTracks : self.showAllAudioTracks;
@@ -1840,6 +1937,8 @@
     NSStackView *choices = [NSStackView new];
     choices.orientation = NSUserInterfaceLayoutOrientationVertical;
     choices.alignment = NSLayoutAttributeLeading; choices.spacing = 8;
+    choices.edgeInsets = NSEdgeInsetsMake(0, 0, 4, 0); // room for the rename field on the last row
+    self.trackChoices = choices;
     NSMutableArray *tracks = [NSMutableArray arrayWithObject:@{ @"id":@"no", @"title":@"Off", @"type":sub ? @"sub" : @"audio" }];
     // Stable partition: container-default subtitles first, without changing selection.
     if (sub) {
@@ -1856,19 +1955,20 @@
         BOOL preferred = TrackHasPreferredLanguage(t, self.player.originalLanguage);
         if (!preferred) hasOtherLanguages = YES;
         if (!showAll && !preferred) continue;
-        NSButton *b = [NSButton buttonWithTitle:TrackLabel(t) target:self action:@selector(track:)];
+        TrackRowButton *b = [TrackRowButton buttonWithTitle:TrackLabel(t) target:self action:@selector(track:)];
+        b.parsedLabel = b.title; b.trackTitle = t[@"title"];
+        b.identifier = [NSString stringWithFormat:@"%@:%@",sub ? @"sid" : @"aid",t[@"id"]];
         NSString *selected = sub ? self.player.subtitleTrack : self.player.audioTrack;
         b.bordered = NO; b.alignment = NSTextAlignmentLeft; b.font = [NSFont systemFontOfSize:13];
         b.lineBreakMode = NSLineBreakByTruncatingTail;
-        b.toolTip = [t[@"title"] length] ? [NSString stringWithFormat:@"%@\n%@", b.title, t[@"title"]] : b.title;
-        [b setAccessibilityLabel:b.title];
+        [self labelTrackRow:b];
         [b setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
         if ([[t[@"id"] description] isEqual:selected]) {
             b.image = [NSImage imageWithSystemSymbolName:@"checkmark" accessibilityDescription:@"Selected"];
             b.imagePosition = NSImageLeading;
         }
         [b.widthAnchor constraintEqualToConstant:236].active = YES;
-        b.identifier = [NSString stringWithFormat:@"%@:%@",sub ? @"sid" : @"aid",t[@"id"]]; [choices addArrangedSubview:b];
+        [choices addArrangedSubview:b];
     }
     if (hasOtherLanguages) {
         NSButton *toggle = [NSButton buttonWithTitle:showAll ? TrackPreferredLanguagesLabel(self.player.originalLanguage) : @"Show all tracks"

@@ -22,7 +22,7 @@ What belongs here, and when to delete it: [AGENTS.md](../../AGENTS.md#windows-an
 
 ## On Windows
 
-- [ ] **Player.** In a Drive movie with English and Swedish subtitles, switch between them, Off and another language. Close it with `Ctrl+W` and resume: the saved tracks are active at once. Check the control layout and the Audio, Subtitles and Info cards, fullscreen and in a narrow window. In a movie from a remote host, the Info card and `Shift+I` add the host and its live connection without clipping, and the rows are gone in the next local movie. After about 30 s idle, `app.log` has `[Player shaders] saved`.
+- [ ] **Player.** In a Drive movie with English and Swedish subtitles, switch between them, Off and another language. Close it with `Ctrl+W` and resume: the saved tracks are active at once. Check the control layout and the Audio, Subtitles and Info cards, fullscreen and in a narrow window. Right-click an audio and a subtitle row to rename it: the field sits exactly on the row, takes `[`, Space and `Ctrl+V`, and the name is there on the next play. In a movie from a remote host, the Info card and `Shift+I` add the host and its live connection without clipping, and the rows are gone in the next local movie. After about 30 s idle, `app.log` has `[Player shaders] saved`.
 - [ ] **Remote host.** Sign in to another Lumex, restart Lumex and sleep the PC: it is still signed in both times and reconnects by itself.
 - [ ] **HDR prompt.** With HDR on, Play starts without a pause for HDR. With HDR turned off in Windows, "Turn on HDR for this movie?" still appears.
 - [ ] **Look.** Drag and resize the window on Home and a movie page: no color trails, and the title bar still drags.

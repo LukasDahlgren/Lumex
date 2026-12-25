@@ -816,7 +816,7 @@
       items.push({ label: "Off", on: !s.subtitleId, pick: function () { switchSubtitle(null); } });
       (s.info.subtitleTracks || []).forEach(function (t) {
         items.push({
-          label: t.label + (t.forced ? " (forced)" : ""),
+          label: t.label + (t.forced && !t.renamed ? " (forced)" : ""),
           note: !canShowSubtitle(t) ? "Unavailable" : (!t.available && !t.pgsOverlay && t.burnIn) ? "Drawn by Lumex" : "",
           disabled: !canShowSubtitle(t),
           on: s.subtitleId === t.id,

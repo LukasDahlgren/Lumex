@@ -17,9 +17,13 @@ import {
   type InitialTracks,
   type MoviePlaybackSettings,
   KnownTrack,
+  type NamedTrack,
+  onTrackNamesChange,
   readMoviePlaybackSettings,
   resolveTrackChoice,
+  resolveTrackNames,
   saveMoviePlaybackSettings,
+  saveTrackName,
 } from "./movie-playback-settings";
 import type { HelperStatus } from "./native-mac-player";
 import { createResumeAnchor, getResumePoint, getResumeStart } from "./resume-position";
@@ -46,6 +50,8 @@ export interface RemotePlaybackOptions {
   urlForQuality?: (quality: string, startSec?: number) => string | null;
   /** Live link to the host, shown in the player's info popup. */
   connection?: () => RemotePlaybackConnection;
+  /** Names the host's library gives this movie's embedded tracks. */
+  trackNames?: readonly NamedTrack[];
 }
 
 /** A sidecar subtitle file of the movie, streamed from the loopback proxy. */
@@ -647,7 +653,26 @@ function trackPlayback(
   const setTracks = (list: OverlayTrack[]) => {
     tracks = list;
     for (const check of [...trackWaiters]) check();
+    sendTrackNames();
   };
+  // The names the player shows, or null until the movie has loaded (loading drops the previous movie's names).
+  let shownTrackNames: string | null = null;
+  const settingsPath = () => player.playback?.path || relPath || "";
+  const sendTrackNames = () => {
+    if (!observing || shownTrackNames === null) return;
+    const own = resolveTrackNames(knownTracks(), readMoviePlaybackSettings(settingsPath()).trackNames);
+    const names = [...(remote?.trackNames ?? []).filter((host) => !own.some((t) => t.type === host.type && t.id === host.id)), ...own];
+    const next = JSON.stringify(names);
+    if (next === shownTrackNames) return;
+    shownTrackNames = next;
+    const sent = player.proc instanceof NativePlayerSession
+      ? player.proc.setTrackNames(names, player.abort.signal)
+      : sendPlayerCommand(player, ["script-message", "lumex-track-names", ...names.flatMap(({ type, id, name }) => [type, String(id), name])],
+        { timeoutMs: FIRST_FRAME_TIMEOUT_MS });
+    // Track names are cosmetic: a player that misses them shows its own labels.
+    void sent.catch(() => {});
+  };
+  const stopTrackNames = onTrackNamesChange((movie) => { if (movie === settingsPath()) sendTrackNames(); });
   // Ask the player directly: a track-list change can arrive before file-loaded, when it is not forwarded.
   const refreshTracks = async () => {
     try {
@@ -716,6 +741,8 @@ function trackPlayback(
     }
   };
   const restoreSettings = async () => {
+    shownTrackNames = "[]";
+    sendTrackNames();
     const settings = { subScale: 1, ...savedSettings };
     // Set every time, so a reused player drops the previous movie's style.
     const style: SubtitleAppearance = readSubtitleAppearance() ?? { scale: settings.subScale, yellow: false, background: false };
@@ -862,7 +889,7 @@ function trackPlayback(
       const value = status[key];
       if (value !== undefined) player.picture = { ...NEUTRAL_PICTURE, ...player.picture, [key]: value };
     }
-    const target = player.playback?.path || relPath;
+    const target = settingsPath();
     if (!settingsReady || !observing || player.ended) return;
     rememberSubtitleStyle(status);
     if (!target) return;
@@ -1007,6 +1034,13 @@ function trackPlayback(
         if (!observing) return;
         void finishPlayback(player).catch(() => {});
       },
+      renameTrack: (type: "audio" | "sub", id: string, name: string) => {
+        if (!observing) return;
+        // The player already shows what was typed; answer with what was saved, even if nothing changed.
+        shownTrackNames &&= "";
+        saveTrackName(settingsPath(), knownTracks(), type, id, name);
+        sendTrackNames();
+      },
       selectQuality: (quality: string) => {
         if (!observing || !player.remoteQuality?.enabled || player.remoteQuality.switching) return;
         if (quality === player.remoteQuality.quality) return;
@@ -1099,6 +1133,7 @@ function trackPlayback(
     const stopFrameTrace = traceFrameHealth(player);
     player.stopObserving = () => {
       stopFrameTrace();
+      stopTrackNames();
       observing = false;
       updateEpisodePreload(undefined);
       skip.dispose();

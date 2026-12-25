@@ -25,8 +25,10 @@ import { configureSharedCache } from "./shared-cache";
 import { isPlaybackFinished } from "./resume-position";
 import {
   applySyncedPlaybackTracks,
+  applySyncedTrackNames,
   deleteMoviePlaybackSettings,
   getPlaybackTracksSyncBootstrap,
+  queueAllTrackNames,
   renameMoviePlaybackSettings,
 } from "./movie-playback-settings";
 import { applySyncedSubtitleAppearance, readSubtitleAppearance } from "./subtitle-appearance";
@@ -344,7 +346,14 @@ export function startCloudSync(changed: (change?: CloudChange) => void): void {
         if (state.playbackSettings && typeof state.playbackSettings === "object" && !Array.isArray(state.playbackSettings)) {
           const pb = state.playbackSettings as Record<string, unknown>;
           applySyncedPlaybackTracks(pb.tracks);
+          applySyncedTrackNames(pb.trackNames);
           applySyncedSubtitleAppearance(pb.subtitleAppearance);
+        }
+        // Names given before this server was set up were never queued for it: send them once.
+        const namesSent = dataFile(`track-names-sync-${scope}.json`);
+        if (features.trackNames && !fs.existsSync(namesSent)) {
+          queueAllTrackNames();
+          writeAtomic(namesSent, { sent: true });
         }
         if (state.preferences) preferences = state.preferences as Preferences;
         if (state.progress) progress = { ...Object.fromEntries(Object.entries(progress).filter(([key]) => !isSharedPath(key))), ...state.progress as Record<string, MovieProgress> };

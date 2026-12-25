@@ -45,6 +45,8 @@ export function observePlayback(inherited: MpvInheritedIpc, callbacks: {
   skip?: (kind: "intro" | "credits" | "up-next") => void;
   /** The viewer asked to set a marker at the current position. */
   mark?: (kind: "intro-end" | "credits-start") => void;
+  /** The viewer renamed an audio or subtitle track in its menu; an empty name restores the original label. */
+  renameTrack?: (type: "audio" | "sub", id: string, name: string) => void;
   /** The viewer selected an item, dismissed (Esc), or clicked Close in the in-player Up Next row. */
   upNextSelect?: (id: string) => void;
   upNextDismiss?: () => void;
@@ -130,6 +132,12 @@ export function observePlayback(inherited: MpvInheritedIpc, callbacks: {
         if (name === "lumex-mark" && (value === "intro-end" || value === "credits-start")) callbacks.mark?.(value);
         if (name === "lumex-up-next-select" && typeof value === "string" && /^[0-9]{1,2}$/.test(value)) callbacks.upNextSelect?.(value);
       } catch { /* UI must not interrupt playback. */ }
+    }
+    if (event.event === "client-message" && Array.isArray(event.args) && event.args.length === 4 && event.args[0] === "lumex-rename-track" && started && loaded) {
+      const [, type, id, name] = event.args;
+      if ((type === "audio" || type === "sub") && typeof id === "string" && /^[0-9]{1,6}$/.test(id) && typeof name === "string") {
+        try { callbacks.renameTrack?.(type, id, name); } catch { /* UI must not interrupt playback. */ }
+      }
     }
     if (event.event === "client-message" && Array.isArray(event.args) && event.args[0] === "lumex-hold" && typeof event.args[1] === "string") {
       tracePlayback(`player hold: ${event.args[1].slice(0, 240)}`);

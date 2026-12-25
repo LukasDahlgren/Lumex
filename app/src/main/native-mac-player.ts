@@ -1,4 +1,4 @@
-import type { InitialTracks } from "./movie-playback-settings";
+import type { InitialTracks, NamedTrack } from "./movie-playback-settings";
 import {
   watchMacWorkerMemory,
   type MacWorkerWatchHandle,
@@ -100,7 +100,7 @@ function resolveDarwinMetalCacheDir(): string | undefined {
 }
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const ALLOWED_EVENT_TYPES = new Set(["start-file", "file-loaded", "end-file", "quit-requested", "toggle-stats", "trace",
-  "skip", "mark", "up-next-select", "up-next-dismiss", "up-next-close", "select-quality"]);
+  "skip", "mark", "up-next-select", "up-next-dismiss", "up-next-close", "select-quality", "rename-track"]);
 const ALLOWED_SKIP_KINDS = new Set(["intro", "credits", "up-next"]);
 const ALLOWED_MARK_KINDS = new Set(["intro-end", "credits-start"]);
 const UP_NEXT_ID_RE = /^[0-9]{1,2}$/;
@@ -168,6 +168,8 @@ export type ValidatedHelperMessage =
   | { kind: "event"; type: "up-next-select"; id: string }
   | { kind: "event"; type: "up-next-dismiss" | "up-next-close" }
   | { kind: "event"; type: "select-quality"; quality: string }
+  /** The viewer renamed an audio or subtitle track; an empty name restores the original label. */
+  | { kind: "event"; type: "rename-track"; track: "audio" | "sub"; id: string; name: string }
   | { kind: "status"; status: HelperStatus }
   | { kind: "window-state"; state: HelperWindowState };
 
@@ -185,6 +187,7 @@ export interface NativeObserveCallbacks {
   upNextDismiss?: () => void;
   upNextClose?: () => void;
   selectQuality?: (quality: string) => void;
+  renameTrack?: (type: "audio" | "sub", id: string, name: string) => void;
   progress: (position: number, duration: number | null, ended: boolean, final: boolean) => void;
   state?: (state: {
     positionSec: number;
@@ -415,6 +418,11 @@ export function validateHelperMessage(rawLine: string): ValidatedHelperMessage |
     if (type === "select-quality") {
       if (!isValidRemoteStreamQuality(params.quality)) return null;
       return { kind: "event", type: "select-quality", quality: params.quality };
+    }
+    if (type === "rename-track") {
+      const { track, id, name } = params;
+      if ((track !== "audio" && track !== "sub") || typeof id !== "string" || !/^[0-9]{1,6}$/.test(id) || typeof name !== "string") return null;
+      return { kind: "event", type: "rename-track", track, id, name: name.slice(0, MAX_STRING_BYTES) };
     }
     return { kind: "event", type: type as "start-file" | "file-loaded" | "quit-requested" | "toggle-stats" };
   }
@@ -764,6 +772,8 @@ export class NativePlayerSession extends EventEmitter {
         try { this.observer?.upNextClose?.(); } catch { /* UI must not interrupt playback. */ }
       } else if (msg.type === "select-quality") {
         try { this.observer?.selectQuality?.(msg.quality); } catch { /* UI must not interrupt playback. */ }
+      } else if (msg.type === "rename-track") {
+        try { this.observer?.renameTrack?.(msg.track, msg.id, msg.name); } catch { /* UI must not interrupt playback. */ }
       } else if (msg.type === "start-file") {
         this.setWatchIdle(false);
         this.awaitingStartFile = false;
@@ -1065,6 +1075,11 @@ export class NativePlayerSession extends EventEmitter {
 
   async setSubtitleTrack(trackId: number | "no" | "auto", signal?: AbortSignal): Promise<void> {
     await this.callRpc("setSubtitleTrack", { trackId }, 3000, signal);
+  }
+
+  /** The tracks shown under a name the viewer gave them; every other track shows its own label. */
+  async setTrackNames(names: readonly NamedTrack[], signal?: AbortSignal): Promise<void> {
+    await this.callRpc("setTrackNames", { names: names.map(({ type, id, name }) => ({ type, id, name })) }, 3000, signal);
   }
 
   /** Lets the startup hold end: the remembered tracks for this movie are restored. */

@@ -213,6 +213,10 @@ test('skip, marker and Up Next events are validated and reach the observer', () 
   assert.equal(event({ type: 'up-next-select', id: 0 }), null);
   assert.deepEqual(event({ type: 'up-next-dismiss', extra: 'x' }), { kind: 'event', type: 'up-next-dismiss' });
   assert.deepEqual(event({ type: 'up-next-close' }), { kind: 'event', type: 'up-next-close' });
+  const rename = { type: 'rename-track', track: 'sub', id: '3', name: 'Commentary' };
+  assert.deepEqual(event(rename), { kind: 'event', ...rename });
+  assert.equal(event({ ...rename, name: '' }).name, '');
+  for (const bad of [{ track: 'video' }, { id: 'no' }, { id: 3 }, { name: null }]) assert.equal(event({ ...rename, ...bad }), null);
   assert.equal(event({ type: 'compact-expand' }), null);
   assert.equal(event({ type: 'compact-close' }), null);
   const status = validateHelperMessage(JSON.stringify({ jsonrpc: '2.0', method: 'status', params: {
@@ -228,6 +232,7 @@ test('skip, marker and Up Next events are validated and reach the observer', () 
     upNextSelect: (id) => seen.push(['select', id]),
     upNextDismiss: () => seen.push(['dismiss']),
     upNextClose: () => seen.push(['close']),
+    renameTrack: (...args) => seen.push(['rename', ...args]),
   };
   session.tracks = [];
   session.dispatchValidatedMessage(event({ type: 'skip', kind: 'credits' }));
@@ -236,7 +241,9 @@ test('skip, marker and Up Next events are validated and reach the observer', () 
   session.dispatchValidatedMessage(event({ type: 'up-next-dismiss' }));
   session.dispatchValidatedMessage(event({ type: 'up-next-close' }));
   session.dispatchValidatedMessage(status);
-  assert.deepEqual(seen, [['skip', 'credits'], ['mark', 'intro-end'], ['select', '2'], ['dismiss'], ['close'], ['chapters', 2]]);
+  session.dispatchValidatedMessage(event(rename));
+  assert.deepEqual(seen, [['skip', 'credits'], ['mark', 'intro-end'], ['select', '2'], ['dismiss'], ['close'], ['chapters', 2],
+    ['rename', 'sub', '3', 'Commentary']]);
 });
 
 test('opening playback hands focus from the library to the ready fullscreen helper once', () => {

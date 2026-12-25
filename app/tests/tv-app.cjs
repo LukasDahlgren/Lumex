@@ -476,6 +476,27 @@ test("track memory maps desktop (mpv) choices to web track ids and back", () => 
   }
 });
 
+test("track names from the desktop player replace the matching web labels", () => {
+  const name = (type, track, text) => ({ key: "0".repeat(32), type, track, name: text, updatedAt: "2026-12-25T12:00:00Z" });
+  const audio = memory.applyTrackNames(movieInfo.audioTracks, "audio", [
+    name("audio", { id: 2, lang: "en-US", codec: "ac3", ordinal: 1 }, "Commentary"),
+    name("audio", { id: 1, lang: "fin", ordinal: 0 }, "Not in this file"),
+    name("sub", { id: 3, lang: "eng", ordinal: 0 }, "A subtitle"),
+  ]);
+  assert.deepEqual(audio.filter((t) => t.renamed).map((t) => [t.id, t.label]), [["a1", "Commentary"]]);
+  assert.equal(movieInfo.audioTracks.some((t) => t.renamed), false, "the shared movie info must stay as it was");
+  const subs = memory.applyTrackNames(movieInfo.subtitleTracks, "sub", [
+    name("sub", { id: 2, lang: "sv", ordinal: 0 }, "Svenska"),
+    name("sub", { id: 1, external: "Movie.en.srt" }, "Sidecar"),
+    name("sub", { id: 1, lang: "eng", ordinal: 0 }, ""),
+  ]);
+  assert.deepEqual(subs.filter((t) => t.renamed).map((t) => [t.id, t.label]), [["s1", "Svenska"]]);
+  // Playing from a remote host: its names arrive by the ids mpv uses. Its own labels are not names.
+  assert.deepEqual(memory.hostTrackNames({ audioTracks: audio, subtitleTracks: subs }),
+    [{ type: "audio", id: 2, name: "Commentary" }, { type: "sub", id: 2, name: "Svenska" }]);
+  assert.deepEqual(memory.hostTrackNames(null), []);
+});
+
 // ---------- TV app sources ----------
 
 const tvScripts = fs.readdirSync(path.join(TV_DIR, "js")).filter((f) => f.endsWith(".js"));

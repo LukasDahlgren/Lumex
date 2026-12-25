@@ -12,6 +12,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 struct TrackItem {
@@ -21,6 +22,7 @@ struct TrackItem {
     std::wstring tooltip;
     bool isDefault = false;
     std::string language;
+    std::wstring parsedLabel = {}; // label before the viewer renamed the track
 };
 
 inline std::wstring hudWide(const char* text) {
@@ -350,6 +352,8 @@ public:
         std::function<void()> onFullscreenToggle;
         std::function<void(const std::string&)> onSelectAudio;
         std::function<void(const std::string&)> onSelectSubtitle;
+        // An empty name gives the track its own label back.
+        std::function<void(bool subtitle, const std::string& id, const std::wstring& name)> onRenameTrack;
         std::function<void(double)> onSubBrightness;
         std::function<void(double)> onSubPosition;
         std::function<void(double)> onSubScale;
@@ -534,12 +538,14 @@ public:
     }
 
     void suspendForResize() {
+        finishRename(true);
         resizing = true;
         ShowWindow(window, SW_HIDE);
     }
 
     void layout(bool isFullscreen) {
         if (!window) return;
+        finishRename(true);
         fullscreen = isFullscreen;
         resizing = false;
         RECT area{};
@@ -666,6 +672,7 @@ public:
         currentSid = curSid.empty() ? "no" : curSid;
         if (shown == PopupKind::Audio || shown == PopupKind::Subtitles) {
             computeGeometry();
+            placeRename();
             invalidatePopup();
         }
         wake();
@@ -677,6 +684,7 @@ public:
         originalLanguage = next;
         if (shown == PopupKind::Audio || shown == PopupKind::Subtitles) {
             computeGeometry();
+            placeRename();
             invalidatePopup();
         }
         wake();
@@ -710,7 +718,53 @@ public:
         wake();
     }
 
+    // Renaming a track: right-click turns its row into a text field. The HUD is painted with
+    // UpdateLayeredWindow and cannot hold a control, so the field is a layered sibling above it.
+    bool isRenaming() const { return renameEdit != nullptr; }
+
+    // Ends a rename. No name, or the parsed label itself, gives the track its own label back.
+    void finishRename(bool save) {
+        // Cleared first: destroying the field takes its focus, which must not come back here.
+        const HWND edit = std::exchange(renameEdit, nullptr);
+        if (!edit) return;
+        std::wstring name(static_cast<size_t>(GetWindowTextLengthW(edit)) + 1, L'\0');
+        name.resize(static_cast<size_t>(GetWindowTextW(edit, name.data(), static_cast<int>(name.size()))));
+        const bool hadFocus = GetFocus() == edit;
+        DestroyWindow(edit);
+        DeleteObject(std::exchange(renameFont, nullptr));
+        if (hadFocus) SetFocus(owner);
+        invalidatePopup();
+        wake();
+        if (!save) return;
+        const auto& tracks = renameSub ? subTracks : audioTracks;
+        const auto track = std::find_if(tracks.begin(), tracks.end(), [this](const TrackItem& t) { return t.id == renameId; });
+        if (track == tracks.end() || name == track->label) return;
+        const auto first = name.find_first_not_of(L" \t");
+        name = first == std::wstring::npos ? std::wstring() : name.substr(first, name.find_last_not_of(L" \t") - first + 1);
+        if (name == track->label) return;
+        if (name == track->parsedLabel) name.clear();
+        if (name.empty() && track->label == track->parsedLabel) return;
+        if (callbacks.onRenameTrack) callbacks.onRenameTrack(renameSub, std::string(renameId), name);
+    }
+
+    // Enter saves and Esc cancels; every other key is for the text field.
+    bool renameKey(const MSG& message) {
+        if (message.wParam != VK_RETURN && message.wParam != VK_ESCAPE && message.wParam != VK_TAB) return false;
+        if (message.message == WM_KEYDOWN && message.wParam != VK_TAB) finishRename(message.wParam == VK_RETURN);
+        return true;
+    }
+
+    // WM_CTLCOLOREDIT reaches the player window, the field's parent.
+    HBRUSH renameColors(HDC dc, HWND edit) const {
+        if (!renameEdit || edit != renameEdit) return nullptr;
+        SetTextColor(dc, RGB(243, 243, 243));
+        SetBkColor(dc, kRenameFill);
+        SetDCBrushColor(dc, kRenameFill);
+        return static_cast<HBRUSH>(GetStockObject(DC_BRUSH));
+    }
+
     void closePopup() {
+        finishRename(true);
         if (popup == PopupKind::None) return;
         popup = PopupKind::None;
         popupScroll = 0;
@@ -726,6 +780,7 @@ public:
     }
 
     void togglePopup(PopupKind kind) {
+        finishRename(true);
         if (popup == kind) {
             closePopup();
             return;
@@ -981,6 +1036,72 @@ private:
     std::string currentSid = "no";
     std::vector<InspectorEntry> inspectorRows;
     glass::RemoteInfo remoteInfo;
+
+    static constexpr COLORREF kRenameFill = RGB(40, 40, 40);
+    static constexpr UINT kRenameLostFocus = WM_APP + 40;
+    static constexpr int kTrackNameMax = 80;
+    HWND renameEdit = nullptr; // set only while a track is being renamed
+    HFONT renameFont = nullptr;
+    WNDPROC renameEditProc = nullptr;
+    std::string renameId;
+    bool renameSub = false;
+
+    void beginRename(int row) {
+        const bool isSub = popup == PopupKind::Subtitles;
+        const auto list = visibleTracks(isSub);
+        if (row < 0 || row >= static_cast<int>(list.size())) return;
+        const TrackItem& track = list[static_cast<size_t>(row)];
+        if (track.id == "no" || track.id == "lumex-language-toggle") return;
+        renameId = track.id;
+        renameSub = isSub;
+        renameEdit = CreateWindowExW(WS_EX_LAYERED, L"EDIT", track.label.c_str(), WS_CHILD | WS_CLIPSIBLINGS | ES_AUTOHSCROLL,
+            0, 0, 0, 0, owner, nullptr, reinterpret_cast<HINSTANCE>(GetWindowLongPtrW(owner, GWLP_HINSTANCE)), nullptr);
+        if (!renameEdit) return;
+        SetLayeredWindowAttributes(renameEdit, 0, 255, LWA_ALPHA);
+        SetWindowLongPtrW(renameEdit, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+        renameEditProc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(renameEdit, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(renameProc)));
+        renameFont = CreateFontW(-ip(13), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+            CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI Semibold");
+        SendMessageW(renameEdit, WM_SETFONT, reinterpret_cast<WPARAM>(renameFont), FALSE);
+        SendMessageW(renameEdit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, 0);
+        SendMessageW(renameEdit, EM_LIMITTEXT, kTrackNameMax, 0);
+        SendMessageW(renameEdit, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(track.parsedLabel.c_str()));
+        placeRename();
+        if (!renameEdit) return;
+        ShowWindow(renameEdit, SW_SHOW);
+        SetFocus(renameEdit);
+        SendMessageW(renameEdit, EM_SETSEL, 0, -1);
+        invalidatePopup();
+        wake();
+    }
+
+    // Keeps the field over its row, scrolled fully into view.
+    void placeRename() {
+        if (!renameEdit) return;
+        const auto list = visibleTracks(renameSub);
+        const auto row = std::find_if(list.begin(), list.end(), [this](const TrackItem& t) { return t.id == renameId; });
+        if (row == list.end()) {
+            finishRename(false);
+            return;
+        }
+        const int rowH = ip(32);
+        const int top = static_cast<int>(row - list.begin()) * rowH;
+        const int listH = popupListRect.bottom - popupListRect.top;
+        popupScroll = std::clamp(popupScroll, std::max(0, top + rowH - listH), top);
+        scrollCur = static_cast<float>(popupScroll);
+        const int textH = ip(18);
+        SetWindowPos(renameEdit, HWND_TOP, popupListRect.left + ip(32),
+            popupListRect.top + top - popupScroll + (rowH - textH) / 2,
+            popupListRect.right - popupListRect.left - ip(44), textH, SWP_NOACTIVATE);
+    }
+
+    static LRESULT CALLBACK renameProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+        const auto* hud = reinterpret_cast<const PlayerHud*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        // Clicking away or leaving the window saves. Posted, as a window must not be destroyed here.
+        if (msg == WM_KILLFOCUS && hud->renameEdit == hwnd)
+            PostMessageW(hud->window, kRenameLostFocus, reinterpret_cast<WPARAM>(hwnd), 0);
+        return CallWindowProcW(hud->renameEditProc, hwnd, msg, wParam, lParam);
+    }
 
     std::vector<TrackItem> visibleTracks(bool subtitles) const {
         const auto& source = subtitles ? subTracks : audioTracks;
@@ -2291,6 +2412,13 @@ private:
                     };
                     g.DrawLines(&check, pts, 3);
                 }
+                if (renameEdit && list[i].id == renameId) {
+                    GraphicsPath field;
+                    glass::addRoundedRect(field, RectF(listBox.X + dp(26.0f), ry + dp(2.0f), listBox.Width - dp(32.0f), rowH - dp(4.0f)), dp(2.0f));
+                    const SolidBrush fill(Color(glass::alphaByte(ca), GetRValue(kRenameFill), GetGValue(kRenameFill), GetBValue(kRenameFill)));
+                    g.FillPath(&fill, &field);
+                    continue;
+                }
                 g.DrawString(list[i].label.c_str(), -1, fonts.item.get(),
                     RectF(listBox.X + dp(30.0f), ry, listBox.Width - dp(40.0f), rowH), &leftFmt,
                     isSel ? &textMain : (isToggle ? &textMut : &textSec));
@@ -2759,6 +2887,7 @@ private:
         case WM_MOUSEWHEEL: {
             const int delta = GET_WHEEL_DELTA_WPARAM(wParam);
             if (hud->popup == PopupKind::Audio || hud->popup == PopupKind::Subtitles) {
+                hud->finishRename(true);
                 hud->popupScroll = std::clamp(hud->popupScroll - delta / 2, 0, hud->popupMaxScroll);
                 hud->wake();
                 return 0;
@@ -2779,6 +2908,11 @@ private:
         case WM_LBUTTONDOWN:
         case WM_LBUTTONDBLCLK: {
             if (hud->callbacks.onActivity) hud->callbacks.onActivity();
+            // Clicking away from the name being typed saves it and does nothing else.
+            if (hud->isRenaming()) {
+                hud->finishRename(true);
+                return 0;
+            }
             const POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
             int trackIdx = -1;
             int cardIdx = -1;
@@ -2910,6 +3044,16 @@ private:
             hud->wake();
             return 0;
         }
+        case WM_RBUTTONUP: {
+            hud->finishRename(true);
+            int trackIdx = -1;
+            const POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+            if (hud->hitTestControl(pt, &trackIdx) == ControlId::PopupTrackBase) hud->beginRename(trackIdx);
+            return 0;
+        }
+        case kRenameLostFocus:
+            if (hud->renameEdit && reinterpret_cast<HWND>(wParam) == hud->renameEdit) hud->finishRename(true);
+            return 0;
         case WM_CAPTURECHANGED:
             hud->activeDrag = ControlId::None;
             hud->pressed = ControlId::None;

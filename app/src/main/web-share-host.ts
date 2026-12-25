@@ -28,6 +28,7 @@ import { getMovieCopies, MOVIE_COPY_LABELS } from "./movie-copies";
 import { readMoviePlaybackSettings, saveMoviePlaybackSettings, type TrackChoice } from "./movie-playback-settings";
 import { readCachedDescription } from "./description-cache";
 import { diagnosticLog } from "./diagnostic-log";
+import type { TrackMemory } from "./web-share-track-memory";
 import { sanitizeMediaRelPath } from "./media-path";
 import {
   cachedMovieFacets,
@@ -1379,11 +1380,12 @@ export function notifyWebShareCloudChange(change: CloudChange): void {
   });
 }
 
-function readTrackMemory(movieId: string): { audio?: TrackChoice; subtitle?: TrackChoice } | null {
+function readTrackMemory(movieId: string): TrackMemory | null {
   const entry = sharedEntry(movieId);
   if (!entry) return null;
   const saved = readMoviePlaybackSettings(entry.relPath);
-  return saved.audio || saved.subtitle ? { audio: saved.audio, subtitle: saved.subtitle } : null;
+  return saved.audio || saved.subtitle || saved.trackNames
+    ? { audio: saved.audio, subtitle: saved.subtitle, names: saved.trackNames } : null;
 }
 
 function readSubtitlePosition(movieId: string): number | undefined {

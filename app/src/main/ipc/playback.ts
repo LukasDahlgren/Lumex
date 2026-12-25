@@ -52,6 +52,7 @@ import { findSidecarSubtitles } from "../sidecar-subtitles";
 import { getLibrarySnapshot, getLocalLibraryEntry, upsertLocalLibraryItem } from "../store";
 import { parseSubtitleAppearance, readSubtitleAppearance, saveSubtitleAppearance } from "../subtitle-appearance";
 import { readHighQualityVideo } from "../video-picture";
+import { hostTrackNames } from "../web-share-track-memory";
 import { prewarmWindowsHdr } from "../windows-hdr";
 import { usesWindowsPlayerSandbox } from "../windows-player";
 import { errorMessage, playerBin, sanitizeRelPath, type IpcContext } from "./shared";
@@ -180,6 +181,7 @@ async function playMovieCore(
           {
             urlForQuality: remoteStreams.canSelectQuality ? remoteStreams.urlForQuality : undefined,
             connection: remoteStreams.connection,
+            trackNames: hostTrackNames(await infoPromise),
           },
         );
         if (launched.ok) releasePendingRemote = undefined;

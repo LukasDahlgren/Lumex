@@ -17,6 +17,7 @@
 #include <cstring>
 #include <atomic>
 #include <chrono>
+#include <map>
 #include <string>
 #include <thread>
 #include "../../resources-libmpv/include/mpv/client.h"
@@ -331,6 +332,8 @@ struct Player {
     std::array<std::wstring, std::size(infoRows)> infoValues;
     std::vector<TrackItem> audioTracks;
     std::vector<TrackItem> subTracks;
+    // Names the viewer gave tracks, by "audio:<id>" or "sub:<id>". Lumex stores them and sends them here.
+    std::map<std::string, std::wstring> trackNames;
     std::string currentAid = "no";
     // Subtitle chooser. Selecting an embedded subtitle track makes mpv's demuxer drop its whole
     // read-ahead and re-read the movie from 10 s back, a stall of seconds on Drive. So at load the
@@ -899,7 +902,7 @@ struct Player {
     bool keyboardMessage(const MSG& message) {
         // [ and ] mark where the intro ends and the credits start. Matched by character, so layouts
         // that type them with AltGr (Swedish, German) work too. Lumex saves them and confirms.
-        if (handle && message.message == WM_CHAR && (message.wParam == L'[' || message.wParam == L']')) {
+        if (handle && !hud.isRenaming() && message.message == WM_CHAR && (message.wParam == L'[' || message.wParam == L']')) {
             notifyLumex("lumex-mark", message.wParam == L'[' ? "intro-end" : "credits-start");
             wakeControls();
             return true;
@@ -913,6 +916,7 @@ struct Player {
             return true;
         }
         if (message.message == WM_KEYDOWN) wakeControls();
+        if (hud.isRenaming()) return hud.renameKey(message);
         if (ctrl || alt) return false;
         if (hud.isUpNextVisible() && !shift) {
             const bool isDown = message.message == WM_KEYDOWN;
@@ -1339,9 +1343,8 @@ struct Player {
                 if (id.empty() || (type != "audio" && type != "sub")) continue;
                 const bool isSub = type == "sub";
                 if (isSub) subChoices.push_back({id, subtitleLanguage(lang), external, forced, commentary, sdh, isDef});
-                TrackItem t{id, type,
-                    buildTrackLabel(id, isSub, lang, codec, profile, channels, forced, sdh, visImp, commentary),
-                    wideString(titleStr.c_str()), isDef, lang};
+                const auto label = buildTrackLabel(id, isSub, lang, codec, profile, channels, forced, sdh, visImp, commentary);
+                TrackItem t{id, type, label, wideString(titleStr.c_str()), isDef, lang, label};
                 if (!isSub) audioTracks.push_back(std::move(t));
                 else if (isDef) defaultSubs.push_back(std::move(t));
                 else otherSubs.push_back(std::move(t));
@@ -1349,8 +1352,32 @@ struct Player {
         }
         for (auto& t : defaultSubs) subTracks.push_back(std::move(t));
         for (auto& t : otherSubs) subTracks.push_back(std::move(t));
-        hud.setTracks(audioTracks, subTracks, currentAid, visibleSub);
+        showTracks();
         if (loaded && subSlotsKnown) syncSubtitles();
+    }
+
+    void showTracks() {
+        for (auto* tracks : {&audioTracks, &subTracks}) {
+            for (auto& track : *tracks) {
+                if (track.id == "no") continue;
+                const auto name = trackNames.find(track.type + ":" + track.id);
+                track.label = name == trackNames.end() ? track.parsedLabel : name->second;
+            }
+        }
+        hud.setTracks(audioTracks, subTracks, currentAid, visibleSub);
+    }
+
+    // Shows the new name at once; Lumex saves it and answers with lumex-track-names.
+    void renameTrack(bool subtitle, const std::string& id, const std::wstring& name) {
+        if (!handle) return;
+        const char* type = subtitle ? "sub" : "audio";
+        if (name.empty()) trackNames.erase(std::string(type) + ":" + id);
+        else trackNames[std::string(type) + ":" + id] = name;
+        showTracks();
+        std::string text(static_cast<size_t>(WideCharToMultiByte(CP_UTF8, 0, name.c_str(), -1, nullptr, 0, nullptr, nullptr)), '\0');
+        WideCharToMultiByte(CP_UTF8, 0, name.c_str(), -1, text.data(), static_cast<int>(text.size()), nullptr, nullptr);
+        const char* args[] = {"script-message", "lumex-rename-track", type, id.c_str(), text.c_str(), nullptr};
+        mpv.command(handle, 0, args);
     }
 
     // "en" or "sv" for the two languages kept ready, from mpv's track language ("eng", "sv-SE", ...).
@@ -1573,6 +1600,9 @@ struct Player {
                 positionCurrent = false;
                 requestedSub.clear();
                 visibleSub = "no";
+                // Track names belong to the previous movie.
+                hud.finishRename(false);
+                trackNames.clear();
                 hud.hideUpNext();
             } else if (event->event_id == MPV_EVENT_FILE_LOADED) {
                 loaded = true;
@@ -1593,6 +1623,17 @@ struct Player {
                 // "lumex-remote-connection show <host> <connected|reconnecting> <bits per second or empty> <latency ms or empty>".
                 if (message && message->num_args >= 2 && std::strcmp(message->args[0], "lumex-remote-connection") == 0) {
                     onRemoteConnection(*message);
+                    continue;
+                }
+                // Lumex: "lumex-track-names <audio|sub> <id> <name>...", every name this movie has.
+                if (message && message->num_args >= 1 && std::strcmp(message->args[0], "lumex-track-names") == 0) {
+                    trackNames.clear();
+                    for (int i = 1; i + 2 < message->num_args; i += 3) {
+                        std::wstring name = wideString(message->args[i + 2]);
+                        if (name.size() > 80) name.resize(80);
+                        if (!name.empty()) trackNames[std::string(message->args[i]) + ":" + message->args[i + 1]] = name;
+                    }
+                    showTracks();
                     continue;
                 }
                 // Lumex: "lumex-skip-prompt <intro|credits|up-next|notice|none> <label>".
@@ -1881,6 +1922,7 @@ struct Player {
                 cancelRenderSync();
                 videoAspect = 0;
                 hud.setLoaded(false);
+                hud.finishRename(false);
                 hud.closePopup();
                 seekPending = false;
                 clearPendingSeek();
@@ -2112,6 +2154,10 @@ LRESULT CALLBACK windowProc(HWND window, UINT msg, WPARAM wParam, LPARAM lParam)
             player->scheduleControls();
         }
         return 0;
+    case WM_CTLCOLOREDIT:
+        if (const auto brush = player->hud.renameColors(reinterpret_cast<HDC>(wParam), reinterpret_cast<HWND>(lParam)))
+            return reinterpret_cast<LRESULT>(brush);
+        break;
     case WM_ACTIVATE:
         if (LOWORD(wParam) == WA_INACTIVE) player->setCursorHidden(false);
         else if (player->handle) player->wakeControls();
@@ -2421,6 +2467,9 @@ int wmain(int argc, wchar_t** argv) {
         if (!player.handle || (player.subSlotsKnown && id == player.visibleSub)) return;
         player.selectSubtitle(id);
     };
+    player.hud.callbacks.onRenameTrack = [&](bool subtitle, const std::string& id, const std::wstring& name) {
+        player.renameTrack(subtitle, id, name);
+    };
     player.hud.callbacks.onSubBrightness = [&](double nits) {
         if (!player.handle) return;
         player.publishSubBrightness(nits);
@@ -2539,7 +2588,7 @@ int wmain(int argc, wchar_t** argv) {
     BOOL result;
     while ((result = GetMessageW(&message, nullptr, 0, 0)) > 0) {
         if (player.keyboardMessage(message)) continue;
-        if (message.message >= WM_KEYFIRST && message.message <= WM_KEYLAST
+        if (message.message >= WM_KEYFIRST && message.message <= WM_KEYLAST && !player.hud.isRenaming()
             && IsDialogMessageW(player.window, &message)) continue;
         TranslateMessage(&message);
         const ULONGLONG dispatchStart = GetTickCount64();

@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { getDataDir } from "./config";
-import { isSharedPath, queueSync } from "./sync-events";
+import { isSharedPath, queueSync, TRACK_NAMES_ENDPOINT } from "./sync-events";
 import type { OverlayTrack } from "../shared/types";
 import { SUBTITLE_POSITION_MAX, SUBTITLE_POSITION_MIN } from "./subtitle-position";
 import { validPicture, type PictureSettings } from "./video-picture";
@@ -30,6 +31,25 @@ export interface TrackChoice {
   ordinal?: number;
 }
 
+/** A name the viewer gave an audio or subtitle track, shown instead of the label the players build. */
+export interface TrackName {
+  /** Identifies the track by its description, so the name survives shifted track ids (see trackKeys). */
+  key: string;
+  type: OverlayTrack["type"];
+  /** The track as it was when named, for Web Sharing, whose track lists carry less detail. */
+  track: TrackChoice;
+  /** Empty when the name was removed; kept so an older rename from another computer cannot bring it back. */
+  name: string;
+  updatedAt: string;
+}
+
+/** A name matched to a track id of the open movie. */
+export interface NamedTrack {
+  type: OverlayTrack["type"];
+  id: number;
+  name: string;
+}
+
 export interface MoviePlaybackSettings {
   /** Legacy: the subtitle track id chosen before tracks were remembered by description. */
   subtitleTrack?: string;
@@ -42,6 +62,34 @@ export interface MoviePlaybackSettings {
   subtitle?: TrackChoice;
   /** Brightness, contrast, gamma and saturation adjustments for this movie. */
   picture?: PictureSettings;
+  trackNames?: TrackName[];
+}
+
+const MAX_TRACK_NAME = 80;
+const MAX_TRACK_NAMES = 256;
+
+/** One bounded line of text; "" when nothing readable is left. */
+export function cleanTrackName(value: unknown): string {
+  if (typeof value !== "string") return "";
+  const line = (text: string) => text.replace(/\p{Cs}/gu, "").replace(/[\p{Cc}\s]+/gu, " ").trim();
+  // Cleaned again after the cut, which can split a character or leave a trailing space.
+  return line(line(value).slice(0, MAX_TRACK_NAME));
+}
+
+function validTrackName(raw: unknown): TrackName | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const value = raw as Record<string, unknown>;
+  if (typeof value.key !== "string" || !/^[0-9a-f]{32}$/.test(value.key)) return undefined;
+  if (value.type !== "audio" && value.type !== "sub") return undefined;
+  if (typeof value.name !== "string" || typeof value.updatedAt !== "string" || !Number.isFinite(Date.parse(value.updatedAt))) return undefined;
+  const track = validTrackChoice(value.track);
+  if (!track || track.off) return undefined;
+  return { key: value.key, type: value.type, track, name: cleanTrackName(value.name), updatedAt: value.updatedAt.slice(0, 40) };
+}
+
+function validTrackNames(raw: unknown): TrackName[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, MAX_TRACK_NAMES).map(validTrackName).filter((entry): entry is TrackName => entry !== undefined);
 }
 
 function text(value: unknown, max: number): string | undefined {
@@ -84,6 +132,8 @@ export function validMovieSettings(raw: unknown): MoviePlaybackSettings {
   if (subtitle) out.subtitle = subtitle;
   const picture = validPicture(value.picture);
   if (picture) out.picture = picture;
+  const trackNames = validTrackNames(value.trackNames);
+  if (trackNames.length) out.trackNames = trackNames;
   return out;
 }
 
@@ -169,6 +219,58 @@ export function resolveTrackChoice(tracks: readonly KnownTrack[], type: OverlayT
   return String(candidates[0].id);
 }
 
+/**
+ * A key per track, from what describes it instead of its id, which shifts when the file is replaced.
+ * Tracks with the same description are told apart by their order. External tracks that are not
+ * Lumex's sidecars have no key.
+ */
+function trackKeys(tracks: readonly KnownTrack[]): Map<KnownTrack, string> {
+  const seen = new Map<string, number>();
+  const keys = new Map<KnownTrack, string>();
+  for (const track of tracks) {
+    if (track.external && !track.externalName) continue;
+    const lang = primaryLanguage(track.lang);
+    const identity = JSON.stringify(track.externalName ? [track.type, track.externalName.toLowerCase()] : [
+      track.type,
+      ["und", "mul", "zxx"].includes(lang) ? "" : lang,
+      // The players cut long titles at slightly different places.
+      (track.title ?? "").replace(/[\p{Cc}\s]+/gu, " ").trim().slice(0, 140),
+      track.codec ?? "",
+      Boolean(track.forced),
+    ]);
+    const ordinal = seen.get(identity) ?? 0;
+    seen.set(identity, ordinal + 1);
+    keys.set(track, createHash("sha256").update(`${identity}#${ordinal}`).digest("hex").slice(0, 32));
+  }
+  return keys;
+}
+
+/** The tracks of the open movie that have a name. */
+export function resolveTrackNames(tracks: readonly KnownTrack[], names: readonly TrackName[] | undefined): NamedTrack[] {
+  if (!names?.length) return [];
+  const byKey = new Map(names.map((entry) => [entry.key, entry.name]));
+  const out: NamedTrack[] = [];
+  for (const [track, key] of trackKeys(tracks)) {
+    const name = byKey.get(key);
+    if (name) out.push({ type: track.type, id: track.id, name });
+  }
+  return out;
+}
+
+const trackNameListeners = new Set<(movie: string) => void>();
+
+/** Called when a movie's track names change here or on another computer. Returns the unsubscribe function. */
+export function onTrackNamesChange(listener: (movie: string) => void): () => void {
+  trackNameListeners.add(listener);
+  return () => { trackNameListeners.delete(listener); };
+}
+
+function trackNamesChanged(movie: string): void {
+  for (const listener of [...trackNameListeners]) {
+    try { listener(movie); } catch { /* A player must not interrupt saving. */ }
+  }
+}
+
 function settingsFilePath(): string {
   return path.join(getDataDir(), "movie-playback-settings.json");
 }
@@ -210,6 +312,66 @@ export function saveMoviePlaybackSettings(movie: string, patch: MoviePlaybackSet
       updatedAt: new Date().toISOString(),
     });
   }
+}
+
+function queueTrackName(movie: string, entry: TrackName): void {
+  queueSync(TRACK_NAMES_ENDPOINT, { path: movie, ...entry });
+}
+
+/** Names a track of the open movie on every Lumex player. An empty name brings the original label back. */
+export function saveTrackName(movie: string, tracks: readonly KnownTrack[], type: OverlayTrack["type"], id: string, rawName: string): void {
+  const track = tracks.find((t) => t.type === type && String(t.id) === id);
+  const key = track && trackKeys(tracks).get(track);
+  const choice = describeTrack(tracks, type, id);
+  if (!movie || !key || !choice || choice.off) return;
+  const name = cleanTrackName(rawName);
+  const all = readAll();
+  const previous = validMovieSettings(Object.hasOwn(all, movie) ? all[movie] : undefined);
+  const names = previous.trackNames ?? [];
+  const old = names.find((entry) => entry.key === key);
+  if ((old?.name ?? "") === name) return;
+  // The newest rename wins on every computer, also when another one's clock runs ahead of this one's.
+  const updatedAt = new Date(Math.max(Date.now(), old ? Date.parse(old.updatedAt) + 1 : 0)).toISOString();
+  const entry: TrackName = { key, type, track: choice, name, updatedAt };
+  const next = { ...previous, trackNames: [...names.filter((other) => other.key !== key), entry].slice(-MAX_TRACK_NAMES) };
+  Object.defineProperty(all, movie, { value: next, enumerable: true, configurable: true, writable: true });
+  try { writeAll(all); } catch { return; /* Persistence must not interrupt playback. */ }
+  queueTrackName(movie, entry);
+  trackNamesChanged(movie);
+}
+
+/** Send every saved name, for a sync server that has not received this computer's names yet. */
+export function queueAllTrackNames(): void {
+  for (const [movie, raw] of Object.entries(readAll())) {
+    if (!isSharedPath(movie)) continue;
+    for (const entry of validMovieSettings(raw).trackNames ?? []) queueTrackName(movie, entry);
+  }
+}
+
+/** Merge names from the other computers; the newest change to each track wins. */
+export function applySyncedTrackNames(raw: unknown): void {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return;
+  const all = readAll();
+  const changed: string[] = [];
+  for (const [movie, entries] of Object.entries(raw as Record<string, unknown>)) {
+    if (!isSharedPath(movie)) continue;
+    const previous = validMovieSettings(Object.hasOwn(all, movie) ? all[movie] : undefined);
+    const names = new Map((previous.trackNames ?? []).map((entry) => [entry.key, entry]));
+    let updated = false;
+    for (const entry of validTrackNames(entries)) {
+      const old = names.get(entry.key);
+      if (old && (old.name === entry.name || Date.parse(old.updatedAt) > Date.parse(entry.updatedAt))) continue;
+      names.set(entry.key, entry);
+      updated = true;
+    }
+    if (!updated) continue;
+    const value = { ...previous, trackNames: [...names.values()].slice(-MAX_TRACK_NAMES) };
+    Object.defineProperty(all, movie, { value, enumerable: true, configurable: true, writable: true });
+    changed.push(movie);
+  }
+  if (!changed.length) return;
+  try { writeAll(all); } catch { return; /* Persistence must not interrupt sync. */ }
+  changed.forEach(trackNamesChanged);
 }
 
 export function getPlaybackTracksSyncBootstrap(): Record<string, { audio?: TrackChoice; subtitle?: TrackChoice }> {

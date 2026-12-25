@@ -261,6 +261,8 @@ export interface WebShareTrack {
   label: string; // e.g. "English · 5.1 · E-AC-3"
   language?: string; // BCP-47 / ISO 639 as found
   default?: boolean;
+  /** `label` is a name the viewer gave the track in the desktop player; show it as is. */
+  renamed?: boolean;
 }
 
 export interface WebShareAudioTrack extends WebShareTrack {

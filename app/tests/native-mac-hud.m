@@ -7,10 +7,14 @@
 @property NSArray<NSString *> *lastCommand;
 @property NSMutableArray<NSArray<NSString *> *> *commands;
 @property NSDictionary *mockStats;
+@property NSDictionary *lastRename;
 @end
 @implementation RecordingPlayer
 - (void)command:(NSArray<NSString *> *)arguments { self.lastCommand = arguments; if (!self.commands) self.commands = [NSMutableArray new]; [self.commands addObject:arguments]; }
 - (void)selectSubtitle:(NSString *)trackId { [self command:@[@"lumex-select-sub", trackId]]; }
+- (void)sendNotification:(NSString *)method params:(NSDictionary *)params {
+    if ([params[@"type"] isEqual:@"rename-track"]) self.lastRename = params;
+}
 - (NSDictionary *)currentStatsDictionary { return self.mockStats ?: @{}; }
 @end
 
@@ -192,6 +196,40 @@ int main(void) {
             [rows.lastObject performClick:nil];
             rows = trackRows(hud);
             require(rows.count == 5, @"Restoring filter must hide other languages");
+            // Right-click turns a row into a text field holding its label.
+            NSString *renameId = @"4", *renameKey = sub ? @"sub:4" : @"audio:4";
+            TrackRowButton *unknown = (TrackRowButton *)rows[3];
+            NSString *parsed = unknown.title;
+            NSTextView *editor = [NSTextView new];
+            NSEvent *rightClick = [NSEvent mouseEventWithType:NSEventTypeRightMouseDown location:NSZeroPoint modifierFlags:0
+                timestamp:0 windowNumber:0 context:nil eventNumber:0 clickCount:1 pressure:1];
+            [(TrackRowButton *)rows[0] rightMouseDown:rightClick];
+            require(!hud.renameField, @"Off cannot be renamed");
+            commandCount = player.commands.count;
+            [unknown rightMouseDown:rightClick];
+            require([hud.renameField.stringValue isEqual:parsed], @"The rename field must hold the shown label");
+            hud.renameField.stringValue = @"  Director commentary ";
+            [hud control:hud.renameField textView:editor doCommandBySelector:@selector(insertNewline:)];
+            require(!hud.renameField && unknown.alphaValue == 1 && [unknown.title isEqual:@"Director commentary"] && [unknown.toolTip containsString:parsed], @"Enter must show the new name");
+            NSDictionary *sent = @{@"type":@"rename-track", @"track":sub ? @"sub" : @"audio", @"id":renameId, @"name":@"Director commentary"};
+            require([player.lastRename isEqual:sent], @"Enter must report the new name");
+            require(player.commands.count == commandCount && hud.popover == originalPopover, @"Renaming must not select a track");
+            player.lastRename = nil;
+            [unknown rightMouseDown:rightClick];
+            hud.renameField.stringValue = @"Discarded";
+            [hud control:hud.renameField textView:editor doCommandBySelector:@selector(cancelOperation:)];
+            require(!hud.renameField && !player.lastRename && [unknown.title isEqual:@"Director commentary"], @"Esc must keep the old name");
+            [unknown rightMouseDown:rightClick];
+            [hud finishTrackRename:YES];
+            require(!player.lastRename, @"An unchanged name must not be sent");
+            [unknown rightMouseDown:rightClick];
+            hud.renameField.stringValue = @"";
+            [hud finishTrackRename:YES];
+            require([player.lastRename[@"name"] isEqual:@""] && [unknown.title isEqual:parsed], @"An empty name must restore the parsed label");
+            player.trackNames = @{renameKey:@"From another computer"};
+            [hud refreshTrackNames];
+            require([unknown.title isEqual:@"From another computer"], @"Synced names must show in the open list");
+            player.trackNames = nil; [hud refreshTrackNames];
             NSButton *choice = rows[1];
             NSString *expectedId = sub ? @"2" : @"1";
             [choice performClick:nil];

@@ -1,7 +1,7 @@
 // Bridges Web Sharing track ids ("a0", "s2") and the desktop player's per-movie track memory
 // (movie-playback-settings.ts), so a choice made on the TV app or the desktop carries over to the other.
 import type { WebShareAudioTrack, WebShareSubtitleTrack } from "../shared/web-share-protocol";
-import { sameLanguage, type TrackChoice } from "./movie-playback-settings";
+import { cleanTrackName, sameLanguage, type NamedTrack, type TrackChoice, type TrackName } from "./movie-playback-settings";
 
 /** Embedded tracks only: "a3" / "s3" are the 4th audio / subtitle stream, which mpv numbers 4. */
 function streamOrdinal(id: string, prefix: "a" | "s"): number | null {
@@ -67,4 +67,42 @@ export function resolveWebTrack(tracks: readonly Track[], type: "audio" | "sub",
   const sameLanguageTracks = embedded.filter((t) => sameLanguage(t.language, choice.lang));
   const byOrdinal = choice.ordinal !== undefined ? sameLanguageTracks[choice.ordinal] : undefined;
   return byOrdinal && candidates.includes(byOrdinal) ? byOrdinal.id : candidates[0].id;
+}
+
+/** What the desktop player remembers about a movie's tracks. */
+export interface TrackMemory {
+  audio?: TrackChoice;
+  subtitle?: TrackChoice;
+  names?: readonly TrackName[];
+}
+
+/**
+ * Shows the names given in the desktop player. Unlike a remembered choice, a name is dropped when
+ * its track is not clearly the same one: a wrong name is worse than the original label.
+ */
+export function applyTrackNames<T extends Track>(tracks: T[], type: "audio" | "sub", names: readonly TrackName[] | undefined): T[] {
+  const prefix = type === "audio" ? "a" : "s";
+  const labels = new Map<string, string>();
+  for (const { type: named, track: choice, name } of names ?? []) {
+    if (named !== type || !name || choice.external) continue;
+    const sameLanguageTracks = tracks.filter((t) => streamOrdinal(t.id, prefix) !== null && sameLanguage(t.language, choice.lang));
+    const matches = (t: T | undefined) => t !== undefined && Boolean(t.forced) === Boolean(type === "sub" && choice.forced) &&
+      (type === "sub" || !choice.codec || !codecNameFromLabel(t.codec) || codecNameFromLabel(t.codec) === choice.codec);
+    const track = [
+      sameLanguageTracks.find((t) => streamOrdinal(t.id, prefix) === (choice.id ?? 0) - 1),
+      choice.ordinal !== undefined ? sameLanguageTracks[choice.ordinal] : undefined,
+    ].find(matches);
+    if (track && !labels.has(track.id)) labels.set(track.id, name);
+  }
+  return tracks.map((t) => labels.has(t.id) ? { ...t, label: labels.get(t.id)!, renamed: true } : t);
+}
+
+/** The names a remote host gives a movie's embedded tracks, by the ids mpv uses for them. */
+export function hostTrackNames(info: { audioTracks?: Track[]; subtitleTracks?: Track[] } | null): NamedTrack[] {
+  const named = (tracks: Track[] | undefined, type: "audio" | "sub") => (Array.isArray(tracks) ? tracks : []).flatMap((t): NamedTrack[] => {
+    const ordinal = t?.renamed === true ? streamOrdinal(String(t.id), type === "audio" ? "a" : "s") : null;
+    const name = ordinal === null ? "" : cleanTrackName(t.label);
+    return name ? [{ type, id: ordinal! + 1, name }] : [];
+  });
+  return [...named(info?.audioTracks, "audio"), ...named(info?.subtitleTracks, "sub")];
 }
