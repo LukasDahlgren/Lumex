@@ -1,0 +1,4108 @@
+diff --git a/app/lumex@2.0.12 b/app/lumex@2.0.12
+deleted file mode 100644
+index e69de29..0000000
+diff --git a/app/native/mac/cinema-controls.h b/app/native/mac/cinema-controls.h
+index c5723b2..8d4cbb5 100644
+--- a/app/native/mac/cinema-controls.h
++++ b/app/native/mac/cinema-controls.h
+@@ -1,5 +1,5 @@
+ // Included by main.m only; part of its single translation unit.
+-// Keep AppKit's slider tracking and keyboard accessibility with the Lua visual geometry.
++// Keep AppKit's slider tracking and keyboard accessibility with the cinema visual geometry.
+ @interface CinemaSliderCell : NSSliderCell
+ @property CGFloat visualScale;
+ @end
+diff --git a/app/native/mac/main.m b/app/native/mac/main.m
+index ae60364..f4479b8 100644
+--- a/app/native/mac/main.m
++++ b/app/native/mac/main.m
+@@ -107,8 +107,6 @@ static void check(int result, const char *operation) {
+     }
+ }
+ 
+-// Lua-only options (scripts, ytdl, OSC). The pinned libmpv is built without Lua or
+-// JavaScript, so these options do not exist there and the feature is already gone.
+ // Lumex sizes the in-memory playback buffers from installed RAM (playback-memory.ts) and passes
+ // them in the environment. Missing or out-of-range values keep the smallest (default) sizes.
+ static long bufferSetting(BOOL hosted, const char *name, long minValue, long maxValue) {
+@@ -726,16 +724,13 @@ - (NSDictionary *)currentWindowStateDictionary {
+     BOOL visible = win ? (win.isVisible && !win.isMiniaturized) : NO;
+     BOOL miniaturized = win ? win.isMiniaturized : NO;
+     BOOL focused = win ? (win.isKeyWindow || NSApp.isActive) : NO;
+-    NSButton *closeBtn = win ? [win standardWindowButton:NSWindowCloseButton] : nil;
+     return @{
+-        @"nativeWindowButtons": (closeBtn && !closeBtn.hidden && !closeBtn.superview.hidden) ? @YES : @NO,
+         @"nativeHUD": (self.hud.window == win) ? @YES : @NO,
+         @"keyWindow": @(win.isKeyWindow),
+         @"applicationActive": @(NSApp.isActive),
+         @"hudHidden": @(self.hud.bottom.hidden),
+         @"cursorHiddenByHUD": @(self.hud.ownsHiddenCursor),
+         @"nativeHUDMatchesContent": (self.hud && NSEqualRects(self.hud.frame, win.contentView.bounds)) ? @YES : @NO,
+-        @"nativeToolbar": win.toolbar ? @YES : @NO,
+         @"fullscreenToolbarAutoHides": (fullscreen || (NSApp.currentSystemPresentationOptions & NSApplicationPresentationAutoHideToolbar)) ? @YES : @NO,
+         @"contentTopInset": win ? @(NSMaxY(win.contentView.frame) - NSMaxY(win.contentLayoutRect)) : @0,
+         @"fullscreen": fullscreen ? @YES : @NO,
+@@ -746,11 +741,7 @@ - (NSDictionary *)currentWindowStateDictionary {
+         @"focused": focused ? @YES : @NO,
+         @"moving": self.windowMoving ? @YES : @NO,
+         @"boundsX": @(boundsX), @"boundsY": @(boundsY),
+-        @"boundsWidth": @(round(frame.size.width)), @"boundsHeight": @(round(frame.size.height)),
+-        @"x": @(frame.origin.x), @"y": @(frame.origin.y),
+-        @"width": @(frame.size.width), @"height": @(frame.size.height),
+-        @"screenX": @(available.origin.x), @"screenY": @(available.origin.y),
+-        @"screenWidth": @(available.size.width), @"screenHeight": @(available.size.height)
++        @"boundsWidth": @(round(frame.size.width)), @"boundsHeight": @(round(frame.size.height))
+     };
+ }
+ 
+@@ -1477,64 +1468,6 @@ - (void)handleRpcLine:(NSData *)line {
+         return;
+     }
+ 
+-    if ([method isEqualToString:@"setVolume"]) {
+-        if (![params[@"volume"] isKindOfClass:NSNumber.class]) {
+-            [self sendRpcError:requestId code:-32602 message:@"Invalid volume"];
+-            return;
+-        }
+-        double v = [params[@"volume"] doubleValue];
+-        if (!isfinite(v) || v < 0 || v > 150) {
+-            [self sendRpcError:requestId code:-32602 message:@"Invalid volume"];
+-            return;
+-        }
+-        int res = mpv_set_property_async(self.mpv, 0, "volume", MPV_FORMAT_DOUBLE, &v);
+-        if (res < 0) [self sendRpcError:requestId code:-32000 message:[NSString stringWithUTF8String:mpv_error_string(res)]];
+-        else [self sendRpcResult:requestId result:@{ @"ok": @YES }];
+-        return;
+-    }
+-
+-    if ([method isEqualToString:@"setMute"]) {
+-        if (![params[@"mute"] isKindOfClass:NSNumber.class]) {
+-            [self sendRpcError:requestId code:-32602 message:@"Invalid mute"];
+-            return;
+-        }
+-        int flag = [params[@"mute"] boolValue] ? 1 : 0;
+-        int res = mpv_set_property_async(self.mpv, 0, "mute", MPV_FORMAT_FLAG, &flag);
+-        if (res < 0) [self sendRpcError:requestId code:-32000 message:[NSString stringWithUTF8String:mpv_error_string(res)]];
+-        else [self sendRpcResult:requestId result:@{ @"ok": @YES }];
+-        return;
+-    }
+-
+-    if ([method isEqualToString:@"toggleMute"]) {
+-        const char *args[] = { "cycle", "mute", NULL };
+-        int res = mpv_command_async(self.mpv, 0, args);
+-        if (res < 0) [self sendRpcError:requestId code:-32000 message:[NSString stringWithUTF8String:mpv_error_string(res)]];
+-        else [self sendRpcResult:requestId result:@{ @"ok": @YES }];
+-        return;
+-    }
+-
+-    if ([method isEqualToString:@"seekRelative"]) {
+-        if (![params[@"deltaSec"] isKindOfClass:NSNumber.class]) {
+-            [self sendRpcError:requestId code:-32602 message:@"Invalid deltaSec"];
+-            return;
+-        }
+-        double delta = [params[@"deltaSec"] doubleValue];
+-        if (!isfinite(delta) || fabs(delta) > 86400) {
+-            [self sendRpcError:requestId code:-32602 message:@"Invalid deltaSec"];
+-            return;
+-        }
+-        if ([self joinSkip:delta]) {
+-            [self sendRpcResult:requestId result:@{ @"ok": @YES }];
+-            return;
+-        }
+-        NSString *deltaStr = [NSString stringWithFormat:@"%g", delta];
+-        const char *args[] = { "seek", deltaStr.UTF8String, "relative", NULL };
+-        int res = mpv_command_async(self.mpv, 0, args);
+-        if (res < 0) [self sendRpcError:requestId code:-32000 message:[NSString stringWithUTF8String:mpv_error_string(res)]];
+-        else [self sendRpcResult:requestId result:@{ @"ok": @YES }];
+-        return;
+-    }
+-
+     if ([method isEqualToString:@"setPicture"]) {
+         // All four values are required, as integers in mpv's -100..100 range.
+         for (NSInteger i = 0; i < PictureCount; i++) {
+@@ -1625,12 +1558,10 @@ - (void)handleRpcLine:(NSData *)line {
+         }
+         self.subBrightness = brightness;
+         NSString *valStr = [NSString stringWithFormat:@"%.0f", brightness];
+-        {
+-            [self command:@[@"set", @"sub-hdr-peak", valStr]];
+-            [self command:@[@"set", @"image-subs-hdr-peak", valStr]];
+-        }
+-        const char *args[] = { "set", "sub-hdr-peak", valStr.UTF8String, NULL };
+-        int res = mpv_command_async(self.mpv, 0, args);
++        const char *textArgs[] = { "set", "sub-hdr-peak", valStr.UTF8String, NULL };
++        const char *imgArgs[] = { "set", "image-subs-hdr-peak", valStr.UTF8String, NULL };
++        int res = mpv_command_async(self.mpv, 0, textArgs);
++        if (res >= 0) res = mpv_command_async(self.mpv, 0, imgArgs);
+         if (res < 0) [self sendRpcError:requestId code:-32000 message:[NSString stringWithUTF8String:mpv_error_string(res)]];
+         else [self sendRpcResult:requestId result:@{ @"ok": @YES }];
+         return;
+@@ -1646,44 +1577,6 @@ - (void)handleRpcLine:(NSData *)line {
+         return;
+     }
+ 
+-    if ([method isEqualToString:@"setCursorHidden"]) {
+-        BOOL hidden = [params[@"hidden"] isKindOfClass:NSNumber.class] && [params[@"hidden"] boolValue];
+-        NSWindow *win = [self activeWindow];
+-        NSView *content = win.contentView;
+-        NSPoint point = content ? [content convertPoint:win.mouseLocationOutsideOfEventStream fromView:nil] : NSZeroPoint;
+-        BOOL shouldHide = hidden && win && win.isVisible && !win.isMiniaturized
+-            && content && NSPointInRect(point, content.bounds);
+-        [NSCursor setHiddenUntilMouseMoves:shouldHide];
+-        [self sendRpcResult:requestId result:@{ @"ok": @YES }];
+-        return;
+-    }
+-
+-    if ([method isEqualToString:@"minimize"]) {
+-        [[self activeWindow] miniaturize:nil];
+-        [self sendWindowStateForce:YES];
+-        [self sendRpcResult:requestId result:@{ @"ok": @YES }];
+-        return;
+-    }
+-
+-    if ([method isEqualToString:@"moveWindow"]) {
+-        NSWindow *win = [self activeWindow];
+-        if (win && ![self isWindowFullscreen:win] &&
+-            [params[@"dx"] isKindOfClass:NSNumber.class] &&
+-            [params[@"dy"] isKindOfClass:NSNumber.class]) {
+-            double dx = [params[@"dx"] doubleValue];
+-            double dy = [params[@"dy"] doubleValue];
+-            if (isfinite(dx) && isfinite(dy) && fabs(dx) <= 4000 && fabs(dy) <= 4000) {
+-                NSRect frame = win.frame;
+-                frame.origin.x += dx;
+-                frame.origin.y -= dy;
+-                [win setFrameOrigin:frame.origin];
+-                [self sendWindowStateForce:NO];
+-            }
+-        }
+-        [self sendRpcResult:requestId result:@{ @"ok": @YES }];
+-        return;
+-    }
+-
+     if ([method isEqualToString:@"focus"]) {
+         [self applicationShouldHandleReopen:NSApp hasVisibleWindows:[self activeWindow].visible];
+         [self sendWindowStateForce:YES];
+@@ -1919,14 +1812,14 @@ - (void)setPicture:(NSString *)property value:(NSInteger)value {
+     self.picture[property] = @(value); // The observer confirms it; this keeps the HUD labels current.
+     [self command:@[@"set", property, [NSString stringWithFormat:@"%ld", (long)value]]];
+ }
+-// Restored by Lumex, or chosen in the Subtitles popover's settings; status reports it so Lumex saves it.
+-// Same values as applySubtitleStyle in lumex-player.cpp. sub-back-color is also sub-shadow-color:
+-// the soft shadow without the box, the box itself with it.
+ - (void)selectRemoteQuality:(NSString *)quality {
+     if (!quality.length) return;
+     [self sendNotification:@"event" params:@{ @"type": @"select-quality", @"quality": quality }];
+ }
+ 
++// Restored by Lumex, or chosen in the Subtitles popover's settings; status reports it so Lumex saves it.
++// Same values as applySubtitleStyle in lumex-player.cpp. sub-back-color is also sub-shadow-color:
++// the soft shadow without the box, the box itself with it.
+ - (void)setSubtitleYellow:(BOOL)yellow background:(BOOL)background {
+     self.subYellow = yellow;
+     self.subBackground = background;
+diff --git a/app/scripts/build-store.ps1 b/app/scripts/build-store.ps1
+index 7eec117..cd726fc 100644
+--- a/app/scripts/build-store.ps1
++++ b/app/scripts/build-store.ps1
+@@ -16,17 +16,6 @@ try {
+     & npm.cmd run build
+     if ($LASTEXITCODE -ne 0) { throw "Lumex build failed with exit code $LASTEXITCODE." }
+ 
+-    $archive = Join-Path $stage 'mpv.zip'
+-    $mpvUrl = 'https://github.com/mpv-player/mpv/releases/download/v0.42.0/mpv-v0.42.0-x86_64-w64-mingw32-full.zip'
+-    & curl.exe --fail --location --silent --show-error --retry 2 --max-time 120 --output $archive $mpvUrl
+-    if ($LASTEXITCODE -ne 0) { throw "Windows mpv download failed with exit code $LASTEXITCODE." }
+-    $expected = 'c7d4ff6a67dd33659f71d81efa56335fea2213c7522fd67235f3abf0d9ea1dbd'
+-    if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
+-        throw 'Windows mpv archive failed SHA-256 verification.'
+-    }
+-    $mpv = Join-Path $stage 'mpv'
+-    Expand-Archive -LiteralPath $archive -DestinationPath $mpv
+-
+     $config = @{
+         extends = Join-Path $appRoot 'electron-builder.yml'
+         directories = @{ output = 'release/store' }
+diff --git a/app/scripts/copy-renderer.mjs b/app/scripts/copy-renderer.mjs
+index 95351ba..1a1d88d 100644
+--- a/app/scripts/copy-renderer.mjs
++++ b/app/scripts/copy-renderer.mjs
+@@ -1,5 +1,5 @@
+ import { buildMacPlayer } from "./build-mac-player.mjs";
+-import { cpSync, existsSync, mkdirSync, rmSync } from "node:fs";
++import { cpSync, mkdirSync, rmSync } from "node:fs";
+ import path from "node:path";
+ import { fileURLToPath } from "node:url";
+ 
+@@ -10,34 +10,28 @@ const distRenderer = path.join(appRoot, "dist", "renderer");
+ const srcWebShare = path.join(appRoot, "src", "web-share");
+ const distWebShare = path.join(appRoot, "dist", "web-share");
+ 
+-if (existsSync(srcRenderer)) {
+-  mkdirSync(distRenderer, { recursive: true });
+-  cpSync(srcRenderer, distRenderer, { recursive: true });
+-  cpSync(path.join(appRoot, "fonts", "LumexSubtitles.ttf"), path.join(distRenderer, "subtitle-preview.ttf"));
+-}
+-
+-if (existsSync(srcWebShare)) {
+-  // Start clean so pages deleted from src/web-share are not still served from dist.
+-  rmSync(distWebShare, { recursive: true, force: true });
+-  mkdirSync(distWebShare, { recursive: true });
+-  cpSync(srcWebShare, distWebShare, { recursive: true });
+-
+-  // The home page (app.html) loads its modules and stylesheet from /assets/app-ui/ and the app icon.
+-  const webShareAppUi = path.join(srcWebShare, "app-ui");
+-  if (existsSync(webShareAppUi)) {
+-    const destAppUi = path.join(distWebShare, "assets", "app-ui");
+-    mkdirSync(destAppUi, { recursive: true });
+-    cpSync(webShareAppUi, destAppUi, { recursive: true });
+-  }
+-  const destWebRenderer = path.join(distWebShare, "assets", "renderer");
+-  mkdirSync(destWebRenderer, { recursive: true });
+-  cpSync(path.resolve(appRoot, "build", "icons", "icon.png"), path.join(destWebRenderer, "icon.png"));
+-  // The movie page's facts line shows the desktop's Dolby Vision and HDR marks.
+-  const destFormatLogos = path.join(destWebRenderer, "format-logos");
+-  mkdirSync(destFormatLogos, { recursive: true });
+-  for (const name of ["dolby-vision.png", "hdr.svg"]) {
+-    cpSync(path.join(srcRenderer, "format-logos", name), path.join(destFormatLogos, name));
+-  }
++mkdirSync(distRenderer, { recursive: true });
++cpSync(srcRenderer, distRenderer, { recursive: true });
++cpSync(path.join(appRoot, "fonts", "LumexSubtitles.ttf"), path.join(distRenderer, "subtitle-preview.ttf"));
++
++// Start clean so pages deleted from src/web-share are not still served from dist.
++rmSync(distWebShare, { recursive: true, force: true });
++mkdirSync(distWebShare, { recursive: true });
++cpSync(srcWebShare, distWebShare, { recursive: true });
++
++// The home page (app.html) loads its modules and stylesheet from /assets/app-ui/ and the app icon.
++const webShareAppUi = path.join(srcWebShare, "app-ui");
++const destAppUi = path.join(distWebShare, "assets", "app-ui");
++mkdirSync(destAppUi, { recursive: true });
++cpSync(webShareAppUi, destAppUi, { recursive: true });
++const destWebRenderer = path.join(distWebShare, "assets", "renderer");
++mkdirSync(destWebRenderer, { recursive: true });
++cpSync(path.resolve(appRoot, "build", "icons", "icon.png"), path.join(destWebRenderer, "icon.png"));
++// The movie page's facts line shows the desktop's Dolby Vision and HDR marks.
++const destFormatLogos = path.join(destWebRenderer, "format-logos");
++mkdirSync(destFormatLogos, { recursive: true });
++for (const name of ["dolby-vision.png", "hdr.svg"]) {
++  cpSync(path.join(srcRenderer, "format-logos", name), path.join(destFormatLogos, name));
+ }
+ 
+ // hls.js is vendored (no CDN) and only loaded by player.js when HLS delivery needs it.
+diff --git a/app/scripts/media-provenance.mjs b/app/scripts/media-provenance.mjs
+index 50ad08b..bc6eb08 100644
+--- a/app/scripts/media-provenance.mjs
++++ b/app/scripts/media-provenance.mjs
+@@ -570,7 +570,7 @@ export function selectLibmpvRelease(releaseData) {
+ }
+ 
+ /**
+- * Parse a stable `vX.Y.Z` release from the mpv-player/mpv latest-release payload.
++ * Parse a stable `vX.Y.Z` release from the video-dev/hls.js latest-release payload.
+  * Returns null when there is no payload or the tag is not a stable release.
+  */
+ export function selectHlsJsRelease(releaseData) {
+diff --git a/app/scripts/start-browser-share.mjs b/app/scripts/start-browser-share.mjs
+index 0221fed..cbe7dcf 100644
+--- a/app/scripts/start-browser-share.mjs
++++ b/app/scripts/start-browser-share.mjs
+@@ -22,7 +22,6 @@ function findInstalledExecutable() {
+     const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+     const programFiles = process.env.ProgramFiles || "C:\\Program Files";
+     const candidates = [
+-      path.join(localAppData, "Programs", "lumex", "Lumex.exe"),
+       path.join(localAppData, "Programs", "Lumex", "Lumex.exe"),
+       path.join(programFiles, "Lumex", "Lumex.exe"),
+     ];
+diff --git a/app/scripts/update-win.mjs b/app/scripts/update-win.mjs
+index 77cbad6..2889c14 100644
+--- a/app/scripts/update-win.mjs
++++ b/app/scripts/update-win.mjs
+@@ -56,12 +56,6 @@ function isLumexRunning() {
+   return res.status === 0 && /"Lumex\.exe"/i.test(res.stdout || "");
+ }
+ 
+-/**
+- * True when a running Lumex has Browser access on: its viewer listener (127.0.0.1:47102, see
+- * web-share-viewer-server.ts) is up, or it was started with --browser-share. The command line alone
+- * is not enough: Windows hides it for a Lumex the logon auto-host task started, and Browser access
+- * can be turned on from the tray.
+- */
+ function cleanPowerShellEnv(extra = {}) {
+   // Clean PSModulePath so Windows PowerShell 5.1 loads its own modules when started from PowerShell 7.
+   const env = { ...process.env, ...extra };
+@@ -87,6 +81,12 @@ function isAutoHostTaskEnabled() {
+   return res.status === 0 && (res.stdout || "").trim() === "enabled";
+ }
+ 
++/**
++ * True when a running Lumex has Browser access on: its viewer listener (127.0.0.1:47102, see
++ * web-share-viewer-server.ts) is up, or it was started with --browser-share. The command line alone
++ * is not enough: Windows hides it for a Lumex the logon auto-host task started, and Browser access
++ * can be turned on from the tray.
++ */
+ function isBrowserShareRunning() {
+   const res = spawnSync(
+     "powershell.exe",
+diff --git a/app/src/main/browser-share-lifecycle.ts b/app/src/main/browser-share-lifecycle.ts
+index babae07..d4b8585 100644
+--- a/app/src/main/browser-share-lifecycle.ts
++++ b/app/src/main/browser-share-lifecycle.ts
+@@ -32,7 +32,6 @@ export interface QuitConfirmRequest {
+ 
+ export interface QuitConfirmContent {
+   title: string;
+-  heading: string;
+   message: string;
+   backgroundHint: string;
+   quitLabel: string;
+@@ -47,7 +46,6 @@ export function buildQuitConfirmContent(req: QuitConfirmRequest): QuitConfirmCon
+   if (req.hasTransfers && req.hasBrowserShare) {
+     return {
+       title: "Lumex is active",
+-      heading: "Quit Lumex?",
+       message:
+         "Lumex has active transfers and browser access running. Quitting will cancel active transfers, stop browser access, and sign out active browser sessions.",
+       backgroundHint: "Run in background to hide the window and keep transfers and browser access running from the tray.",
+@@ -60,7 +58,6 @@ export function buildQuitConfirmContent(req: QuitConfirmRequest): QuitConfirmCon
+   if (req.hasBrowserShare) {
+     return {
+       title: "Browser access is running",
+-      heading: "Quit Lumex?",
+       message:
+         "Browser access is currently running. Quitting will stop browser access and sign out active browser sessions.",
+       backgroundHint: "Run in background to hide the window and keep browser access running from the tray.",
+@@ -72,7 +69,6 @@ export function buildQuitConfirmContent(req: QuitConfirmRequest): QuitConfirmCon
+ 
+   return {
+     title: "Lumex transfers in progress",
+-    heading: "Quit Lumex?",
+     message: "Lumex has active downloads or uploads. Quitting will cancel active and queued transfers.",
+     backgroundHint: "Run in background to hide the window and keep transferring from the tray.",
+     quitLabel: "Quit and cancel transfers",
+diff --git a/app/src/main/cloud-sync.ts b/app/src/main/cloud-sync.ts
+index e0b75d4..0788a2c 100644
+--- a/app/src/main/cloud-sync.ts
++++ b/app/src/main/cloud-sync.ts
+@@ -61,9 +61,9 @@ function saveHistory(): void { writeAtomic(dataFile("watch-history.json"), { pro
+ 
+ export function getPreferences(): Preferences { return { ...preferences }; }
+ export function getProgress(relPath: string): MovieProgress | null { return progress[relPath] ? { ...progress[relPath] } : null; }
+-/** Playback saves update one movie's progress; they must not make the renderer reload the library. */
+ /** Tell the desktop window that shared state changed outside its own IPC (e.g. a Web Sharing toggle). */
+ export function notifyCloudChange(change: CloudChange): void { notify?.(change); }
++/** Playback saves update one movie's progress; they must not make the renderer reload the library. */
+ function notifyProgress(relPath: string): void { notify?.({ reload: false, progress: { [relPath]: getProgress(relPath) } }); }
+ export function getHistory(): WatchHistoryItem[] { return history.map((item) => ({ ...item })); }
+ export function getSyncStatus(): SyncStatus {
+diff --git a/app/src/main/config.ts b/app/src/main/config.ts
+index 149cf69..5501710 100644
+--- a/app/src/main/config.ts
++++ b/app/src/main/config.ts
+@@ -463,13 +463,7 @@ function tryBindPort(port: number): Promise<number | null> {
+   });
+ }
+ 
+-export async function findFreePort(preferred = 0): Promise<number> {
+-  if (preferred && preferred > 0) {
+-    const got = await tryBindPort(preferred);
+-    if (got !== null) {
+-      return got;
+-    }
+-  }
++export async function findFreePort(): Promise<number> {
+   const ephemeral = await tryBindPort(0);
+   if (ephemeral === null) {
+     throw new Error("Unable to find a free local TCP port");
+diff --git a/app/src/main/discover.ts b/app/src/main/discover.ts
+index d27fce1..28cda81 100644
+--- a/app/src/main/discover.ts
++++ b/app/src/main/discover.ts
+@@ -1,3 +1,5 @@
++import { AsyncSemaphore } from "./async-semaphore";
++import { tmdbRecords } from "./tmdb-client";
+ import { enrichSimilar, relatedRequests, type RelatedRequest } from "./movie-affinity";
+ import { TMDB_API_KEY, utcNowIso } from "./config";
+ import { getProgress } from "./cloud-sync";
+@@ -56,35 +58,8 @@ const TMDB_CONCURRENCY = 4;
+ const REFRESH_COOLDOWN_MS = 5 * 60 * 1000;
+ const TMDB_IMAGE_PATH_RE = /^\/\w[\w.-]*$/;
+ 
+-class AsyncSemaphore {
+-  private active = 0;
+-  private queue: Array<() => void> = [];
+-
+-  constructor(private readonly maxConcurrency: number) {}
+-
+-  async run<T>(fn: () => Promise<T>): Promise<T> {
+-    if (this.active >= this.maxConcurrency) {
+-      await new Promise<void>((resolve) => this.queue.push(resolve));
+-    }
+-    this.active += 1;
+-    try {
+-      return await fn();
+-    } finally {
+-      this.active -= 1;
+-      const next = this.queue.shift();
+-      if (next) next();
+-    }
+-  }
+-}
+-
+ const tmdbSem = new AsyncSemaphore(TMDB_CONCURRENCY);
+ 
+-function tmdbRecords(value: unknown): Record<string, unknown>[] {
+-  return Array.isArray(value)
+-    ? value.filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === "object"))
+-    : [];
+-}
+-
+ function isRateLimitError(err: unknown): boolean {
+   const status = (err as { status?: unknown } | null)?.status;
+   return status === 429 || (err instanceof Error && /\b429\b/.test(err.message));
+diff --git a/app/src/main/dlna-proxy.ts b/app/src/main/dlna-proxy.ts
+index a1a4af4..be5a6c0 100644
+--- a/app/src/main/dlna-proxy.ts
++++ b/app/src/main/dlna-proxy.ts
+@@ -247,10 +247,6 @@ export class DlnaProxy {
+       typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0 ? seconds : 0;
+   }
+ 
+-  getPort(): number {
+-    return this.boundPort;
+-  }
+-
+   getActiveStreams(): number {
+     return this.activeStreams;
+   }
+diff --git a/app/src/main/dlna.ts b/app/src/main/dlna.ts
+index 20587dd..c2239f8 100644
+--- a/app/src/main/dlna.ts
++++ b/app/src/main/dlna.ts
+@@ -1,7 +1,6 @@
+ import { nativeImage } from "electron";
+ import { spawn, type ChildProcess } from "node:child_process";
+ import fs from "node:fs";
+-import net from "node:net";
+ import os from "node:os";
+ import path from "node:path";
+ import { createInterface } from "node:readline";
+@@ -16,7 +15,7 @@ import type {
+   MediaMeta,
+ } from "../shared/types";
+ import {
+-  buildVfsPlaybackArgs, createRcloneEnv, findFfmpeg, findFfprobe, getDlnaCacheDir, getResolvedBins,
++  buildVfsPlaybackArgs, createRcloneEnv, findFfmpeg, findFfprobe, findFreePort, getDlnaCacheDir, getResolvedBins,
+   REMOTE, utcNowIso, VIDEO_EXTS,
+ } from "./config";
+ import { diagnosticLog } from "./diagnostic-log";
+@@ -102,18 +101,6 @@ function sessionAllowedEntries(): Array<{ ip: string; mac?: string }> {
+   return Array.from(sessionAllowedIps, ([ip, mac]) => (mac ? { ip, mac } : { ip }));
+ }
+ 
+-function getEphemeralLoopbackPort(): Promise<number> {
+-  return new Promise((resolve, reject) => {
+-    const srv = net.createServer();
+-    srv.once("error", reject);
+-    srv.listen(0, "127.0.0.1", () => {
+-      const addr = srv.address();
+-      const port = addr && typeof addr === "object" ? addr.port : 0;
+-      srv.close(() => resolve(port));
+-    });
+-  });
+-}
+-
+ function writeFilesFromTemp(paths: string[]): string {
+   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-dlna-"));
+   if (process.platform === "win32") {
+@@ -503,9 +490,9 @@ export function startDlnaServer(
+ 
+   void (async () => {
+     try {
+-      const internalPort = await getEphemeralLoopbackPort();
++      const internalPort = await findFreePort();
+       // Loopback rc with per-process credentials so the 24h Drive meter counts TV Sharing reads.
+-      const rcAddr = `127.0.0.1:${await getEphemeralLoopbackPort()}`;
++      const rcAddr = `127.0.0.1:${await findFreePort()}`;
+       if (generation !== startGeneration || state.status !== "starting") return;
+       if (filesFromList) {
+         filesFromTempPath = writeFilesFromTemp(filesFromList);
+diff --git a/app/src/main/index.ts b/app/src/main/index.ts
+index 6ee6602..8622437 100644
+--- a/app/src/main/index.ts
++++ b/app/src/main/index.ts
+@@ -116,27 +116,11 @@ function ensureDisplayHdrListeners(): void {
+   }
+ }
+ 
+-function parseSmokeScreenshotArg(argv: string[]): string | null {
+-  for (let i = 0; i < argv.length; i += 1) {
+-    const arg = argv[i] || "";
+-    if (arg.startsWith("--smoke-screenshot=")) {
+-      const value = arg.slice("--smoke-screenshot=".length).trim();
+-      return value ? path.resolve(value) : null;
+-    }
+-    if (arg === "--smoke-screenshot" && argv[i + 1]) {
+-      const value = argv[i + 1].trim();
+-      return value ? path.resolve(value) : null;
+-    }
+-  }
+-  return null;
+-}
+-
+-const SMOKE_SCREENSHOT_PATH = app.isPackaged ? null : parseSmokeScreenshotArg(process.argv);
+-const START_IN_BROWSER_SHARE_MODE = !SMOKE_SCREENSHOT_PATH && hasBrowserShareArg(process.argv);
++const START_IN_BROWSER_SHARE_MODE = hasBrowserShareArg(process.argv);
+ const HIDE_WINDOW_ON_STARTUP = START_IN_BROWSER_SHARE_MODE && !hasShowWindowArg(process.argv);
+ 
+ function scheduleWindowsPlayerPrewarmOnce(): void {
+-  if (windowsPlayerPrewarmed || SMOKE_SCREENSHOT_PATH) return;
++  if (windowsPlayerPrewarmed) return;
+   windowsPlayerPrewarmed = true;
+   // Let the library finish opening before the background Windows player starts.
+   setTimeout(() => { if (!isQuitting) prewarmWindowsPlayer(); }, 5000).unref();
+@@ -625,9 +609,7 @@ function buildApplicationMenu(): Menu {
+               {
+                 label: "Check for Updates...",
+                 click: () => {
+-                  if (SMOKE_SCREENSHOT_PATH) {
+-        showMainWindow();
+-      }
++                  showMainWindow();
+                   void checkForUpdates(true);
+                 },
+               },
+@@ -678,9 +660,7 @@ function buildApplicationMenu(): Menu {
+               {
+                 label: "Check for Updates...",
+                 click: () => {
+-                  if (SMOKE_SCREENSHOT_PATH) {
+-        showMainWindow();
+-      }
++                  showMainWindow();
+                   void checkForUpdates(true);
+                 },
+               },
+@@ -761,42 +741,6 @@ function buildApplicationMenu(): Menu {
+   return Menu.buildFromTemplate(template);
+ }
+ 
+-function setupSmokeScreenshot(win: BrowserWindow, outPath: string): void {
+-  let finished = false;
+-
+-  const failSafe = setTimeout(() => {
+-    if (finished) return;
+-    finished = true;
+-    console.error("[smoke] Timed out waiting for window render");
+-    cleanupBeforeQuit();
+-    app.exit(1);
+-  }, 20_000);
+-
+-  win.webContents.once("did-finish-load", () => {
+-    setTimeout(async () => {
+-      if (finished) return;
+-      finished = true;
+-      clearTimeout(failSafe);
+-      try {
+-        // Wait two animation frames so layout/fonts/cards have painted
+-        await win.webContents.executeJavaScript(
+-          "new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))",
+-        );
+-        const image = await win.webContents.capturePage();
+-        fs.mkdirSync(path.dirname(outPath), { recursive: true });
+-        fs.writeFileSync(outPath, image.toPNG());
+-        console.log(`[smoke] Screenshot saved to ${outPath}`);
+-        cleanupBeforeQuit();
+-        app.exit(0);
+-      } catch (err) {
+-        console.error("[smoke] Screenshot failed:", err);
+-        cleanupBeforeQuit();
+-        app.exit(1);
+-      }
+-    }, 1500);
+-  });
+-}
+-
+ function trackTitlebarHover(win: BrowserWindow, headerHeight: number): void {
+   let hovered = false;
+   let timer: NodeJS.Timeout | undefined;
+@@ -971,11 +915,9 @@ function createMainWindow(initialHtml?: string): BrowserWindow {
+   win.on("unmaximize", () => scheduleSaveWindowState(win));
+ 
+   win.on("close", (event) => {
+-    if (!SMOKE_SCREENSHOT_PATH) {
+-      saveWindowState(win);
+-    }
++    saveWindowState(win);
+ 
+-    if (isQuitting || SMOKE_SCREENSHOT_PATH) {
++    if (isQuitting) {
+       return;
+     }
+ 
+@@ -1050,10 +992,7 @@ function createMainWindow(initialHtml?: string): BrowserWindow {
+     }
+   });
+ 
+-  if (SMOKE_SCREENSHOT_PATH) {
+-    setupSmokeScreenshot(win, SMOKE_SCREENSHOT_PATH);
+-  }
+-  if (state.isMaximized && !SMOKE_SCREENSHOT_PATH) {
++  if (state.isMaximized) {
+     win.maximize();
+   }
+   win.show();
+@@ -1073,8 +1012,7 @@ function createMainWindow(initialHtml?: string): BrowserWindow {
+   return win;
+ }
+ 
+-// Single-instance lock (bypassed only for headless/automated --smoke-screenshot runs)
+-const gotSingleInstanceLock = SMOKE_SCREENSHOT_PATH ? true : app.requestSingleInstanceLock();
++const gotSingleInstanceLock = app.requestSingleInstanceLock();
+ 
+ // `--quit` with no Lumex running has nothing to do.
+ if (!gotSingleInstanceLock || hasQuitArg(process.argv)) {
+@@ -1116,17 +1054,16 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv)) {
+     const rendererHtml = path.join(__dirname, "..", "renderer", "index.html");
+     const startupHtml = path.join(__dirname, "..", "renderer", "startup.html");
+     nativeTheme.themeSource = "dark";
+-    if (!SMOKE_SCREENSHOT_PATH && !HIDE_WINDOW_ON_STARTUP) {
++    if (!HIDE_WINDOW_ON_STARTUP) {
+       createMainWindow(startupHtml);
+     }
+     let startupSucceeded = false;
+     try {
+-      if (!SMOKE_SCREENSHOT_PATH) {
+-        // The checks run in parallel off the main thread; caches are read only after they finish.
+-        await protectWindowsStartupPaths(app.isPackaged ? getDataDir() : null, process.env.APPDATA);
+-      }
++      // The checks run in parallel off the main thread; caches are read only after they finish.
++      await protectWindowsStartupPaths(app.isPackaged ? getDataDir() : null, process.env.APPDATA);
+       loadAllCaches();
+-      if (!SMOKE_SCREENSHOT_PATH) { startCleanRecovery(); startDeepCleanQueue(); }
++      startCleanRecovery();
++      startDeepCleanQueue();
+       setPlaybackDiagnosticVersion(app.getVersion());
+       startCloudSync((change = { reload: true }) => {
+         if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("lumex:cloud-state", change);
+@@ -1139,7 +1076,7 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv)) {
+           void dialog.showMessageBox(mainWindow, { type: "error", title: "Playback unavailable", message, buttons: ["OK"] });
+         }
+       });
+-      if (!SMOKE_SCREENSHOT_PATH && !HIDE_WINDOW_ON_STARTUP) {
++      if (!HIDE_WINDOW_ON_STARTUP) {
+         scheduleWindowsPlayerPrewarmOnce();
+       }
+       setUnindexedPlaybackListener((relPath) => {
+@@ -1227,9 +1164,6 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv)) {
+           },
+         },
+       ));
+-      if (SMOKE_SCREENSHOT_PATH) {
+-        showMainWindow();
+-      }
+       const iconPath = resolveIconPath(false, process.platform === "darwin");
+       if (iconPath) {
+         app.setAboutPanelOptions({ iconPath });
+@@ -1243,38 +1177,36 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv)) {
+         updateTrayTooltip(activeCount);
+       });
+ 
+-      if (!SMOKE_SCREENSHOT_PATH) {
+-        createTray({
+-          getMainWindow: () => mainWindow,
+-          onToggleWindow: toggleMainWindow,
+-          onMenuAction: sendMenuAction,
+-          onQuit: requestQuit,
+-          isBrowserShareEnabled: isWebShareViewerEnabled,
+-          onToggleBrowserShare: () => {
+-            void toggleBrowserShareFromTray();
+-          },
+-        });
+-        updateTrayBrowserShare(isWebShareViewerEnabled());
+-        initAutoUpdater({
+-          getMainWindow: () => mainWindow,
+-          canInstall: async () => {
+-            if (hasActiveJobs()) return false;
+-            const jobs = await getMergedJobs();
+-            return !hasActiveJobs() && !Object.values(jobs).some((job) => !job.queueId &&
+-              (job.status === "running" || job.status === "queued" || job.status === "paused"));
+-          },
+-          beforeInstall: () => {
+-            if (hasActiveJobs()) throw new Error("Wait for active transfers before installing an update.");
+-            isQuitting = true;
+-            cleanupBeforeQuit();
+-          },
+-        });
+-      }
++      createTray({
++        getMainWindow: () => mainWindow,
++        onToggleWindow: toggleMainWindow,
++        onMenuAction: sendMenuAction,
++        onQuit: requestQuit,
++        isBrowserShareEnabled: isWebShareViewerEnabled,
++        onToggleBrowserShare: () => {
++          void toggleBrowserShareFromTray();
++        },
++      });
++      updateTrayBrowserShare(isWebShareViewerEnabled());
++      initAutoUpdater({
++        getMainWindow: () => mainWindow,
++        canInstall: async () => {
++          if (hasActiveJobs()) return false;
++          const jobs = await getMergedJobs();
++          return !hasActiveJobs() && !Object.values(jobs).some((job) => !job.queueId &&
++            (job.status === "running" || job.status === "queued" || job.status === "paused"));
++        },
++        beforeInstall: () => {
++          if (hasActiveJobs()) throw new Error("Wait for active transfers before installing an update.");
++          isQuitting = true;
++          cleanupBeforeQuit();
++        },
++      });
+       startupSucceeded = true;
+     } finally {
+       starting = false;
+       // index.html shows the same splash until the library has loaded, so no minimum is needed here.
+-      if (startupSucceeded && !SMOKE_SCREENSHOT_PATH && mainWindow && !mainWindow.isDestroyed()) {
++      if (startupSucceeded && mainWindow && !mainWindow.isDestroyed()) {
+         void mainWindow.loadFile(rendererHtml).catch((err) => {
+           if (mainWindow?.isDestroyed() || isAbortedNavigation(err)) return;
+           console.error("[startup] Could not load the main window:", err);
+@@ -1286,7 +1218,7 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv)) {
+           });
+         });
+       }
+-      if (startupSucceeded && !SMOKE_SCREENSHOT_PATH) {
++      if (startupSucceeded) {
+         if (START_IN_BROWSER_SHARE_MODE || pendingBrowserShareStart) {
+           pendingBrowserShareStart = false;
+           startBrowserShareInBackground("startup");
+@@ -1326,7 +1258,7 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv)) {
+   });
+ 
+   app.on("before-quit", (event) => {
+-    if (!isQuitting && !SMOKE_SCREENSHOT_PATH && (closePromptOpen || hasActiveJobs() || isWebShareViewerEnabled())) {
++    if (!isQuitting && (closePromptOpen || hasActiveJobs() || isWebShareViewerEnabled())) {
+       event.preventDefault();
+       void confirmCloseOrQuit();
+       return;
+diff --git a/app/src/main/jobs.ts b/app/src/main/jobs.ts
+index aeae65a..d901239 100644
+--- a/app/src/main/jobs.ts
++++ b/app/src/main/jobs.ts
+@@ -800,7 +800,7 @@ async function streamRemuxToStage(
+     outputBytes = 0;
+     job.stats = undefined;
+     job.sourceStats = undefined;
+-    const rcAddr = `127.0.0.1:${await findFreePort(0)}`;
++    const rcAddr = `127.0.0.1:${await findFreePort()}`;
+     attemptSignal.throwIfAborted();
+     const { rcUser, rcPass, rcAuthHeader } = createEphemeralRcAuth();
+     const proc = spawn(rcloneBin, [
+@@ -1332,7 +1332,7 @@ async function runDownloadJob(item: Extract<QueueItem, { kind: "download" }>): P
+       const stream = await ensureStreamServer(relPath);
+       if (!stream.ok || !stream.url) throw new Error(stream.error || "Could not start local cloud stream.");
+       await assertMediaSource(stream.url, sourceName);
+-      const rcAddr = `127.0.0.1:${await findFreePort(0)}`;
++      const rcAddr = `127.0.0.1:${await findFreePort()}`;
+       controller.signal.throwIfAborted();
+       stage = path.join(path.dirname(localPath), `.lumex-${crypto.randomUUID()}.partial${path.posix.extname(sourceName)}`);
+       const { rcUser, rcPass, rcAuthHeader } = createEphemeralRcAuth();
+diff --git a/app/src/main/media.ts b/app/src/main/media.ts
+index 6c7d7b7..ac54c33 100644
+--- a/app/src/main/media.ts
++++ b/app/src/main/media.ts
+@@ -25,12 +25,8 @@ import { episodeForPath, makePosterKey, resolveDisplay } from "./media-title";
+ import { lookupBestPoster } from "./poster-search";
+ 
+ export {
+-  type ParsedTitle,
+-  type ResolvedDisplay,
+-  episodeDisplayTitle,
+   episodeForPath,
+   makePosterKey,
+-  parseTitle,
+   resolveDisplay,
+ } from "./media-title";
+ 
+@@ -38,12 +34,10 @@ export {
+   bestMovieTitleMatches,
+   clearTmdbResponseCache,
+   getTmdbJson,
+-  normalizeMovieTitle,
+ } from "./tmdb-client";
+ 
+ export {
+   getTmdbImdbId,
+-  lookupBestPoster,
+   searchPosters,
+   searchTmdbMovies,
+   searchTmdbShows,
+@@ -62,7 +56,6 @@ export {
+ export {
+   getPendingProbeCount,
+   getPendingProbeKeys,
+-  isProbeInflight,
+   parseFfprobeData,
+   runFfprobe,
+   scheduleLocalProbe,
+diff --git a/app/src/main/native-mac-player.ts b/app/src/main/native-mac-player.ts
+index 1106cde..da1c5ad 100644
+--- a/app/src/main/native-mac-player.ts
++++ b/app/src/main/native-mac-player.ts
+@@ -99,7 +99,7 @@ function resolveDarwinMetalCacheDir(): string | undefined {
+   );
+ }
+ const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+-const ALLOWED_EVENT_TYPES = new Set(["start-file", "file-loaded", "end-file", "quit-requested", "toggle-stats", "trace",
++const ALLOWED_EVENT_TYPES = new Set(["start-file", "file-loaded", "end-file", "quit-requested", "trace",
+   "skip", "mark", "up-next-select", "up-next-dismiss", "up-next-close", "select-quality", "rename-track"]);
+ const ALLOWED_SKIP_KINDS = new Set(["intro", "credits", "up-next"]);
+ const ALLOWED_MARK_KINDS = new Set(["intro-end", "credits-start"]);
+@@ -157,7 +157,7 @@ export interface HelperWindowState {
+ export type ValidatedHelperMessage =
+   | { kind: "response"; id: number; result?: Record<string, unknown>; error?: { code: number; message: string } }
+   | { kind: "ready"; pid: number }
+-  | { kind: "event"; type: "start-file" | "file-loaded" | "end-file" | "quit-requested" | "toggle-stats"; reason?: string; error?: string }
++  | { kind: "event"; type: "start-file" | "file-loaded" | "end-file" | "quit-requested"; reason?: string; error?: string }
+   /** A line for --trace-playback: the player's hold timings and dropped frames. */
+   | { kind: "event"; type: "trace"; detail: string }
+   /** The viewer pressed Skip Intro / Skip Credits / Up Next (button or key). */
+@@ -424,7 +424,7 @@ export function validateHelperMessage(rawLine: string): ValidatedHelperMessage |
+       if ((track !== "audio" && track !== "sub") || typeof id !== "string" || !/^[0-9]{1,6}$/.test(id) || typeof name !== "string") return null;
+       return { kind: "event", type: "rename-track", track, id, name: name.slice(0, MAX_STRING_BYTES) };
+     }
+-    return { kind: "event", type: type as "start-file" | "file-loaded" | "quit-requested" | "toggle-stats" };
++    return { kind: "event", type: type as "start-file" | "file-loaded" | "quit-requested" };
+   }
+ 
+   if (method === "status") {
+@@ -524,8 +524,6 @@ export class NativePlayerSession extends EventEmitter {
+   private starting = false;
+   private position: number | null = null;
+   private duration: number | null = null;
+-  /** The helper only resends tracks when they change; status updates without them keep this list. */
+-  private tracks: OverlayTrack[] = [];
+   private lastSave = 0;
+   private observer: NativeObserveCallbacks | null = null;
+ 
+@@ -758,8 +756,6 @@ export class NativePlayerSession extends EventEmitter {
+       tracePlayback(`helper ${msg.type}${"reason" in msg && msg.reason ? ` (${msg.reason})` : ""}`);
+       if (msg.type === "quit-requested") {
+         this.emit("quit-requested");
+-      } else if (msg.type === "toggle-stats") {
+-        this.emit("toggle-stats");
+       } else if (msg.type === "skip") {
+         try { this.observer?.skip?.(msg.skip); } catch { /* UI must not interrupt playback. */ }
+       } else if (msg.type === "mark") {
+@@ -812,7 +808,6 @@ export class NativePlayerSession extends EventEmitter {
+     if (msg.kind === "status") {
+       if (this.awaitingStartFile) return;
+       const s = msg.status;
+-      if (s.tracks) this.tracks = s.tracks;
+       if (s.chapters) {
+         try { this.observer?.chapters?.(s.chapters); } catch { /* UI must not interrupt playback. */ }
+       }
+@@ -1010,22 +1005,6 @@ export class NativePlayerSession extends EventEmitter {
+     await this.callRpc("seek", { positionSec }, 3000, signal);
+   }
+ 
+-  async seekRelative(deltaSec: number, signal?: AbortSignal): Promise<void> {
+-    await this.callRpc("seekRelative", { deltaSec }, 3000, signal);
+-  }
+-
+-  async setVolume(volume: number, signal?: AbortSignal): Promise<void> {
+-    await this.callRpc("setVolume", { volume }, 3000, signal);
+-  }
+-
+-  async setMute(mute: boolean, signal?: AbortSignal): Promise<void> {
+-    await this.callRpc("setMute", { mute }, 3000, signal);
+-  }
+-
+-  async toggleMute(signal?: AbortSignal): Promise<void> {
+-    await this.callRpc("toggleMute", {}, 3000, signal);
+-  }
+-
+   async setSubtitleAppearance(yellow: boolean, background: boolean, signal?: AbortSignal): Promise<void> {
+     await this.callRpc("setSubtitleAppearance", { yellow, background }, 3000, signal);
+   }
+@@ -1052,23 +1031,11 @@ export class NativePlayerSession extends EventEmitter {
+     await this.callRpc("setVideoQuality", { high }, 3000, signal);
+   }
+ 
+-  async setCursorHidden(hidden: boolean, signal?: AbortSignal): Promise<void> {
+-    await this.callRpc("setCursorHidden", { hidden }, 1500, signal);
+-  }
+-
+   async getStats(signal?: AbortSignal): Promise<OverlayStats | null> {
+     const res = await this.callRpc("getStats", {}, 3000, signal);
+     return res as OverlayStats;
+   }
+ 
+-  async minimize(signal?: AbortSignal): Promise<void> {
+-    await this.callRpc("minimize", {}, 3000, signal);
+-  }
+-
+-  async moveWindow(dx: number, dy: number, signal?: AbortSignal): Promise<void> {
+-    await this.callRpc("moveWindow", { dx, dy }, 1000, signal);
+-  }
+-
+   async setAudioTrack(trackId: number | "no" | "auto", signal?: AbortSignal): Promise<void> {
+     await this.callRpc("setAudioTrack", { trackId }, 3000, signal);
+   }
+@@ -1161,14 +1128,9 @@ export class NativePlayerSession extends EventEmitter {
+   async getStatus(signal?: AbortSignal): Promise<HelperStatus> {
+     const res = await this.callRpc("getStatus", {}, 3000, signal);
+     // A reply always carries the full current list (absent means none), unlike notifications.
+-    const status = sanitizeStatus(res) || {};
+-    this.tracks = status.tracks ?? [];
+-    return status;
++    return sanitizeStatus(res) || {};
+   }
+ 
+-  /** The last track list the helper reported. */
+-  get knownTracks(): OverlayTrack[] { return this.tracks.map((track) => ({ ...track })); }
+-
+   async getWindowState(signal?: AbortSignal): Promise<Record<string, unknown> | null> {
+     return await this.callRpc("getWindowState", {}, 3000, signal);
+   }
+diff --git a/app/src/main/rclone/stream-server.ts b/app/src/main/rclone/stream-server.ts
+index c4af2ce..14d66d5 100644
+--- a/app/src/main/rclone/stream-server.ts
++++ b/app/src/main/rclone/stream-server.ts
+@@ -285,11 +285,11 @@ async function launchBackend(
+   readyTimeoutMs: number,
+   startupMs: () => number = () => 0,
+ ): Promise<StreamBackend> {
+-  const backendPort = await findFreePort(0);
++  const backendPort = await findFreePort();
+   const backendAddr = `127.0.0.1:${backendPort}`;
+   let rcdPort: number;
+   do {
+-    rcdPort = await findFreePort(0);
++    rcdPort = await findFreePort();
+   } while (rcdPort === backendPort);
+   signal.throwIfAborted();
+   const rcdAddr = `127.0.0.1:${rcdPort}`;
+diff --git a/app/src/main/recommendations.ts b/app/src/main/recommendations.ts
+index 15c5fda..149d8c6 100644
+--- a/app/src/main/recommendations.ts
++++ b/app/src/main/recommendations.ts
+@@ -1,3 +1,4 @@
++import { normalizeMovieTitle } from "./tmdb-client";
+ import type {
+   DiscoverFeedbackState,
+   DiscoverSeedReason,
+@@ -18,7 +19,6 @@ export const RECOMMENDATION_CONFIG = {
+   WEIGHT_REWATCHED: 2.5,
+   WEIGHT_COMPLETED: 1.5,
+   WEIGHT_SEEN_LIKED: 2.2,
+-  WEIGHT_SEEN_NEUTRAL: 0.0,
+   WEIGHT_RECENCY_MAX_BOOST: 0.6,
+   RECENCY_HALF_LIFE_DAYS: 45,
+   WEIGHT_ABANDONED_EARLY: -1.5,
+@@ -152,14 +152,7 @@ export interface OwnedMovieIdentity {
+ const DAY_MS = 24 * 60 * 60 * 1000;
+ 
+ export function normalizeComparableTitle(title: string | null | undefined): string {
+-  return String(title || "")
+-    .normalize("NFKD")
+-    .toLowerCase()
+-    .replace(/\p{M}/gu, "")
+-    .replace(/['’]/g, "")
+-    .replace(/&/g, " and ")
+-    .replace(/[^\p{L}\p{N}]+/gu, " ")
+-    .trim();
++  return normalizeMovieTitle(String(title || ""));
+ }
+ 
+ function normalizeCompactTitle(title: string | null | undefined): string {
+diff --git a/app/src/main/sandbox.ts b/app/src/main/sandbox.ts
+index f8d1949..5b2e5da 100644
+--- a/app/src/main/sandbox.ts
++++ b/app/src/main/sandbox.ts
+@@ -58,19 +58,16 @@ export function extractLoopbackPort(value: string): number | undefined {
+ 
+ /** Create a 0700 directory whose path stays well below macOS's 104-byte sun_path limit. */
+ export function createShortSocketDir(prefix = "gw-"): string {
+-  const candidates = process.platform === "win32"
+-    ? [os.tmpdir()]
+-    : [os.tmpdir(), "/tmp"];
+-  for (const base of candidates) {
++  for (const base of [os.tmpdir(), "/tmp"]) {
+     // Reserve ~24 chars for random suffix + "/rpc.sock"
+     if (Buffer.byteLength(path.join(base, `${prefix}XXXXXX/rpc.sock`), "utf8") <= UNIX_SOCKET_MAX_BYTES) {
+       const dir = fs.mkdtempSync(path.join(base, prefix));
+-      if (process.platform !== "win32") fs.chmodSync(dir, 0o700);
++      fs.chmodSync(dir, 0o700);
+       return dir;
+     }
+   }
+   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+-  if (process.platform !== "win32") fs.chmodSync(dir, 0o700);
++  fs.chmodSync(dir, 0o700);
+   return dir;
+ }
+ 
+diff --git a/app/src/main/setup-wizard.ts b/app/src/main/setup-wizard.ts
+index 8ed32a6..3aa46a2 100644
+--- a/app/src/main/setup-wizard.ts
++++ b/app/src/main/setup-wizard.ts
+@@ -315,7 +315,7 @@ export async function testRemote(overrides?: Partial<SetupDeps>): Promise<SetupR
+ // ---------------------------------------------------------------------------
+ // First-run decision
+ 
+-export interface LibraryPresence {
++interface LibraryPresence {
+   driveFiles: number;
+   localFiles: number;
+   syncedAt: string | null;
+diff --git a/app/src/main/skip-markers.ts b/app/src/main/skip-markers.ts
+index 0b82843..2519189 100644
+--- a/app/src/main/skip-markers.ts
++++ b/app/src/main/skip-markers.ts
+@@ -16,7 +16,7 @@ export interface ChapterEntry {
+   time: number;
+ }
+ 
+-export type ChapterKind = "intro" | "recap" | "credits";
++type ChapterKind = "intro" | "recap" | "credits";
+ 
+ export type ResolvedSkipMarkers = ResolvedPlaybackMarkers;
+ 
+diff --git a/app/src/main/transfer-process.ts b/app/src/main/transfer-process.ts
+index 78d9c1b..6878419 100644
+--- a/app/src/main/transfer-process.ts
++++ b/app/src/main/transfer-process.ts
+@@ -1,6 +1,6 @@
+ import { execFile, type ChildProcess } from "node:child_process";
+-import path from "node:path";
+ import { promisify } from "node:util";
++import { windowsPowerShell } from "./windows-tools";
+ 
+ const execFileAsync = promisify(execFile);
+ 
+@@ -62,10 +62,8 @@ export async function setTransferProcessPaused(
+     return;
+   }
+ 
+-  const powershell = path.join(process.env.SystemRoot || "C:\\Windows", "System32",
+-    "WindowsPowerShell", "v1.0", "powershell.exe");
+   const script = Buffer.from(windowsProcessControl, "utf16le").toString("base64");
+-  await execFileAsync(powershell, ["-NoProfile", "-NonInteractive", "-EncodedCommand", script], {
++  await execFileAsync(windowsPowerShell(), ["-NoProfile", "-NonInteractive", "-EncodedCommand", script], {
+     windowsHide: true,
+     env: {
+       ...process.env,
+diff --git a/app/src/main/transfer-sync.ts b/app/src/main/transfer-sync.ts
+index 63e1a91..cb2e72d 100644
+--- a/app/src/main/transfer-sync.ts
++++ b/app/src/main/transfer-sync.ts
+@@ -523,7 +523,3 @@ export function stopTransferSync(): void {
+   remoteEntries.clear();
+   dismissedRemote.clear();
+ }
+-
+-export function getTransferSyncDeviceInfo(): { deviceId: string; deviceName: string } {
+-  return { deviceId, deviceName };
+-}
+diff --git a/app/src/main/web-share-hls-fmp4.ts b/app/src/main/web-share-hls-fmp4.ts
+index b23d63a..18d4150 100644
+--- a/app/src/main/web-share-hls-fmp4.ts
++++ b/app/src/main/web-share-hls-fmp4.ts
+@@ -1,5 +1,5 @@
+ // Fragmented MP4 parsing for Web Sharing HLS: init segments, codec strings and moof/mdat fragments.
+-import { Transform, Writable, type TransformCallback } from "node:stream";
++import { Writable } from "node:stream";
+ 
+ /** Maximum single top-level MP4 box size buffered by the continuous fMP4 fragment parser. */
+ const MAX_MP4_BOX_BYTES = 128 * 1024 * 1024;
+@@ -87,57 +87,6 @@ export function extractInitSegment(buf: Buffer): Buffer | undefined {
+   return sawMoov ? Buffer.from(buf.subarray(0, end)) : undefined;
+ }
+ 
+-/**
+- * Streams a fragmented MP4 through, dropping everything except media fragments (moof/mdat), so
+- * each HLS segment is just fragments and the separate init segment carries ftyp/moov.
+- */
+-export class FragmentFilter extends Transform {
+-  private header: Buffer = Buffer.alloc(0);
+-  private remaining = 0;
+-  private passing = false;
+-
+-  _transform(chunk: Buffer, _enc: BufferEncoding, cb: TransformCallback): void {
+-    let data = chunk;
+-    try {
+-      while (data.length) {
+-        if (this.remaining > 0) {
+-          const n = Math.min(this.remaining, data.length);
+-          if (this.passing) this.push(data.subarray(0, n));
+-          this.remaining -= n;
+-          data = data.subarray(n);
+-          continue;
+-        }
+-        this.header = this.header.length ? Buffer.concat([this.header, data]) : data;
+-        data = Buffer.alloc(0);
+-        if (this.header.length < 8) break;
+-        let size = this.header.readUInt32BE(0);
+-        let hdr = 8;
+-        if (size === 1) {
+-          if (this.header.length < 16) break;
+-          const big = this.header.readBigUInt64BE(8);
+-          if (big > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error("MP4 box too large");
+-          size = Number(big);
+-          hdr = 16;
+-        }
+-        if (size < hdr) throw new Error("Invalid MP4 box");
+-        const type = this.header.toString("latin1", 4, 8);
+-        this.passing = type === "moof" || type === "mdat" || type === "styp" || type === "prft";
+-        if (this.passing) this.push(Buffer.from(this.header.subarray(0, hdr)));
+-        this.remaining = size - hdr;
+-        data = this.header.subarray(hdr);
+-        this.header = Buffer.alloc(0);
+-      }
+-      cb();
+-    } catch (err) {
+-      cb(err as Error);
+-    }
+-  }
+-
+-  _flush(cb: TransformCallback): void {
+-    cb(this.remaining > 0 || this.header.length ? new Error("Truncated MP4 output") : null);
+-  }
+-}
+-
+ interface VideoTrackMeta {
+   trackId: number;
+   timescale: number;
+diff --git a/app/src/main/web-share-hls-session.ts b/app/src/main/web-share-hls-session.ts
+index 14a9e66..7ed83d1 100644
+--- a/app/src/main/web-share-hls-session.ts
++++ b/app/src/main/web-share-hls-session.ts
+@@ -226,9 +226,6 @@ export class ContinuousHlsSession {
+     durationSec?: number;
+     bufferedBytes: number;
+     variant: string;
+-    segmentIndex: number;
+-    totalSegments: number;
+-    isPrewarm: boolean;
+   } {
+     const segments = this.deps.layout.segments;
+     const seg = segments[this.highestRequested];
+@@ -238,9 +235,6 @@ export class ContinuousHlsSession {
+       ...(last ? { durationSec: last.start + last.duration } : {}),
+       bufferedBytes: this.totalBufferedBytes,
+       variant: this.variant,
+-      segmentIndex: this.highestRequested,
+-      totalSegments: segments.length,
+-      isPrewarm: this.prewarm,
+     };
+   }
+ 
+diff --git a/app/src/main/web-share-hls.ts b/app/src/main/web-share-hls.ts
+index c9dfb22..082b7d3 100644
+--- a/app/src/main/web-share-hls.ts
++++ b/app/src/main/web-share-hls.ts
+@@ -127,19 +127,11 @@ import {
+ 
+ export {
+   BlockSlicer,
+-  type BlockSlicerOptions,
+-  type CuePoint,
+   parseMatroskaCues,
+   readMatroskaLayout,
+ } from "./web-share-hls-matroska";
+ 
+ export {
+-  type HlsRequest,
+-  type HlsSegment,
+-  type MasterVariant,
+-  type SegmentPlanInput,
+-  type StreamChoice,
+-  type VariantKey,
+   buildMasterPlaylist,
+   buildMediaPlaylist,
+   buildSegmentPlan,
+@@ -154,26 +146,13 @@ export {
+   targetDuration,
+ } from "./web-share-hls-playlist";
+ 
+-export {
+-  FragmentFilter,
+-  extractInitSegment,
+-  videoCodecString,
+-} from "./web-share-hls-fmp4";
+-
+ export {
+   HLS_TIMESTAMP_OFFSET_SEC,
+-  type SegmentArgsInput,
+-  type SegmentTranscodeOptions,
+-  buildProbeArgs,
+   buildSegmentArgs,
+   canDecodeWithVideoToolbox,
+   cappedVideoSize,
+ } from "./web-share-hls-ffmpeg-args";
+ 
+-export {
+-  type WorkerLaunch,
+-} from "./web-share-hls-workers";
+-
+ // ---------- Integration types ----------
+ 
+ /** Byte access to one shared movie. `createStream` reads the inclusive range [start, end]. */
+@@ -831,11 +810,6 @@ export class WebShareHls implements WebShareStreaming {
+     }
+   }
+ 
+-  /**
+-   * Stop all work started for one client (public playbacks use their playbackId): live streams,
+-   * HLS prewarms and continuous sessions. For release and revocation, so FFmpeg does not outlive
+-   * the playback until the idle timeout.
+-   */
+   /**
+    * The client's token was released. A short continuous session (at most HANDOFF_MAX_SEGMENTS
+    * requested, as a detail-page preload does before Play) is parked for HANDOFF_IDLE_MS instead of
+@@ -855,6 +829,11 @@ export class WebShareHls implements WebShareStreaming {
+     }
+   }
+ 
++  /**
++   * Stop all work started for one client (public playbacks use their playbackId): live streams,
++   * HLS prewarms and continuous sessions. For release and revocation, so FFmpeg does not outlive
++   * the playback until the idle timeout.
++   */
+   cancelClient(client: string): void {
+     if (!client) return;
+     this.cancelClientLive(client);
+@@ -869,8 +848,6 @@ export class WebShareHls implements WebShareStreaming {
+     durationSec?: number;
+     bufferedBytes: number;
+     variant: string;
+-    segmentIndex: number;
+-    totalSegments: number;
+   } | null {
+     if (!client) return null;
+     for (const session of [...this.sessions].reverse()) {
+@@ -881,8 +858,6 @@ export class WebShareHls implements WebShareStreaming {
+         ...(t.durationSec !== undefined ? { durationSec: t.durationSec } : {}),
+         bufferedBytes: t.bufferedBytes,
+         variant: t.variant,
+-        segmentIndex: t.segmentIndex,
+-        totalSegments: t.totalSegments,
+       };
+     }
+     return null;
+diff --git a/app/src/main/web-share-host-cache.ts b/app/src/main/web-share-host-cache.ts
+index fbc7d6f..6988a00 100644
+--- a/app/src/main/web-share-host-cache.ts
++++ b/app/src/main/web-share-host-cache.ts
+@@ -92,7 +92,6 @@ export class HostCache {
+   }
+ 
+   get usedBytes(): number { return this.used; }
+-  get limitBytes(): number { return this.limit; }
+   setLimit(bytes: number): void { this.limit = bytes; }
+ 
+   versionOf(relPath: string, size: number, modTime: string): string {
+diff --git a/app/src/main/web-share-host.ts b/app/src/main/web-share-host.ts
+index 7229fd2..72004cf 100644
+--- a/app/src/main/web-share-host.ts
++++ b/app/src/main/web-share-host.ts
+@@ -90,9 +90,9 @@ import {
+   resolveRichMovieMeta,
+   warmArtDiskCache,
+ } from "./web-share-tmdb";
+-import { isRfc1918Ipv4, startWebShareMdns, type WebShareMdnsHandle } from "./web-share-mdns";
++import { isRfc1918Ipv4 } from "./lan-network";
++import { startWebShareMdns, type WebShareMdnsHandle } from "./web-share-mdns";
+ import type { WebShareTrustData, WebShareTrustStore } from "./web-share-pairing";
+-import { WebShareViewerLists, type ViewerListsData } from "./web-share-viewer-lists";
+ import type { WebShareViewerCatalog, WebShareViewerDownload, WebShareViewerStreaming } from "./web-share-viewer";
+ import { profileSourceBytes } from "./web-share-profile";
+ import { hasActivePlayers } from "./player";
+@@ -121,9 +121,7 @@ import {
+ } from "./web-share-host-posters";
+ 
+ export {
+-  MAX_POSTER_BYTES,
+   findCachedPosterFile,
+-  getWebSharePosterCacheDir,
+   posterFileStem,
+   readCachedPosterFile,
+   sniffPosterImageType,
+@@ -706,15 +704,11 @@ async function buildViewerCatalog(hls: WebShareHls | null, history = false): Pro
+     const hasPoster = meta.remotePosterUrl !== null && findCachedPosterFile(cacheDir, meta.remotePosterUrl) !== null;
+     const cachedMedia = lookupMetaCached(`${entry.relPath}|${entry.size}|${entry.modTime ?? ""}`);
+     const cls = classifySharedEntry(id, entry, cachedMedia, hls);
+-    const progress = history ? getProgress(entry.relPath) : null;
+-    const durationSec = durationForEntry(entry, progress?.durationSec);
+-    const resumeSec = resumeSecForEntry(entry, progress, durationSec);
++    const durationSec = durationForEntry(entry, undefined);
+     const { remoteArtUrls: _remoteArtUrls, favorite: _ownerFavorite, ...richMeta } = resolveRichMovieMeta(entry, id);
+     const episode = episodeForPath(entry.relPath, entry.localPath);
+     movies.push({
+       id,
+-      ...(resumeSec ? { resumeSec } : {}),
+-      ...(progress?.watched ? { watched: true } : {}),
+       title: meta.title,
+       ...(meta.year !== undefined ? { year: meta.year } : {}),
+       ...(hasPoster ? { posterUrl: `/api/poster/${id}` } : {}),
+@@ -739,7 +733,7 @@ async function buildViewerCatalog(hls: WebShareHls | null, history = false): Pro
+     });
+   }
+   movies.sort((a, b) => a.title.localeCompare(b.title));
+-  return { movies, continueWatching: history ? buildContinueWatchingIds(entries) : [] };
++  return { movies, continueWatching: [] };
+ }
+ 
+ async function openArt(movieId: string, kind: string): Promise<WebSharePoster | null> {
+@@ -1042,11 +1036,6 @@ const viewerStreaming: WebShareViewerStreaming = Object.freeze({
+   },
+ } satisfies WebShareViewerStreaming);
+ 
+-/**
+- * The only host surface a browser viewer may reach: shared-title lookup, read-only media and
+- * streaming. No progress writes, track memory, prefetch, owner lists, Drive mutation, job or
+- * transfer callback is reachable from it. Viewer lists live in createWebShareViewerLists().
+- */
+ /** Finished smaller copies of a shared movie. Files on this computer have none. */
+ function cloudCopies(movieId: string) {
+   const entry = sharedEntry(movieId);
+@@ -1086,35 +1075,6 @@ export function createWebShareViewerCatalog(streaming: WebShareViewerStreaming =
+   });
+ }
+ 
+-/** Viewer Favorites and Watchlist file. Separate from the owner's synced lists and the trust store. */
+-export function getWebShareViewerListsPath(): string {
+-  return path.join(getDataDir(), "web-share-viewer-lists.json");
+-}
+-
+-/** Atomic owner-only write that reports failure, so a viewer never sees an unsaved change as saved. */
+-function writeViewerListsFile(file: string, data: ViewerListsData): void {
+-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+-  try {
+-    fs.mkdirSync(path.dirname(file), { recursive: true });
+-    fs.writeFileSync(tmp, JSON.stringify(data), { encoding: "utf-8", mode: 0o600 });
+-    fs.renameSync(tmp, file);
+-  } catch (err) {
+-    try { fs.unlinkSync(tmp); } catch { /* already gone */ }
+-    throw err;
+-  }
+-}
+-
+-/** Persistent viewer lists backed by their own JSON file under the data directory. */
+-export function createWebShareViewerLists(): WebShareViewerLists {
+-  const file = getWebShareViewerListsPath();
+-  return new WebShareViewerLists({
+-    store: {
+-      load: () => readJsonFile<unknown>(file),
+-      save: (data: ViewerListsData) => writeViewerListsFile(file, data),
+-    },
+-  });
+-}
+-
+ interface ActiveBrowserViewer {
+   close(): void;
+   getActivity(): BrowserViewerActivity;
+diff --git a/app/src/main/web-share-mdns.ts b/app/src/main/web-share-mdns.ts
+index 4590fd4..a1463e8 100644
+--- a/app/src/main/web-share-mdns.ts
++++ b/app/src/main/web-share-mdns.ts
+@@ -23,7 +23,7 @@ import dgram from "node:dgram";
+ import { diagnosticLog } from "./diagnostic-log";
+ import { isRfc1918Ipv4, parseIpv4Octets } from "./lan-network";
+ 
+-export { isRfc1918Ipv4, parseIpv4Octets };
++export { isRfc1918Ipv4 };
+ 
+ export const MDNS_MULTICAST_ADDR = "224.0.0.251";
+ export const MDNS_PORT = 5353;
+diff --git a/app/src/main/web-share-media-info.ts b/app/src/main/web-share-media-info.ts
+index 97302a2..f5ef6f9 100644
+--- a/app/src/main/web-share-media-info.ts
++++ b/app/src/main/web-share-media-info.ts
+@@ -244,8 +244,6 @@ export type AudioMode = "copy" | "aac" | "flac";
+ export interface SubtitlePlan extends WebShareSubtitleTrack {
+   ordinal: number;
+   codec: string;
+-  /** Why `available` is false. Host-side only (no contract field yet). */
+-  unavailableReason?: string;
+ }
+ 
+ function audioCodecLabel(s: ProbeStream): string {
+@@ -301,7 +299,7 @@ export function buildAudioTracks(streams: ProbeStream[]): AudioPlan[] {
+   return out;
+ }
+ 
+-export function buildSubtitleTracks(streams: ProbeStream[], opts: { textAvailable: boolean; unavailableReason?: string }): SubtitlePlan[] {
++export function buildSubtitleTracks(streams: ProbeStream[], opts: { textAvailable: boolean }): SubtitlePlan[] {
+   const out: SubtitlePlan[] = [];
+   let ordinal = 0;
+   for (const s of streams) {
+@@ -326,11 +324,6 @@ export function buildSubtitleTracks(streams: ProbeStream[], opts: { textAvailabl
+       ordinal: index,
+       codec,
+     };
+-    if (!available) {
+-      track.unavailableReason = !text
+-        ? (kind === "ASS" ? "Styled (ASS) subtitles are not supported in the browser yet" : "Image subtitles (PGS/VobSub) cannot be shown in the browser yet")
+-        : opts.unavailableReason ?? "Unavailable";
+-    }
+     if (lang && /^[a-z]{2,3}$/.test(lang) && lang !== "und") track.language = lang;
+     if (forced) track.forced = true;
+     if (s.disposition?.default === 1) track.default = true;
+@@ -553,10 +546,7 @@ export function buildMoviePlan(
+   const audio = buildAudioTracks(streams);
+   // FFmpeg extraction reads the whole file, so only local files get it. Cloud Matroska text tracks
+   // whose blocks the seek index lists are read line by line instead (web-share-hls.ts).
+-  const subtitles = buildSubtitleTracks(streams, {
+-    textAvailable: source.local,
+-    unavailableReason: "Cloud movie whose seek index does not list its subtitle lines",
+-  });
++  const subtitles = buildSubtitleTracks(streams, { textAvailable: source.local });
+   const def = audio.find((a) => a.default) ?? audio[0];
+   classification.badges = badgesFor({
+     width: video?.width,
+diff --git a/app/src/main/web-share-pairing.ts b/app/src/main/web-share-pairing.ts
+index 041bbff..d45fd05 100644
+--- a/app/src/main/web-share-pairing.ts
++++ b/app/src/main/web-share-pairing.ts
+@@ -702,17 +702,6 @@ export class WebSharePairing {
+     return dropped;
+   }
+ 
+-  revokeAll(): string[] {
+-    const ids = Array.from(this.devices.keys());
+-    this.devices.clear();
+-    this.invites.clear();
+-    this.code = null;
+-    this.persist();
+-    if (ids.length) this.notifyRevoked(ids);
+-    this.changed();
+-    return ids;
+-  }
+-
+   private trustedCount(): number {
+     let n = 0;
+     for (const e of this.devices.values()) if (!e.guest) n += 1;
+diff --git a/app/src/main/web-share-profile.ts b/app/src/main/web-share-profile.ts
+index 515cadb..ad47ab7 100644
+--- a/app/src/main/web-share-profile.ts
++++ b/app/src/main/web-share-profile.ts
+@@ -42,12 +42,6 @@ export function isWebShareProfiling(): boolean {
+   return enabled;
+ }
+ 
+-/** Tests only. */
+-export function setWebShareProfilingForTest(on: boolean): void {
+-  enabled = on;
+-  if (!on) stopTicker();
+-}
+-
+ export function allocateProfileSessionId(): number {
+   return nextSessionId++;
+ }
+@@ -96,13 +90,6 @@ function ensureTicker(): void {
+   ticker.unref();
+ }
+ 
+-function stopTicker(): void {
+-  if (ticker) clearInterval(ticker);
+-  ticker = null;
+-  loopDelay?.disable();
+-  loopDelay = null;
+-}
+-
+ function tick(): void {
+   const now = performance.now();
+   const elapsedMs = Math.max(1, now - lastTickAt);
+diff --git a/app/src/main/web-share-sanitize.ts b/app/src/main/web-share-sanitize.ts
+index cc41c3b..f5653b0 100644
+--- a/app/src/main/web-share-sanitize.ts
++++ b/app/src/main/web-share-sanitize.ts
+@@ -54,18 +54,6 @@ export function parseCommand(body: unknown): WebShareCommand | null {
+     case "subtitle":
+       if (b.trackId !== null && (typeof b.trackId !== "string" || !TRACK_ID_RE.test(b.trackId))) return null;
+       return { type: "subtitle", screenId, trackId: b.trackId as string | null };
+-    case "subtitleStyle": {
+-      const inRange = (v: unknown, lo: number, hi: number) => typeof v === "number" && Number.isFinite(v) && v >= lo && v <= hi;
+-      if (b.size === undefined && b.brightness === undefined) return null;
+-      if (b.size !== undefined && !inRange(b.size, 0.5, 2)) return null;
+-      if (b.brightness !== undefined && !inRange(b.brightness, 0.2, 1)) return null;
+-      return {
+-        type: "subtitleStyle",
+-        screenId,
+-        ...(b.size !== undefined ? { size: b.size as number } : {}),
+-        ...(b.brightness !== undefined ? { brightness: b.brightness as number } : {}),
+-      };
+-    }
+     default:
+       return null;
+   }
+diff --git a/app/src/main/web-share-viewer-lists.ts b/app/src/main/web-share-viewer-lists.ts
+deleted file mode 100644
+index 560d25b..0000000
+--- a/app/src/main/web-share-viewer-lists.ts
++++ /dev/null
+@@ -1,147 +0,0 @@
+-/**
+- * Viewer Favorites and Watchlist for browser sessions, keyed by profile id and stable shared title id.
+- * Kept apart from the desktop owner's synced lists (overrides, watchlist-store, cloud sync) and from
+- * playback history. Profile ids are independent of passwords, sessions and devices, so ending a
+- * session never touches the lists. Pure apart from the injected persistence.
+- */
+-import type { BrowserProfile } from "../shared/web-share-browser";
+-
+-export type ViewerListName = "favorites" | "watchlist";
+-
+-export interface ViewerListsData {
+-  version: 1;
+-  profiles: Array<{ profileId: string; favorites: string[]; watchlist: string[] }>;
+-}
+-
+-/** Injected persistence (the host wires this to a dedicated JSON file). */
+-export interface ViewerListsStore {
+-  load(): unknown;
+-  save(data: ViewerListsData): void;
+-}
+-
+-export interface WebShareViewerListsOptions {
+-  store?: ViewerListsStore;
+-  /** Most titles one list may hold. */
+-  maxPerList?: number;
+-}
+-
+-export class ViewerListsError extends Error {
+-  constructor(readonly code: "bad_request" | "unavailable") {
+-    super(code);
+-  }
+-}
+-
+-const PROFILE_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+-const MOVIE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+-const DEFAULT_MAX_PER_LIST = 20_000;
+-const MAX_PROFILES = 64;
+-
+-interface ProfileLists {
+-  favorites: string[];
+-  watchlist: string[];
+-}
+-
+-function cleanIds(raw: unknown, max: number): string[] {
+-  const out: string[] = [];
+-  const seen = new Set<string>();
+-  for (const id of Array.isArray(raw) ? raw : []) {
+-    if (out.length >= max) break;
+-    if (typeof id !== "string" || !MOVIE_ID_RE.test(id) || seen.has(id)) continue;
+-    seen.add(id);
+-    out.push(id);
+-  }
+-  return out;
+-}
+-
+-export class WebShareViewerLists {
+-  private readonly store?: ViewerListsStore;
+-  private readonly maxPerList: number;
+-  private readonly profiles = new Map<string, ProfileLists>();
+-
+-  constructor(opts: WebShareViewerListsOptions = {}) {
+-    this.store = opts.store;
+-    this.maxPerList = Math.max(1, Math.floor(opts.maxPerList ?? DEFAULT_MAX_PER_LIST));
+-    let loaded: unknown = null;
+-    try {
+-      loaded = this.store?.load();
+-    } catch {
+-      loaded = null;
+-    }
+-    // A missing or corrupt file loads as empty. It is only rewritten by a real change.
+-    const profiles = loaded && typeof loaded === "object" && (loaded as { version?: unknown }).version === 1
+-      ? (loaded as { profiles?: unknown }).profiles
+-      : null;
+-    for (const rec of Array.isArray(profiles) ? profiles : []) {
+-      if (this.profiles.size >= MAX_PROFILES) break;
+-      if (!rec || typeof rec !== "object") continue;
+-      const r = rec as Record<string, unknown>;
+-      if (typeof r.profileId !== "string" || !PROFILE_ID_RE.test(r.profileId) || this.profiles.has(r.profileId)) continue;
+-      this.profiles.set(r.profileId, {
+-        favorites: cleanIds(r.favorites, this.maxPerList),
+-        watchlist: cleanIds(r.watchlist, this.maxPerList),
+-      });
+-    }
+-  }
+-
+-  /**
+-   * The profile's lists, keeping only titles `isShared` still accepts, in the order they were added.
+-   * Unshared titles are hidden, not deleted, so they return if the title is shared again.
+-   */
+-  read(profileId: string, isShared: (movieId: string) => boolean): BrowserProfile {
+-    const lists = PROFILE_ID_RE.test(profileId) ? this.profiles.get(profileId) : undefined;
+-    return {
+-      profileId,
+-      favorites: (lists?.favorites ?? []).filter((id) => isShared(id)),
+-      watchlist: (lists?.watchlist ?? []).filter((id) => isShared(id)),
+-    };
+-  }
+-
+-  /** Whether `movieId` is on the list, ignoring current sharing. */
+-  has(profileId: string, list: ViewerListName, movieId: string): boolean {
+-    return this.profiles.get(profileId)?.[list].includes(movieId) === true;
+-  }
+-
+-  /**
+-   * Set membership idempotently. A repeated add keeps the title's position and writes nothing.
+-   * Throws ViewerListsError("bad_request") for malformed ids or a full list, and
+-   * ViewerListsError("unavailable") when the change could not be saved (it is rolled back).
+-   * Callers must check that the title is currently shared first.
+-   */
+-  set(profileId: string, list: ViewerListName, movieId: string, on: boolean): boolean {
+-    if (!PROFILE_ID_RE.test(profileId) || !MOVIE_ID_RE.test(movieId) || (list !== "favorites" && list !== "watchlist")) {
+-      throw new ViewerListsError("bad_request");
+-    }
+-    let lists = this.profiles.get(profileId);
+-    const index = lists ? lists[list].indexOf(movieId) : -1;
+-    if (on ? index >= 0 : index < 0) return false;
+-    const created = !lists;
+-    if (!lists) {
+-      if (this.profiles.size >= MAX_PROFILES) throw new ViewerListsError("bad_request");
+-      lists = { favorites: [], watchlist: [] };
+-    }
+-    const before = lists[list];
+-    if (on && before.length >= this.maxPerList) throw new ViewerListsError("bad_request");
+-    lists[list] = on ? [...before, movieId] : before.filter((id) => id !== movieId);
+-    if (created) this.profiles.set(profileId, lists);
+-    try {
+-      this.store?.save(this.exportData());
+-    } catch {
+-      lists[list] = before;
+-      if (created) this.profiles.delete(profileId);
+-      throw new ViewerListsError("unavailable");
+-    }
+-    return true;
+-  }
+-
+-  /** Data exactly as persisted. */
+-  exportData(): ViewerListsData {
+-    return {
+-      version: 1,
+-      profiles: [...this.profiles].map(([profileId, l]) => ({
+-        profileId,
+-        favorites: [...l.favorites],
+-        watchlist: [...l.watchlist],
+-      })),
+-    };
+-  }
+-}
+diff --git a/app/src/main/web-share-viewer-policy.ts b/app/src/main/web-share-viewer-policy.ts
+index a422e82..440b00e 100644
+--- a/app/src/main/web-share-viewer-policy.ts
++++ b/app/src/main/web-share-viewer-policy.ts
+@@ -364,7 +364,6 @@ export function checkViewerRequestShape(route: ViewerRoute, headers: HeaderBag):
+   return { ok: true };
+ }
+ 
+-/** `{movieId, on}` exactly, with a well-formed id and a boolean. Anything else is null. */
+ const TRACK_ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
+ 
+ /** Exactly {movieId, audioTrackId} or {movieId, subtitleTrackId} (null = subtitles off). */
+@@ -383,6 +382,7 @@ export function parseViewerTrackBody(body: unknown): { movieId: string; audioTra
+   return null;
+ }
+ 
++/** `{movieId, on}` exactly, with a well-formed id and a boolean. Anything else is null. */
+ export function parseViewerListBody(body: unknown): { movieId: string; on: boolean } | null {
+   if (!body || typeof body !== "object" || Array.isArray(body)) return null;
+   const keys = Object.keys(body);
+diff --git a/app/src/main/web-share-viewer.ts b/app/src/main/web-share-viewer.ts
+index 54e635a..b05664a 100644
+--- a/app/src/main/web-share-viewer.ts
++++ b/app/src/main/web-share-viewer.ts
+@@ -1,5 +1,5 @@
+ /**
+- * Browser viewer operations (public Web Share, Phase 2): safe catalog projection, movie info
++ * Browser viewer operations (public Web Share): safe catalog projection, movie info
+  * projection and the two viewer list writes, behind the viewer policy. HTTP-agnostic: the integration
+  * owner routes matched requests here with a validated BrowserSessionContext.
+  *
+@@ -23,7 +23,6 @@ import type { WebShareLibrary, WebShareMovieInfo, WebShareSourceVideo } from "..
+ import { MOVIE_ID_RE, sanitizeLibrary, sanitizeMovieInfo } from "./web-share-sanitize";
+ import { parseViewerListBody, parseViewerTrackBody, roleCan } from "./web-share-viewer-policy";
+ import { applyTrackNames, describeWebTrack, resolveWebTrack, type TrackMemory } from "./web-share-track-memory";
+-import { ViewerListsError, type ViewerListName, type WebShareViewerLists } from "./web-share-viewer-lists";
+ 
+ // ---------- Read-only adapter contract ----------
+ 
+@@ -102,28 +101,19 @@ const TEXT_SAFE = (v: unknown, max: number): string | undefined => {
+   return t ? t.slice(0, max) : undefined;
+ };
+ 
+-/**
+- * Build the browser catalog from allowed fields only. When a separate viewer `profile` is passed,
+- * Favorites and Watchlist come from that profile; otherwise they come from the synced library.
+- */
+-export function projectBrowserLibrary(
+-  lib: WebShareLibrary,
+-  profile?: { favorites: readonly string[]; watchlist: readonly string[] },
+-): BrowserLibrary {
++/** Build the browser catalog from allowed fields only, using the synced library lists. */
++export function projectBrowserLibrary(lib: WebShareLibrary): BrowserLibrary {
+   const clean = sanitizeLibrary(lib);
+   const ids = new Set(clean.movies.map((m) => m.id));
+-  const favorites = profile ? new Set(profile.favorites.filter((id) => ids.has(id))) : null;
+-  const watchlist = profile
+-    ? [...new Set(profile.watchlist.filter((id) => ids.has(id)))]
+-    : [...new Set((clean.watchlist ?? []).filter((id) => ids.has(id)))];
++  const watchlist = [...new Set((clean.watchlist ?? []).filter((id) => ids.has(id)))];
+   const onWatchlist = new Set(watchlist);
+   const movies = clean.movies.map((m): BrowserMovie => {
+     const out: BrowserMovie = {
+       id: m.id,
+       title: m.title,
+       playable: m.playable,
+-      favorite: favorites ? favorites.has(m.id) : m.favorite === true,
+-      inWatchlist: profile ? onWatchlist.has(m.id) : (m.inWatchlist === true || onWatchlist.has(m.id)),
++      favorite: m.favorite === true,
++      inWatchlist: m.inWatchlist === true || onWatchlist.has(m.id),
+     };
+     if (m.resumeSec !== undefined) out.resumeSec = m.resumeSec;
+     if (m.watched) out.watched = true;
+@@ -221,11 +211,9 @@ export class ViewerApiError extends Error {
+ 
+ export interface WebShareViewerServiceOptions {
+   catalog: WebShareViewerCatalog;
+-  /** Optional isolated viewer profile store. When omitted, list flags come from `catalog.library()`. */
+-  lists?: WebShareViewerLists;
+-  /** Account-synced favorite writer (used when `lists` is not provided). */
++  /** Account-synced favorite writer. */
+   setFavorite?(movieId: string, on: boolean): boolean | Promise<boolean>;
+-  /** Account-synced watchlist writer (used when `lists` is not provided). */
++  /** Account-synced watchlist writer. */
+   setWatchlist?(movieId: string, on: boolean): boolean | Promise<boolean>;
+   /** The desktop player's per-movie track memory, read back as BrowserMovieInfo.remembered. */
+   readTrackMemory?(movieId: string): TrackMemory | null;
+@@ -233,9 +221,9 @@ export interface WebShareViewerServiceOptions {
+   saveTrackMemory?(movieId: string, patch: TrackMemory): boolean;
+ }
+ 
+-const LIST_FOR: Record<"favorite" | "watchlist", { list: ViewerListName; permission: BrowserPermission }> = {
+-  favorite: { list: "favorites", permission: "editFavorites" },
+-  watchlist: { list: "watchlist", permission: "editWatchlist" },
++const LIST_PERMISSION: Record<"favorite" | "watchlist", BrowserPermission> = {
++  favorite: "editFavorites",
++  watchlist: "editWatchlist",
+ };
+ 
+ /**
+@@ -244,7 +232,6 @@ const LIST_FOR: Record<"favorite" | "watchlist", { list: ViewerListName; permiss
+  */
+ export class WebShareViewerService {
+   private readonly catalog: WebShareViewerCatalog;
+-  private readonly lists?: WebShareViewerLists;
+   private readonly writeFavorite?: (movieId: string, on: boolean) => boolean | Promise<boolean>;
+   private readonly writeWatchlist?: (movieId: string, on: boolean) => boolean | Promise<boolean>;
+   private readonly readTrackMemory?: (movieId: string) => TrackMemory | null;
+@@ -252,7 +239,6 @@ export class WebShareViewerService {
+ 
+   constructor(opts: WebShareViewerServiceOptions) {
+     this.catalog = opts.catalog;
+-    this.lists = opts.lists;
+     this.writeFavorite = opts.setFavorite;
+     this.writeWatchlist = opts.setWatchlist;
+     this.readTrackMemory = opts.readTrackMemory;
+@@ -269,15 +255,10 @@ export class WebShareViewerService {
+     return { role: "viewer", permissions: WEB_SHARE_PERMISSIONS.viewer, csrfToken, expiresAtMs: session.expiresAtMs };
+   }
+ 
+-  /** GET /api/library: every currently shared title, with synced (or profile) list flags. */
++  /** GET /api/library: every currently shared title, with synced list flags. */
+   async library(session: BrowserSessionContext): Promise<BrowserLibrary> {
+     this.require(session, "browse");
+     const lib = await this.catalog.library();
+-    if (this.lists) {
+-      const ids = new Set((Array.isArray(lib?.movies) ? lib.movies : []).map((m) => m?.id));
+-      const profile = this.lists.read(session.profileId, (id) => ids.has(id));
+-      return projectBrowserLibrary(lib, profile);
+-    }
+     return projectBrowserLibrary(lib);
+   }
+ 
+@@ -321,30 +302,20 @@ export class WebShareViewerService {
+   }
+ 
+   /**
+-   * POST /api/favorite and /api/watchlist: set membership on the synced account store (or the
+-   * isolated viewer profile when `lists` is configured). Accepts exactly {movieId, on}; rejects
+-   * titles that are not currently shared.
++   * POST /api/favorite and /api/watchlist: set membership on the synced account store.
++   * Accepts exactly {movieId, on}; rejects titles that are not currently shared.
+    */
+   async setListMembership(
+     session: BrowserSessionContext,
+     which: "favorite" | "watchlist",
+     body: unknown,
+   ): Promise<{ ok: true; movieId: string; on: boolean }> {
+-    const target = Object.prototype.hasOwnProperty.call(LIST_FOR, which) ? LIST_FOR[which] : null;
+-    if (!target) throw new ViewerApiError(404, "not_found");
+-    this.require(session, target.permission);
++    const permission = Object.prototype.hasOwnProperty.call(LIST_PERMISSION, which) ? LIST_PERMISSION[which] : null;
++    if (!permission) throw new ViewerApiError(404, "not_found");
++    this.require(session, permission);
+     const parsed = parseViewerListBody(body);
+     if (!parsed) throw new ViewerApiError(400, "bad_request");
+     if (!this.catalog.isShared(parsed.movieId)) throw new ViewerApiError(404, "not_found");
+-    if (this.lists) {
+-      try {
+-        this.lists.set(session.profileId, target.list, parsed.movieId, parsed.on);
+-      } catch (err) {
+-        if (err instanceof ViewerListsError && err.code === "bad_request") throw new ViewerApiError(400, "bad_request");
+-        throw new ViewerApiError(503, "unavailable");
+-      }
+-      return { ok: true, movieId: parsed.movieId, on: parsed.on };
+-    }
+     const writer = which === "favorite" ? this.writeFavorite : this.writeWatchlist;
+     if (!writer) throw new ViewerApiError(503, "unavailable");
+     let ok: boolean;
+diff --git a/app/src/main/web-share.ts b/app/src/main/web-share.ts
+index 129702a..63dceb5 100644
+--- a/app/src/main/web-share.ts
++++ b/app/src/main/web-share.ts
+@@ -64,8 +64,6 @@ import { DEFAULT_TRANSFERS_POLL_MS, TRANSFER_PERMISSIONS, WebShareTransferAdmin,
+ import { roleCan, webShareRoleFor } from "./web-share-viewer-policy";
+ 
+ export {
+-  type ByteRange,
+-  WEB_SHARE_CSP,
+   isAllowedClient,
+   isAllowedHost,
+   normalizeCustomDomain,
+@@ -77,7 +75,6 @@ export {
+   parseCommand,
+   parsePlayerState,
+   sanitizeLibrary,
+-  sanitizeMovieInfo,
+ } from "./web-share-sanitize";
+ 
+ export { parseUploadUrlRequest, sanitizeTransfers } from "./web-share-transfer-admin";
+@@ -340,8 +337,6 @@ const PAGES: Record<string, { file: string; role?: WebShareRole; sameOriginFrame
+   "/remote": { file: "remote.html", role: "remote" },
+ };
+ 
+-// ---------- Pure helpers (exported for tests) ----------
+-
+ // ---------- Server ----------
+ 
+ export interface WebShareDeviceActivity {
+@@ -1713,8 +1708,6 @@ class WebShareServer {
+   }
+ }
+ 
+-// ---------- HTTP helpers ----------
+-
+ // ---------- Module singleton (main process) ----------
+ 
+ let pairing: WebSharePairing | null = null;
+diff --git a/app/src/main/windows-hdr.ts b/app/src/main/windows-hdr.ts
+index f3ea1b0..0e8a2fa 100644
+--- a/app/src/main/windows-hdr.ts
++++ b/app/src/main/windows-hdr.ts
+@@ -1,6 +1,6 @@
+ import { execFile } from "node:child_process";
+-import path from "node:path";
+ import { tracePlayback } from "./playback-trace";
++import { windowsPowerShell } from "./windows-tools";
+ 
+ export interface HdrDisplay {
+   name: string;
+@@ -197,9 +197,8 @@ function runWindowsHdrScript(hwnd: string, target?: string, mode: "enable" | "di
+   // Only numeric HWND/target values enter this script; movie names never do.
+   const action = target === undefined ? 0 : mode === "disable" ? -1 : 1;
+   const script = `$ErrorActionPreference = 'Stop'\n[Console]::OutputEncoding = [Text.Encoding]::UTF8\nAdd-Type -TypeDefinition @'\n${nativeSource}\n'@\n[LumexHdr]::Run(${hwnd}, '${target ?? ""}', ${action}) | ConvertTo-Json -Compress`;
+-  const executable = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+   return new Promise((resolve) => {
+-    execFile(executable, ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
++    execFile(windowsPowerShell(), ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
+       { windowsHide: true, timeout: 10_000, maxBuffer: 64 * 1024, encoding: "utf8" }, (error, stdout) => {
+         if (error) { resolve(null); return; }
+         try {
+diff --git a/app/src/main/windows-profile.ts b/app/src/main/windows-profile.ts
+index 1ed531d..b54f781 100644
+--- a/app/src/main/windows-profile.ts
++++ b/app/src/main/windows-profile.ts
+@@ -1,7 +1,7 @@
+ import { spawn } from "node:child_process";
+-import path from "node:path";
+ import { diagnosticLog } from "./diagnostic-log";
+ import { startProfileSampler, type ProbeReading, type ProcessReading, type ProfileProbe, type ProfileSnapshot } from "./profile-sampler";
++import { windowsPowerShell } from "./windows-tools";
+ 
+ export function windowsProfileEnabled(platform = process.platform, args = process.argv): boolean {
+   return platform === "win32" && args.includes("--profile-windows");
+@@ -147,8 +147,7 @@ export type ProbeRequest = (line: string) => Promise<string>;
+ 
+ /** One long-lived PowerShell for the whole session: a cold start per sample would cost more than an idle Lumex. */
+ function spawnPowerShellProbe(): { request: ProbeRequest; close: () => void } {
+-  const executable = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+-  const child = spawn(executable, ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(PROBE_SCRIPT, "utf16le").toString("base64")],
++  const child = spawn(windowsPowerShell(), ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(PROBE_SCRIPT, "utf16le").toString("base64")],
+     { windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
+   let closed = false;
+   let pending = "";
+diff --git a/app/src/renderer/app.js b/app/src/renderer/app.js
+index 7cd4142..02dbe6b 100644
+--- a/app/src/renderer/app.js
++++ b/app/src/renderer/app.js
+@@ -54,7 +54,6 @@ let sharingPage = null;
+ let sharingCtl = null;
+ const lastOpeningBackdropByPath = new Map();
+ let selectedIdx = -1;
+-let expandedPath = null;
+ let isQuitting = false;
+ let preferencesReady = false;
+ let cloudRefreshTimer = null;
+@@ -897,11 +896,8 @@ function getFilteredMovies(now) {
+       if (activeFilter === "recent" && !isRecentMovie(m, now)) return false;
+       if (activeFilter === "favorites" && !m.favorite) return false;
+       if (continuePaths && !continuePaths.has(m.path)) return false;
+-      if (activeFilter === "cloud" && isLocalMovie(m)) return false;
+       if (activeFilter === "local" && !isLocalMovie(m)) return false;
+       if (activeFilter === "unwatched" && m.progress?.watched) return false;
+-      if (activeFilter === "watched" && !m.progress?.watched) return false;
+-      if (activeFilter === "history" && !(m.progress && m.progress.lastPlayedAt)) return false;
+       if (homeFilter === "unwatched" && m.progress?.watched) return false;
+       if (homeFilter === "watched" && !m.progress?.watched) return false;
+       if (homeFilter === "4k" && m.meta?.resolution !== "4K") return false;
+@@ -924,7 +920,7 @@ function getFilteredMovies(now) {
+       return Date.parse(b.modTime) - Date.parse(a.modTime);
+     }
+     if (activeFilter === "continue") return (b._continueAt || "").localeCompare(a._continueAt || "");
+-    if (sortBy === "watched" || activeFilter === "history") {
++    if (sortBy === "watched") {
+       return ((b.progress && b.progress.lastPlayedAt) || "").localeCompare((a.progress && a.progress.lastPlayedAt) || "");
+     }
+     if (sortBy === "recent") {
+@@ -1365,7 +1361,6 @@ const movieActions = window.LumexMovieActions.init({
+   get shareMovieToTv() { return shareMovieToTv; },
+   get showBackdrop() { return showBackdrop; },
+   get skipMarkersEditor() { return skipMarkersEditor; },
+-  get toggleTvPickMovie() { return toggleTvPickMovie; },
+   get transfers() { return transfers; },
+ });
+ const { closeMovieContextMenu, closeMoviePageOptions, reprobeMovie, runMovieAction } = movieActions;
+@@ -1373,9 +1368,7 @@ const { closeMovieContextMenu, closeMoviePageOptions, reprobeMovie, runMovieActi
+ function renderMovieCard(m, idx, opts = {}) {
+   // Landscape episode cards show the show's art and name; the episode is on its own line.
+   const title = opts.landscape && LumexShows.isEpisode(m) ? m.episode.show : m.originalTitle || m._parsed.title;
+-  const isExpanded = expandedPath === m.path;
+   const isSelected = selectedIdx === idx;
+-  const streamUrl = movieLocation(m);
+   const posterUrl = safeImageUrl(m.poster);
+   const posterHtml = posterUrl
+     ? `<img class="poster-img${imageLoadedClass(posterUrl)}" src="${escapeHtml(posterUrl)}" alt="${escapeHtml(title)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" />
+@@ -1384,20 +1377,6 @@ function renderMovieCard(m, idx, opts = {}) {
+       ? ""
+       : `<div class="poster-fallback">${ICONS.film}<span class="poster-fallback-title">${escapeHtml(title)}</span></div>`);
+ 
+-  const detailsOverlay = isExpanded ? `
+-    <div class="card-details-overlay" data-no-select="1">
+-      <div class="card-details-head">
+-        <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(title)}</span>
+-        <button class="url-chip-btn" type="button" data-action="details" data-idx="${idx}" title="Close details" aria-label="Close details">
+-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+-        </button>
+-      </div>
+-      ${isImax(m) || (m.meta && !m.meta.error) ? `<div class="movie-specs" style="margin-top:0;">${renderBadges(m)}</div>` : ""}
+-      <div class="card-details-field"><span class="details-k">File</span><span class="details-v">${escapeHtml(m.localPath || m.path)}</span></div>
+-      <div class="card-details-field"><span class="details-k">Added</span><span class="details-v">${escapeHtml(formatDate(m.modTime))}</span></div>
+-      <div class="card-details-field"><span class="details-k">${isLocalMovie(m) ? "Location" : "Stream"}</span><span class="details-v">${escapeHtml(streamUrl)}</span></div>
+-    </div>` : "";
+-
+   if (opts.landscape) {
+     const art = cardArtFor(m);
+     const resume = resumePosition(m.progress);
+@@ -1405,7 +1384,7 @@ function renderMovieCard(m, idx, opts = {}) {
+     const progress = resume && total > resume ? resume / total : 0;
+     const timeLeft = progress ? `${formatDuration(Math.max(60, total - resume))} left` : "";
+     return `
+-    <div class="movie-card is-landscape ${isSelected ? "selected" : ""} ${isExpanded ? "expanded" : ""}" data-idx="${idx}" tabindex="0" aria-haspopup="menu">
++    <div class="movie-card is-landscape ${isSelected ? "selected" : ""}" data-idx="${idx}" tabindex="0" aria-haspopup="menu">
+       <div class="card-poster card-art${art.status === "pending" ? " is-loading" : ""}">
+         <div class="card-art-media">${renderCardArtMedia(m, art)}</div>
+         <div class="card-art-overlay">
+@@ -1416,7 +1395,6 @@ function renderMovieCard(m, idx, opts = {}) {
+         </div>
+         <div class="card-badges">${renderCardPills(m)}</div>
+         <div class="poster-launch-spinner" aria-label="Opening movie" role="status"></div>
+-        ${detailsOverlay}
+       </div>
+     </div>`;
+   }
+@@ -1428,14 +1406,13 @@ function renderMovieCard(m, idx, opts = {}) {
+   const progress = resume && total > resume ? resume / total : 0;
+ 
+   return `
+-    <div class="movie-card ${isSelected ? "selected" : ""} ${isExpanded ? "expanded" : ""}" data-idx="${idx}" tabindex="0" aria-haspopup="menu">
++    <div class="movie-card ${isSelected ? "selected" : ""}" data-idx="${idx}" tabindex="0" aria-haspopup="menu">
+       <div class="card-poster ${!posterUrl && m.posterPending ? "is-loading" : ""}${progress ? " has-progress" : ""}">
+         ${posterHtml}
+         ${!posterUrl && m.posterPending ? `<span class="sr-only">${escapeHtml(title)}</span>` : ""}
+         <div class="card-badges">${renderCardPills(m)}</div>
+         ${progress ? `<div class="card-poster-progress" role="progressbar" aria-label="Watched" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(progress * 100)}"><span style="width:${(progress * 100).toFixed(1)}%"></span></div>` : ""}
+         <div class="poster-launch-spinner" aria-label="Opening movie" role="status"></div>
+-        ${detailsOverlay}
+       </div>
+     </div>`;
+ }
+@@ -1542,7 +1519,7 @@ function parseLibraryElement(html) {
+ 
+ /** Cards in a unit's element, in render order. */
+ function libraryUnitCards(el, grid) {
+-  return grid ? [...el.children] : [...el.querySelectorAll(".movie-card[data-idx], .movie-row[data-idx]")];
++  return grid ? [...el.children] : [...el.querySelectorAll(".movie-card[data-idx]")];
+ }
+ 
+ function canPatchLibrary(list, prev, units, mode) {
+@@ -1858,7 +1835,7 @@ function renderMovies(opts = {}) {
+ 
+       if (keepContextMenu) {
+         movieActions.movieContextTarget = selectedIdx >= 0
+-          ? list.querySelector(`.movie-card[data-idx="${selectedIdx}"], .movie-row[data-idx="${selectedIdx}"]`)
++          ? list.querySelector(`.movie-card[data-idx="${selectedIdx}"]`)
+           : null;
+         if (movieActions.movieContextTarget) movieActions.movieContextTarget.classList.add("selected");
+       }
+@@ -1929,7 +1906,7 @@ function renderMovies(opts = {}) {
+   commitLibraryList(list, [libraryUnit("", [...showCards, ...filtered.map((m, idx) => renderMovieCard(m, idx, { landscape: isContinuePage }))])], "grid");
+   if (keepContextMenu) {
+     movieActions.movieContextTarget = selectedIdx >= 0
+-      ? list.querySelector(`.movie-card[data-idx="${selectedIdx}"], .movie-row[data-idx="${selectedIdx}"]`)
++      ? list.querySelector(`.movie-card[data-idx="${selectedIdx}"]`)
+       : null;
+     if (movieActions.movieContextTarget) movieActions.movieContextTarget.classList.add("selected");
+   }
+@@ -1987,8 +1964,6 @@ const editModal = window.LumexEditModal.init({
+   $, lumex, ICONS,
+   canCleanCloudMovie, escapeHtml, humanSize, isLocalMovie, isMovieMissing, parseTitle, renderBadges, resolveDisplay, safeImageUrl,
+   showToast, openCleanConfirmModal, pollPosters, renderMovies, reprobeMovie,
+-  get expandedPath() { return expandedPath; },
+-  set expandedPath(value) { expandedPath = value; },
+   get moviePage() { return moviePage; },
+ });
+ const { openEditModal, closeEditModal, updateEditPosterHints } = editModal;
+@@ -2231,7 +2206,6 @@ async function setMovieArchivedState(movie, archived) {
+     if (!data || !data.ok) throw new Error((data && data.error) || "Failed to update archive state");
+     movie.archived = Boolean(data.archived);
+     movie.override = data.override || null;
+-    if (expandedPath === movie.path) expandedPath = null;
+     validateLibrarySelection();
+     renderMovies();
+     return true;
+@@ -2248,8 +2222,6 @@ const { openDeleteModal, closeDeleteModal } = window.LumexDeleteModal.init({
+   renderFooterStatus, renderMovies, validateLibrarySelection,
+   get allMovies() { return allMovies; },
+   set allMovies(value) { allMovies = value; },
+-  get expandedPath() { return expandedPath; },
+-  set expandedPath(value) { expandedPath = value; },
+   set totalBytes(value) { totalBytes = value; },
+ });
+ 
+@@ -2307,8 +2279,6 @@ const storage = window.LumexStoragePage.init({
+   get allMovies() { return allMovies; },
+   set allMovies(value) { allMovies = value; },
+   set totalBytes(value) { totalBytes = value; },
+-  get expandedPath() { return expandedPath; },
+-  set expandedPath(value) { expandedPath = value; },
+   get driveSpace() { return driveSpace; },
+   set driveSpace(value) { driveSpace = value; },
+   get remoteName() { return remoteName; },
+@@ -2603,18 +2573,12 @@ $("movieList").addEventListener("click", (e) => {
+     }
+     const movie = (window._renderedMovies || [])[Number(btn.dataset.idx)];
+     if (!movie) return;
+-    if (action === "open-page") {
+-      // Continue Watching cards resume on click; their info button opens the movie page instead.
+-      selectedIdx = Number(btn.dataset.idx);
+-      openMoviePage(movie, selectedIdx);
+-      return;
+-    }
+     runMovieAction(action, movie, btn);
+     return;
+   }
+ 
+-  const item = e.target.closest(".movie-row[data-idx], .movie-card[data-idx]");
+-  if (item && !e.target.closest(".movie-details") && !e.target.closest(".card-details-overlay")) {
++  const item = e.target.closest(".movie-card[data-idx]");
++  if (item) {
+     selectedIdx = Number(item.dataset.idx);
+     const movie = (window._renderedMovies || [])[selectedIdx];
+     if (movie) activateMovieItem(item, movie, selectedIdx);
+@@ -2795,9 +2759,6 @@ document.addEventListener("keydown", (e) => {
+     } else if ($("searchInput").value) {
+       // Like Back: a search started from a movie page (a cast name, say) returns to that page.
+       leaveSearch();
+-    } else if (expandedPath) {
+-      expandedPath = null;
+-      renderMovies();
+     } else if (inInput) {
+       document.activeElement.blur();
+     }
+@@ -2867,7 +2828,7 @@ document.addEventListener("keydown", (e) => {
+     if (el) el.scrollIntoView({ block: "nearest" });
+   } else if (e.key === "Enter" && (!inInput || document.activeElement === $("searchInput"))) {
+     if (e.target.closest("button, a")) return;
+-    const focused = e.target.closest(".movie-card[data-idx], .movie-row[data-idx]");
++    const focused = e.target.closest(".movie-card[data-idx]");
+     const idx = focused ? Number(focused.dataset.idx) : selectedIdx;
+     const movie = list[idx];
+     if (!movie) return;
+@@ -2915,7 +2876,7 @@ if (lumex && typeof lumex.onMenuAction === "function") {
+ }
+ 
+ /* Boot */
+-const { shareMovieToTv, toggleTvPickMovie } = window.LumexTvSettings.init({
++const { shareMovieToTv } = window.LumexTvSettings.init({
+   $,
+   lumex,
+   showToast,
+diff --git a/app/src/renderer/app/add-movie.js b/app/src/renderer/app/add-movie.js
+index 5e6005f..901b89b 100644
+--- a/app/src/renderer/app/add-movie.js
++++ b/app/src/renderer/app/add-movie.js
+@@ -12,7 +12,7 @@ function initAddMovie(host) {
+ const {
+   $, lumex, ICONS, VIDEO_EXT_RE, customSelect, folderPickers,
+   basenameFromPath, escapeHtml, humanSize, showToast,
+-  acceptFolderResult, closeCustomSelect, closeMoviePage, loadLibrary, pollJobs, syncSelectDropdown, wireCustomSelect,
++  acceptFolderResult, closeCustomSelect, closeMoviePage, loadLibrary, pollJobs, wireCustomSelect,
+   APP_FOLDER_INPUT, ALL_FOLDER_PICKER_IDS, renderDestPickers, selectedAddFolderId, setNewFolderMode, wireDestPicker,
+ } = host;
+ 
+diff --git a/app/src/renderer/app/delete-modal.js b/app/src/renderer/app/delete-modal.js
+index 6d7a74d..3181d68 100644
+--- a/app/src/renderer/app/delete-modal.js
++++ b/app/src/renderer/app/delete-modal.js
+@@ -95,7 +95,6 @@ async function confirmDeleteMovie() {
+ 
+     host.allMovies = host.allMovies.filter((m) => m.path !== target.path);
+     host.totalBytes = host.allMovies.reduce((acc, m) => acc + (m.size || 0), 0);
+-    if (host.expandedPath === target.path) host.expandedPath = null;
+     closeDeleteModal(true);
+     validateLibrarySelection();
+     renderMovies();
+diff --git a/app/src/renderer/app/download-dialog.js b/app/src/renderer/app/download-dialog.js
+index 4b5dadd..eea9326 100644
+--- a/app/src/renderer/app/download-dialog.js
++++ b/app/src/renderer/app/download-dialog.js
+@@ -264,7 +264,6 @@ async function startMovieDownload(path, choice) {
+ }
+ 
+ async function copyUrl(movie, btnEl) {
+-  const moviePath = movie.path;
+   const local = isLocalMovie(movie);
+   let url = "";
+   if (!local) {
+diff --git a/app/src/renderer/app/edit-modal.js b/app/src/renderer/app/edit-modal.js
+index 6ed63b4..e931ae2 100644
+--- a/app/src/renderer/app/edit-modal.js
++++ b/app/src/renderer/app/edit-modal.js
+@@ -255,7 +255,6 @@ async function saveEditModal() {
+     editingMovie.posterPending = Boolean(data.posterPending);
+     editingMovie.originalTitle = data.originalTitle;
+     editingMovie._parsed = resolveDisplay(editingMovie);
+-    if (host.expandedPath === oldPath) host.expandedPath = editingMovie.path;
+ 
+     saveBtn.disabled = false;
+     closeEditModal();
+diff --git a/app/src/renderer/app/movie-actions.js b/app/src/renderer/app/movie-actions.js
+index 914ba44..b87fdc3 100644
+--- a/app/src/renderer/app/movie-actions.js
++++ b/app/src/renderer/app/movie-actions.js
+@@ -173,16 +173,8 @@ async function toggleMovieWatched(movie, btn) {
+     const result = await lumex.setMovieWatched(movie.path, watched);
+     if (!result.ok) throw new Error(result.error || "Could not save watched status");
+     movie.progress = result.progress;
+-    const inContextMenu = Boolean(btn && movieContextMenu?.contains(btn));
+-    if (inContextMenu) {
+-      const label = watched ? "Mark as not watched" : "Mark as watched";
+-      btn.classList.toggle("is-watched", watched);
+-      btn.setAttribute("aria-pressed", watched ? "true" : "false");
+-      btn.title = label;
+-      btn.setAttribute("aria-label", label);
+-    }
+     validateLibrarySelection();
+-    renderMovies({ keepContextMenu: inContextMenu });
++    renderMovies();
+     const path = movie.path;
+     showUndoToast(watched ? "Marked as watched" : "Marked as not watched", () => undoMovieWatched(path, watched));
+   } catch (err) { showToast(err.message || "Could not save watched status", "err"); }
+@@ -254,7 +246,7 @@ async function toggleMovieFavorite(movie) {
+ /** Optimistically set the favorite flag, then save it. Resolves false (and reverts) on failure. */
+ async function setMovieFavoriteState(movie, nextFavorite) {
+   const prevFavorite = Boolean(movie.favorite);
+-  const keyboardFocus = document.activeElement?.matches(".movie-card, .movie-row");
++  const keyboardFocus = document.activeElement?.matches(".movie-card");
+   movie.favorite = nextFavorite;
+   renderMovies();
+   if (nextFavorite && host.moviePage?.path === movie.path) {
+@@ -263,7 +255,7 @@ async function setMovieFavoriteState(movie, nextFavorite) {
+   if (keyboardFocus) {
+     const index = window._renderedMovies.findIndex((entry) => entry.path === movie.path);
+     const focusTarget = index >= 0
+-      ? $("movieList").querySelector(`:is(.movie-card, .movie-row)[data-idx="${index}"]`)
++      ? $("movieList").querySelector(`.movie-card[data-idx="${index}"]`)
+       : $("folderNav").querySelector('[data-sidebar-filter="favorites"]');
+     focusTarget?.focus({ preventScroll: true });
+   }
+@@ -287,7 +279,6 @@ function runMovieAction(action, movie, btn = null) {
+     if (!host.focusLivePlayback(movie)) host.playMovie(movie, btn, action === "resume" ? { resume: true } : undefined);
+   }
+   else if (action === "share-tv") host.shareMovieToTv(movie, btn);
+-  else if (action === "toggle-tv-pick") host.toggleTvPickMovie(movie);
+   else if (action === "clean") openCleanConfirmModal(movie);
+   else if (action === "copy") host.copyUrl(movie, btn);
+   else if (action === "download") host.downloadMovie(movie);
+@@ -346,7 +337,7 @@ function openMovieContextMenu(item, x, y) {
+   // Not-owned Watchlist cards have no file to play, mark, or move.
+   if (!movie || movie.discover) return;
+   host.selectedIdx = idx;
+-  $("movieList").querySelectorAll(".movie-card, .movie-row").forEach((el) => {
++  $("movieList").querySelectorAll(".movie-card").forEach((el) => {
+     el.classList.toggle("selected", el === item);
+   });
+   movieContextTarget = item;
+@@ -487,7 +478,7 @@ for (const type of ["pointermove", "focusin"]) {
+       host.scheduleHoverPrefetch(movie, reason);
+       return;
+     }
+-    const item = e.target.closest?.(".movie-card[data-idx], .movie-row[data-idx]");
++    const item = e.target.closest?.(".movie-card[data-idx]");
+     if (item && (isContinueWatchingItem(item) || item.matches(".episode-card"))) {
+       const movie = window._renderedMovies?.[Number(item.dataset.idx)];
+       host.prewarmStreamFor(movie);
+@@ -497,7 +488,7 @@ for (const type of ["pointermove", "focusin"]) {
+ }
+ for (const type of ["pointerout", "focusout"]) {
+   $("movieList").addEventListener(type, (e) => {
+-    const target = e.target.closest?.('button:is([data-action="play"], [data-action="resume"])[data-idx], .movie-card[data-idx], .movie-row[data-idx]');
++    const target = e.target.closest?.('button:is([data-action="play"], [data-action="resume"])[data-idx], .movie-card[data-idx]');
+     if (!target) return;
+     if (e.relatedTarget && target.contains(e.relatedTarget)) return;
+     host.cancelHoverPrefetch();
+@@ -505,7 +496,7 @@ for (const type of ["pointerout", "focusout"]) {
+ }
+ 
+ $("movieList").addEventListener("contextmenu", (e) => {
+-  const item = e.target.closest(".movie-card[data-idx], .movie-row[data-idx]");
++  const item = e.target.closest(".movie-card[data-idx]");
+   if (!item) return;
+   e.preventDefault();
+   const rect = item.getBoundingClientRect();
+@@ -534,7 +525,7 @@ document.addEventListener("scroll", (e) => {
+ document.addEventListener("keydown", (e) => {
+   if (!movieContextMenu) {
+     if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
+-      const item = e.target.closest(".movie-card[data-idx], .movie-row[data-idx]");
++      const item = e.target.closest(".movie-card[data-idx]");
+       if (item) {
+         e.preventDefault();
+         e.stopImmediatePropagation();
+diff --git a/app/src/renderer/app/movie-page.js b/app/src/renderer/app/movie-page.js
+index f13eaa9..5bcbf5a 100644
+--- a/app/src/renderer/app/movie-page.js
++++ b/app/src/renderer/app/movie-page.js
+@@ -434,7 +434,7 @@ function closeMoviePage(restoreFocus = true) {
+   $("railBackBtn").hidden = true;
+   $("moviePageContent").replaceChildren();
+   if (!restoreFocus) return;
+-  const card = $("movieList").querySelector(`:is(.movie-card, .movie-row)[data-idx="${index}"]`);
++  const card = $("movieList").querySelector(`.movie-card[data-idx="${index}"]`);
+   (card || $("searchInput")).focus({ preventScroll: true });
+   mainPane.scrollTo(libraryScrollX, libraryScrollY);
+ }
+diff --git a/app/src/renderer/app/playback.js b/app/src/renderer/app/playback.js
+index 44ac5e3..46a7b63 100644
+--- a/app/src/renderer/app/playback.js
++++ b/app/src/renderer/app/playback.js
+@@ -23,7 +23,6 @@ let playbackPollTimer = null;
+ let selectedPlaybackId = null;
+ let playbackControlInFlight = false;
+ let playbackPollInFlight = false;
+-let playbackSeeking = false;
+ 
+ // Start the stream server when a Drive play looks likely, so Play skips rclone's ~1 s start-up.
+ const STREAM_PREWARM_INTERVAL_MS = 15_000;
+@@ -153,14 +152,14 @@ function updatePlaybackIndicators() {
+   if (!live && !playbackIndicatorsLive) return;
+   playbackIndicatorsLive = live;
+   const movies = window._renderedMovies || [];
+-  $("movieList").querySelectorAll(".movie-card[data-idx], .movie-row[data-idx]").forEach((el) => {
++  $("movieList").querySelectorAll(".movie-card[data-idx]").forEach((el) => {
+     const movie = movies[Number(el.dataset.idx)];
+     const item = activePlayback.slice().reverse().find((session) => session.path === movie?.path);
+     const launching = launchingMoviePath === movie?.path || item?.status === "opening";
+     // A card launch spins only that card, not the same movie in other rows.
+     const opening = launching && (launchScope?.path !== movie?.path || movieItemScope(el) === launchScope.scope);
+     el.classList.toggle("is-launching", opening);
+-    for (const button of el.querySelectorAll(".card-play-btn, .btn-play")) {
++    for (const button of el.querySelectorAll(".card-play-btn")) {
+       button.classList.toggle("launching", opening);
+       button.disabled = opening;
+       button.setAttribute("aria-busy", String(opening));
+diff --git a/app/src/renderer/app/storage-page.js b/app/src/renderer/app/storage-page.js
+index 2fd963e..c7e09be 100644
+--- a/app/src/renderer/app/storage-page.js
++++ b/app/src/renderer/app/storage-page.js
+@@ -493,7 +493,6 @@ async function confirmStorageDelete() {
+     host.allMovies = host.allMovies.filter((movie) => isLocalMovie(movie) || !removed.has(movie.path));
+     if (host.allMovies.length !== before) {
+       host.totalBytes = host.allMovies.reduce((acc, m) => acc + (m.size || 0), 0);
+-      if (host.expandedPath && removed.has(host.expandedPath)) host.expandedPath = null;
+       validateLibrarySelection();
+       renderMovies();
+       renderFooterStatus();
+diff --git a/app/src/renderer/app/transfers.js b/app/src/renderer/app/transfers.js
+index 12af629..6123f60 100644
+--- a/app/src/renderer/app/transfers.js
++++ b/app/src/renderer/app/transfers.js
+@@ -111,7 +111,6 @@ function moviePageMovie(page = host.moviePage) {
+     page.path = finished.path;
+     page.jobKey = null;
+     page.lastJobEntry = null;
+-    page.markup = "";
+     return finished;
+   }
+   if (!entry) return null;
+diff --git a/app/src/renderer/discover-watchlist.css b/app/src/renderer/discover-watchlist.css
+index cf490ce..56433b7 100644
+--- a/app/src/renderer/discover-watchlist.css
++++ b/app/src/renderer/discover-watchlist.css
+@@ -33,13 +33,6 @@
+ #discoverPage > .home-section-head { display: none; }
+ .dw-head-text p { margin-top: 0; }
+ 
+-.dw-head-actions {
+-  display: flex;
+-  align-items: center;
+-  gap: 8px;
+-  flex-wrap: wrap;
+-}
+-
+ /* Privacy opt-in & empty state panels */
+ .dw-panel {
+   background: var(--surface-2);
+diff --git a/app/src/renderer/discover-watchlist.js b/app/src/renderer/discover-watchlist.js
+index 3956ada..d1701ab 100644
+--- a/app/src/renderer/discover-watchlist.js
++++ b/app/src/renderer/discover-watchlist.js
+@@ -3,6 +3,7 @@
+ 
+   const lumex = window.lumex;
+   if (!lumex) return;
++  const { escapeHtml, safeImageUrl: safeUrl } = window.LumexFormat;
+ 
+   const WATCHLIST_SORT_KEY = "lumex.watchlist.sort";
+   const VALID_SORTS = new Set(["custom", "added", "title", "rating"]);
+@@ -13,11 +14,7 @@
+     bookmark: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>',
+     bookmarkFill: '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>',
+     check: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>',
+-    eye: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>',
+-    thumbsUp: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 10v12"/><path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z"/></svg>',
+-    close: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>',
+     play: '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>',
+-    refresh: '<svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>',
+     trash: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>',
+     film: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2" width="20" height="20" rx="2.18"/><line x1="7" y1="2" x2="7" y2="22"/><line x1="17" y1="2" x2="17" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/></svg>',
+     toTop: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h14"/><path d="m7 13 5-5 5 5"/><path d="M12 8v12"/></svg>',
+@@ -51,25 +48,6 @@
+     }
+   }
+ 
+-  function escapeHtml(value) {
+-    return String(value ?? "")
+-      .replace(/&/g, "&amp;")
+-      .replace(/</g, "&lt;")
+-      .replace(/>/g, "&gt;")
+-      .replace(/"/g, "&quot;")
+-      .replace(/'/g, "&#39;");
+-  }
+-
+-  function safeUrl(value) {
+-    if (typeof value !== "string" || !value.trim()) return "";
+-    try {
+-      const parsed = new URL(value);
+-      return parsed.protocol === "https:" || parsed.protocol === "http:" ? parsed.href : "";
+-    } catch {
+-      return "";
+-    }
+-  }
+-
+   function el(id) {
+     return document.getElementById(id);
+   }
+@@ -223,44 +201,6 @@
+     }
+   }
+ 
+-  async function recordDiscoverFeedback(item, kind, liked = false) {
+-    const tmdbId = item.tmdbId || item.id;
+-    if (!tmdbId) return;
+-    try {
+-      const res = await lumex.setDiscoverFeedback({
+-        tmdbId,
+-        kind,
+-        liked,
+-        title: item.title || "",
+-        year: item.year || "",
+-        posterUrl: item.posterUrl || "",
+-      });
+-      if (!res?.ok) throw new Error(res?.error || "Could not save feedback");
+-      if (discoverData?.suggestions) {
+-        discoverData = {
+-          ...discoverData,
+-          suggestions: discoverData.suggestions.filter((s) => s.tmdbId !== tmdbId),
+-        };
+-      }
+-      if (activeView === "discover") renderDiscoverPage();
+-      const label = kind === "dismissed"
+-        ? `Hidden "${item.title}" from Discover`
+-        : liked
+-          ? `Marked "${item.title}" as seen & liked`
+-          : `Marked "${item.title}" as seen`;
+-      host?.showUndoToast?.(label, async () => {
+-        const undone = await lumex.clearDiscoverFeedback(tmdbId);
+-        if (undone?.ok) {
+-          host?.showToast?.(`Restored "${item.title}"`, "ok");
+-          if (discoverSettings.enabled) void refreshDiscover(false);
+-        }
+-      });
+-      if (discoverSettings.enabled) void refreshDiscover(false);
+-    } catch (err) {
+-      host?.showToast?.(err?.message || "Could not save feedback", "err");
+-    }
+-  }
+-
+   /** The TMDB result shape openDiscoverMoviePage takes, for a watchlist movie you don't have. */
+   function discoverItemFor(item) {
+     return {
+@@ -951,7 +891,6 @@
+     },
+     toggleWatchlistForLibraryMovie,
+     toggleWatchlistForDiscoverItem,
+-    recordDiscoverFeedback,
+     async loadSettingsIntoForm() {
+       if (lumex.getDiscoverSettings) {
+         try { discoverSettings = await lumex.getDiscoverSettings(); } catch { /* Keep cached */ }
+diff --git a/app/src/renderer/index.html b/app/src/renderer/index.html
+index 175c462..9b7ab50 100644
+--- a/app/src/renderer/index.html
++++ b/app/src/renderer/index.html
+@@ -11,6 +11,7 @@
+   <link rel="apple-touch-icon" href="./icon.png" />
+   <link rel="stylesheet" href="./styles.css" />
+   <link rel="stylesheet" href="./discover-watchlist.css" />
++  <script src="./app/format.js" defer></script>
+   <script src="./hdr-dialog.js" defer></script>
+   <script src="./shows.js" defer></script>
+   <script src="./home-shelves.js" defer></script>
+@@ -25,7 +26,6 @@
+   <script src="./sharing-page.js" defer></script>
+   <script src="./app/icons.js" defer></script>
+   <script src="./app/custom-select.js" defer></script>
+-  <script src="./app/format.js" defer></script>
+   <script src="./app/folder-dialogs.js" defer></script>
+   <script src="./app/folder-pickers.js" defer></script>
+   <script src="./app/add-movie.js" defer></script>
+diff --git a/app/src/renderer/setup-wizard.js b/app/src/renderer/setup-wizard.js
+index fdf27c1..f7de02e 100644
+--- a/app/src/renderer/setup-wizard.js
++++ b/app/src/renderer/setup-wizard.js
+@@ -39,9 +39,7 @@
+   // Bumped on every render so a slow rclone call can't paint over a step the user left.
+   let renderToken = 0;
+ 
+-  const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (ch) => (
+-    { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]
+-  ));
++  const { escapeHtml } = window.LumexFormat;
+   const remote = () => `${state.remoteName}:`;
+   const isWin = () => state.platform === "win32";
+ 
+diff --git a/app/src/renderer/sharing-page.js b/app/src/renderer/sharing-page.js
+index c25d817..33fdeb6 100644
+--- a/app/src/renderer/sharing-page.js
++++ b/app/src/renderer/sharing-page.js
+@@ -115,7 +115,7 @@ const PLAYER_STATUS = {
+ function initSharingPage(host) {
+   const { $, lumex, showToast, showUndoToast, getAllMovies, posterUrl, openSettingsToTab } = host;
+   if (!$("sharingPage") || typeof lumex.getSharingActivity !== "function") {
+-    return { show() {}, hide() {}, isShown: () => false };
++    return { show() {}, hide() {} };
+   }
+ 
+   const clientsEl = $("sharingClients");
+@@ -1358,7 +1358,6 @@ function initSharingPage(host) {
+       clearPasswordFields();
+       syncTimer();
+     },
+-    isShown: () => shown,
+   };
+ }
+ 
+diff --git a/app/src/renderer/shows.js b/app/src/renderer/shows.js
+index 068a3b0..a07a7cc 100644
+--- a/app/src/renderer/shows.js
++++ b/app/src/renderer/shows.js
+@@ -168,9 +168,9 @@ window.createLumexShows = (app) => {
+     return out;
+   }
+ 
+-  /** Movie lists leave episodes out; they live in TV Shows. Folders, search, history and Archived still list files. */
++  /** Movie lists leave episodes out; they live in TV Shows. Folders, search and Archived still list files. */
+   function listsEpisode(filter, folder, hasSearch) {
+-    return Boolean(folder) || hasSearch || ["archived", "history", "continue", "local", "cloud"].includes(filter);
++    return Boolean(folder) || hasSearch || ["archived", "continue", "local"].includes(filter);
+   }
+ 
+   function isShowView(filter) {
+diff --git a/app/src/renderer/styles.css b/app/src/renderer/styles.css
+index da1fe26..e1c9087 100644
+--- a/app/src/renderer/styles.css
++++ b/app/src/renderer/styles.css
+@@ -2845,13 +2845,6 @@ body.keyboard-nav .btn-icon:focus-visible {
+ 
+ .confirm-copies .upload-move-check { padding-bottom: 0; }
+ 
+-.url-row {
+-  display: flex;
+-  gap: 8px;
+-  margin-bottom: 12px;
+-  align-items: stretch;
+-}
+-
+ .url-field-box {
+   flex: 1;
+   min-width: 0;
+@@ -3818,7 +3811,6 @@ a[href] { cursor: pointer; }
+ /* Dialog footer buttons follow the popup's near-square corners. */
+ :is(.modal-foot, .hdr-dialog-actions, .add-movie-foot, .toast) .btn { border-radius: var(--pop-control-radius); }
+ @media (max-width: 680px) {
+-  .url-row { flex-direction: column; }
+   .upload-move-check { padding-bottom: 0; }
+ }
+ 
+@@ -3995,43 +3987,12 @@ a[href] { cursor: pointer; }
+   display: none;
+ }
+ 
+-.chip {
+-  appearance: none;
+-  border: 1px solid transparent;
+-  background: transparent;
+-  color: var(--muted);
+-  height: 28px;
+-  padding: 0 10px;
+-  border-radius: var(--radius-sm);
+-  font-family: inherit;
+-  font-size: 12px;
+-  font-weight: 550;
+-  line-height: 1;
+-  cursor: default;
+-  display: inline-flex;
+-  align-items: center;
+-  gap: 5px;
+-  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+-}
+-
+-.chip:hover {
+-  color: var(--text-2);
+-  background: rgba(255, 255, 255, 0.04);
+-}
+-
+-.chip.active {
+-  background: rgba(255, 255, 255, 0.08);
+-  border-color: var(--border-strong);
+-  color: var(--text);
+-}
+-
+ .chip-count {
+   font-size: 11px;
+   color: var(--muted);
+   font-variant-numeric: tabular-nums;
+ }
+ 
+-.chip.active .chip-count { color: var(--text-2); }
+ .filter-chip {
+   appearance: none;
+   display: inline-flex;
+@@ -4555,10 +4516,6 @@ body.keyboard-nav .movie-card.selected .card-poster {
+ .movie-menu-item:hover .movie-menu-hint,
+ .movie-menu-item:focus-visible .movie-menu-hint { color: var(--text-2); }
+ 
+-/* Toggle that is currently on (e.g. already a favorite). */
+-.movie-menu-item.is-on svg { opacity: 1; fill: currentColor; }
+-.movie-menu-item.is-watched svg { opacity: 1; color: var(--green); }
+-
+ /* Reversible removal: muted at rest, soft red only on hover. */
+ .movie-menu-item.subtle { color: #8f8f8f; }
+ .movie-menu-item.subtle:hover,
+@@ -4621,21 +4578,6 @@ body.keyboard-nav .movie-card.selected .card-poster {
+   white-space: nowrap;
+ }
+ 
+-.card-details-overlay {
+-  position: absolute;
+-  inset: 0;
+-  background: rgba(14, 14, 14, 0.95);
+-  backdrop-filter: blur(10px);
+-  -webkit-backdrop-filter: blur(10px);
+-  z-index: 5;
+-  padding: 12px;
+-  display: flex;
+-  flex-direction: column;
+-  gap: 7px;
+-  overflow-y: auto;
+-  font-size: 11px;
+-}
+-
+ .card-details-head {
+   display: flex;
+   align-items: center;
+@@ -4907,15 +4849,6 @@ body.keyboard-nav .poster-choice:focus-visible {
+   transform: translateY(-1px);
+ }
+ 
+-.movie-specs {
+-  display: flex;
+-  flex-wrap: wrap;
+-  align-items: center;
+-  gap: 6px;
+-  margin-top: 5px;
+-  min-height: 20px;
+-}
+-
+ .badge {
+   display: inline-flex;
+   align-items: center;
+@@ -5005,36 +4938,6 @@ body.keyboard-nav .poster-choice:focus-visible {
+   50% { opacity: 1; }
+ }
+ 
+-.btn-play {
+-  height: 31px;
+-  padding: 0 12px;
+-  border-radius: 8px;
+-  background: var(--accent-soft);
+-  border: 1px solid var(--accent-border);
+-  color: var(--accent-text);
+-  font-size: 12.5px;
+-  font-weight: 600;
+-  gap: 6px;
+-}
+-
+-.btn-play:hover,
+-body.keyboard-nav .btn-play:focus-visible {
+-  background: var(--accent);
+-  border-color: var(--accent);
+-  color: var(--on-accent);
+-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.28);
+-}
+-
+-.btn-play:hover,
+-body.keyboard-nav .btn-play:focus-visible {
+-  background: var(--accent-hover);
+-}
+-
+-.btn-play.launching {
+-  opacity: 0.85;
+-  pointer-events: none;
+-}
+-
+ /* Expandable Movie Details */
+ .details-k {
+   color: var(--muted);
+@@ -5061,8 +4964,6 @@ body.keyboard-nav .btn-play:focus-visible {
+   }
+   .movie-sheet.is-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--poster-w)), 1fr)); }
+   .home-row-strip { grid-auto-columns: 136px; gap: 11px; }
+-  .btn-play span { display: none; }
+-  .btn-play { width: 32px; padding: 0; }
+   .setup-banner { flex-wrap: wrap; }
+ }
+ 
+@@ -6244,8 +6145,8 @@ body.keyboard-nav .add-movie-body .add-options-stack .confirm-check:focus-visibl
+   box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.35), 0 8px 22px rgba(0, 0, 0, 0.4);
+ }
+ .movie-card.is-launching .card-play-btn { visibility: hidden; }
+-.card-play-btn.launching svg, .btn-play.launching svg { display: none; }
+-.card-play-btn.launching::before, .btn-play.launching::before {
++.card-play-btn.launching svg { display: none; }
++.card-play-btn.launching::before {
+   content: "";
+   width: 18px;
+   height: 18px;
+@@ -7253,7 +7154,7 @@ body.keyboard-nav .episode-file-choice:focus-visible { background: var(--pop-hov
+ .remote-host-banner.is-neutral { background: var(--surface); border-color: var(--border); }
+ .remote-host-banner.is-neutral strong { color: var(--text-2); }
+ /* Only artwork proxied from the remote host has a loopback /art/ address; local movies keep their look. */
+-body.remote-host-down :is(.movie-card, .movie-row, .show-card, .episode-card) img[src^="http://127.0.0.1:"][src*="/art/"] { filter: grayscale(0.7) brightness(0.5); }
++body.remote-host-down :is(.movie-card, .show-card, .episode-card) img[src^="http://127.0.0.1:"][src*="/art/"] { filter: grayscale(0.7) brightness(0.5); }
+ .remote-host-empty-actions { display: flex; gap: 8px; justify-content: center; margin-top: 14px; }
+ .remote-host-actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+ .remote-host-connect-row { display: flex; align-items: center; gap: 8px; margin-top: 2px; }
+diff --git a/app/src/renderer/tv-settings.js b/app/src/renderer/tv-settings.js
+index 7157942..eaeafc6 100644
+--- a/app/src/renderer/tv-settings.js
++++ b/app/src/renderer/tv-settings.js
+@@ -503,30 +503,6 @@ function renderDlnaState(state = dlnaState) {
+   }
+ }
+ 
+-async function toggleTvPickMovie(movie) {
+-  if (!movie || isLocalMovie(movie)) return;
+-  const current = Array.isArray(dlnaSettings.selectedPaths) ? dlnaSettings.selectedPaths : [];
+-  const exists = current.includes(movie.path);
+-  const nextPaths = exists ? current.filter((p) => p !== movie.path) : [...current, movie.path];
+-  try {
+-    if (typeof lumex.updateDlnaSettings === "function") {
+-      dlnaSettings = normalizeDlnaSettings(await lumex.updateDlnaSettings({ selectedPaths: nextPaths }));
+-    } else {
+-      dlnaSettings = { ...dlnaSettings, selectedPaths: nextPaths };
+-    }
+-    const title = movie._parsed?.title || movie.name || movie.path;
+-    if (exists) {
+-      showToast(`Removed "${title}" from TV picks (${nextPaths.length})`, "ok");
+-    } else if (dlnaSettings.selectedOnly) {
+-      showToast(`Added "${title}" to TV picks (${nextPaths.length})`, "ok");
+-    } else {
+-      showToast(`Added "${title}" to TV picks (${nextPaths.length}). Enable "Only share picked movies" in Settings → Sharing → Advanced.`, "ok");
+-    }
+-  } catch (err) {
+-    showToast(err?.message || "Could not update TV picks", "err");
+-  }
+-}
+-
+ let draftSelectedPaths = new Set();
+ 
+ function updateSharingFiltersSummary() {
+@@ -1399,7 +1375,7 @@ if (sharingToggleBtn && lumex.getDlnaState) {
+   }
+ }
+ 
+-return { shareMovieToTv, toggleTvPickMovie };
++return { shareMovieToTv };
+ }
+ 
+ window.LumexTvSettings = { init: initTvSettings };
+diff --git a/app/src/shared/web-share-browser.ts b/app/src/shared/web-share-browser.ts
+index e68be6f..8177d87 100644
+--- a/app/src/shared/web-share-browser.ts
++++ b/app/src/shared/web-share-browser.ts
+@@ -24,13 +24,6 @@ export const WEB_SHARE_PERMISSIONS = Object.freeze({
+ 
+ export const WEB_SHARE_PROFILE_ID = "shared";
+ 
+-// Host-only state. Profile IDs are independent of credentials and session lifetimes.
+-export interface BrowserProfile {
+-  readonly profileId: string;
+-  readonly favorites: readonly string[];
+-  readonly watchlist: readonly string[];
+-}
+-
+ // Gateway-to-host context after service authentication. Never accept these fields from browser JSON.
+ // sessionId identifies a revocable session, not the secret cookie. Times are Unix milliseconds.
+ export interface BrowserSessionContext {
+diff --git a/app/src/shared/web-share-protocol.ts b/app/src/shared/web-share-protocol.ts
+index b63ce24..0e0fab4 100644
+--- a/app/src/shared/web-share-protocol.ts
++++ b/app/src/shared/web-share-protocol.ts
+@@ -380,8 +380,7 @@ export type WebShareCommand =
+   | { type: "stop"; screenId: string }
+   // Pass 2: the player reloads the HLS master with ?audio=<id> at the current position.
+   | { type: "audio"; screenId: string; trackId: string }
+-  | { type: "subtitle"; screenId: string; trackId: string | null }
+-  | { type: "subtitleStyle"; screenId: string; size?: number; brightness?: number }; // size 0.5..2, brightness 0.2..1
++  | { type: "subtitle"; screenId: string; trackId: string | null };
+ 
+ export type WebSharePlaybackStatus = "idle" | "ready" | "loading" | "playing" | "paused" | "buffering" | "ended" | "error";
+ 
+diff --git a/app/src/web-share/app-ui/app.css b/app/src/web-share/app-ui/app.css
+index 4059589..caeaa2c 100644
+--- a/app/src/web-share/app-ui/app.css
++++ b/app/src/web-share/app-ui/app.css
+@@ -35,18 +35,6 @@ body {
+   stroke: none;
+ }
+ 
+-.sr-only {
+-  position: absolute;
+-  width: 1px;
+-  height: 1px;
+-  padding: 0;
+-  margin: -1px;
+-  overflow: hidden;
+-  clip: rect(0, 0, 0, 0);
+-  white-space: nowrap;
+-  border: 0;
+-}
+-
+ /* ---------- Buttons (desktop styles.css) ---------- */
+ 
+ .btn {
+@@ -2120,11 +2108,6 @@ html.player-pseudo-fullscreen body {
+   gap: 10px;
+ }
+ 
+-.subtitle-settings input[type="range"] {
+-  flex: 1;
+-  min-width: 0;
+-}
+-
+ .subtitle-settings .subtitle-preview {
+   --sub-base-size: 18px;
+   display: grid;
+@@ -2857,15 +2840,6 @@ body.keyboard-nav .me-row:focus-visible {
+   }
+ }
+ 
+-@media (prefers-reduced-motion: reduce) {
+-  *,
+-  *::before,
+-  *::after {
+-    animation: none !important;
+-    transition: none !important;
+-    scroll-behavior: auto !important;
+-  }
+-}
+ 
+ /* Hooks with no styling of their own: the brand heading is laid out by .sidebar-brand h1, the library
+    view by .container, and cast entries by .movie-cast-list. */
+diff --git a/app/src/web-share/app-ui/bridge.js b/app/src/web-share/app-ui/bridge.js
+index cc2a521..208f62e 100644
+--- a/app/src/web-share/app-ui/bridge.js
++++ b/app/src/web-share/app-ui/bridge.js
+@@ -108,15 +108,6 @@ export function toLibraryItem(movie, { allowHistory = true } = {}) {
+   const rating = typeof movie.rating === "number" && Number.isFinite(movie.rating) && movie.rating >= 0 && movie.rating <= 10
+     ? movie.rating : undefined;
+   const addedAt = isoDate(movie.addedAt);
+-  // home-shelves.js reads these offline facts (genres, directors, runtime, IMDb rating).
+-  const facets = genres.length || director || rating !== undefined
+-    ? {
+-      genres,
+-      directors: director ? director.split(/,\s*/).filter(Boolean).slice(0, 4) : [],
+-      runtimeMin: durationSec > 0 ? Math.round(durationSec / 60) : 0,
+-      ...(rating !== undefined ? { imdbRating: rating } : {}),
+-    }
+-    : undefined;
+   return {
+     id: movie.id,
+     path: movie.id,
+@@ -161,7 +152,6 @@ export function toLibraryItem(movie, { allowHistory = true } = {}) {
+     originalLanguage: typeof movie.originalLanguage === "string" && /^[a-z]{2,3}$/.test(movie.originalLanguage) ? movie.originalLanguage : "",
+     roles: roles(movie),
+     ...(rating !== undefined ? { rating } : {}),
+-    ...(facets ? { facets } : {}),
+   };
+ }
+ 
+diff --git a/app/src/web-share/app-ui/view.js b/app/src/web-share/app-ui/view.js
+index 5b42c2d..72c19ea 100644
+--- a/app/src/web-share/app-ui/view.js
++++ b/app/src/web-share/app-ui/view.js
+@@ -135,14 +135,6 @@ export function isRecentMovie(item, now = Date.now()) {
+   return Number.isFinite(at) && at >= now - RECENT_MOVIE_DAYS * 24 * 60 * 60 * 1000 && at <= now;
+ }
+ 
+-/** Newest first by the date the movie joined the library; undated movies are left out. */
+-export function recentlyAdded(items, limit = 20) {
+-  return items
+-    .filter((item) => item.addedAt)
+-    .sort((a, b) => String(b.addedAt).localeCompare(String(a.addedAt)))
+-    .slice(0, limit);
+-}
+-
+ /** Search over title, original title, year, overview, genres and credits. */
+ export function searchItems(items, query) {
+   const terms = String(query || "").trim().toLowerCase().split(/\s+/).filter(Boolean);
+diff --git a/app/src/web-share/assets/api.js b/app/src/web-share/assets/api.js
+index cd91ed5..9e52660 100644
+--- a/app/src/web-share/assets/api.js
++++ b/app/src/web-share/assets/api.js
+@@ -798,13 +798,6 @@ export function createSvgIcon(elements, options = {}) {
+   return svg;
+ }
+ 
+-export function createFilmIcon() {
+-  return createSvgIcon([
+-    { tag: "rect", attrs: { x: 2, y: 3, width: 20, height: 18, rx: 2.5 } },
+-    { tag: "path", attrs: { d: "M7 3v18M17 3v18M2 9h5M2 15h5M17 9h5M17 15h5" } },
+-  ], { width: 24, height: 24 });
+-}
+-
+ export function createCheckIcon() {
+   return createSvgIcon([
+     { tag: "path", attrs: { d: "m5 12 5 5L20 7" } },
+diff --git a/app/src/web-share/assets/detail-preload.js b/app/src/web-share/assets/detail-preload.js
+index 257e297..d20ae2b 100644
+--- a/app/src/web-share/assets/detail-preload.js
++++ b/app/src/web-share/assets/detail-preload.js
+@@ -743,7 +743,6 @@ export function createDetailPreloader({
+   async function readBoundedArrayBuffer(res, remainingBytes, abortController, stateObj) {
+     const contentLength = Number(res.headers && typeof res.headers.get === "function" ? res.headers.get("content-length") : 0);
+     if (Number.isFinite(contentLength) && contentLength > 0) {
+-      stateObj.reservedBytes = Math.max(stateObj.reservedBytes, contentLength);
+       if (contentLength > remainingBytes) {
+         try { abortController.abort(); } catch { /* ignore */ }
+         return { kind: "over-budget" };
+@@ -762,7 +761,6 @@ export function createDetailPreloader({
+         if (!value || value.byteLength === 0) continue;
+         const u8 = value instanceof Uint8Array ? value : new Uint8Array(value);
+         received += u8.byteLength;
+-        stateObj.reservedBytes = Math.max(stateObj.reservedBytes, received);
+         if (received > remainingBytes) {
+           try { await reader.cancel(); } catch { /* ignore */ }
+           try { abortController.abort(); } catch { /* ignore */ }
+@@ -802,7 +800,6 @@ export function createDetailPreloader({
+       abortController: segAbort,
+       abortReason: null,
+       claimed: false,
+-      reservedBytes: 0,
+       promise: null,
+     };
+ 
+diff --git a/app/src/web-share/assets/login.css b/app/src/web-share/assets/login.css
+index 8e84704..452d617 100644
+--- a/app/src/web-share/assets/login.css
++++ b/app/src/web-share/assets/login.css
+@@ -169,12 +169,3 @@ body.keyboard-nav .remember-check:has(input:focus-visible) {
+     font-size: 16px;
+   }
+ }
+-
+-@media (prefers-reduced-motion: reduce) {
+-  *,
+-  *::before,
+-  *::after {
+-    transition: none !important;
+-    animation: none !important;
+-  }
+-}
+diff --git a/app/src/web-share/assets/player.css b/app/src/web-share/assets/player.css
+index e062bc4..41fa2be 100644
+--- a/app/src/web-share/assets/player.css
++++ b/app/src/web-share/assets/player.css
+@@ -8,11 +8,6 @@
+ }
+ 
+ /* The picture must not pan or rubber-band under a finger; taps and double-taps still reach the HUD. */
+-/* Black from first paint, and over the ambient glow: the picture is about to start. */
+-.player-body {
+-  background: #000000;
+-}
+-
+ .player-stage {
+   touch-action: none;
+ }
+@@ -248,10 +243,6 @@ html.pseudo-fullscreen body {
+   gap: 8px;
+ }
+ 
+-.hud-top-right .hud-btn[hidden] {
+-  display: none;
+-}
+-
+ .hud-top-right .hud-btn[aria-pressed="true"] {
+   color: #ffffff;
+ }
+@@ -465,14 +456,6 @@ body.keyboard-nav .timeline-range:focus-visible {
+   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+ }
+ 
+-.timeline-times {
+-  display: flex;
+-  justify-content: space-between;
+-  font-size: 12px;
+-  color: var(--text-2);
+-  margin-top: -4px;
+-}
+-
+ /* Top row: title (left) · volume, track tools & fullscreen (right), no plates — exact player-hud.h */
+ .hud-controls-row {
+   display: flex;
+@@ -604,10 +587,6 @@ video::cue {
+   text-shadow: 0 2px 6px #000;
+ }
+ 
+-.subtitle-text[hidden] {
+-  display: none;
+-}
+-
+ .subtitle-pgs-canvas {
+   position: absolute;
+   inset: 0;
+@@ -619,10 +598,6 @@ video::cue {
+   opacity: var(--sub-brightness, 1);
+ }
+ 
+-.subtitle-pgs-canvas[hidden] {
+-  display: none;
+-}
+-
+ .player-stage.video-fill .subtitle-pgs-canvas {
+   object-fit: cover;
+ }
+@@ -660,10 +635,6 @@ video::cue {
+   text-shadow: none;
+ }
+ 
+-.hud-menu[hidden] {
+-  display: none;
+-}
+-
+ .menu-head {
+   display: flex;
+   align-items: center;
+@@ -705,10 +676,6 @@ body.keyboard-nav .menu-head-btn:focus-visible {
+   height: 14px;
+ }
+ 
+-.menu-view[hidden] {
+-  display: none;
+-}
+-
+ .menu-settings-body {
+   padding: 2px 0 4px;
+ }
+diff --git a/app/src/web-share/assets/player.js b/app/src/web-share/assets/player.js
+index 2f8eba5..b9139e1 100644
+--- a/app/src/web-share/assets/player.js
++++ b/app/src/web-share/assets/player.js
+@@ -606,26 +606,12 @@ function isPhysicallyLandscape() {
+   return window.innerWidth > window.innerHeight;
+ }
+ 
+-const FILL_EXPAND_PATH = "M9.5 12H6m0 0 2-2m-2 2 2 2M14.5 12H18m0 0-2-2m2 2-2 2";
+-const FILL_FIT_PATH = "M6 12h3.5m0 0-2-2m2 2-2 2M18 12h-3.5m0 0 2-2m-2 2 2 2";
+-
+ function isEffectiveLandscape() {
+   return isPhysicallyLandscape() || state.forceLandscape;
+ }
+ 
+ function syncVideoFill() {
+-  const landscape = isEffectiveLandscape();
+-  const active = Boolean(state.videoFill) && landscape;
+-  stage.classList.toggle("video-fill", active);
+-  const fillBtn = $("videoFillBtn");
+-  if (fillBtn) {
+-    fillBtn.hidden = !landscape;
+-    fillBtn.setAttribute("aria-pressed", state.videoFill ? "true" : "false");
+-    fillBtn.setAttribute("aria-label", state.videoFill ? "Fit to screen" : "Fill screen");
+-    fillBtn.title = state.videoFill ? "Fit to screen" : "Fill screen";
+-  }
+-  const fillPath = $("videoFillPath");
+-  if (fillPath) fillPath.setAttribute("d", state.videoFill ? FILL_FIT_PATH : FILL_EXPAND_PATH);
++  stage.classList.toggle("video-fill", state.videoFill && isEffectiveLandscape());
+ }
+ 
+ function setVideoFill(on) {
+@@ -685,14 +671,8 @@ function syncRotateButton() {
+  */
+ function setupIosPresentationControls() {
+   if (!nativeFullscreenOnly) return;
+-  stage.classList.add("ios-controls");
+   // Safari on iPhone has no page fullscreen: the player always fills the screen while a movie is open.
+   $("fullscreenBtn").hidden = true;
+-  $("videoFillBtn")?.addEventListener("click", () => {
+-    closeMenus();
+-    setVideoFill(!state.videoFill);
+-    bumpHud();
+-  });
+ 
+   // Two-finger pinch on the picture toggles Fill screen / Fit to screen in landscape.
+   let pinchStartDist = 0;
+@@ -2100,9 +2080,6 @@ async function handleCommand(cmd) {
+     case "subtitle":
+       selectSubtitle(typeof cmd.trackId === "string" ? cmd.trackId : null);
+       break;
+-    case "subtitleStyle":
+-      applySubtitleStyle({ size: cmd.size, brightness: cmd.brightness }, true);
+-      break;
+     default:
+       break;
+   }
+@@ -2694,26 +2671,6 @@ function renderCue(nodes) {
+   text.hidden = false;
+ }
+ 
+-function renderActiveCues(textTrack) {
+-  const cues = textTrack && textTrack.activeCues ? Array.from(textTrack.activeCues) : [];
+-  if (cues.length === 0) {
+-    renderCue(null);
+-    return;
+-  }
+-  const lines = cues.map((cue) => {
+-    const line = document.createElement("div");
+-    line.className = "sub-line";
+-    if (typeof cue.getCueAsHTML === "function") {
+-      // DocumentFragment of text nodes plus <i>/<b>/<u>/<span>; no innerHTML involved.
+-      line.appendChild(cue.getCueAsHTML());
+-    } else {
+-      line.textContent = cue.text || "";
+-    }
+-    return line;
+-  });
+-  renderCue(lines);
+-}
+-
+ function clearPgsCanvas() {
+   state.subPgsDrawSeq += 1;
+   state.lastRenderedPgsKey = "";
+@@ -3799,7 +3756,6 @@ async function init() {
+       unlockInlinePlayback();
+       beginPlayback(session, movieId, Number(startSec) || 0);
+     };
+-    notifyHost("lumex-player-standby");
+     return;
+   }
+ 
+@@ -3842,7 +3798,7 @@ async function beginPlayback(session, initialMovieId, initialStartSec) {
+       }
+     } catch (err) {
+       if (err && err.status === 401) {
+-        if (typeof redirectToPairing === "function") redirectToPairing(err);
++        redirectToPairing(err);
+         return;
+       }
+     }
+diff --git a/app/src/web-share/assets/tokens.css b/app/src/web-share/assets/tokens.css
+index 0c55434..288db2b 100644
+--- a/app/src/web-share/assets/tokens.css
++++ b/app/src/web-share/assets/tokens.css
+@@ -26,7 +26,6 @@
+   --accent-hover: #d4d4d4;
+   --accent-soft: rgba(255, 255, 255, 0.08);
+   --accent-border: rgba(255, 255, 255, 0.24);
+-  --accent-text: #dedede;
+   --on-accent: #111111;
+   --green: #34d399;
+   --yellow: #fbbf24;
+@@ -175,8 +174,7 @@ button {
+   touch-action: manipulation;
+ }
+ 
+-a[href],
+-.link-btn {
++a[href] {
+   color: inherit;
+   text-decoration: none;
+   cursor: pointer;
+@@ -331,38 +329,6 @@ body.keyboard-nav .btn-icon:focus-visible:not(:disabled) {
+   background: var(--red);
+ }
+ 
+-.pill {
+-  display: inline-flex;
+-  align-items: center;
+-  gap: 6px;
+-  padding: 3px 9px;
+-  border-radius: 999px;
+-  font-size: 11px;
+-  font-weight: 550;
+-  color: var(--text-2);
+-  background: var(--surface-2);
+-  border: 1px solid var(--border);
+-  white-space: nowrap;
+-}
+-
+-.pill.is-online {
+-  color: var(--green);
+-  border-color: rgba(52, 211, 153, 0.28);
+-  background: rgba(52, 211, 153, 0.08);
+-}
+-
+-.pill.is-warn {
+-  color: var(--yellow);
+-  border-color: rgba(251, 191, 36, 0.28);
+-  background: rgba(251, 191, 36, 0.08);
+-}
+-
+-.pill.is-error {
+-  color: var(--red);
+-  border-color: rgba(248, 113, 113, 0.28);
+-  background: rgba(248, 113, 113, 0.08);
+-}
+-
+ /* Brand mark */
+ .lumex-brand {
+   display: inline-flex;
+@@ -519,18 +485,6 @@ dialog.lumex-dialog::backdrop {
+   margin-top: 4px;
+ }
+ 
+-.sr-only {
+-  position: absolute;
+-  width: 1px;
+-  height: 1px;
+-  padding: 0;
+-  margin: -1px;
+-  overflow: hidden;
+-  clip: rect(0, 0, 0, 0);
+-  white-space: nowrap;
+-  border: 0;
+-}
+-
+ @media (prefers-reduced-motion: reduce) {
+   *,
+   *::before,
+diff --git a/app/tests/hdr-playback.cjs b/app/tests/hdr-playback.cjs
+index ee7fe10..7713c90 100644
+--- a/app/tests/hdr-playback.cjs
++++ b/app/tests/hdr-playback.cjs
+@@ -406,6 +406,7 @@ test("Windows HDR status query caches results, deduplicates concurrent calls, an
+         },
+       };
+       if (request === "./playback-trace") return { tracePlayback: () => {} };
++      if (request === "./windows-tools") return require(path.join(distRoot, "main/windows-tools.js"));
+       return require(request);
+     },
+   }, { filename: winHdrPath });
+@@ -450,6 +451,7 @@ test("Windows HDR cache serves stale enabled status while revalidating, blocks w
+         },
+       };
+       if (request === "./playback-trace") return { tracePlayback: () => {} };
++      if (request === "./windows-tools") return require(path.join(distRoot, "main/windows-tools.js"));
+       return require(request);
+     },
+   }, { filename: winHdrPath });
+diff --git a/app/tests/playback-library-window.cjs b/app/tests/playback-library-window.cjs
+index 9e8d3e5..37fdd98 100644
+--- a/app/tests/playback-library-window.cjs
++++ b/app/tests/playback-library-window.cjs
+@@ -137,13 +137,12 @@ test('darwin: closing the player keeps its immediate prewarm timing', () => {
+ test('library window ignores Cmd/Ctrl+W and Dock activate restores a hidden macOS window', () => {
+   const indexSrc = fs.readFileSync(path.join(process.env.LUMEX_TEST_DIST || path.resolve(__dirname, '../dist'), 'main/index.js'), 'utf8');
+   // Window menu must not register the close role (CmdOrCtrl+W).
+-  const menuSlice = indexSrc.slice(indexSrc.indexOf('function buildApplicationMenu()'), indexSrc.indexOf('function setupSmokeScreenshot('));
++  const menuSlice = indexSrc.slice(indexSrc.indexOf('function buildApplicationMenu()'), indexSrc.indexOf('function trackTitlebarHover('));
+   assert.doesNotMatch(menuSlice, /role:\s*["']close["']/, 'Application menu must not bind Cmd/Ctrl+W to close the library window');
+ 
+   // before-input-event must swallow Cmd+W on macOS and Ctrl+W on Windows without touching plain W or modified chords.
+   assert.match(indexSrc, /win\.webContents\.on\(["']before-input-event["']/);
+-  // Dock activate must restore the library window in normal runs, not only in smoke-screenshot mode.
++  // Dock activate must restore the library window.
+   const activateSlice = indexSrc.slice(indexSrc.indexOf('app.on("activate"'), indexSrc.indexOf('app.on("window-all-closed"'));
+-  assert.doesNotMatch(activateSlice, /SMOKE_SCREENSHOT_PATH/, 'activate must restore the library window outside smoke-screenshot mode');
+   assert.match(activateSlice, /showMainWindow\(\)/);
+ });
+diff --git a/app/tests/shows-renderer.cjs b/app/tests/shows-renderer.cjs
+index 0cae7e9..d34c56e 100644
+--- a/app/tests/shows-renderer.cjs
++++ b/app/tests/shows-renderer.cjs
+@@ -121,13 +121,13 @@ test("the Home TV Shows shelf leads with shows that have a next episode, then un
+   assert.deepEqual(keys, ["partway", "older", "another new", "brand new", "finished"]);
+ });
+ 
+-test("movie lists leave episodes to TV Shows except in folders, search, history and archived", () => {
++test("movie lists leave episodes to TV Shows except in folders, search and archived", () => {
+   const { shows } = load([]);
+   assert.equal(shows.listsEpisode("all", null, false), false);
+   assert.equal(shows.listsEpisode("favorites", null, false), false);
+   assert.equal(shows.listsEpisode("all", "folder-1", false), true);
+   assert.equal(shows.listsEpisode("all", null, true), true);
+-  for (const filter of ["archived", "history", "continue"]) assert.equal(shows.listsEpisode(filter, null, false), true);
++  for (const filter of ["archived", "continue"]) assert.equal(shows.listsEpisode(filter, null, false), true);
+   assert.equal(shows.isShowView("shows"), true);
+   assert.equal(shows.isShowView("show:lost"), true);
+   assert.equal(shows.isShowView("all"), false);
+diff --git a/app/tests/web-share-app-ui.cjs b/app/tests/web-share-app-ui.cjs
+index b1d2195..f108acc 100644
+--- a/app/tests/web-share-app-ui.cjs
++++ b/app/tests/web-share-app-ui.cjs
+@@ -174,8 +174,8 @@ test("every class the page uses is styled", () => {
+ });
+ 
+ test("every animation and transition is off with reduced motion", () => {
+-  const css = read("web-share/app-ui/app.css");
+-  assert.match(css, /@media \(prefers-reduced-motion: reduce\)[\s\S]*animation: none !important;[\s\S]*transition: none !important;/);
++  const css = read("web-share/assets/tokens.css");
++  assert.match(css, /@media \(prefers-reduced-motion: reduce\)[\s\S]*transition: none !important;[\s\S]*animation: none !important;/);
+ });
+ 
+ // ---------- bridge ----------
+@@ -478,8 +478,6 @@ test("pure helpers: resume rules, recently added, search", async () => {
+   assert.equal(view.playLabel({ progress: { positionSec: 1800, durationSec: 7020 } }), "Resume 30:00");
+   assert.equal(view.playLabel({}), "Play");
+ 
+-  const recent = view.recentlyAdded([{ id: "o", addedAt: "2020-01-01" }, { id: "n", addedAt: "2026-01-01" }, { id: "u" }]);
+-  assert.deepEqual(recent.map((i) => i.id), ["n", "o"]);
+   const now = Date.parse("2026-12-10T00:00:00Z");
+   assert.equal(view.isRecentMovie({ addedAt: "2026-12-08T00:00:00Z" }, now), true);
+   assert.equal(view.isRecentMovie({ addedAt: "2026-11-01T00:00:00Z" }, now), false);
+diff --git a/app/tests/web-share-browser.types.ts b/app/tests/web-share-browser.types.ts
+index d8b80d9..9ad5b3c 100644
+--- a/app/tests/web-share-browser.types.ts
++++ b/app/tests/web-share-browser.types.ts
+@@ -1,6 +1,6 @@
+ // Compiled by npm run typecheck. No application or gateway process is started.
+ import type {
+-  BrowserLibrary, BrowserMovie, BrowserMovieInfo, BrowserProfile, BrowserSession,
++  BrowserLibrary, BrowserMovie, BrowserMovieInfo, BrowserSession,
+   BrowserSessionContext, WebShareBrowserApi, WebShareBrowserConfig,
+ } from "../src/shared/web-share-browser";
+ 
+@@ -12,7 +12,6 @@ export type BrowserContractChecks = [
+   Assert<WebShareBrowserConfig["adminEnabled"] extends false ? true : false>,
+   Assert<Absent<BrowserSession, "sessionId" | "credential" | "canUpload" | "imageToken">>,
+   Assert<WebShareBrowserConfig["historyEnabled"]>,
+-  Assert<Absent<BrowserProfile, "password" | "sessionId" | "deviceId" | "progress">>,
+   Assert<Absent<BrowserLibrary, "transfers">>,
+   Assert<Absent<BrowserMovie, "lastPlayedAt" | "relPath">>,
+   Assert<Absent<BrowserMovieInfo, "relPath">>,
+diff --git a/app/tests/web-share-hls.cjs b/app/tests/web-share-hls.cjs
+index f642cd1..822878d 100644
+--- a/app/tests/web-share-hls.cjs
++++ b/app/tests/web-share-hls.cjs
+@@ -531,17 +531,14 @@ describe("H.264 fallback (?video=h264)", () => {
+ 
+ describe("pass 2 commands and state", () => {
+   const screenId = "screenAAAAAAAAAAAAAAAA";
+-  test("audio, subtitle and subtitleStyle commands", () => {
++  test("audio and subtitle commands", () => {
+     assert.deepEqual(ws.parseCommand({ type: "audio", screenId, trackId: "a1" }), { type: "audio", screenId, trackId: "a1" });
+     assert.deepEqual(ws.parseCommand({ type: "subtitle", screenId, trackId: null }), { type: "subtitle", screenId, trackId: null });
+     assert.deepEqual(ws.parseCommand({ type: "subtitle", screenId, trackId: "s0" }), { type: "subtitle", screenId, trackId: "s0" });
+-    assert.deepEqual(ws.parseCommand({ type: "subtitleStyle", screenId, size: 1.5 }), { type: "subtitleStyle", screenId, size: 1.5 });
+-    assert.deepEqual(ws.parseCommand({ type: "subtitleStyle", screenId, brightness: 0.2, size: 0.5 }), { type: "subtitleStyle", screenId, size: 0.5, brightness: 0.2 });
+     for (const bad of [
+       { type: "audio", screenId }, { type: "audio", screenId, trackId: "../a" }, { type: "audio", screenId, trackId: 1 },
+       { type: "subtitle", screenId }, { type: "subtitle", screenId, trackId: "s 1" },
+-      { type: "subtitleStyle", screenId }, { type: "subtitleStyle", screenId, size: 3 }, { type: "subtitleStyle", screenId, brightness: 0.1 },
+-      { type: "subtitleStyle", screenId, size: "1" }, { type: "audio", screenId: "x", trackId: "a1" },
++      { type: "audio", screenId: "x", trackId: "a1" },
+     ]) assert.equal(ws.parseCommand(bad), null, JSON.stringify(bad));
+   });
+ 
+diff --git a/app/tests/web-share-integration.mjs b/app/tests/web-share-integration.mjs
+index 82f80f3..d936cd7 100644
+--- a/app/tests/web-share-integration.mjs
++++ b/app/tests/web-share-integration.mjs
+@@ -19,7 +19,6 @@ const require = createRequire(import.meta.url);
+ const dist = process.env.LUMEX_TEST_DIST || path.resolve(import.meta.dirname, "../dist");
+ const main = name => require(path.join(dist, "main/web-share-" + name + ".js"));
+ const { listenViewer } = main("viewer-server");
+-const { WebShareViewerLists } = main("viewer-lists");
+ const { createPlaybackLimiters } = main("playback-bandwidth");
+ const { prioritizePlayback } = require(path.join(dist, "main", "playback-bandwidth.js"));
+ const { createWebShareManagementClient } = main("management");
+@@ -35,14 +34,18 @@ async function stack(t) {
+   const handedOff = [];
+   const progress = [];
+   const played = [];
++  const favorites = new Set();
++  const watchlist = new Set();
+   const host = await listenViewer({
+-    key: SERVICE_KEY, port: 0, pagesDir, lists: new WebShareViewerLists(), limiters: createPlaybackLimiters(),
++    key: SERVICE_KEY, port: 0, pagesDir, limiters: createPlaybackLimiters(),
++    setFavorite: (id, on) => { on ? favorites.add(id) : favorites.delete(id); return true; },
++    setWatchlist: (id, on) => { on ? watchlist.add(id) : watchlist.delete(id); return true; },
+     cancelClient: id => cancelled.push(id),
+     handOffClient: (id, owner) => handedOff.push([id, owner]),
+     onViewerProgress: (...args) => progress.push(args),
+     onViewerPlayed: id => played.push(id),
+     catalog: {
+-      library: async () => ({ movies: [movie], continueWatching: [movie.id] }),
++      library: async () => ({ movies: [{ ...movie, favorite: favorites.has(movie.id), inWatchlist: watchlist.has(movie.id) }], continueWatching: [movie.id], watchlist: [...watchlist] }),
+       isShared: id => id === movie.id, isMoviePlayable: () => true,
+       openMedia: open, openOriginal: open,
+       copies: () => [{ kind: "1080p", size: media.length }],
+diff --git a/app/tests/web-share-pages.cjs b/app/tests/web-share-pages.cjs
+index 472aa23..3ace5c0 100644
+--- a/app/tests/web-share-pages.cjs
++++ b/app/tests/web-share-pages.cjs
+@@ -180,8 +180,6 @@ describe("Web Sharing browser pages", () => {
+       "subtitleTrackId",
+       'case "audio"',
+       'case "subtitle"',
+-      'case "subtitleStyle"',
+-      "getCueAsHTML",
+       "Not available in browser",
+       "localStorage",
+       "can't decode",
+diff --git a/app/tests/web-share-viewer-ui.cjs b/app/tests/web-share-viewer-ui.cjs
+index 1ae22e1..d0af50e 100644
+--- a/app/tests/web-share-viewer-ui.cjs
++++ b/app/tests/web-share-viewer-ui.cjs
+@@ -456,7 +456,7 @@ test("login.html enforces strict CSP hygiene, minimal anonymous assets, and gate
+   }
+   const unstyled = [...classes].filter((c) => !new RegExp(`\\.${c.replace(/-/g, "\\-")}(?![\\w-])`).test(styles));
+   assert.deepEqual(unstyled, [], `unstyled login classes: ${unstyled.join(", ")}`);
+-  assert.match(css, /@media \(prefers-reduced-motion: reduce\)/);
++  assert.match(tokens, /@media \(prefers-reduced-motion: reduce\)/);
+ 
+   // Gateway integration doc covers expected Phase 3 interface
+   for (const needle of [
+diff --git a/app/tests/web-share-viewer.cjs b/app/tests/web-share-viewer.cjs
+index 6441e8f..2dd35c7 100644
+--- a/app/tests/web-share-viewer.cjs
++++ b/app/tests/web-share-viewer.cjs
+@@ -16,7 +16,6 @@ const distMain = process.env.LUMEX_DIST_MAIN
+   || path.resolve(__dirname, "../dist/main");
+ 
+ const policy = require(path.join(distMain, "web-share-viewer-policy.js"));
+-const { WebShareViewerLists, ViewerListsError } = require(path.join(distMain, "web-share-viewer-lists.js"));
+ const viewer = require(path.join(distMain, "web-share-viewer.js"));
+ const { WEB_SHARE_PERMISSIONS, WEB_SHARE_PROFILE_ID } = require(path.join(distMain, "..", "shared", "web-share-browser.js"));
+ 
+@@ -31,17 +30,6 @@ const ID = "movieAbc_123-x";
+ const NOW = 1_800_000_000_000;
+ const SESSION = Object.freeze({ sessionId: "sess_0123456789abcdef", profileId: WEB_SHARE_PROFILE_ID, role: "viewer", expiresAtMs: NOW + 60_000 });
+ 
+-function memoryListsStore(initial = null) {
+-  const store = { data: initial, saves: 0, fail: false };
+-  store.load = () => (store.data === null ? null : JSON.parse(JSON.stringify(store.data)));
+-  store.save = (d) => {
+-    if (store.fail) throw new Error("disk full");
+-    store.data = JSON.parse(JSON.stringify(d));
+-    store.saves += 1;
+-  };
+-  return store;
+-}
+-
+ // ---------- Route allowlist ----------
+ 
+ test("viewer route allowlist admits only the browser player's routes, with the right permission", () => {
+@@ -319,62 +307,6 @@ test("every principal is a viewer; transfer permissions are reserved for a disab
+   for (const role of ["owner", "__proto__", "constructor", "toString"]) assert.equal(roleCan(role, "browse"), false);
+ });
+ 
+-// ---------- Viewer lists ----------
+-
+-test("viewer lists are idempotent, ordered, persistent and filtered by current sharing", () => {
+-  const store = memoryListsStore();
+-  const lists = new WebShareViewerLists({ store });
+-  assert.equal(store.saves, 0, "nothing written on first load");
+-  assert.equal(lists.set("shared", "favorites", "m1", true), true);
+-  assert.equal(lists.set("shared", "favorites", "m2", true), true);
+-  assert.equal(lists.set("shared", "favorites", "m1", true), false, "retry is a no-op");
+-  assert.equal(lists.set("shared", "watchlist", "m3", true), true);
+-  assert.equal(lists.set("shared", "watchlist", "m9", false), false, "removing an absent title is a no-op");
+-  assert.equal(store.saves, 3);
+-  assert.deepEqual(lists.read("shared", () => true), { profileId: "shared", favorites: ["m1", "m2"], watchlist: ["m3"] });
+-
+-  // Persisted across restarts and across sessions: nothing is keyed by session or password.
+-  const reloaded = new WebShareViewerLists({ store });
+-  assert.deepEqual(reloaded.read("shared", () => true).favorites, ["m1", "m2"]);
+-  assert.equal(JSON.stringify(store.data).match(/session|password|device/i), null);
+-
+-  // Unshared titles are hidden, not deleted.
+-  assert.deepEqual(reloaded.read("shared", (id) => id !== "m1").favorites, ["m2"]);
+-  assert.deepEqual(reloaded.read("shared", () => true).favorites, ["m1", "m2"]);
+-  assert.equal(reloaded.set("shared", "favorites", "m1", false), true);
+-  assert.deepEqual(reloaded.read("shared", () => true).favorites, ["m2"]);
+-  assert.deepEqual(reloaded.read("other", () => true), { profileId: "other", favorites: [], watchlist: [] });
+-});
+-
+-test("viewer lists reject bad input, cap their size and roll back failed saves", () => {
+-  const store = memoryListsStore({ version: 1, profiles: "garbage" });
+-  const lists = new WebShareViewerLists({ store, maxPerList: 2 });
+-  assert.equal(store.saves, 0, "a corrupt file is not overwritten on load");
+-  for (const [profile, list, id] of [["Shared", "favorites", "m1"], ["__proto__!", "favorites", "m1"], ["shared", "history", "m1"], ["shared", "favorites", "../m1"]]) {
+-    assert.throws(() => lists.set(profile, list, id, true), (e) => e instanceof ViewerListsError && e.code === "bad_request");
+-  }
+-  lists.set("shared", "favorites", "m1", true);
+-  lists.set("shared", "favorites", "m2", true);
+-  assert.throws(() => lists.set("shared", "favorites", "m3", true), (e) => e.code === "bad_request");
+-  store.fail = true;
+-  assert.throws(() => lists.set("shared", "favorites", "m1", false), (e) => e.code === "unavailable");
+-  assert.throws(() => lists.set("fresh", "watchlist", "m1", true), (e) => e.code === "unavailable");
+-  assert.deepEqual(lists.read("shared", () => true).favorites, ["m1", "m2"], "rolled back");
+-  assert.equal(lists.exportData().profiles.some((p) => p.profileId === "fresh"), false, "new profile rolled back");
+-
+-  // Loading drops malformed ids, duplicates and unknown shapes.
+-  const dirty = new WebShareViewerLists({
+-    store: memoryListsStore({ version: 1, profiles: [
+-      { profileId: "shared", favorites: ["ok", "ok", "../bad", 7], watchlist: "x" },
+-      { profileId: "BAD ID", favorites: ["x"] },
+-      { profileId: "__proto__", favorites: ["y"] },
+-    ] }),
+-  });
+-  assert.deepEqual(dirty.read("shared", () => true), { profileId: "shared", favorites: ["ok"], watchlist: [] });
+-  assert.deepEqual(dirty.exportData().profiles.map((p) => p.profileId), ["shared"], "invalid profile ids dropped");
+-  assert.equal({}.polluted, undefined);
+-});
+-
+ // ---------- Projection ----------
+ 
+ const POLLUTED_LIBRARY = {
+@@ -401,7 +333,7 @@ const BROWSER_MOVIE_KEYS = new Set([
+   "rating", "addedAt", "episode", "favorite", "inWatchlist", "resumeSec", "watched",
+ ]);
+ 
+-test("catalog projection keeps only browser fields, synced lists and shelves, or overrides from a profile", () => {
++test("catalog projection keeps only browser fields, synced lists and shelves", () => {
+   const synced = projectBrowserLibrary(POLLUTED_LIBRARY);
+   assert.deepEqual(Object.keys(synced).sort(), ["continueWatching", "homeShelves", "movies", "watchlist"]);
+   assert.deepEqual(synced.movies.map((m) => m.id), ["m1", "m2"]);
+@@ -410,30 +342,18 @@ test("catalog projection keeps only browser fields, synced lists and shelves, or
+   }
+   assert.equal(synced.movies[0].favorite, true, "synced favorite preserved");
+   assert.equal(synced.movies[0].inWatchlist, true, "synced watchlist flag preserved");
++  assert.equal(synced.movies[0].resumeSec, 1200);
++  assert.equal(synced.movies[0].watched, true);
+   assert.equal(synced.movies[1].favorite, false);
+   assert.equal(synced.movies[1].inWatchlist, true);
++  assert.equal(synced.movies[1].posterUrl, undefined, "unsafe URL dropped");
++  assert.deepEqual(synced.continueWatching, ["m1"]);
+   assert.deepEqual(synced.watchlist, ["m1", "m2"]);
+   assert.deepEqual(synced.homeShelves, [{ id: "recent", title: "Recently watched", movieIds: ["m1"] }]);
+   const syncedRaw = JSON.stringify(synced);
+   for (const secret of ["Movies/Arrival", "owner", "329865", "drive.example", "tmdb.org"]) {
+     assert.ok(!syncedRaw.includes(secret), `${secret} leaked`);
+   }
+-
+-  const out = projectBrowserLibrary(POLLUTED_LIBRARY, { favorites: ["m2", "gone"], watchlist: ["m2", "gone", "m1"] });
+-  assert.deepEqual(Object.keys(out).sort(), ["continueWatching", "homeShelves", "movies", "watchlist"]);
+-  const [m1, m2] = out.movies;
+-  assert.equal(m1.favorite, false, "profile favorite overrides");
+-  assert.equal(m1.inWatchlist, true);
+-  assert.equal(m2.favorite, true);
+-  assert.equal(m1.resumeSec, 1200);
+-  assert.equal(m1.watched, true);
+-  assert.deepEqual(out.continueWatching, ["m1"]);
+-  assert.equal(m2.posterUrl, undefined, "unsafe URL dropped");
+-  assert.deepEqual(out.watchlist, ["m2", "m1"], "profile order, unshared ids removed");
+-  const raw = JSON.stringify(out);
+-  for (const secret of ["Movies/Arrival", "owner", "329865", "drive.example", "tmdb.org"]) {
+-    assert.ok(!raw.includes(secret), `${secret} leaked`);
+-  }
+ });
+ 
+ test("movie info projection drops incoming remembered tracks and unknown fields, keeps validated source video", () => {
+@@ -494,42 +414,29 @@ function fakeCatalog(shared = ["m1", "m2"]) {
+   return catalog;
+ }
+ 
+-test("viewer service: session, library and list writes work with synced writers and optional viewer profile", async () => {
++test("viewer service: session, library and list writes work with synced writers", async () => {
+   const catalog = fakeCatalog();
+   const syncedWrites = [];
+-  const syncedSvc = new WebShareViewerService({
++  const svc = new WebShareViewerService({
+     catalog,
+     async setFavorite(movieId, on) { syncedWrites.push(["favorite", movieId, on]); return true; },
+     async setWatchlist(movieId, on) { syncedWrites.push(["watchlist", movieId, on]); return true; },
+   });
+-  const syncedLib = await syncedSvc.library(SESSION);
+-  assert.equal(syncedLib.movies.find((m) => m.id === "m1").favorite, true);
+-  assert.deepEqual(syncedLib.watchlist, ["m1", "m2"]);
+-  assert.deepEqual(syncedLib.homeShelves, [{ id: "recent", title: "Recently watched", movieIds: ["m1"] }]);
+-  assert.deepEqual(await syncedSvc.setListMembership(SESSION, "favorite", { movieId: "m2", on: true }), { ok: true, movieId: "m2", on: true });
+-  assert.deepEqual(await syncedSvc.setListMembership(SESSION, "watchlist", { movieId: "m1", on: false }), { ok: true, movieId: "m1", on: false });
+-  assert.deepEqual(syncedWrites, [["favorite", "m2", true], ["watchlist", "m1", false]]);
+-
+-  const store = memoryListsStore();
+-  const lists = new WebShareViewerLists({ store });
+-  const svc = new WebShareViewerService({ catalog, lists });
+ 
+   const sess = svc.session(SESSION, "csrf-token");
+   assert.deepEqual(sess, { role: "viewer", permissions: WEB_SHARE_PERMISSIONS.viewer, csrfToken: "csrf-token", expiresAtMs: SESSION.expiresAtMs });
+   assert.equal(JSON.stringify(sess).includes(SESSION.sessionId), false);
+ 
++  const syncedLib = await svc.library(SESSION);
++  assert.equal(syncedLib.movies.find((m) => m.id === "m1").favorite, true);
++  assert.deepEqual(syncedLib.watchlist, ["m1", "m2"]);
++  assert.deepEqual(syncedLib.homeShelves, [{ id: "recent", title: "Recently watched", movieIds: ["m1"] }]);
+   assert.deepEqual(await svc.setListMembership(SESSION, "favorite", { movieId: "m2", on: true }), { ok: true, movieId: "m2", on: true });
+-  assert.deepEqual(await svc.setListMembership(SESSION, "favorite", { movieId: "m2", on: true }), { ok: true, movieId: "m2", on: true });
+-  await svc.setListMembership(SESSION, "watchlist", { movieId: "m1", on: true });
+-  assert.equal(store.saves, 2, "retry wrote nothing");
+-
+-  const lib = await svc.library(SESSION);
+-  assert.equal(lib.movies.find((m) => m.id === "m2").favorite, true);
+-  assert.equal(lib.movies.find((m) => m.id === "m1").favorite, false);
+-  assert.deepEqual(lib.watchlist, ["m1"]);
++  assert.deepEqual(await svc.setListMembership(SESSION, "watchlist", { movieId: "m1", on: false }), { ok: true, movieId: "m1", on: false });
++  assert.deepEqual(syncedWrites, [["favorite", "m2", true], ["watchlist", "m1", false]]);
+ 
+   // Unavailable titles, extra fields, profile overrides and unknown lists are rejected without writes.
+-  const savesBefore = store.saves;
++  const writesBefore = syncedWrites.length;
+   const expectErr = (fn, status) => assert.rejects(fn, (e) => e instanceof ViewerApiError && e.status === status);
+   await expectErr(() => svc.setListMembership(SESSION, "favorite", { movieId: "gone", on: true }), 404);
+   await expectErr(() => svc.setListMembership(SESSION, "favorite", { movieId: "m1", on: true, profileId: "other" }), 400);
+@@ -538,12 +445,11 @@ test("viewer service: session, library and list writes work with synced writers
+   await expectErr(() => svc.setListMembership(SESSION, "__proto__", { movieId: "m1", on: true }), 404);
+   await expectErr(() => svc.setListMembership({ ...SESSION, role: "admin" }, "favorite", { movieId: "m1", on: true }), 403);
+   await assert.rejects(svc.library({ ...SESSION, role: "admin" }), (e) => e.status === 403);
+-  assert.equal(store.saves, savesBefore);
++  assert.equal(syncedWrites.length, writesBefore);
+ 
+-  // A title that stops being shared disappears from the lists but its entry survives.
++  // A title that stops being shared returns 404.
+   catalog.shared.delete("m2");
+   await expectErr(() => svc.setListMembership(SESSION, "favorite", { movieId: "m2", on: false }), 404);
+-  assert.equal(lists.has("shared", "favorites", "m2"), true);
+ 
+   // Movie info: projected, keyed to the session (never a device), and 404 for unshared titles.
+   const info = await svc.movieInfo(SESSION, "m1");
+diff --git a/app/tests/windows-security.cjs b/app/tests/windows-security.cjs
+index 8dd79fa..59a3a9d 100644
+--- a/app/tests/windows-security.cjs
++++ b/app/tests/windows-security.cjs
+@@ -350,6 +350,6 @@ test("verify-windows-pe.cjs CLI fails closed on weak PE binaries and reports lib
+ test("main startup fails closed instead of loading the renderer when startup protection throws", () => {
+   const indexSrc = fs.readFileSync(path.join(appRoot, "src/main/index.ts"), "utf8");
+   assert.match(indexSrc, /let startupSucceeded = false;/);
+-  assert.match(indexSrc, /if \(startupSucceeded && !SMOKE_SCREENSHOT_PATH && mainWindow && !mainWindow\.isDestroyed\(\)\)/);
++  assert.match(indexSrc, /if \(startupSucceeded && mainWindow && !mainWindow\.isDestroyed\(\)\)/);
+   assert.match(indexSrc, /if \(mainWindow && !mainWindow\.isDestroyed\(\)\) mainWindow\.destroy\(\);\s*\n\s*dialog\.showErrorBox\("Lumex startup failed", detail\);\s*\n\s*app\.quit\(\);/);
+ });
+diff --git a/app/tsc b/app/tsc
+deleted file mode 100644
+index e69de29..0000000
+diff --git a/deploy/windows/web-share/scripts/Configure-AutoHost.ps1 b/deploy/windows/web-share/scripts/Configure-AutoHost.ps1
+index 495badf..f1bd298 100644
+--- a/deploy/windows/web-share/scripts/Configure-AutoHost.ps1
++++ b/deploy/windows/web-share/scripts/Configure-AutoHost.ps1
+@@ -73,7 +73,6 @@ function Resolve-LumexExePath {
+     $programFiles = if ($env:ProgramFiles) { $env:ProgramFiles } else { 'C:\Program Files' }
+     $candidates = @(
+         (Join-Path $localAppData 'Programs\Lumex\Lumex.exe'),
+-        (Join-Path $localAppData 'Programs\lumex\Lumex.exe'),
+         (Join-Path $programFiles 'Lumex\Lumex.exe')
+     )
+     foreach ($path in $candidates) {
+diff --git a/deploy/windows/web-share/scripts/Emergency-Shutdown.ps1 b/deploy/windows/web-share/scripts/Emergency-Shutdown.ps1
+index 101e241..bf9321a 100644
+--- a/deploy/windows/web-share/scripts/Emergency-Shutdown.ps1
++++ b/deploy/windows/web-share/scripts/Emergency-Shutdown.ps1
+@@ -58,7 +58,7 @@ if (-not $SkipLoopbackRevoke) {
+                 -Headers (Get-LumexManagementHeaders -BaseDir $layout.baseDir) -ContentType 'application/json' -Body '{}' -TimeoutSec 3 -UseBasicParsing | Out-Null
+             Write-Output "Loopback session revocation requested."
+         } catch {
+-            Write-Warning "Loopback revocation endpoint unreachable or not implemented yet ($($_.Exception.Message)); proceeding directly to service stop."
++            Write-Warning "Loopback revocation endpoint unreachable ($($_.Exception.Message)); proceeding directly to service stop."
+         }
+     }
+ }
+diff --git a/gateway/src/config.mjs b/gateway/src/config.mjs
+index 24268af..af29f94 100644
+--- a/gateway/src/config.mjs
++++ b/gateway/src/config.mjs
+@@ -44,7 +44,6 @@ export const DEFAULT_LIMITS = Object.freeze({
+   upstreamIdleTimeoutMs: 120_000,
+   clientRequestTimeoutMs: 30_000,
+   notifyTimeoutMs: 2_000,
+-  proofMaxSkewMs: 30_000,
+ });
+ 
+ export class ConfigError extends Error {}
+diff --git a/gateway/src/password.mjs b/gateway/src/password.mjs
+index 3abb61f..f1ccd33 100644
+--- a/gateway/src/password.mjs
++++ b/gateway/src/password.mjs
+@@ -65,7 +65,7 @@ export async function verifyPassword(password, phc) {
+ }
+ 
+ const COMMON = new Set([
+-  "password", "password1", "password123", "passw0rd", "123456789012", "1234567890123", "qwertyuiopas",
++  "123456789012", "1234567890123", "qwertyuiopas",
+   "qwerty123456", "iloveyou1234", "letmein12345", "welcome12345", "administrator", "changeme1234",
+   "lumexlumexlumex", "lumexpassword", "trustno1trustno1", "000000000000", "111111111111", "abc123abc123",
+   "football1234", "monkey123456", "dragon123456", "sunshine1234", "princess1234", "baseball1234",
+diff --git a/server/app.py b/server/app.py
+index 2c3162d..c777505 100644
+--- a/server/app.py
++++ b/server/app.py
+@@ -442,20 +442,6 @@ def sync_drive_activity(payload: DriveActivitySyncRequest):
+     return {"acknowledged": acknowledged, "buckets": buckets}
+ 
+ 
+-@app.get("/api/drive-activity", dependencies=[Depends(require_auth)])
+-def get_drive_activity():
+-    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+-    cutoff_ms = now_ms - DRIVE_ACTIVITY_DAY_MS
+-    max_minute_ms = now_ms + DRIVE_ACTIVITY_FUTURE_TOLERANCE_MS
+-    with db_connection() as conn:
+-        buckets = _read_drive_activity_buckets(conn, cutoff_ms, max_minute_ms)
+-    return {
+-        "buckets": buckets,
+-        "read24h": sum(b["read"] for b in buckets),
+-        "upload24h": sum(b["upload"] for b in buckets),
+-    }
+-
+-
+ ACTIVE_TRANSFER_TTL_SEC = 30
+ TERMINAL_TRANSFER_TTL_SEC = 90
+ TRANSFER_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+@@ -743,7 +729,7 @@ def health():
+     return {"ok": True, "db": "ok"}
+ 
+ 
+-def _read_state(domains: set[str], history_limit: int = 200) -> dict:
++def _read_state(domains: set[str]) -> dict:
+     """Read only requested domains; each returned domain replaces its cached value."""
+     assert pool is not None
+     state = {}
+@@ -887,7 +873,7 @@ def _read_state(domains: set[str], history_limit: int = 200) -> dict:
+ 
+             if "history" in domains:
+                 cur.execute("SELECT id, session_id, path, title, device, duration_sec, position_sec, played_at "
+-                            "FROM watch_history ORDER BY played_at DESC LIMIT %s", (history_limit,))
++                            "FROM watch_history ORDER BY played_at DESC LIMIT 200")
+                 state["history"] = [
+                     {"id": r["session_id"] or int(r["id"]), "path": r["path"],
+                      "title": r.get("title") or "", "device": r.get("device") or "",
+@@ -1125,7 +1111,6 @@ def upsert_library_file(payload: dict[str, Any]):
+                 """,
+                 (rel, name, size, mod_time, mime, str(payload.get("ID") or "")),
+             )
+-    return {"ok": True, "path": rel}
+ 
+ 
+ def remove_library_file(payload: dict[str, Any]):
+@@ -1135,7 +1120,6 @@ def remove_library_file(payload: dict[str, Any]):
+         with conn.cursor() as cur:
+             cur.execute("DELETE FROM library_files WHERE path = %s", (rel,))
+             cur.execute("DELETE FROM movie_folder_members WHERE path = %s", (rel,))
+-    return {"ok": True, "path": rel}
+ 
+ 
+ def patch_override(payload: dict[str, Any]):
+@@ -1204,7 +1188,6 @@ def patch_override(payload: dict[str, Any]):
+                 )
+             else:
+                 cur.execute("DELETE FROM overrides WHERE path = %s", (rel,))
+-    return {"ok": True, "path": rel, "override": final_ov}
+ 
+ 
+ def rename_movie(payload: dict[str, Any]):
+@@ -1323,7 +1306,6 @@ def rename_movie(payload: dict[str, Any]):
+                                ON CONFLICT DO NOTHING""", (new_path, old_path))
+                 cur.execute("DELETE FROM movie_folder_members WHERE path = %s", (old_path,))
+ 
+-    return {"ok": True, "oldPath": old_path, "newPath": new_path}
+ 
+ 
+ def delete_movie(payload: dict[str, Any]):
+@@ -1338,7 +1320,6 @@ def delete_movie(payload: dict[str, Any]):
+             cur.execute("DELETE FROM movie_playback_settings WHERE path = %s", (rel,))
+             cur.execute("DELETE FROM movie_track_names WHERE path = %s", (rel,))
+             cur.execute("DELETE FROM movie_folder_members WHERE path = %s", (rel,))
+-    return {"ok": True, "path": rel}
+ 
+ 
+ def upsert_meta(payload: dict[str, Any]):
+@@ -1361,7 +1342,6 @@ def upsert_meta(payload: dict[str, Any]):
+                 """,
+                 (cache_key, rel, Jsonb(meta)),
+             )
+-    return {"ok": True, "cacheKey": cache_key}
+ 
+ 
+ def upsert_poster(payload: dict[str, Any]):
+@@ -1393,7 +1373,6 @@ def upsert_poster(payload: dict[str, Any]):
+                     int(entry.get("ts") or 0),
+                 ),
+             )
+-    return {"ok": True, "posterKey": pkey}
+ 
+ 
+ _HOME_SHELF_IDS = ("because", "tonight", "premium", "recent", "rated", "rewatch", "forgotten", "random")
+@@ -1440,15 +1419,6 @@ def _preferences(payload, seed=False):
+                 f"INSERT INTO kv_state (key, value) VALUES (%s, %s) ON CONFLICT (key) {conflict}",
+                 (f"preference:{key}", Jsonb(value)),
+             )
+-    return {"ok": True}
+-
+-
+-def patch_preferences(payload: dict[str, Any]):
+-    return _preferences(payload)
+-
+-
+-def seed_preferences(payload: dict[str, Any]):
+-    return _preferences(payload, seed=True)
+ 
+ 
+ def _event_time(raw):
+@@ -1619,7 +1589,6 @@ def create_folder(payload: dict[str, Any]):
+     with db_connection() as conn:
+         # Tombstones keep delayed/offline creates from reviving deleted folders.
+         conn.execute("INSERT INTO movie_folders (id, name) VALUES (%s, %s) ON CONFLICT DO NOTHING", (folder_id, name))
+-    return {"ok": True, "id": folder_id}
+ 
+ 
+ def rename_folder(payload: dict[str, Any]):
+@@ -1627,7 +1596,6 @@ def rename_folder(payload: dict[str, Any]):
+     with db_connection() as conn:
+         conn.execute("UPDATE movie_folders SET name = %s WHERE id = %s AND NOT deleted AND name IS DISTINCT FROM %s",
+                      (name, folder_id, name))
+-    return {"ok": True}
+ 
+ 
+ def delete_folder(payload: dict[str, Any]):
+@@ -1636,7 +1604,6 @@ def delete_folder(payload: dict[str, Any]):
+         conn.execute("""INSERT INTO movie_folders (id, name, deleted) VALUES (%s, '', TRUE)
+                         ON CONFLICT (id) DO UPDATE SET deleted = TRUE WHERE NOT movie_folders.deleted""", (folder_id,))
+         conn.execute("DELETE FROM movie_folder_members WHERE folder_id = %s", (folder_id,))
+-    return {"ok": True}
+ 
+ 
+ def folder_member(payload: dict[str, Any]):
+@@ -1651,7 +1618,6 @@ def folder_member(payload: dict[str, Any]):
+                             ON CONFLICT DO NOTHING""", (movie_path, folder_id, movie_path))
+         else:
+             conn.execute("DELETE FROM movie_folder_members WHERE folder_id = %s AND path = %s", (folder_id, movie_path))
+-    return {"ok": True}
+ 
+ 
+ WATCHLIST_ID_RE = re.compile(r"^(?:tmdb:[1-9]\d{0,9}|lib:[0-9a-f]{16})$")
+@@ -1755,7 +1721,6 @@ def upsert_watchlist_item(payload: dict[str, Any]):
+             """,
+             (item_id, tmdb_id, title, original_title, year, poster_url, rating, note, added_at, sort_order, event_at),
+         )
+-    return {"ok": True, "id": item_id}
+ 
+ 
+ def remove_watchlist_item(payload: dict[str, Any]):
+@@ -1774,7 +1739,6 @@ def remove_watchlist_item(payload: dict[str, Any]):
+             """,
+             (item_id, event_at),
+         )
+-    return {"ok": True, "id": item_id}
+ 
+ 
+ def reorder_watchlist(payload: dict[str, Any]):
+@@ -1801,7 +1765,6 @@ def reorder_watchlist(payload: dict[str, Any]):
+                 """,
+                 pairs,
+             )
+-    return {"ok": True}
+ 
+ 
+ def upsert_discover_feedback(payload: dict[str, Any]):
+@@ -1833,7 +1796,6 @@ def upsert_discover_feedback(payload: dict[str, Any]):
+             """,
+             (tmdb_id, kind, liked, title, year, poster_url, deleted, event_at),
+         )
+-    return {"ok": True, "tmdbId": tmdb_id}
+ 
+ 
+ def _migrate_watchlist(payload: dict[str, Any]):
+@@ -1923,7 +1885,6 @@ def _sync_playback_tracks(payload: dict[str, Any]):
+             """,
+             (rel, Jsonb(audio) if audio is not None else None, Jsonb(subtitle) if subtitle is not None else None, event),
+         )
+-    return {"ok": True, "path": rel}
+ 
+ 
+ def _sync_track_name(payload: dict[str, Any]):
+@@ -1946,7 +1907,6 @@ def _sync_track_name(payload: dict[str, Any]):
+             """,
+             (rel, key, kind, Jsonb(track), _media_text(name, 80), event),
+         )
+-    return {"ok": True, "path": rel}
+ 
+ 
+ def _sync_subtitle_appearance(payload: dict[str, Any]):
+@@ -1962,7 +1922,6 @@ def _sync_subtitle_appearance(payload: dict[str, Any]):
+             """,
+             (Jsonb(cleaned),),
+         )
+-    return {"ok": True}
+ 
+ 
+ def _migrate_playback_settings(payload: dict[str, Any]):
+@@ -2031,7 +1990,8 @@ def exchange(payload: dict[str, Any]):
+         "/api/playback-settings/tracks": _sync_playback_tracks,
+         "/api/playback-settings/track-names": _sync_track_name,
+         "/api/playback-settings/subtitle-appearance": _sync_subtitle_appearance,
+-        "/api/preferences": patch_preferences, "/api/preferences/seed": seed_preferences,
++        "/api/preferences": _preferences,
++        "/api/preferences/seed": lambda payload: _preferences(payload, seed=True),
+         "/api/library/upsert": upsert_library_file,
+         "/api/library/reconcile": _reconcile_library,
+         "/api/library/remove": remove_library_file, "/api/library/space": _sync_space,
+diff --git a/server/test_sync.py b/server/test_sync.py
+index 17a0675..1f776cb 100644
+--- a/server/test_sync.py
++++ b/server/test_sync.py
+@@ -119,7 +119,6 @@ class ConditionalReadTests(unittest.TestCase):
+         self.assertEqual(self.db.queries, [])
+ 
+     def test_drive_activity_requires_auth_and_validates_payload(self):
+-        self.assertEqual(self.client.get("/api/drive-activity").status_code, 401)
+         self.assertEqual(self.client.post("/api/drive-activity/sync", json={"events": []}).status_code, 401)
+         bad = {"events": [{"id": "not-a-uuid", "buckets": [{"minute": 60000, "read": -1, "upload": 0}]}]}
+         self.assertEqual(self.client.post("/api/drive-activity/sync", headers=self.headers, json=bad).status_code, 422)
+@@ -981,11 +980,6 @@ class SyncTests(unittest.TestCase):
+         self.assertEqual(second.status_code, 200, second.text)
+         self.assertEqual(second.json()["buckets"], [{"minute": minute_ms, "read": 750, "upload": 1500}])
+ 
+-        summary = self.client.get("/api/drive-activity", headers=self.headers)
+-        self.assertEqual(summary.status_code, 200, summary.text)
+-        self.assertEqual(summary.json()["read24h"], 750)
+-        self.assertEqual(summary.json()["upload24h"], 1500)
+-
+     def test_active_transfers_heartbeat_listing_and_expiry(self):
+         hb1 = self.client.post("/api/transfers/heartbeat", headers=self.headers, json={
+             "deviceId": "mac-studio",
+diff --git a/tv/tizen/css/tv.css b/tv/tizen/css/tv.css
+index b0227f7..b7095ff 100644
+--- a/tv/tizen/css/tv.css
++++ b/tv/tizen/css/tv.css
+@@ -13,7 +13,6 @@
+   --bg: #000000;
+   --surface: #0e0e0e;
+   --surface-2: #141414;
+-  --surface-hover: #1a1a1a;
+   --surface-active: #202020;
+   --border: rgba(255, 255, 255, 0.075);
+   --border-strong: rgba(255, 255, 255, 0.14);
+@@ -21,7 +20,6 @@
+   --text-2: #a8a8a8;
+   --muted: #808080;
+   --accent: #ededed;
+-  --accent-hover: #d4d4d4;
+   --on-accent: #111111;
+   --green: #34d399;
+   --yellow: #fbbf24;
+@@ -88,8 +86,7 @@ button {
+   visibility: visible;
+ }
+ 
+-body.is-playing,
+-body.is-playing html {
++body.is-playing {
+   background: transparent;
+ }
+ 
+@@ -537,18 +534,6 @@ body.is-old-tv .ambient-glow {
+   padding: 0 14px;
+ }
+ 
+-.tab-icon:first-of-type {
+-  margin-left: auto;
+-}
+-
+-.tab-icon + .tab-icon {
+-  margin-left: 0;
+-}
+-
+-.tabs .tab-icon {
+-  margin-left: 0;
+-}
+-
+ .tabs [data-action="phone"] {
+   margin-left: auto;
+ }
+@@ -606,38 +591,10 @@ body.is-old-tv .ambient-glow {
+   object-position: left bottom;
+ }
+ 
+-.meta {
+-  display: flex;
+-  align-items: center;
+-  flex-wrap: wrap;
+-  margin-top: 18px;
+-  color: var(--text-2);
+-  font-size: 24px;
+-}
+-
+-.meta > * {
+-  margin-right: 12px;
+-}
+-
+ .dot {
+   color: var(--muted);
+ }
+ 
+-.badge {
+-  padding: 2px 12px;
+-  border-radius: 999px;
+-  border: 1.5px solid var(--border-strong);
+-  font-size: 19px;
+-  font-weight: 650;
+-  color: var(--text);
+-}
+-
+-.badge-ok {
+-  color: var(--green);
+-  border-color: rgba(52, 211, 153, 0.45);
+-}
+-
+-.spot-overview,
+ .detail-overview {
+   margin: 18px 0 0;
+   color: rgba(255, 255, 255, 0.86);
+@@ -1422,10 +1379,6 @@ body.is-old-tv .ambient-glow {
+   pointer-events: none;
+ }
+ 
+-.offline-banner[hidden] {
+-  display: none;
+-}
+-
+ .offline-dot {
+   -webkit-flex-shrink: 0;
+   flex-shrink: 0;
+diff --git a/tv/tizen/js/app.js b/tv/tizen/js/app.js
+index 3fdfa38..f24f0f0 100644
+--- a/tv/tizen/js/app.js
++++ b/tv/tizen/js/app.js
+@@ -735,7 +735,6 @@
+     ["Home", "Movies", "Search", "Settings"].forEach(function (name) {
+       $("view" + name).hidden = name.toLowerCase() !== tab;
+     });
+-    $("home").classList.toggle("is-home-tab", tab === "home");
+     if (tab === "home") scheduleVisibleImages($("shelves"));
+     if (tab === "movies") renderMovies();
+     if (tab === "search") scheduleVisibleImages($("searchGrid"));
+@@ -2346,16 +2345,7 @@
+     applyReducedMotion(api.pref("reducedMotion", defaultReducedMotion));
+     // The IndexedDB backup brings back saved computers when the TV dropped localStorage.
+     api.restoreSettings().then(function () {
+-      document.addEventListener("visibilitychange", function () {
+-      if (document.hidden) {
+-        stopDetailBackdropRotation();
+-      } else {
+-        scheduleDetailBackdropRotation();
+-        refreshSyncedLibrary();
+-      }
+-    });
+-
+-    applyReducedMotion(api.pref("reducedMotion", defaultReducedMotion));
++      applyReducedMotion(api.pref("reducedMotion", defaultReducedMotion));
+       if (api.listHosts().length) start();
+       else showSetup(api.droppedOutsideHost ? LAN_ONLY + " Then pair again." : "");
+     });
+diff --git a/tv/tizen/js/engine.js b/tv/tizen/js/engine.js
+index a5cd77a..9f44ea7 100644
+--- a/tv/tizen/js/engine.js
++++ b/tv/tizen/js/engine.js
+@@ -669,13 +669,6 @@
+     return this.video.paused;
+   };
+ 
+-  VideoEngine.prototype.audioTrackIndexes = function () {
+-    var tracks = this.video.audioTracks;
+-    var out = [];
+-    if (tracks) for (var i = 0; i < tracks.length; i += 1) out.push(i);
+-    return out;
+-  };
+-
+   VideoEngine.prototype.selectAudio = function (position) {
+     var tracks = this.video.audioTracks;
+     if (!tracks || position >= tracks.length) return false;
+diff --git a/tv/tizen/js/player.js b/tv/tizen/js/player.js
+index 019d0b8..b17488f 100644
+--- a/tv/tizen/js/player.js
++++ b/tv/tizen/js/player.js
+@@ -1579,7 +1579,6 @@
+     if (!s || !s.started) return;
+     if (document.hidden) {
+       s.engine.suspend();
+-      s.wasPaused = s.paused;
+       s.status = "paused";
+       reportState();
+     } else if (!s.engine.restore()) {

@@ -24,3 +24,4 @@
 - [Web Share backlog](plans/web-share.md)
 - [Code cleanup backlog](plans/cleanup-roadmap.md)
 - [Security roadmap](plans/security-roadmap.md)
+- [December 2026 audits: bugs, speed, cleanup, tests](audits/2026-12-25/README.md)
