@@ -124,8 +124,10 @@ export function cardProgress(item) {
   return { resume, total, progress, timeLeft };
 }
 
+const titleCollator = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
+
 export function sortByTitle(items) {
-  return [...items].sort((a, b) => displayTitle(a).localeCompare(displayTitle(b), undefined, { sensitivity: "base", numeric: true }));
+  return [...items].sort((a, b) => titleCollator.compare(displayTitle(a), displayTitle(b)));
 }
 
 /** Movies the desktop's Recently Added counts: added in the past five days. */

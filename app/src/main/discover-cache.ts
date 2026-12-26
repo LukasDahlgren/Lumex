@@ -145,7 +145,21 @@ function trimRecord<T extends { fetchedAt: number }>(record: Record<string, T>, 
   }
 }
 
+/** The whole file is rewritten on each save, so a burst of new entries waits for one. */
+const SAVE_DELAY_MS = 1000;
+let saveTimer: NodeJS.Timeout | undefined;
+
 function persist(): void {
+  if (saveTimer) return;
+  saveTimer = setTimeout(flushDiscoverCache, SAVE_DELAY_MS);
+  saveTimer.unref();
+}
+
+/** Writes entries still waiting to be saved. Called on quit. */
+export function flushDiscoverCache(): void {
+  if (!saveTimer) return;
+  clearTimeout(saveTimer);
+  saveTimer = undefined;
   const data = load();
   trimRecord(data.recommendations, MAX_REC_ENTRIES);
   trimRecord(data.similar, MAX_REC_ENTRIES);
@@ -162,7 +176,9 @@ function persist(): void {
   }
 }
 
+/** Drops the memory copy, so the next read comes from disk. */
 export function resetDiscoverCacheMemory(): void {
+  flushDiscoverCache();
   loadedFrom = "";
   cache = { version: 1, recommendations: {}, similar: {}, tmdbIds: {} };
 }

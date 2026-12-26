@@ -5,7 +5,7 @@ Full reports are in `reports/`. Benchmark scripts are not in the repo; they stay
 Tick items off here as they ship, and delete this folder when nothing is left.
 
 Seven audits ran on commit `c2365f7`. Each is then cross-checked by a second model on `a84e0aa`.
-All audits and cross-checks are done. The bug list is mostly fixed; the rest is open.
+All audits and cross-checks are done. The bug list is mostly fixed and the speed work (step 3) is done except bulk edits; the rest is open.
 
 ## Status
 
@@ -54,19 +54,19 @@ One commit or PR per fix. Lukas looks before anything is pushed or deployed.
 ## Findings
 
 **Main process: cross-checked** (`perf-main-review-gemini.md`). In shipping order:
-- [ ] 1. Title matching: build one library index per call in `recommendations.ts`. Not the `WeakMap` cache from the first report, which can go stale. Also remove the duplicate refresh at `app/src/renderer/app.js:270` (confirmed: `loadLibrary()` already does the same at line 2145, except when loading fails)
-- [ ] 2. Web Share library request: read the poster and artwork folders once instead of thousands of file checks (`web-share-host.ts`, `web-share-host-posters.ts`, `web-share-tmdb.ts`). Found by three audits
-- [ ] 3. Adding a local folder: one save for the whole batch
-- [ ] 4. IMDb: drop the sort check that freezes the app when a title has no rating (`imdb-ratings.ts`)
-- [ ] 5. Discover cache: save once per burst and on quit. Own edits: stop them coming back as a full library reload (`ORDER BY` in `server/app.py`, order-independent compare in `store.ts`)
+- [x] 1. Title matching: build one library index per call in `recommendations.ts`. Not the `WeakMap` cache from the first report, which can go stale. Also remove the duplicate refresh at `app/src/renderer/app.js:270` (confirmed: `loadLibrary()` already does the same at line 2145, except when loading fails)
+- [x] 2. Web Share library request: read the poster and artwork folders once instead of thousands of file checks (`web-share-host.ts`, `web-share-host-posters.ts`, `web-share-tmdb.ts`). Found by three audits
+- [x] 3. Adding a local folder: one save for the whole batch
+- [x] 4. IMDb: drop the sort check that freezes the app when a title has no rating (`imdb-ratings.ts`)
+- [x] 5. Discover cache: save once per burst and on quit. Own edits: stop them coming back as a full library reload (`ORDER BY` in `server/app.py`, order-independent compare in `store.ts`). The `ORDER BY` needs a server redeploy; the compare works without it
 - [ ] 6. Bulk edits: two saves in total. Medium risk, needs durability and ordering tests
 - [ ] 7. DLNA embedded subtitles: join reads and stop on disconnect. Opt-in feature only
 - [ ] IMDb dataset kept on disk for 24 h. Only affects titles outside the library; check IMDb's terms first
 - Both models agree there is no 10x win left in startup, first frame or seeking. That is from reading, not measurement
 
 **Renderer, Web Share, TV: cross-checked** (`perf-clients-review-opus.md`). No 10x win you would notice. In shipping order:
-- [ ] 1. Home rows: read all layout first, then write, in `syncHomeRowScrollButtons` and the web client's `syncRowArrows`. Returning to Home: 75 to 34 ms with 500 titles, 256 to 123 ms with 2,000
-- [ ] 2. One shared `Intl.Collator` for title sorting. With fix 1, Home drops to 86 ms and arrow keys go from 56 to 27 ms, both with 2,000 titles
+- [x] 1. Home rows: read all layout first, then write, in `syncHomeRowScrollButtons` and the web client's `syncRowArrows`. Returning to Home: 75 to 34 ms with 500 titles, 256 to 123 ms with 2,000
+- [x] 2. One shared `Intl.Collator` for title sorting. With fix 1, Home drops to 86 ms and arrow keys go from 56 to 27 ms, both with 2,000 titles
 - [ ] 3. Read the Matroska index in one request: saves up to about 1 s on a cold MKV from Drive (inferred)
 - [ ] 4. ETags for `/assets/*`, so a second Play in the browser skips the downloads: 722 to 534 ms on a simulated 10 Mbps link. `no-store` is the documented rule, so **Lukas decides**
 - [ ] Caddy compression: same item as server 7. Limit it to `/assets/*` and `/api/library`; the server review says to leave login and session replies uncompressed

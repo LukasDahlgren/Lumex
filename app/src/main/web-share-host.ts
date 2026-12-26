@@ -115,6 +115,7 @@ import {
   MAX_POSTER_BYTES,
   findCachedPosterFile,
   getWebSharePosterCacheDir,
+  listCacheFiles,
   posterFileStem,
   readCachedPosterFile,
   sniffPosterImageType,
@@ -619,6 +620,9 @@ async function buildLibrary(hls = activeHls): Promise<WebShareLibrary> {
   const movies: WebShareMovie[] = [];
   const recent: Array<{ id: string; at: string }> = [];
   const cacheDir = getWebSharePosterCacheDir();
+  const posterFiles = listCacheFiles(cacheDir);
+  const artDir = getWebShareArtCacheDir();
+  const artFiles = listCacheFiles(artDir);
   const entries = sharedEntries(true);
   const watchlist = [...new Set(watchlistMatches(entries).map((m) => m.movieId))];
   const onWatchlist = new Set(watchlist);
@@ -628,13 +632,13 @@ async function buildLibrary(hls = activeHls): Promise<WebShareLibrary> {
   for (const [id, entry] of entries) {
     const progress = getProgress(entry.relPath);
     const meta = resolveMovieMetadata(entry);
-    const hasPoster = meta.remotePosterUrl !== null && findCachedPosterFile(cacheDir, meta.remotePosterUrl) !== null;
+    const hasPoster = meta.remotePosterUrl !== null && findCachedPosterFile(cacheDir, meta.remotePosterUrl, posterFiles) !== null;
     const cachedMedia = lookupMetaCached(`${entry.relPath}|${entry.size}|${entry.modTime ?? ""}`);
     const cls = classifySharedEntry(id, entry, cachedMedia, hls);
     const durationSec = durationForEntry(entry, progress?.durationSec);
     const resumePoint = resumeSecForEntry(entry, progress, durationSec);
     const resume = resumePoint > 0 ? resumePoint : undefined;
-    const { remoteArtUrls: _remoteArtUrls, ...richMeta } = resolveRichMovieMeta(entry, id);
+    const { remoteArtUrls: _remoteArtUrls, ...richMeta } = resolveRichMovieMeta(entry, id, artDir, artFiles);
     const episode = episodeForPath(entry.relPath, entry.localPath);
 
     movies.push({
@@ -700,16 +704,19 @@ async function buildViewerCatalog(hls: WebShareHls | null, history = false): Pro
   if (history) return buildLibrary(hls);
   const movies: WebShareMovie[] = [];
   const cacheDir = getWebSharePosterCacheDir();
+  const posterFiles = listCacheFiles(cacheDir);
+  const artDir = getWebShareArtCacheDir();
+  const artFiles = listCacheFiles(artDir);
   const entries = sharedEntries(true);
   for (const [id, entry] of entries) {
     const meta = resolveMovieMetadata(entry);
-    const hasPoster = meta.remotePosterUrl !== null && findCachedPosterFile(cacheDir, meta.remotePosterUrl) !== null;
+    const hasPoster = meta.remotePosterUrl !== null && findCachedPosterFile(cacheDir, meta.remotePosterUrl, posterFiles) !== null;
     const cachedMedia = lookupMetaCached(`${entry.relPath}|${entry.size}|${entry.modTime ?? ""}`);
     const cls = classifySharedEntry(id, entry, cachedMedia, hls);
     const progress = history ? getProgress(entry.relPath) : null;
     const durationSec = durationForEntry(entry, progress?.durationSec);
     const resumeSec = resumeSecForEntry(entry, progress, durationSec);
-    const { remoteArtUrls: _remoteArtUrls, favorite: _ownerFavorite, ...richMeta } = resolveRichMovieMeta(entry, id);
+    const { remoteArtUrls: _remoteArtUrls, favorite: _ownerFavorite, ...richMeta } = resolveRichMovieMeta(entry, id, artDir, artFiles);
     const episode = episodeForPath(entry.relPath, entry.localPath);
     movies.push({
       id,

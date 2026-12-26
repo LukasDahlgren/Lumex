@@ -206,14 +206,18 @@ export function remoteArtUrlsFor(entry: WebShareTmdbEntry): WebShareRemoteArtUrl
   return remoteArtUrlsFrom(cachedDescriptionFor(entry));
 }
 
-/** Name of an already-cached art file for `remoteUrl` in `cacheDir`, or null. Never fetches. */
-export function findCachedArtFile(cacheDir: string, remoteUrl: string | null | undefined): string | null {
+/** Name of an already-cached art file for `remoteUrl` in `cacheDir`, or null. Never fetches. `files` is an optional listing of `cacheDir`. */
+export function findCachedArtFile(
+  cacheDir: string,
+  remoteUrl: string | null | undefined,
+  files?: ReadonlySet<string>,
+): string | null {
   if (!remoteUrl || typeof remoteUrl !== "string") return null;
   const stem = artFileStem(remoteUrl);
   for (const ext of ART_CACHE_EXTS) {
     const fileName = `${stem}.${ext}`;
     try {
-      if (fs.existsSync(path.join(cacheDir, fileName))) return fileName;
+      if (files ? files.has(fileName) : fs.existsSync(path.join(cacheDir, fileName))) return fileName;
     } catch { /* unreadable directory: treat as not cached */ }
   }
   return null;
@@ -229,17 +233,18 @@ export function resolveRichMovieMeta(
   entry: WebShareTmdbEntry,
   movieId?: string,
   cacheDir: string = getWebShareArtCacheDir(),
+  files?: ReadonlySet<string>,
 ): RichMovieMeta {
   const desc = cachedDescriptionFor(entry);
   const remoteArtUrls = remoteArtUrlsFrom(desc);
   const safeId = typeof movieId === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(movieId) ? movieId : "";
   const artUrl = (kind: "backdrop" | "card-backdrop" | "logo") =>
-    safeId && findCachedArtFile(cacheDir, remoteArtUrls[kind]) ? `/api/art/${safeId}/${kind}` : undefined;
+    safeId && findCachedArtFile(cacheDir, remoteArtUrls[kind], files) ? `/api/art/${safeId}/${kind}` : undefined;
 
   const backdropUrls: string[] = [];
   if (safeId) {
     for (let i = 0; i < remoteArtUrls.backdrops.length; i += 1) {
-      if (findCachedArtFile(cacheDir, remoteArtUrls.backdrops[i])) {
+      if (findCachedArtFile(cacheDir, remoteArtUrls.backdrops[i], files)) {
         backdropUrls.push(i === 0 ? `/api/art/${safeId}/backdrop` : `/api/art/${safeId}/backdrop-${i}`);
       }
     }

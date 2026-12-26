@@ -83,6 +83,7 @@ import {
   setMovieMarkers,
   updateOverride,
   upsertLocalLibraryItem,
+  upsertLocalLibraryItems,
 } from "../store";
 import {
   collectLocalVideoPaths,
@@ -563,9 +564,7 @@ export function registerLibraryIpcHandlers(ctx: IpcContext): void {
         let added = 0;
         let updated = 0;
 
-        for (const diskPath of videoFiles) {
-          const res = upsertLocalLibraryItem(diskPath);
-          if (!res) continue;
+        for (const res of upsertLocalLibraryItems(videoFiles)) {
           if (res.created) added += 1;
           else updated += 1;
 

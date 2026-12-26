@@ -49,3 +49,13 @@ test("a stale saved rating is shown at once and refreshed in the background", as
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.equal(await ratings.getImdbRating("tt0000002"), 8.1);
 });
+
+test("a rating in a dataset that is not in title order is still found", async (t) => {
+  const shuffled = zlib.gzipSync("tconst\taverageRating\tnumVotes\ntt0000009\t9.1\t1\ntt0000007\t7.7\t1\ntt0000008\t8.8\t1\ntt0000003\t3.3\t1\n");
+  fs.rmSync(path.join(root, "imdb-ratings.json"), { force: true });
+  t.mock.method(globalThis, "fetch", async () => new Response(shuffled));
+  const ratings = freshModule();
+  for (const [id, rating] of [["tt0000003", 3.3], ["tt0000007", 7.7], ["tt0000008", 8.8], ["tt0000009", 9.1], ["tt0000005", null]]) {
+    assert.equal(await ratings.getImdbRating(id), rating, id);
+  }
+});
