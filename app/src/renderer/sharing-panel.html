@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none';" />
+  <title>Lumex sharing</title>
+  <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./sharing-panel.css" />
+  <script src="./sharing-panel.js" defer></script>
+</head>
+<body class="sharing-panel-body">
+  <main class="sp" id="panel">
+    <header class="sp-head">
+      <h1>Sharing</h1>
+      <span class="sp-rate" id="totalRate"></span>
+    </header>
+
+    <section class="sp-switches" aria-label="What is shared">
+      <button class="sp-switch" type="button" role="switch" aria-checked="false" data-switch="browser">
+        <span class="sp-switch-text"><span class="sp-name">Browser access</span><span class="sp-hint" data-hint>Watch from any browser</span></span>
+        <span class="sp-track" aria-hidden="true"></span>
+      </button>
+      <button class="sp-switch" type="button" role="switch" aria-checked="false" data-switch="tv">
+        <span class="sp-switch-text"><span class="sp-name">TV app and phone remotes</span><span class="sp-hint" data-hint>On your home network</span></span>
+        <span class="sp-track" aria-hidden="true"></span>
+      </button>
+      <button class="sp-switch" type="button" role="switch" aria-checked="false" data-switch="dlna">
+        <span class="sp-switch-text"><span class="sp-name">TV (DLNA)</span><span class="sp-hint" data-hint>For TVs without the Lumex app</span></span>
+        <span class="sp-track" aria-hidden="true"></span>
+      </button>
+    </section>
+
+    <p class="sp-error" id="error" role="alert" hidden></p>
+    <section class="sp-list" id="pending" aria-label="TVs asking to connect" hidden></section>
+    <section class="sp-list" id="streams" aria-label="Watching now"></section>
+
+    <footer class="sp-foot">
+      <button class="sp-action" type="button" data-action="open-sharing">Sharing settings</button>
+      <button class="sp-action" type="button" data-action="open-lumex">Open Lumex</button>
+      <button class="sp-action" type="button" data-action="quit">Quit</button>
+    </footer>
+  </main>
+</body>
+</html>

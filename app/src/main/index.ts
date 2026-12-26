@@ -66,6 +66,7 @@ import { setPlaybackDiagnosticVersion } from "./playback-diagnostics";
 import { lastPlaybackRequestAt } from "./playback-trace";
 import { diagnosticLog } from "./diagnostic-log";
 import { createTray, destroyTray, refreshTrayMenu, resolveIconPath, updateTrayBrowserShare, updateTrayTooltip } from "./tray";
+import { destroySharingPanel, toggleSharingPanel } from "./sharing-panel";
 import { checkForUpdates, initAutoUpdater, stopAutoUpdater } from "./updater";
 import { protectWindowsStartupPaths } from "./windows-private-paths";
 
@@ -606,6 +607,7 @@ function cleanupBeforeQuit(): void {
     // Ignore cleanup errors
   }
   try {
+    destroySharingPanel();
     destroyTray();
   } catch {
     // Ignore cleanup errors
@@ -1253,6 +1255,16 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv)) {
           onToggleBrowserShare: () => {
             void toggleBrowserShareFromTray();
           },
+          ...(process.platform === "darwin"
+            ? {
+                onOpenPanel: (iconBounds: Electron.Rectangle) => toggleSharingPanel(iconBounds, {
+                  getController: () => sharingController,
+                  openLumex: showMainWindow,
+                  openSharing: () => sendMenuAction("open-sharing"),
+                  quit: requestQuit,
+                }),
+              }
+            : {}),
         });
         updateTrayBrowserShare(isWebShareViewerEnabled());
         initAutoUpdater({

@@ -37,6 +37,11 @@ export interface SharingIpcDependencies {
 export interface SharingController {
   setBrowserShareEnabled: (enabled: boolean) => Promise<WebShareManagementActionResult>;
   endAllBrowserSessions: () => Promise<boolean>;
+  setTvAccessRunning: (running: boolean) => Promise<WebShareState>;
+  /** Starts with the saved TV Sharing settings. */
+  setDlnaRunning: (running: boolean) => void;
+  respondDlnaDevice: (ip: string, decision: DlnaDeviceDecision) => void;
+  stopBrowserStream: (playbackId: string) => boolean;
 }
 
 function unavailableState(viewerEnabled: boolean, message: string): WebShareManagementState {
@@ -278,5 +283,15 @@ export function registerSharingIpcHandlers(
       pendingEndAll = true;
       return flushPendingEnd(managementClient());
     },
+    setTvAccessRunning: async (running) =>
+      withActiveMdnsUrl(running ? await startWebShareHost(publishWebShareState) : await stopWebShare()),
+    setDlnaRunning: (running) => {
+      if (running) startDlnaServer(undefined, publishDlnaState);
+      else stopDlnaServer(publishDlnaState);
+    },
+    respondDlnaDevice: (ip, decision) => {
+      respondDlnaDevice(ip, decision, undefined, publishDlnaState);
+    },
+    stopBrowserStream: (playbackId) => stopWebShareViewerPlayback(playbackId),
   };
 }
