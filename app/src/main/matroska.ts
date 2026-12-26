@@ -104,6 +104,32 @@ export function matroskaElementTotalSize(data: Buffer, expectedId?: number): num
   return Number.isSafeInteger(total) ? total : undefined;
 }
 
+/** Most movies' Cues fit in this, so the element's size and body arrive in one request. */
+const CUES_READ_BYTES = 256 * 1024;
+
+/**
+ * The whole Cues element at `offset`, read in one request unless it is larger than most.
+ * `head` holds the start of the file. Returns why when the element cannot be used.
+ */
+export async function readMatroskaCues(
+  read: (start: number, end: number) => Promise<Buffer>,
+  head: Buffer,
+  offset: number,
+  fileSize: number,
+  maxBytes: number,
+): Promise<Buffer | "invalid" | "too large"> {
+  let bytes = head.subarray(offset);
+  let total = matroskaElementTotalSize(bytes, 0x1c53bb6b);
+  if (total === undefined) {
+    bytes = await read(offset, Math.min(fileSize, offset + CUES_READ_BYTES) - 1);
+    total = matroskaElementTotalSize(bytes, 0x1c53bb6b);
+  }
+  if (total === undefined) return "invalid";
+  if (total > maxBytes || offset + total > fileSize) return "too large";
+  if (total <= bytes.length) return bytes.subarray(0, total);
+  return Buffer.concat([bytes, await read(offset + bytes.length, offset + total - 1)]);
+}
+
 /** Reads the Segment data offset, TimestampScale, and video track numbers from a Matroska header. */
 export function matroskaSegmentInfo(head: Buffer): { segmentData: number; timestampScale: number; videoTracks: Set<number> } | undefined {
   const ebml = headerAt(head, 0);

@@ -66,6 +66,23 @@ test("reads only the indexed subtitle blocks, with timing, ASS markup and compre
   assert.ok(reads.every(([s, e]) => e - s < 2 * 1024 * 1024), "only bounded reads");
 });
 
+test("the Cues arrive in one read, and only a large index needs a second", async () => {
+  const track = { number: 2, codec: "S_TEXT/UTF8", language: "eng" };
+  // Bigger than the 1 MiB head, so the Cues have to be fetched.
+  const big = { track: 2, time: 500, duration: 100, payload: Buffer.alloc(1100 * 1024, 65) };
+  const line = (i) => ({ track: 2, time: 1000 + i * 10, duration: 10, payload: Buffer.from("x") });
+  for (const [count, extra] of [[1, 1], [12_000, 2]]) {
+    const mkv = buildMkv({ tracks: [track], lines: [big, ...Array.from({ length: count }, (_, i) => line(i))] });
+    const reads = [];
+    const index = await subs.readMatroskaSubtitleIndex(reader(mkv, reads), mkv.length);
+    assert.equal(index.cues.get(2).length, count + 1);
+    assert.equal(reads.length, 1 + extra, `${count} lines: ${JSON.stringify(reads)}`);
+    assert.equal(reads.at(-1)[1], mkv.length - 1, "never past the end of the file");
+    const cut = mkv.subarray(0, mkv.length - 4);
+    assert.equal((await subs.readMatroskaSubtitleIndex(reader(cut), cut.length)).cues.size, 0, "a truncated index is not used");
+  }
+});
+
 test("cluster size fields of any width are found", async () => {
   for (const width of [1, 4, 8]) {
     const mkv = buildMkv({

@@ -1,7 +1,7 @@
 // Matroska (EBML) parsing for Web Sharing HLS: Cues, layout checks and the cluster BlockSlicer.
 import { Transform, type TransformCallback } from "node:stream";
 import { diagnosticLog } from "./diagnostic-log";
-import { matroskaAppendedCues, matroskaCuesOffset, matroskaIndexLayout, matroskaSegmentInfo } from "./matroska";
+import { matroskaAppendedCues, matroskaCuesOffset, matroskaIndexLayout, matroskaSegmentInfo, readMatroskaCues } from "./matroska";
 import { type WebShareSource } from "./web-share-hls";
 import { type HlsSegment, MAX_SEGMENT_SEC_WARN, buildSegmentPlan, segmentTargetSec } from "./web-share-hls-playlist";
 import { readRange } from "./web-share-hls-workers";
@@ -206,11 +206,9 @@ export async function readMatroskaLayout(
   }
   if (cuesOffset === undefined || cuesOffset >= size) throw new Error("No seek index (Cues)");
 
-  const cuesHead = await read(cuesOffset, Math.min(size, cuesOffset + 16) - 1);
-  const cuesEl = elementAt(cuesHead, 0, cuesOffset);
-  if (!cuesEl || cuesEl.id !== CUES_ID || cuesEl.end === undefined) throw new Error("Invalid seek index");
-  if (cuesEl.end - cuesEl.offset > MAX_CUES_BYTES || cuesEl.end > size) throw new Error("Seek index too large");
-  const cuesBytes = await read(cuesOffset, cuesEl.end - 1);
+  const cuesBytes = await readMatroskaCues(read, head, cuesOffset, size, MAX_CUES_BYTES);
+  if (cuesBytes === "invalid") throw new Error("Invalid seek index");
+  if (cuesBytes === "too large") throw new Error("Seek index too large");
 
   // Segment header with unknown size: workers only see the header and their own clusters.
   const segmentHeader = Buffer.from([0x18, 0x53, 0x80, 0x67, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]);

@@ -1350,14 +1350,12 @@ describe("FFmpeg integration", { skip: canIntegrate ? false : "ffmpeg/ffprobe or
         assert.doesNotMatch(movie.playback.reason ?? "", /Cannot stream/);
         assert.equal(movie.subtitleTracks[0].available, true);
         assert.equal(movie.subtitleTracks[0].pageSeconds, 30);
-        assert.equal(reads.length, 3, JSON.stringify(reads));
-        const [prefix, cuesHeader, cues] = reads;
+        assert.equal(reads.length, 2, JSON.stringify(reads));
+        const [prefix, cues] = reads;
         assert.deepEqual(prefix, [0, probeBytes - 1]);
         assert.ok(cues[0] >= probeBytes, "Cues must be outside the probe prefix");
-        assert.deepEqual(cuesHeader, [cues[0], cues[0] + 15]);
-        assert.ok(cues[1] > cuesHeader[1]);
         await host.movieInfo("fx");
-        assert.equal(reads.length, 3, "warm inspection performs no source reads");
+        assert.equal(reads.length, 2, "warm inspection performs no source reads");
       }
     } finally {
       host.close();

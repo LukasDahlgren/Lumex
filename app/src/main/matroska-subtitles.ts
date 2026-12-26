@@ -1,5 +1,5 @@
 import zlib from "node:zlib";
-import { matroskaAppendedCues, matroskaIndexLayout } from "./matroska";
+import { matroskaAppendedCues, matroskaIndexLayout, readMatroskaCues } from "./matroska";
 import { decodePgsBlocks, type PgsRawBlock, type PgsSubtitlePage } from "./pgs-decoder";
 import { assDialogueLines, trimTrailingNuls } from "./subtitle-text";
 
@@ -108,7 +108,7 @@ const PGS_WINDOW_MARGIN_SEC = 15;
 /** Reads closer than this are merged into one range request. */
 const MERGE_GAP_BYTES = 128 * 1024;
 const MAX_MERGED_READ_BYTES = 1024 * 1024;
-const MAX_SUBTITLE_CUES = 50_000;
+export const MAX_SUBTITLE_CUES = 50_000;
 /**
  * Raw and decompressed block bytes held for one request. A film's text track is well under 1 MiB
  * and a PGS page a few MiB; a crafted index can point thousands of cues at large blocks.
@@ -368,11 +368,8 @@ export async function readMatroskaSubtitleIndex(read: RangeReader, size: number,
     tracks.filter((t) => (t.kind === "text" || t.codecId === "S_HDMV/PGS") && !t.encrypted).map((t) => t.number),
   );
   if (cuesOffset === undefined || cuesOffset >= size || !wanted.size) return index;
-  const cuesHead = elementAt(await at(cuesOffset, 16), 0, cuesOffset);
-  if (!cuesHead || cuesHead.id !== ID.Cues || cuesHead.end === undefined) return index;
-  if (cuesHead.end - cuesHead.offset > MAX_CUES_BYTES || cuesHead.end > size) return index;
-  const cues = await at(cuesOffset, cuesHead.end - cuesHead.offset);
-  index.cues = parseSubtitleCues(cues, segmentData, wanted);
+  const cues = await readMatroskaCues((start, end) => read(start, end, signal), head, cuesOffset, size, MAX_CUES_BYTES);
+  if (typeof cues !== "string") index.cues = parseSubtitleCues(cues, segmentData, wanted);
   return index;
 }
 
