@@ -800,7 +800,7 @@ async function streamRemuxToStage(
     outputBytes = 0;
     job.stats = undefined;
     job.sourceStats = undefined;
-    const rcAddr = `127.0.0.1:${await findFreePort(0)}`;
+    const rcAddr = `127.0.0.1:${await findFreePort()}`;
     attemptSignal.throwIfAborted();
     const { rcUser, rcPass, rcAuthHeader } = createEphemeralRcAuth();
     const proc = spawn(rcloneBin, [
@@ -1332,7 +1332,7 @@ async function runDownloadJob(item: Extract<QueueItem, { kind: "download" }>): P
       const stream = await ensureStreamServer(relPath);
       if (!stream.ok || !stream.url) throw new Error(stream.error || "Could not start local cloud stream.");
       await assertMediaSource(stream.url, sourceName);
-      const rcAddr = `127.0.0.1:${await findFreePort(0)}`;
+      const rcAddr = `127.0.0.1:${await findFreePort()}`;
       controller.signal.throwIfAborted();
       stage = path.join(path.dirname(localPath), `.lumex-${crypto.randomUUID()}.partial${path.posix.extname(sourceName)}`);
       const { rcUser, rcPass, rcAuthHeader } = createEphemeralRcAuth();

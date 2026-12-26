@@ -365,7 +365,6 @@ export function checkViewerRequestShape(route: ViewerRoute, headers: HeaderBag):
   return { ok: true };
 }
 
-/** `{movieId, on}` exactly, with a well-formed id and a boolean. Anything else is null. */
 const TRACK_ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
 
 /** Exactly {movieId, audioTrackId} or {movieId, subtitleTrackId} (null = subtitles off). */
@@ -393,6 +392,7 @@ export function parseViewerPrefetchBody(body: unknown): { movieId: string; reaso
   return b.reason === "page" || b.reason === "hover" ? { movieId: b.movieId, reason: b.reason } : null;
 }
 
+/** `{movieId, on}` exactly, with a well-formed id and a boolean. Anything else is null. */
 export function parseViewerListBody(body: unknown): { movieId: string; on: boolean } | null {
   if (!body || typeof body !== "object" || Array.isArray(body)) return null;
   const keys = Object.keys(body);

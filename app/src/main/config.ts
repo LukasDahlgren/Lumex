@@ -463,13 +463,7 @@ function tryBindPort(port: number): Promise<number | null> {
   });
 }
 
-export async function findFreePort(preferred = 0): Promise<number> {
-  if (preferred && preferred > 0) {
-    const got = await tryBindPort(preferred);
-    if (got !== null) {
-      return got;
-    }
-  }
+export async function findFreePort(): Promise<number> {
   const ephemeral = await tryBindPort(0);
   if (ephemeral === null) {
     throw new Error("Unable to find a free local TCP port");

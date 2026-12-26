@@ -1,7 +1,6 @@
 import { nativeImage } from "electron";
 import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
-import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
@@ -16,7 +15,7 @@ import type {
   MediaMeta,
 } from "../shared/types";
 import {
-  buildVfsPlaybackArgs, createRcloneEnv, findFfmpeg, findFfprobe, getDlnaCacheDir, getResolvedBins,
+  buildVfsPlaybackArgs, createRcloneEnv, findFfmpeg, findFfprobe, findFreePort, getDlnaCacheDir, getResolvedBins,
   REMOTE, utcNowIso, VIDEO_EXTS,
 } from "./config";
 import { diagnosticLog } from "./diagnostic-log";
@@ -100,18 +99,6 @@ const resolveClientMac = createMacResolver();
 
 function sessionAllowedEntries(): Array<{ ip: string; mac?: string }> {
   return Array.from(sessionAllowedIps, ([ip, mac]) => (mac ? { ip, mac } : { ip }));
-}
-
-function getEphemeralLoopbackPort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.once("error", reject);
-    srv.listen(0, "127.0.0.1", () => {
-      const addr = srv.address();
-      const port = addr && typeof addr === "object" ? addr.port : 0;
-      srv.close(() => resolve(port));
-    });
-  });
 }
 
 function writeFilesFromTemp(paths: string[]): string {
@@ -503,9 +490,9 @@ export function startDlnaServer(
 
   void (async () => {
     try {
-      const internalPort = await getEphemeralLoopbackPort();
+      const internalPort = await findFreePort();
       // Loopback rc with per-process credentials so the 24h Drive meter counts TV Sharing reads.
-      const rcAddr = `127.0.0.1:${await getEphemeralLoopbackPort()}`;
+      const rcAddr = `127.0.0.1:${await findFreePort()}`;
       if (generation !== startGeneration || state.status !== "starting") return;
       if (filesFromList) {
         filesFromTempPath = writeFilesFromTemp(filesFromList);

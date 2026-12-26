@@ -702,17 +702,6 @@ export class WebSharePairing {
     return dropped;
   }
 
-  revokeAll(): string[] {
-    const ids = Array.from(this.devices.keys());
-    this.devices.clear();
-    this.invites.clear();
-    this.code = null;
-    this.persist();
-    if (ids.length) this.notifyRevoked(ids);
-    this.changed();
-    return ids;
-  }
-
   private trustedCount(): number {
     let n = 0;
     for (const e of this.devices.values()) if (!e.guest) n += 1;

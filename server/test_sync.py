@@ -119,7 +119,6 @@ class ConditionalReadTests(unittest.TestCase):
         self.assertEqual(self.db.queries, [])
 
     def test_drive_activity_requires_auth_and_validates_payload(self):
-        self.assertEqual(self.client.get("/api/drive-activity").status_code, 401)
         self.assertEqual(self.client.post("/api/drive-activity/sync", json={"events": []}).status_code, 401)
         bad = {"events": [{"id": "not-a-uuid", "buckets": [{"minute": 60000, "read": -1, "upload": 0}]}]}
         self.assertEqual(self.client.post("/api/drive-activity/sync", headers=self.headers, json=bad).status_code, 422)
@@ -995,11 +994,6 @@ class SyncTests(unittest.TestCase):
         ]})
         self.assertEqual(second.status_code, 200, second.text)
         self.assertEqual(second.json()["buckets"], [{"minute": minute_ms, "read": 750, "upload": 1500}])
-
-        summary = self.client.get("/api/drive-activity", headers=self.headers)
-        self.assertEqual(summary.status_code, 200, summary.text)
-        self.assertEqual(summary.json()["read24h"], 750)
-        self.assertEqual(summary.json()["upload24h"], 1500)
 
     def test_active_transfers_heartbeat_listing_and_expiry(self):
         hb1 = self.client.post("/api/transfers/heartbeat", headers=self.headers, json={

@@ -58,19 +58,16 @@ export function extractLoopbackPort(value: string): number | undefined {
 
 /** Create a 0700 directory whose path stays well below macOS's 104-byte sun_path limit. */
 export function createShortSocketDir(prefix = "gw-"): string {
-  const candidates = process.platform === "win32"
-    ? [os.tmpdir()]
-    : [os.tmpdir(), "/tmp"];
-  for (const base of candidates) {
+  for (const base of [os.tmpdir(), "/tmp"]) {
     // Reserve ~24 chars for random suffix + "/rpc.sock"
     if (Buffer.byteLength(path.join(base, `${prefix}XXXXXX/rpc.sock`), "utf8") <= UNIX_SOCKET_MAX_BYTES) {
       const dir = fs.mkdtempSync(path.join(base, prefix));
-      if (process.platform !== "win32") fs.chmodSync(dir, 0o700);
+      fs.chmodSync(dir, 0o700);
       return dir;
     }
   }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  if (process.platform !== "win32") fs.chmodSync(dir, 0o700);
+  fs.chmodSync(dir, 0o700);
   return dir;
 }
 

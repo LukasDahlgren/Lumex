@@ -456,7 +456,7 @@ test("login.html enforces strict CSP hygiene, minimal anonymous assets, and gate
   }
   const unstyled = [...classes].filter((c) => !new RegExp(`\\.${c.replace(/-/g, "\\-")}(?![\\w-])`).test(styles));
   assert.deepEqual(unstyled, [], `unstyled login classes: ${unstyled.join(", ")}`);
-  assert.match(css, /@media \(prefers-reduced-motion: reduce\)/);
+  assert.match(tokens, /@media \(prefers-reduced-motion: reduce\)/);
 
   // Gateway integration doc covers expected Phase 3 interface
   for (const needle of [

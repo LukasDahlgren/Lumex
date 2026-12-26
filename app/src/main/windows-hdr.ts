@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
-import path from "node:path";
 import { tracePlayback } from "./playback-trace";
+import { windowsPowerShell } from "./windows-tools";
 
 export interface HdrDisplay {
   name: string;
@@ -197,9 +197,8 @@ function runWindowsHdrScript(hwnd: string, target?: string, mode: "enable" | "di
   // Only numeric HWND/target values enter this script; movie names never do.
   const action = target === undefined ? 0 : mode === "disable" ? -1 : 1;
   const script = `$ErrorActionPreference = 'Stop'\n[Console]::OutputEncoding = [Text.Encoding]::UTF8\nAdd-Type -TypeDefinition @'\n${nativeSource}\n'@\n[LumexHdr]::Run(${hwnd}, '${target ?? ""}', ${action}) | ConvertTo-Json -Compress`;
-  const executable = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
   return new Promise((resolve) => {
-    execFile(executable, ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
+    execFile(windowsPowerShell(), ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
       { windowsHide: true, timeout: 10_000, maxBuffer: 64 * 1024, encoding: "utf8" }, (error, stdout) => {
         if (error) { resolve(null); return; }
         try {

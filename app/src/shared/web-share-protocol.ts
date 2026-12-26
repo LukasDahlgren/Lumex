@@ -380,8 +380,7 @@ export type WebShareCommand =
   | { type: "stop"; screenId: string }
   // Pass 2: the player reloads the HLS master with ?audio=<id> at the current position.
   | { type: "audio"; screenId: string; trackId: string }
-  | { type: "subtitle"; screenId: string; trackId: string | null }
-  | { type: "subtitleStyle"; screenId: string; size?: number; brightness?: number }; // size 0.5..2, brightness 0.2..1
+  | { type: "subtitle"; screenId: string; trackId: string | null };
 
 export type WebSharePlaybackStatus = "idle" | "ready" | "loading" | "playing" | "paused" | "buffering" | "ended" | "error";
 

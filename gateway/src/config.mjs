@@ -44,7 +44,6 @@ export const DEFAULT_LIMITS = Object.freeze({
   upstreamIdleTimeoutMs: 120_000,
   clientRequestTimeoutMs: 30_000,
   notifyTimeoutMs: 2_000,
-  proofMaxSkewMs: 30_000,
 });
 
 export class ConfigError extends Error {}

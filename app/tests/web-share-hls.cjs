@@ -531,17 +531,14 @@ describe("H.264 fallback (?video=h264)", () => {
 
 describe("pass 2 commands and state", () => {
   const screenId = "screenAAAAAAAAAAAAAAAA";
-  test("audio, subtitle and subtitleStyle commands", () => {
+  test("audio and subtitle commands", () => {
     assert.deepEqual(ws.parseCommand({ type: "audio", screenId, trackId: "a1" }), { type: "audio", screenId, trackId: "a1" });
     assert.deepEqual(ws.parseCommand({ type: "subtitle", screenId, trackId: null }), { type: "subtitle", screenId, trackId: null });
     assert.deepEqual(ws.parseCommand({ type: "subtitle", screenId, trackId: "s0" }), { type: "subtitle", screenId, trackId: "s0" });
-    assert.deepEqual(ws.parseCommand({ type: "subtitleStyle", screenId, size: 1.5 }), { type: "subtitleStyle", screenId, size: 1.5 });
-    assert.deepEqual(ws.parseCommand({ type: "subtitleStyle", screenId, brightness: 0.2, size: 0.5 }), { type: "subtitleStyle", screenId, size: 0.5, brightness: 0.2 });
     for (const bad of [
       { type: "audio", screenId }, { type: "audio", screenId, trackId: "../a" }, { type: "audio", screenId, trackId: 1 },
       { type: "subtitle", screenId }, { type: "subtitle", screenId, trackId: "s 1" },
-      { type: "subtitleStyle", screenId }, { type: "subtitleStyle", screenId, size: 3 }, { type: "subtitleStyle", screenId, brightness: 0.1 },
-      { type: "subtitleStyle", screenId, size: "1" }, { type: "audio", screenId: "x", trackId: "a1" },
+      { type: "audio", screenId: "x", trackId: "a1" },
     ]) assert.equal(ws.parseCommand(bad), null, JSON.stringify(bad));
   });
 

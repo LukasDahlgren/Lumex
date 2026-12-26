@@ -264,7 +264,6 @@ async function startMovieDownload(path, choice) {
 }
 
 async function copyUrl(movie, btnEl) {
-  const moviePath = movie.path;
   const local = isLocalMovie(movie);
   let url = "";
   if (!local) {

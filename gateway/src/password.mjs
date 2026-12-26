@@ -65,7 +65,7 @@ export async function verifyPassword(password, phc) {
 }
 
 const COMMON = new Set([
-  "password", "password1", "password123", "passw0rd", "123456789012", "1234567890123", "qwertyuiopas",
+  "123456789012", "1234567890123", "qwertyuiopas",
   "qwerty123456", "iloveyou1234", "letmein12345", "welcome12345", "administrator", "changeme1234",
   "lumexlumexlumex", "lumexpassword", "trustno1trustno1", "000000000000", "111111111111", "abc123abc123",
   "football1234", "monkey123456", "dragon123456", "sunshine1234", "princess1234", "baseball1234",

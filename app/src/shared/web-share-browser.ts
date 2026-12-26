@@ -24,13 +24,6 @@ export const WEB_SHARE_PERMISSIONS = Object.freeze({
 
 export const WEB_SHARE_PROFILE_ID = "shared";
 
-// Host-only state. Profile IDs are independent of credentials and session lifetimes.
-export interface BrowserProfile {
-  readonly profileId: string;
-  readonly favorites: readonly string[];
-  readonly watchlist: readonly string[];
-}
-
 // Gateway-to-host context after service authentication. Never accept these fields from browser JSON.
 // sessionId identifies a revocable session, not the secret cookie. Times are Unix milliseconds.
 export interface BrowserSessionContext {

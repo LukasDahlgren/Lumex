@@ -26,7 +26,6 @@
   --accent-hover: #d4d4d4;
   --accent-soft: rgba(255, 255, 255, 0.08);
   --accent-border: rgba(255, 255, 255, 0.24);
-  --accent-text: #dedede;
   --on-accent: #111111;
   --green: #34d399;
   --yellow: #fbbf24;
@@ -175,8 +174,7 @@ button {
   touch-action: manipulation;
 }
 
-a[href],
-.link-btn {
+a[href] {
   color: inherit;
   text-decoration: none;
   cursor: pointer;
@@ -329,38 +327,6 @@ body.keyboard-nav .btn-icon:focus-visible:not(:disabled) {
 
 .status-dot.is-error {
   background: var(--red);
-}
-
-.pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 9px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 550;
-  color: var(--text-2);
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  white-space: nowrap;
-}
-
-.pill.is-online {
-  color: var(--green);
-  border-color: rgba(52, 211, 153, 0.28);
-  background: rgba(52, 211, 153, 0.08);
-}
-
-.pill.is-warn {
-  color: var(--yellow);
-  border-color: rgba(251, 191, 36, 0.28);
-  background: rgba(251, 191, 36, 0.08);
-}
-
-.pill.is-error {
-  color: var(--red);
-  border-color: rgba(248, 113, 113, 0.28);
-  background: rgba(248, 113, 113, 0.08);
 }
 
 /* Brand mark */
@@ -517,18 +483,6 @@ dialog.lumex-dialog::backdrop {
   flex-wrap: wrap;
   gap: 8px;
   margin-top: 4px;
-}
-
-.sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  border: 0;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -735,7 +735,6 @@
     ["Home", "Movies", "Search", "Settings"].forEach(function (name) {
       $("view" + name).hidden = name.toLowerCase() !== tab;
     });
-    $("home").classList.toggle("is-home-tab", tab === "home");
     if (tab === "home") scheduleVisibleImages($("shelves"));
     if (tab === "movies") renderMovies();
     if (tab === "search") scheduleVisibleImages($("searchGrid"));

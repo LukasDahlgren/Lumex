@@ -174,8 +174,8 @@ test("every class the page uses is styled", () => {
 });
 
 test("every animation and transition is off with reduced motion", () => {
-  const css = read("web-share/app-ui/app.css");
-  assert.match(css, /@media \(prefers-reduced-motion: reduce\)[\s\S]*animation: none !important;[\s\S]*transition: none !important;/);
+  const css = read("web-share/assets/tokens.css");
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\)[\s\S]*transition: none !important;[\s\S]*animation: none !important;/);
 });
 
 // ---------- bridge ----------
@@ -478,8 +478,6 @@ test("pure helpers: resume rules, recently added, search", async () => {
   assert.equal(view.playLabel({ progress: { positionSec: 1800, durationSec: 7020 } }), "Resume 30:00");
   assert.equal(view.playLabel({}), "Play");
 
-  const recent = view.recentlyAdded([{ id: "o", addedAt: "2020-01-01" }, { id: "n", addedAt: "2026-01-01" }, { id: "u" }]);
-  assert.deepEqual(recent.map((i) => i.id), ["n", "o"]);
   const now = Date.parse("2026-12-10T00:00:00Z");
   assert.equal(view.isRecentMovie({ addedAt: "2026-12-08T00:00:00Z" }, now), true);
   assert.equal(view.isRecentMovie({ addedAt: "2026-11-01T00:00:00Z" }, now), false);

@@ -137,13 +137,12 @@ test('darwin: closing the player keeps its immediate prewarm timing', () => {
 test('library window ignores Cmd/Ctrl+W and Dock activate restores a hidden macOS window', () => {
   const indexSrc = fs.readFileSync(path.join(process.env.LUMEX_TEST_DIST || path.resolve(__dirname, '../dist'), 'main/index.js'), 'utf8');
   // Window menu must not register the close role (CmdOrCtrl+W).
-  const menuSlice = indexSrc.slice(indexSrc.indexOf('function buildApplicationMenu()'), indexSrc.indexOf('function setupSmokeScreenshot('));
+  const menuSlice = indexSrc.slice(indexSrc.indexOf('function buildApplicationMenu()'), indexSrc.indexOf('function trackTitlebarHover('));
   assert.doesNotMatch(menuSlice, /role:\s*["']close["']/, 'Application menu must not bind Cmd/Ctrl+W to close the library window');
 
   // before-input-event must swallow Cmd+W on macOS and Ctrl+W on Windows without touching plain W or modified chords.
   assert.match(indexSrc, /win\.webContents\.on\(["']before-input-event["']/);
-  // Dock activate must restore the library window in normal runs, not only in smoke-screenshot mode.
+  // Dock activate must restore the library window.
   const activateSlice = indexSrc.slice(indexSrc.indexOf('app.on("activate"'), indexSrc.indexOf('app.on("window-all-closed"'));
-  assert.doesNotMatch(activateSlice, /SMOKE_SCREENSHOT_PATH/, 'activate must restore the library window outside smoke-screenshot mode');
   assert.match(activateSlice, /showMainWindow\(\)/);
 });

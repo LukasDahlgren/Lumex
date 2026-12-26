@@ -1,5 +1,5 @@
 // Included by main.m only; part of its single translation unit.
-// Keep AppKit's slider tracking and keyboard accessibility with the Lua visual geometry.
+// Keep AppKit's slider tracking and keyboard accessibility with the cinema visual geometry.
 @interface CinemaSliderCell : NSSliderCell
 @property CGFloat visualScale;
 @end

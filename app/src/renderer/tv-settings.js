@@ -503,30 +503,6 @@ function renderDlnaState(state = dlnaState) {
   }
 }
 
-async function toggleTvPickMovie(movie) {
-  if (!movie || isLocalMovie(movie)) return;
-  const current = Array.isArray(dlnaSettings.selectedPaths) ? dlnaSettings.selectedPaths : [];
-  const exists = current.includes(movie.path);
-  const nextPaths = exists ? current.filter((p) => p !== movie.path) : [...current, movie.path];
-  try {
-    if (typeof lumex.updateDlnaSettings === "function") {
-      dlnaSettings = normalizeDlnaSettings(await lumex.updateDlnaSettings({ selectedPaths: nextPaths }));
-    } else {
-      dlnaSettings = { ...dlnaSettings, selectedPaths: nextPaths };
-    }
-    const title = movie._parsed?.title || movie.name || movie.path;
-    if (exists) {
-      showToast(`Removed "${title}" from TV picks (${nextPaths.length})`, "ok");
-    } else if (dlnaSettings.selectedOnly) {
-      showToast(`Added "${title}" to TV picks (${nextPaths.length})`, "ok");
-    } else {
-      showToast(`Added "${title}" to TV picks (${nextPaths.length}). Enable "Only share picked movies" in Settings → Sharing → Advanced.`, "ok");
-    }
-  } catch (err) {
-    showToast(err?.message || "Could not update TV picks", "err");
-  }
-}
-
 let draftSelectedPaths = new Set();
 
 function updateSharingFiltersSummary() {
@@ -1399,7 +1375,7 @@ if (sharingToggleBtn && lumex.getDlnaState) {
   }
 }
 
-return { shareMovieToTv, toggleTvPickMovie };
+return { shareMovieToTv };
 }
 
 window.LumexTvSettings = { init: initTvSettings };

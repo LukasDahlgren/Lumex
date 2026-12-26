@@ -315,7 +315,7 @@ export async function testRemote(overrides?: Partial<SetupDeps>): Promise<SetupR
 // ---------------------------------------------------------------------------
 // First-run decision
 
-export interface LibraryPresence {
+interface LibraryPresence {
   driveFiles: number;
   localFiles: number;
   syncedAt: string | null;

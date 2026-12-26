@@ -570,7 +570,7 @@ export function selectLibmpvRelease(releaseData) {
 }
 
 /**
- * Parse a stable `vX.Y.Z` release from the mpv-player/mpv latest-release payload.
+ * Parse a stable `vX.Y.Z` release from the video-dev/hls.js latest-release payload.
  * Returns null when there is no payload or the tag is not a stable release.
  */
 export function selectHlsJsRelease(releaseData) {

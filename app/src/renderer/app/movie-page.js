@@ -434,7 +434,7 @@ function closeMoviePage(restoreFocus = true) {
   $("railBackBtn").hidden = true;
   $("moviePageContent").replaceChildren();
   if (!restoreFocus) return;
-  const card = $("movieList").querySelector(`:is(.movie-card, .movie-row)[data-idx="${index}"]`);
+  const card = $("movieList").querySelector(`.movie-card[data-idx="${index}"]`);
   (card || $("searchInput")).focus({ preventScroll: true });
   mainPane.scrollTo(libraryScrollX, libraryScrollY);
 }

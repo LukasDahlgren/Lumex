@@ -92,7 +92,6 @@ export class HostCache {
   }
 
   get usedBytes(): number { return this.used; }
-  get limitBytes(): number { return this.limit; }
   setLimit(bytes: number): void { this.limit = bytes; }
 
   versionOf(relPath: string, size: number, modTime: string): string {

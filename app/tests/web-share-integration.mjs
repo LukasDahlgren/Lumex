@@ -19,7 +19,6 @@ const require = createRequire(import.meta.url);
 const dist = process.env.LUMEX_TEST_DIST || path.resolve(import.meta.dirname, "../dist");
 const main = name => require(path.join(dist, "main/web-share-" + name + ".js"));
 const { listenViewer } = main("viewer-server");
-const { WebShareViewerLists } = main("viewer-lists");
 const { createPlaybackLimiters } = main("playback-bandwidth");
 const { prioritizePlayback } = require(path.join(dist, "main", "playback-bandwidth.js"));
 const { createWebShareManagementClient } = main("management");
@@ -35,14 +34,18 @@ async function stack(t) {
   const handedOff = [];
   const progress = [];
   const played = [];
+  const favorites = new Set();
+  const watchlist = new Set();
   const host = await listenViewer({
-    key: SERVICE_KEY, port: 0, pagesDir, lists: new WebShareViewerLists(), limiters: createPlaybackLimiters(),
+    key: SERVICE_KEY, port: 0, pagesDir, limiters: createPlaybackLimiters(),
+    setFavorite: (id, on) => { on ? favorites.add(id) : favorites.delete(id); return true; },
+    setWatchlist: (id, on) => { on ? watchlist.add(id) : watchlist.delete(id); return true; },
     cancelClient: id => cancelled.push(id),
     handOffClient: (id, owner) => handedOff.push([id, owner]),
     onViewerProgress: (...args) => progress.push(args),
     onViewerPlayed: id => played.push(id),
     catalog: {
-      library: async () => ({ movies: [movie], continueWatching: [movie.id] }),
+      library: async () => ({ movies: [{ ...movie, favorite: favorites.has(movie.id), inWatchlist: watchlist.has(movie.id) }], continueWatching: [movie.id], watchlist: [...watchlist] }),
       isShared: id => id === movie.id, isMoviePlayable: () => true,
       openMedia: open, openOriginal: open,
       copies: () => [{ kind: "1080p", size: media.length }],

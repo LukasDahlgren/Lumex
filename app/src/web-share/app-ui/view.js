@@ -137,14 +137,6 @@ export function isRecentMovie(item, now = Date.now()) {
   return Number.isFinite(at) && at >= now - RECENT_MOVIE_DAYS * 24 * 60 * 60 * 1000 && at <= now;
 }
 
-/** Newest first by the date the movie joined the library; undated movies are left out. */
-export function recentlyAdded(items, limit = 20) {
-  return items
-    .filter((item) => item.addedAt)
-    .sort((a, b) => String(b.addedAt).localeCompare(String(a.addedAt)))
-    .slice(0, limit);
-}
-
 /** Search over title, original title, year, overview, genres and credits. */
 export function searchItems(items, query) {
   const terms = String(query || "").trim().toLowerCase().split(/\s+/).filter(Boolean);

@@ -406,6 +406,7 @@ test("Windows HDR status query caches results, deduplicates concurrent calls, an
         },
       };
       if (request === "./playback-trace") return { tracePlayback: () => {} };
+      if (request === "./windows-tools") return require(path.join(distRoot, "main/windows-tools.js"));
       return require(request);
     },
   }, { filename: winHdrPath });
@@ -450,6 +451,7 @@ test("Windows HDR cache serves stale enabled status while revalidating, blocks w
         },
       };
       if (request === "./playback-trace") return { tracePlayback: () => {} };
+      if (request === "./windows-tools") return require(path.join(distRoot, "main/windows-tools.js"));
       return require(request);
     },
   }, { filename: winHdrPath });

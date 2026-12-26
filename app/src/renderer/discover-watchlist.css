@@ -33,13 +33,6 @@
 #discoverPage > .home-section-head { display: none; }
 .dw-head-text p { margin-top: 0; }
 
-.dw-head-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
 /* Privacy opt-in & empty state panels */
 .dw-panel {
   background: var(--surface-2);

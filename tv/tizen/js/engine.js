@@ -669,13 +669,6 @@
     return this.video.paused;
   };
 
-  VideoEngine.prototype.audioTrackIndexes = function () {
-    var tracks = this.video.audioTracks;
-    var out = [];
-    if (tracks) for (var i = 0; i < tracks.length; i += 1) out.push(i);
-    return out;
-  };
-
   VideoEngine.prototype.selectAudio = function (position) {
     var tracks = this.video.audioTracks;
     if (!tracks || position >= tracks.length) return false;

@@ -247,10 +247,6 @@ export class DlnaProxy {
       typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0 ? seconds : 0;
   }
 
-  getPort(): number {
-    return this.boundPort;
-  }
-
   getActiveStreams(): number {
     return this.activeStreams;
   }

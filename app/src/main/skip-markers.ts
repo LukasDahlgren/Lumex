@@ -16,7 +16,7 @@ export interface ChapterEntry {
   time: number;
 }
 
-export type ChapterKind = "intro" | "recap" | "credits";
+type ChapterKind = "intro" | "recap" | "credits";
 
 export type ResolvedSkipMarkers = ResolvedPlaybackMarkers;
 

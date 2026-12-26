@@ -35,18 +35,6 @@ body {
   stroke: none;
 }
 
-.sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  border: 0;
-}
-
 /* ---------- Buttons (desktop styles.css) ---------- */
 
 .btn {
@@ -2120,11 +2108,6 @@ html.player-pseudo-fullscreen body {
   gap: 10px;
 }
 
-.subtitle-settings input[type="range"] {
-  flex: 1;
-  min-width: 0;
-}
-
 .subtitle-settings .subtitle-preview {
   --sub-base-size: 18px;
   display: grid;
@@ -2857,15 +2840,6 @@ body.keyboard-nav .me-row:focus-visible {
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation: none !important;
-    transition: none !important;
-    scroll-behavior: auto !important;
-  }
-}
 
 /* Hooks with no styling of their own: the brand heading is laid out by .sidebar-brand h1, the library
    view by .container, and cast entries by .movie-cast-list. */

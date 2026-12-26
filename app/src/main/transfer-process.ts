@@ -1,6 +1,6 @@
 import { execFile, type ChildProcess } from "node:child_process";
-import path from "node:path";
 import { promisify } from "node:util";
+import { windowsPowerShell } from "./windows-tools";
 
 const execFileAsync = promisify(execFile);
 
@@ -62,10 +62,8 @@ export async function setTransferProcessPaused(
     return;
   }
 
-  const powershell = path.join(process.env.SystemRoot || "C:\\Windows", "System32",
-    "WindowsPowerShell", "v1.0", "powershell.exe");
   const script = Buffer.from(windowsProcessControl, "utf16le").toString("base64");
-  await execFileAsync(powershell, ["-NoProfile", "-NonInteractive", "-EncodedCommand", script], {
+  await execFileAsync(windowsPowerShell(), ["-NoProfile", "-NonInteractive", "-EncodedCommand", script], {
     windowsHide: true,
     env: {
       ...process.env,

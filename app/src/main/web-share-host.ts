@@ -90,9 +90,9 @@ import {
   resolveRichMovieMeta,
   warmArtDiskCache,
 } from "./web-share-tmdb";
-import { isRfc1918Ipv4, startWebShareMdns, type WebShareMdnsHandle } from "./web-share-mdns";
+import { isRfc1918Ipv4 } from "./lan-network";
+import { startWebShareMdns, type WebShareMdnsHandle } from "./web-share-mdns";
 import type { WebShareTrustData, WebShareTrustStore } from "./web-share-pairing";
-import { WebShareViewerLists, type ViewerListsData } from "./web-share-viewer-lists";
 import type { WebShareViewerCatalog, WebShareViewerDownload, WebShareViewerStreaming } from "./web-share-viewer";
 import { profileSourceBytes } from "./web-share-profile";
 import { hasActivePlayers } from "./player";
@@ -122,9 +122,7 @@ import {
 } from "./web-share-host-posters";
 
 export {
-  MAX_POSTER_BYTES,
   findCachedPosterFile,
-  getWebSharePosterCacheDir,
   posterFileStem,
   readCachedPosterFile,
   sniffPosterImageType,
@@ -713,15 +711,11 @@ async function buildViewerCatalog(hls: WebShareHls | null, history = false): Pro
     const hasPoster = meta.remotePosterUrl !== null && findCachedPosterFile(cacheDir, meta.remotePosterUrl, posterFiles) !== null;
     const cachedMedia = lookupMetaCached(`${entry.relPath}|${entry.size}|${entry.modTime ?? ""}`);
     const cls = classifySharedEntry(id, entry, cachedMedia, hls);
-    const progress = history ? getProgress(entry.relPath) : null;
-    const durationSec = durationForEntry(entry, progress?.durationSec);
-    const resumeSec = resumeSecForEntry(entry, progress, durationSec);
+    const durationSec = durationForEntry(entry, undefined);
     const { remoteArtUrls: _remoteArtUrls, favorite: _ownerFavorite, ...richMeta } = resolveRichMovieMeta(entry, id, artDir, artFiles);
     const episode = episodeForPath(entry.relPath, entry.localPath);
     movies.push({
       id,
-      ...(resumeSec ? { resumeSec } : {}),
-      ...(progress?.watched ? { watched: true } : {}),
       title: meta.title,
       ...(meta.year !== undefined ? { year: meta.year } : {}),
       ...(hasPoster ? { posterUrl: `/api/poster/${id}` } : {}),
@@ -746,7 +740,7 @@ async function buildViewerCatalog(hls: WebShareHls | null, history = false): Pro
     });
   }
   movies.sort((a, b) => a.title.localeCompare(b.title));
-  return { movies, continueWatching: history ? buildContinueWatchingIds(entries) : [] };
+  return { movies, continueWatching: [] };
 }
 
 async function openArt(movieId: string, kind: string): Promise<WebSharePoster | null> {
@@ -1057,11 +1051,6 @@ function prefetchViewerMovie(movieId: string, reason?: "page" | "hover"): void {
   else cancelSpeculativeMoviePrefetch(entry.relPath);
 }
 
-/**
- * The only host surface a browser viewer may reach: shared-title lookup, read-only media and
- * streaming. No progress writes, track memory, prefetch, owner lists, Drive mutation, job or
- * transfer callback is reachable from it. Viewer lists live in createWebShareViewerLists().
- */
 /** Finished smaller copies of a shared movie. Files on this computer have none. */
 function cloudCopies(movieId: string) {
   const entry = sharedEntry(movieId);
@@ -1098,35 +1087,6 @@ export function createWebShareViewerCatalog(streaming: WebShareViewerStreaming =
     copies: (movieId: string) => cloudCopies(movieId).map(({ kind, size }) => ({ kind, size })),
     openCopy,
     streaming,
-  });
-}
-
-/** Viewer Favorites and Watchlist file. Separate from the owner's synced lists and the trust store. */
-export function getWebShareViewerListsPath(): string {
-  return path.join(getDataDir(), "web-share-viewer-lists.json");
-}
-
-/** Atomic owner-only write that reports failure, so a viewer never sees an unsaved change as saved. */
-function writeViewerListsFile(file: string, data: ViewerListsData): void {
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
-  try {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(tmp, JSON.stringify(data), { encoding: "utf-8", mode: 0o600 });
-    fs.renameSync(tmp, file);
-  } catch (err) {
-    try { fs.unlinkSync(tmp); } catch { /* already gone */ }
-    throw err;
-  }
-}
-
-/** Persistent viewer lists backed by their own JSON file under the data directory. */
-export function createWebShareViewerLists(): WebShareViewerLists {
-  const file = getWebShareViewerListsPath();
-  return new WebShareViewerLists({
-    store: {
-      load: () => readJsonFile<unknown>(file),
-      save: (data: ViewerListsData) => writeViewerListsFile(file, data),
-    },
   });
 }
 

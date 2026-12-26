@@ -169,9 +169,9 @@ window.createLumexShows = (app) => {
     return out;
   }
 
-  /** Movie lists leave episodes out; they live in TV Shows. Folders, search, history and Archived still list files. */
+  /** Movie lists leave episodes out; they live in TV Shows. Folders, search and Archived still list files. */
   function listsEpisode(filter, folder, hasSearch) {
-    return Boolean(folder) || hasSearch || ["archived", "history", "continue", "local", "cloud"].includes(filter);
+    return Boolean(folder) || hasSearch || ["archived", "continue", "local"].includes(filter);
   }
 
   function isShowView(filter) {

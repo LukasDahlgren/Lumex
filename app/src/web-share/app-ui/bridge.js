@@ -108,15 +108,6 @@ export function toLibraryItem(movie, { allowHistory = true } = {}) {
   const rating = typeof movie.rating === "number" && Number.isFinite(movie.rating) && movie.rating >= 0 && movie.rating <= 10
     ? movie.rating : undefined;
   const addedAt = isoDate(movie.addedAt);
-  // home-shelves.js reads these offline facts (genres, directors, runtime, IMDb rating).
-  const facets = genres.length || director || rating !== undefined
-    ? {
-      genres,
-      directors: director ? director.split(/,\s*/).filter(Boolean).slice(0, 4) : [],
-      runtimeMin: durationSec > 0 ? Math.round(durationSec / 60) : 0,
-      ...(rating !== undefined ? { imdbRating: rating } : {}),
-    }
-    : undefined;
   return {
     id: movie.id,
     path: movie.id,
@@ -161,7 +152,6 @@ export function toLibraryItem(movie, { allowHistory = true } = {}) {
     originalLanguage: typeof movie.originalLanguage === "string" && /^[a-z]{2,3}$/.test(movie.originalLanguage) ? movie.originalLanguage : "",
     roles: roles(movie),
     ...(rating !== undefined ? { rating } : {}),
-    ...(facets ? { facets } : {}),
   };
 }
 

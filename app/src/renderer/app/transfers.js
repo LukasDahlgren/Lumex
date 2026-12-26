@@ -111,7 +111,6 @@ function moviePageMovie(page = host.moviePage) {
     page.path = finished.path;
     page.jobKey = null;
     page.lastJobEntry = null;
-    page.markup = "";
     return finished;
   }
   if (!entry) return null;

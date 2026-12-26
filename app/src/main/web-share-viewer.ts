@@ -1,5 +1,5 @@
 /**
- * Browser viewer operations (public Web Share, Phase 2): safe catalog projection, movie info
+ * Browser viewer operations (public Web Share): safe catalog projection, movie info
  * projection and the two viewer list writes, behind the viewer policy. HTTP-agnostic: the integration
  * owner routes matched requests here with a validated BrowserSessionContext.
  *
@@ -24,7 +24,6 @@ import type { WebShareLibrary, WebShareMovieInfo, WebShareSourceVideo } from "..
 import { MOVIE_ID_RE, sanitizeLibrary, sanitizeMovieInfo } from "./web-share-sanitize";
 import { parseViewerListBody, parseViewerPrefetchBody, parseViewerTrackBody, roleCan } from "./web-share-viewer-policy";
 import { applyTrackNames, describeWebTrack, resolveWebTrack, type TrackMemory } from "./web-share-track-memory";
-import { ViewerListsError, type ViewerListName, type WebShareViewerLists } from "./web-share-viewer-lists";
 
 // ---------- Read-only adapter contract ----------
 
@@ -103,28 +102,19 @@ const TEXT_SAFE = (v: unknown, max: number): string | undefined => {
   return t ? t.slice(0, max) : undefined;
 };
 
-/**
- * Build the browser catalog from allowed fields only. When a separate viewer `profile` is passed,
- * Favorites and Watchlist come from that profile; otherwise they come from the synced library.
- */
-export function projectBrowserLibrary(
-  lib: WebShareLibrary,
-  profile?: { favorites: readonly string[]; watchlist: readonly string[] },
-): BrowserLibrary {
+/** Build the browser catalog from allowed fields only, using the synced library lists. */
+export function projectBrowserLibrary(lib: WebShareLibrary): BrowserLibrary {
   const clean = sanitizeLibrary(lib);
   const ids = new Set(clean.movies.map((m) => m.id));
-  const favorites = profile ? new Set(profile.favorites.filter((id) => ids.has(id))) : null;
-  const watchlist = profile
-    ? [...new Set(profile.watchlist.filter((id) => ids.has(id)))]
-    : [...new Set((clean.watchlist ?? []).filter((id) => ids.has(id)))];
+  const watchlist = [...new Set((clean.watchlist ?? []).filter((id) => ids.has(id)))];
   const onWatchlist = new Set(watchlist);
   const movies = clean.movies.map((m): BrowserMovie => {
     const out: BrowserMovie = {
       id: m.id,
       title: m.title,
       playable: m.playable,
-      favorite: favorites ? favorites.has(m.id) : m.favorite === true,
-      inWatchlist: profile ? onWatchlist.has(m.id) : (m.inWatchlist === true || onWatchlist.has(m.id)),
+      favorite: m.favorite === true,
+      inWatchlist: m.inWatchlist === true || onWatchlist.has(m.id),
     };
     if (m.resumeSec !== undefined) out.resumeSec = m.resumeSec;
     if (m.watched) out.watched = true;
@@ -222,11 +212,9 @@ export class ViewerApiError extends Error {
 
 export interface WebShareViewerServiceOptions {
   catalog: WebShareViewerCatalog;
-  /** Optional isolated viewer profile store. When omitted, list flags come from `catalog.library()`. */
-  lists?: WebShareViewerLists;
-  /** Account-synced favorite writer (used when `lists` is not provided). */
+  /** Account-synced favorite writer. */
   setFavorite?(movieId: string, on: boolean): boolean | Promise<boolean>;
-  /** Account-synced watchlist writer (used when `lists` is not provided). */
+  /** Account-synced watchlist writer. */
   setWatchlist?(movieId: string, on: boolean): boolean | Promise<boolean>;
   /** The desktop player's per-movie track memory, read back as BrowserMovieInfo.remembered. */
   readTrackMemory?(movieId: string): TrackMemory | null;
@@ -236,9 +224,9 @@ export interface WebShareViewerServiceOptions {
   prefetchMovie?(movieId: string, reason?: "page" | "hover"): void;
 }
 
-const LIST_FOR: Record<"favorite" | "watchlist", { list: ViewerListName; permission: BrowserPermission }> = {
-  favorite: { list: "favorites", permission: "editFavorites" },
-  watchlist: { list: "watchlist", permission: "editWatchlist" },
+const LIST_PERMISSION: Record<"favorite" | "watchlist", BrowserPermission> = {
+  favorite: "editFavorites",
+  watchlist: "editWatchlist",
 };
 
 /**
@@ -247,7 +235,6 @@ const LIST_FOR: Record<"favorite" | "watchlist", { list: ViewerListName; permiss
  */
 export class WebShareViewerService {
   private readonly catalog: WebShareViewerCatalog;
-  private readonly lists?: WebShareViewerLists;
   private readonly writeFavorite?: (movieId: string, on: boolean) => boolean | Promise<boolean>;
   private readonly writeWatchlist?: (movieId: string, on: boolean) => boolean | Promise<boolean>;
   private readonly readTrackMemory?: (movieId: string) => TrackMemory | null;
@@ -256,7 +243,6 @@ export class WebShareViewerService {
 
   constructor(opts: WebShareViewerServiceOptions) {
     this.catalog = opts.catalog;
-    this.lists = opts.lists;
     this.writeFavorite = opts.setFavorite;
     this.writeWatchlist = opts.setWatchlist;
     this.readTrackMemory = opts.readTrackMemory;
@@ -274,15 +260,10 @@ export class WebShareViewerService {
     return { role: "viewer", permissions: WEB_SHARE_PERMISSIONS.viewer, csrfToken, expiresAtMs: session.expiresAtMs };
   }
 
-  /** GET /api/library: every currently shared title, with synced (or profile) list flags. */
+  /** GET /api/library: every currently shared title, with synced list flags. */
   async library(session: BrowserSessionContext): Promise<BrowserLibrary> {
     this.require(session, "browse");
     const lib = await this.catalog.library();
-    if (this.lists) {
-      const ids = new Set((Array.isArray(lib?.movies) ? lib.movies : []).map((m) => m?.id));
-      const profile = this.lists.read(session.profileId, (id) => ids.has(id));
-      return projectBrowserLibrary(lib, profile);
-    }
     return projectBrowserLibrary(lib);
   }
 
@@ -337,30 +318,20 @@ export class WebShareViewerService {
   }
 
   /**
-   * POST /api/favorite and /api/watchlist: set membership on the synced account store (or the
-   * isolated viewer profile when `lists` is configured). Accepts exactly {movieId, on}; rejects
-   * titles that are not currently shared.
+   * POST /api/favorite and /api/watchlist: set membership on the synced account store.
+   * Accepts exactly {movieId, on}; rejects titles that are not currently shared.
    */
   async setListMembership(
     session: BrowserSessionContext,
     which: "favorite" | "watchlist",
     body: unknown,
   ): Promise<{ ok: true; movieId: string; on: boolean }> {
-    const target = Object.prototype.hasOwnProperty.call(LIST_FOR, which) ? LIST_FOR[which] : null;
-    if (!target) throw new ViewerApiError(404, "not_found");
-    this.require(session, target.permission);
+    const permission = Object.prototype.hasOwnProperty.call(LIST_PERMISSION, which) ? LIST_PERMISSION[which] : null;
+    if (!permission) throw new ViewerApiError(404, "not_found");
+    this.require(session, permission);
     const parsed = parseViewerListBody(body);
     if (!parsed) throw new ViewerApiError(400, "bad_request");
     if (!this.catalog.isShared(parsed.movieId)) throw new ViewerApiError(404, "not_found");
-    if (this.lists) {
-      try {
-        this.lists.set(session.profileId, target.list, parsed.movieId, parsed.on);
-      } catch (err) {
-        if (err instanceof ViewerListsError && err.code === "bad_request") throw new ViewerApiError(400, "bad_request");
-        throw new ViewerApiError(503, "unavailable");
-      }
-      return { ok: true, movieId: parsed.movieId, on: parsed.on };
-    }
     const writer = which === "favorite" ? this.writeFavorite : this.writeWatchlist;
     if (!writer) throw new ViewerApiError(503, "unavailable");
     let ok: boolean;

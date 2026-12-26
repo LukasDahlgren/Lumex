@@ -798,13 +798,6 @@ export function createSvgIcon(elements, options = {}) {
   return svg;
 }
 
-export function createFilmIcon() {
-  return createSvgIcon([
-    { tag: "rect", attrs: { x: 2, y: 3, width: 20, height: 18, rx: 2.5 } },
-    { tag: "path", attrs: { d: "M7 3v18M17 3v18M2 9h5M2 15h5M17 9h5M17 15h5" } },
-  ], { width: 24, height: 24 });
-}
-
 export function createCheckIcon() {
   return createSvgIcon([
     { tag: "path", attrs: { d: "m5 12 5 5L20 7" } },

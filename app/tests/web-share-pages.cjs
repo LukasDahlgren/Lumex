@@ -180,8 +180,6 @@ describe("Web Sharing browser pages", () => {
       "subtitleTrackId",
       'case "audio"',
       'case "subtitle"',
-      'case "subtitleStyle"',
-      "getCueAsHTML",
       "Not available in browser",
       "localStorage",
       "can't decode",

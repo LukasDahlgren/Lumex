@@ -64,8 +64,6 @@ import { DEFAULT_TRANSFERS_POLL_MS, TRANSFER_PERMISSIONS, WebShareTransferAdmin,
 import { roleCan, webShareRoleFor } from "./web-share-viewer-policy";
 
 export {
-  type ByteRange,
-  WEB_SHARE_CSP,
   isAllowedClient,
   isAllowedHost,
   normalizeCustomDomain,
@@ -77,7 +75,6 @@ export {
   parseCommand,
   parsePlayerState,
   sanitizeLibrary,
-  sanitizeMovieInfo,
 } from "./web-share-sanitize";
 
 export { parseUploadUrlRequest, sanitizeTransfers } from "./web-share-transfer-admin";
@@ -340,8 +337,6 @@ const PAGES: Record<string, { file: string; role?: WebShareRole; sameOriginFrame
   "/player": { file: "player.html", role: "player", sameOriginFrame: true },
   "/remote": { file: "remote.html", role: "remote" },
 };
-
-// ---------- Pure helpers (exported for tests) ----------
 
 // ---------- Server ----------
 
@@ -1713,8 +1708,6 @@ class WebShareServer {
     }
   }
 }
-
-// ---------- HTTP helpers ----------
 
 // ---------- Module singleton (main process) ----------
 
