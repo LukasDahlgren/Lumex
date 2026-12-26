@@ -285,6 +285,7 @@ const ORIGINAL_CONTENT_TYPES = new Set([
   "video/quicktime",
   "video/mp2t",
   "video/x-msvideo",
+  "video/x-ms-wmv",
 ]);
 const STREAM_CONTENT_TYPES = new Set([
   "video/mpeg",

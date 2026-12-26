@@ -345,6 +345,18 @@ test("TV stream tokens work without a credential (AVPlay), for that movie only, 
   await ws.stopWebShare({ silent: true });
 });
 
+test("/file/ serves every container the host offers, including WMV", async () => {
+  const { port } = await startServer({
+    async openOriginal() { return { size: MEDIA.length, contentType: "video/x-ms-wmv", createStream: (s, e) => Readable.from([MEDIA.subarray(s, e + 1)]) }; },
+  });
+  const paired = await pairTv(port);
+  const tok = await request(port, { reqPath: "/api/stream/movie1", headers: { ...TV_HEADERS, Authorization: `Bearer ${paired.json.credential}` } });
+  const file = await request(port, { reqPath: `/s/${tok.json.token}/file/movie1` });
+  assert.equal(file.status, 200);
+  assert.equal(file.headers["content-type"], "video/x-ms-wmv");
+  await ws.stopWebShare({ silent: true });
+});
+
 test("/file/ is absent unless the host provides originals", async () => {
   const { port } = await startServer({ openOriginal: undefined });
   const paired = await pairTv(port);
