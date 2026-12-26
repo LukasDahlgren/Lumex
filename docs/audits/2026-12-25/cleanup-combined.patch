@@ -25,7 +25,7 @@ index ae60364..f4479b8 100644
  // Lumex sizes the in-memory playback buffers from installed RAM (playback-memory.ts) and passes
  // them in the environment. Missing or out-of-range values keep the smallest (default) sizes.
  static long bufferSetting(BOOL hosted, const char *name, long minValue, long maxValue) {
-@@ -726,16 +724,13 @@ - (NSDictionary *)currentWindowStateDictionary {
+@@ -726,16 +724,13 @@ static void mpvWakeup(void *ctx);
      BOOL visible = win ? (win.isVisible && !win.isMiniaturized) : NO;
      BOOL miniaturized = win ? win.isMiniaturized : NO;
      BOOL focused = win ? (win.isKeyWindow || NSApp.isActive) : NO;
@@ -42,7 +42,7 @@ index ae60364..f4479b8 100644
          @"fullscreenToolbarAutoHides": (fullscreen || (NSApp.currentSystemPresentationOptions & NSApplicationPresentationAutoHideToolbar)) ? @YES : @NO,
          @"contentTopInset": win ? @(NSMaxY(win.contentView.frame) - NSMaxY(win.contentLayoutRect)) : @0,
          @"fullscreen": fullscreen ? @YES : @NO,
-@@ -746,11 +741,7 @@ - (NSDictionary *)currentWindowStateDictionary {
+@@ -746,11 +741,7 @@ static void mpvWakeup(void *ctx);
          @"focused": focused ? @YES : @NO,
          @"moving": self.windowMoving ? @YES : @NO,
          @"boundsX": @(boundsX), @"boundsY": @(boundsY),
@@ -55,7 +55,7 @@ index ae60364..f4479b8 100644
      };
  }
  
-@@ -1477,64 +1468,6 @@ - (void)handleRpcLine:(NSData *)line {
+@@ -1477,64 +1468,6 @@ static void mpvWakeup(void *ctx);
          return;
      }
  
@@ -120,7 +120,7 @@ index ae60364..f4479b8 100644
      if ([method isEqualToString:@"setPicture"]) {
          // All four values are required, as integers in mpv's -100..100 range.
          for (NSInteger i = 0; i < PictureCount; i++) {
-@@ -1625,12 +1558,10 @@ - (void)handleRpcLine:(NSData *)line {
+@@ -1625,12 +1558,10 @@ static void mpvWakeup(void *ctx);
          }
          self.subBrightness = brightness;
          NSString *valStr = [NSString stringWithFormat:@"%.0f", brightness];
@@ -137,7 +137,7 @@ index ae60364..f4479b8 100644
          if (res < 0) [self sendRpcError:requestId code:-32000 message:[NSString stringWithUTF8String:mpv_error_string(res)]];
          else [self sendRpcResult:requestId result:@{ @"ok": @YES }];
          return;
-@@ -1646,44 +1577,6 @@ - (void)handleRpcLine:(NSData *)line {
+@@ -1646,44 +1577,6 @@ static void mpvWakeup(void *ctx);
          return;
      }
  
@@ -182,7 +182,7 @@ index ae60364..f4479b8 100644
      if ([method isEqualToString:@"focus"]) {
          [self applicationShouldHandleReopen:NSApp hasVisibleWindows:[self activeWindow].visible];
          [self sendWindowStateForce:YES];
-@@ -1919,14 +1812,14 @@ - (void)setPicture:(NSString *)property value:(NSInteger)value {
+@@ -1919,14 +1812,14 @@ static void mpvWakeup(void *ctx);
      self.picture[property] = @(value); // The observer confirms it; this keeps the HUD labels current.
      [self command:@[@"set", property, [NSString stringWithFormat:@"%ld", (long)value]]];
  }
@@ -200,28 +200,6 @@ index ae60364..f4479b8 100644
  - (void)setSubtitleYellow:(BOOL)yellow background:(BOOL)background {
      self.subYellow = yellow;
      self.subBackground = background;
-diff --git a/app/scripts/build-store.ps1 b/app/scripts/build-store.ps1
-index 7eec117..cd726fc 100644
---- a/app/scripts/build-store.ps1
-+++ b/app/scripts/build-store.ps1
-@@ -16,17 +16,6 @@ try {
-     & npm.cmd run build
-     if ($LASTEXITCODE -ne 0) { throw "Lumex build failed with exit code $LASTEXITCODE." }
- 
--    $archive = Join-Path $stage 'mpv.zip'
--    $mpvUrl = 'https://github.com/mpv-player/mpv/releases/download/v0.42.0/mpv-v0.42.0-x86_64-w64-mingw32-full.zip'
--    & curl.exe --fail --location --silent --show-error --retry 2 --max-time 120 --output $archive $mpvUrl
--    if ($LASTEXITCODE -ne 0) { throw "Windows mpv download failed with exit code $LASTEXITCODE." }
--    $expected = 'c7d4ff6a67dd33659f71d81efa56335fea2213c7522fd67235f3abf0d9ea1dbd'
--    if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
--        throw 'Windows mpv archive failed SHA-256 verification.'
--    }
--    $mpv = Join-Path $stage 'mpv'
--    Expand-Archive -LiteralPath $archive -DestinationPath $mpv
--
-     $config = @{
-         extends = Join-Path $appRoot 'electron-builder.yml'
-         directories = @{ output = 'release/store' }
 diff --git a/app/scripts/copy-renderer.mjs b/app/scripts/copy-renderer.mjs
 index 95351ba..1a1d88d 100644
 --- a/app/scripts/copy-renderer.mjs
@@ -529,7 +507,7 @@ index 20587dd..c2239f8 100644
        if (filesFromList) {
          filesFromTempPath = writeFilesFromTemp(filesFromList);
 diff --git a/app/src/main/index.ts b/app/src/main/index.ts
-index 6ee6602..8622437 100644
+index 4d08325..8622437 100644
 --- a/app/src/main/index.ts
 +++ b/app/src/main/index.ts
 @@ -116,27 +116,11 @@ function ensureDisplayHdrListeners(): void {
@@ -562,29 +540,7 @@ index 6ee6602..8622437 100644
    windowsPlayerPrewarmed = true;
    // Let the library finish opening before the background Windows player starts.
    setTimeout(() => { if (!isQuitting) prewarmWindowsPlayer(); }, 5000).unref();
-@@ -625,9 +609,7 @@ function buildApplicationMenu(): Menu {
-               {
-                 label: "Check for Updates...",
-                 click: () => {
--                  if (SMOKE_SCREENSHOT_PATH) {
--        showMainWindow();
--      }
-+                  showMainWindow();
-                   void checkForUpdates(true);
-                 },
-               },
-@@ -678,9 +660,7 @@ function buildApplicationMenu(): Menu {
-               {
-                 label: "Check for Updates...",
-                 click: () => {
--                  if (SMOKE_SCREENSHOT_PATH) {
--        showMainWindow();
--      }
-+                  showMainWindow();
-                   void checkForUpdates(true);
-                 },
-               },
-@@ -761,42 +741,6 @@ function buildApplicationMenu(): Menu {
+@@ -757,42 +741,6 @@ function buildApplicationMenu(): Menu {
    return Menu.buildFromTemplate(template);
  }
  
@@ -627,7 +583,7 @@ index 6ee6602..8622437 100644
  function trackTitlebarHover(win: BrowserWindow, headerHeight: number): void {
    let hovered = false;
    let timer: NodeJS.Timeout | undefined;
-@@ -971,11 +915,9 @@ function createMainWindow(initialHtml?: string): BrowserWindow {
+@@ -967,11 +915,9 @@ function createMainWindow(initialHtml?: string): BrowserWindow {
    win.on("unmaximize", () => scheduleSaveWindowState(win));
  
    win.on("close", (event) => {
@@ -641,7 +597,7 @@ index 6ee6602..8622437 100644
        return;
      }
  
-@@ -1050,10 +992,7 @@ function createMainWindow(initialHtml?: string): BrowserWindow {
+@@ -1046,10 +992,7 @@ function createMainWindow(initialHtml?: string): BrowserWindow {
      }
    });
  
@@ -653,7 +609,7 @@ index 6ee6602..8622437 100644
      win.maximize();
    }
    win.show();
-@@ -1073,8 +1012,7 @@ function createMainWindow(initialHtml?: string): BrowserWindow {
+@@ -1069,8 +1012,7 @@ function createMainWindow(initialHtml?: string): BrowserWindow {
    return win;
  }
  
@@ -663,7 +619,7 @@ index 6ee6602..8622437 100644
  
  // `--quit` with no Lumex running has nothing to do.
  if (!gotSingleInstanceLock || hasQuitArg(process.argv)) {
-@@ -1116,17 +1054,16 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv)) {
+@@ -1112,17 +1054,16 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv)) {
      const rendererHtml = path.join(__dirname, "..", "renderer", "index.html");
      const startupHtml = path.join(__dirname, "..", "renderer", "startup.html");
      nativeTheme.themeSource = "dark";
@@ -686,7 +642,7 @@ index 6ee6602..8622437 100644
        setPlaybackDiagnosticVersion(app.getVersion());
        startCloudSync((change = { reload: true }) => {
          if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("lumex:cloud-state", change);
-@@ -1139,7 +1076,7 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv)) {
+@@ -1135,7 +1076,7 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv)) {
            void dialog.showMessageBox(mainWindow, { type: "error", title: "Playback unavailable", message, buttons: ["OK"] });
          }
        });
@@ -695,7 +651,7 @@ index 6ee6602..8622437 100644
          scheduleWindowsPlayerPrewarmOnce();
        }
        setUnindexedPlaybackListener((relPath) => {
-@@ -1227,9 +1164,6 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv)) {
+@@ -1223,9 +1164,6 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv)) {
            },
          },
        ));
@@ -705,7 +661,7 @@ index 6ee6602..8622437 100644
        const iconPath = resolveIconPath(false, process.platform === "darwin");
        if (iconPath) {
          app.setAboutPanelOptions({ iconPath });
-@@ -1243,38 +1177,36 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv)) {
+@@ -1239,38 +1177,36 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv)) {
          updateTrayTooltip(activeCount);
        });
  
@@ -770,7 +726,7 @@ index 6ee6602..8622437 100644
          void mainWindow.loadFile(rendererHtml).catch((err) => {
            if (mainWindow?.isDestroyed() || isAbortedNavigation(err)) return;
            console.error("[startup] Could not load the main window:", err);
-@@ -1286,7 +1218,7 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv)) {
+@@ -1282,7 +1218,7 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv)) {
            });
          });
        }
@@ -779,7 +735,7 @@ index 6ee6602..8622437 100644
          if (START_IN_BROWSER_SHARE_MODE || pendingBrowserShareStart) {
            pendingBrowserShareStart = false;
            startBrowserShareInBackground("startup");
-@@ -1326,7 +1258,7 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv)) {
+@@ -1322,7 +1258,7 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv)) {
    });
  
    app.on("before-quit", (event) => {
@@ -1307,7 +1263,7 @@ index fbc7d6f..6988a00 100644
  
    versionOf(relPath: string, size: number, modTime: string): string {
 diff --git a/app/src/main/web-share-host.ts b/app/src/main/web-share-host.ts
-index 7229fd2..72004cf 100644
+index d90a91b..af461c7 100644
 --- a/app/src/main/web-share-host.ts
 +++ b/app/src/main/web-share-host.ts
 @@ -90,9 +90,9 @@ import {
@@ -1358,9 +1314,9 @@ index 7229fd2..72004cf 100644
  }
  
  async function openArt(movieId: string, kind: string): Promise<WebSharePoster | null> {
-@@ -1042,11 +1036,6 @@ const viewerStreaming: WebShareViewerStreaming = Object.freeze({
-   },
- } satisfies WebShareViewerStreaming);
+@@ -1050,11 +1044,6 @@ function prefetchViewerMovie(movieId: string, reason?: "page" | "hover"): void {
+   else cancelSpeculativeMoviePrefetch(entry.relPath);
+ }
  
 -/**
 - * The only host surface a browser viewer may reach: shared-title lookup, read-only media and
@@ -1370,7 +1326,7 @@ index 7229fd2..72004cf 100644
  /** Finished smaller copies of a shared movie. Files on this computer have none. */
  function cloudCopies(movieId: string) {
    const entry = sharedEntry(movieId);
-@@ -1086,35 +1075,6 @@ export function createWebShareViewerCatalog(streaming: WebShareViewerStreaming =
+@@ -1094,35 +1083,6 @@ export function createWebShareViewerCatalog(streaming: WebShareViewerStreaming =
    });
  }
  
@@ -1695,10 +1651,10 @@ index 560d25b..0000000
 -  }
 -}
 diff --git a/app/src/main/web-share-viewer-policy.ts b/app/src/main/web-share-viewer-policy.ts
-index a422e82..440b00e 100644
+index 63a6a14..67bc926 100644
 --- a/app/src/main/web-share-viewer-policy.ts
 +++ b/app/src/main/web-share-viewer-policy.ts
-@@ -364,7 +364,6 @@ export function checkViewerRequestShape(route: ViewerRoute, headers: HeaderBag):
+@@ -365,7 +365,6 @@ export function checkViewerRequestShape(route: ViewerRoute, headers: HeaderBag):
    return { ok: true };
  }
  
@@ -1706,8 +1662,8 @@ index a422e82..440b00e 100644
  const TRACK_ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
  
  /** Exactly {movieId, audioTrackId} or {movieId, subtitleTrackId} (null = subtitles off). */
-@@ -383,6 +382,7 @@ export function parseViewerTrackBody(body: unknown): { movieId: string; audioTra
-   return null;
+@@ -393,6 +392,7 @@ export function parseViewerPrefetchBody(body: unknown): { movieId: string; reaso
+   return b.reason === "page" || b.reason === "hover" ? { movieId: b.movieId, reason: b.reason } : null;
  }
  
 +/** `{movieId, on}` exactly, with a well-formed id and a boolean. Anything else is null. */
@@ -1715,7 +1671,7 @@ index a422e82..440b00e 100644
    if (!body || typeof body !== "object" || Array.isArray(body)) return null;
    const keys = Object.keys(body);
 diff --git a/app/src/main/web-share-viewer.ts b/app/src/main/web-share-viewer.ts
-index 54e635a..b05664a 100644
+index b2a7704..b6205ad 100644
 --- a/app/src/main/web-share-viewer.ts
 +++ b/app/src/main/web-share-viewer.ts
 @@ -1,5 +1,5 @@
@@ -1725,15 +1681,15 @@ index 54e635a..b05664a 100644
   * projection and the two viewer list writes, behind the viewer policy. HTTP-agnostic: the integration
   * owner routes matched requests here with a validated BrowserSessionContext.
   *
-@@ -23,7 +23,6 @@ import type { WebShareLibrary, WebShareMovieInfo, WebShareSourceVideo } from "..
+@@ -24,7 +24,6 @@ import type { WebShareLibrary, WebShareMovieInfo, WebShareSourceVideo } from "..
  import { MOVIE_ID_RE, sanitizeLibrary, sanitizeMovieInfo } from "./web-share-sanitize";
- import { parseViewerListBody, parseViewerTrackBody, roleCan } from "./web-share-viewer-policy";
+ import { parseViewerListBody, parseViewerPrefetchBody, parseViewerTrackBody, roleCan } from "./web-share-viewer-policy";
  import { applyTrackNames, describeWebTrack, resolveWebTrack, type TrackMemory } from "./web-share-track-memory";
 -import { ViewerListsError, type ViewerListName, type WebShareViewerLists } from "./web-share-viewer-lists";
  
  // ---------- Read-only adapter contract ----------
  
-@@ -102,28 +101,19 @@ const TEXT_SAFE = (v: unknown, max: number): string | undefined => {
+@@ -103,28 +102,19 @@ const TEXT_SAFE = (v: unknown, max: number): string | undefined => {
    return t ? t.slice(0, max) : undefined;
  };
  
@@ -1767,7 +1723,7 @@ index 54e635a..b05664a 100644
      };
      if (m.resumeSec !== undefined) out.resumeSec = m.resumeSec;
      if (m.watched) out.watched = true;
-@@ -221,11 +211,9 @@ export class ViewerApiError extends Error {
+@@ -222,11 +212,9 @@ export class ViewerApiError extends Error {
  
  export interface WebShareViewerServiceOptions {
    catalog: WebShareViewerCatalog;
@@ -1781,8 +1737,8 @@ index 54e635a..b05664a 100644
    setWatchlist?(movieId: string, on: boolean): boolean | Promise<boolean>;
    /** The desktop player's per-movie track memory, read back as BrowserMovieInfo.remembered. */
    readTrackMemory?(movieId: string): TrackMemory | null;
-@@ -233,9 +221,9 @@ export interface WebShareViewerServiceOptions {
-   saveTrackMemory?(movieId: string, patch: TrackMemory): boolean;
+@@ -236,9 +224,9 @@ export interface WebShareViewerServiceOptions {
+   prefetchMovie?(movieId: string, reason?: "page" | "hover"): void;
  }
  
 -const LIST_FOR: Record<"favorite" | "watchlist", { list: ViewerListName; permission: BrowserPermission }> = {
@@ -1794,7 +1750,7 @@ index 54e635a..b05664a 100644
  };
  
  /**
-@@ -244,7 +232,6 @@ const LIST_FOR: Record<"favorite" | "watchlist", { list: ViewerListName; permiss
+@@ -247,7 +235,6 @@ const LIST_FOR: Record<"favorite" | "watchlist", { list: ViewerListName; permiss
   */
  export class WebShareViewerService {
    private readonly catalog: WebShareViewerCatalog;
@@ -1802,7 +1758,7 @@ index 54e635a..b05664a 100644
    private readonly writeFavorite?: (movieId: string, on: boolean) => boolean | Promise<boolean>;
    private readonly writeWatchlist?: (movieId: string, on: boolean) => boolean | Promise<boolean>;
    private readonly readTrackMemory?: (movieId: string) => TrackMemory | null;
-@@ -252,7 +239,6 @@ export class WebShareViewerService {
+@@ -256,7 +243,6 @@ export class WebShareViewerService {
  
    constructor(opts: WebShareViewerServiceOptions) {
      this.catalog = opts.catalog;
@@ -1810,7 +1766,7 @@ index 54e635a..b05664a 100644
      this.writeFavorite = opts.setFavorite;
      this.writeWatchlist = opts.setWatchlist;
      this.readTrackMemory = opts.readTrackMemory;
-@@ -269,15 +255,10 @@ export class WebShareViewerService {
+@@ -274,15 +260,10 @@ export class WebShareViewerService {
      return { role: "viewer", permissions: WEB_SHARE_PERMISSIONS.viewer, csrfToken, expiresAtMs: session.expiresAtMs };
    }
  
@@ -1827,7 +1783,7 @@ index 54e635a..b05664a 100644
      return projectBrowserLibrary(lib);
    }
  
-@@ -321,30 +302,20 @@ export class WebShareViewerService {
+@@ -337,30 +318,20 @@ export class WebShareViewerService {
    }
  
    /**
@@ -1864,7 +1820,7 @@ index 54e635a..b05664a 100644
      if (!writer) throw new ViewerApiError(503, "unavailable");
      let ok: boolean;
 diff --git a/app/src/main/web-share.ts b/app/src/main/web-share.ts
-index 129702a..63dceb5 100644
+index bb5c538..9957ebd 100644
 --- a/app/src/main/web-share.ts
 +++ b/app/src/main/web-share.ts
 @@ -64,8 +64,6 @@ import { DEFAULT_TRANSFERS_POLL_MS, TRANSFER_PERMISSIONS, WebShareTransferAdmin,
@@ -1884,7 +1840,7 @@ index 129702a..63dceb5 100644
  } from "./web-share-sanitize";
  
  export { parseUploadUrlRequest, sanitizeTransfers } from "./web-share-transfer-admin";
-@@ -340,8 +337,6 @@ const PAGES: Record<string, { file: string; role?: WebShareRole; sameOriginFrame
+@@ -341,8 +338,6 @@ const PAGES: Record<string, { file: string; role?: WebShareRole; sameOriginFrame
    "/remote": { file: "remote.html", role: "remote" },
  };
  
@@ -1893,7 +1849,7 @@ index 129702a..63dceb5 100644
  // ---------- Server ----------
  
  export interface WebShareDeviceActivity {
-@@ -1713,8 +1708,6 @@ class WebShareServer {
+@@ -1714,8 +1709,6 @@ class WebShareServer {
    }
  }
  
@@ -2514,7 +2470,7 @@ index 175c462..9b7ab50 100644
    <script src="./app/folder-pickers.js" defer></script>
    <script src="./app/add-movie.js" defer></script>
 diff --git a/app/src/renderer/setup-wizard.js b/app/src/renderer/setup-wizard.js
-index fdf27c1..f7de02e 100644
+index 9e9866e..076a780 100644
 --- a/app/src/renderer/setup-wizard.js
 +++ b/app/src/renderer/setup-wizard.js
 @@ -39,9 +39,7 @@
@@ -2566,7 +2522,7 @@ index 068a3b0..a07a7cc 100644
  
    function isShowView(filter) {
 diff --git a/app/src/renderer/styles.css b/app/src/renderer/styles.css
-index da1fe26..e1c9087 100644
+index 29fc543..80099c3 100644
 --- a/app/src/renderer/styles.css
 +++ b/app/src/renderer/styles.css
 @@ -2845,13 +2845,6 @@ body.keyboard-nav .btn-icon:focus-visible {
@@ -3315,7 +3271,7 @@ index 0cae7e9..d34c56e 100644
    assert.equal(shows.isShowView("show:lost"), true);
    assert.equal(shows.isShowView("all"), false);
 diff --git a/app/tests/web-share-app-ui.cjs b/app/tests/web-share-app-ui.cjs
-index b1d2195..f108acc 100644
+index e4d8232..792219d 100644
 --- a/app/tests/web-share-app-ui.cjs
 +++ b/app/tests/web-share-app-ui.cjs
 @@ -174,8 +174,8 @@ test("every class the page uses is styled", () => {
@@ -3442,7 +3398,7 @@ index 1ae22e1..d0af50e 100644
    // Gateway integration doc covers expected Phase 3 interface
    for (const needle of [
 diff --git a/app/tests/web-share-viewer.cjs b/app/tests/web-share-viewer.cjs
-index 6441e8f..2dd35c7 100644
+index 031ece4..d6f7b87 100644
 --- a/app/tests/web-share-viewer.cjs
 +++ b/app/tests/web-share-viewer.cjs
 @@ -16,7 +16,6 @@ const distMain = process.env.LUMEX_DIST_MAIN
@@ -3471,7 +3427,7 @@ index 6441e8f..2dd35c7 100644
  // ---------- Route allowlist ----------
  
  test("viewer route allowlist admits only the browser player's routes, with the right permission", () => {
-@@ -319,62 +307,6 @@ test("every principal is a viewer; transfer permissions are reserved for a disab
+@@ -320,62 +308,6 @@ test("every principal is a viewer; transfer permissions are reserved for a disab
    for (const role of ["owner", "__proto__", "constructor", "toString"]) assert.equal(roleCan(role, "browse"), false);
  });
  
@@ -3534,7 +3490,7 @@ index 6441e8f..2dd35c7 100644
  // ---------- Projection ----------
  
  const POLLUTED_LIBRARY = {
-@@ -401,7 +333,7 @@ const BROWSER_MOVIE_KEYS = new Set([
+@@ -402,7 +334,7 @@ const BROWSER_MOVIE_KEYS = new Set([
    "rating", "addedAt", "episode", "favorite", "inWatchlist", "resumeSec", "watched",
  ]);
  
@@ -3543,7 +3499,7 @@ index 6441e8f..2dd35c7 100644
    const synced = projectBrowserLibrary(POLLUTED_LIBRARY);
    assert.deepEqual(Object.keys(synced).sort(), ["continueWatching", "homeShelves", "movies", "watchlist"]);
    assert.deepEqual(synced.movies.map((m) => m.id), ["m1", "m2"]);
-@@ -410,30 +342,18 @@ test("catalog projection keeps only browser fields, synced lists and shelves, or
+@@ -411,30 +343,18 @@ test("catalog projection keeps only browser fields, synced lists and shelves, or
    }
    assert.equal(synced.movies[0].favorite, true, "synced favorite preserved");
    assert.equal(synced.movies[0].inWatchlist, true, "synced watchlist flag preserved");
@@ -3578,7 +3534,7 @@ index 6441e8f..2dd35c7 100644
  });
  
  test("movie info projection drops incoming remembered tracks and unknown fields, keeps validated source video", () => {
-@@ -494,42 +414,29 @@ function fakeCatalog(shared = ["m1", "m2"]) {
+@@ -495,42 +415,29 @@ function fakeCatalog(shared = ["m1", "m2"]) {
    return catalog;
  }
  
@@ -3630,7 +3586,7 @@ index 6441e8f..2dd35c7 100644
    const expectErr = (fn, status) => assert.rejects(fn, (e) => e instanceof ViewerApiError && e.status === status);
    await expectErr(() => svc.setListMembership(SESSION, "favorite", { movieId: "gone", on: true }), 404);
    await expectErr(() => svc.setListMembership(SESSION, "favorite", { movieId: "m1", on: true, profileId: "other" }), 400);
-@@ -538,12 +445,11 @@ test("viewer service: session, library and list writes work with synced writers
+@@ -539,12 +446,11 @@ test("viewer service: session, library and list writes work with synced writers
    await expectErr(() => svc.setListMembership(SESSION, "__proto__", { movieId: "m1", on: true }), 404);
    await expectErr(() => svc.setListMembership({ ...SESSION, role: "admin" }, "favorite", { movieId: "m1", on: true }), 403);
    await assert.rejects(svc.library({ ...SESSION, role: "admin" }), (e) => e.status === 403);
@@ -3711,7 +3667,7 @@ index 3abb61f..f1ccd33 100644
    "lumexlumexlumex", "lumexpassword", "trustno1trustno1", "000000000000", "111111111111", "abc123abc123",
    "football1234", "monkey123456", "dragon123456", "sunshine1234", "princess1234", "baseball1234",
 diff --git a/server/app.py b/server/app.py
-index 2c3162d..c777505 100644
+index 3078f37..02fbd67 100644
 --- a/server/app.py
 +++ b/server/app.py
 @@ -442,20 +442,6 @@ def sync_drive_activity(payload: DriveActivitySyncRequest):
@@ -3808,8 +3764,8 @@ index 2c3162d..c777505 100644
 -    return {"ok": True, "posterKey": pkey}
  
  
- _HOME_SHELF_IDS = ("because", "tonight", "premium", "recent", "rated", "rewatch", "forgotten", "random")
-@@ -1440,15 +1419,6 @@ def _preferences(payload, seed=False):
+ _HOME_SHELF_IDS = ("because", "tonight", "spotlight", "recent", "rated", "rewatch", "forgotten", "random")
+@@ -1446,15 +1425,6 @@ def _preferences(payload, seed=False):
                  f"INSERT INTO kv_state (key, value) VALUES (%s, %s) ON CONFLICT (key) {conflict}",
                  (f"preference:{key}", Jsonb(value)),
              )
@@ -3825,7 +3781,7 @@ index 2c3162d..c777505 100644
  
  
  def _event_time(raw):
-@@ -1619,7 +1589,6 @@ def create_folder(payload: dict[str, Any]):
+@@ -1625,7 +1595,6 @@ def create_folder(payload: dict[str, Any]):
      with db_connection() as conn:
          # Tombstones keep delayed/offline creates from reviving deleted folders.
          conn.execute("INSERT INTO movie_folders (id, name) VALUES (%s, %s) ON CONFLICT DO NOTHING", (folder_id, name))
@@ -3833,7 +3789,7 @@ index 2c3162d..c777505 100644
  
  
  def rename_folder(payload: dict[str, Any]):
-@@ -1627,7 +1596,6 @@ def rename_folder(payload: dict[str, Any]):
+@@ -1633,7 +1602,6 @@ def rename_folder(payload: dict[str, Any]):
      with db_connection() as conn:
          conn.execute("UPDATE movie_folders SET name = %s WHERE id = %s AND NOT deleted AND name IS DISTINCT FROM %s",
                       (name, folder_id, name))
@@ -3841,7 +3797,7 @@ index 2c3162d..c777505 100644
  
  
  def delete_folder(payload: dict[str, Any]):
-@@ -1636,7 +1604,6 @@ def delete_folder(payload: dict[str, Any]):
+@@ -1642,7 +1610,6 @@ def delete_folder(payload: dict[str, Any]):
          conn.execute("""INSERT INTO movie_folders (id, name, deleted) VALUES (%s, '', TRUE)
                          ON CONFLICT (id) DO UPDATE SET deleted = TRUE WHERE NOT movie_folders.deleted""", (folder_id,))
          conn.execute("DELETE FROM movie_folder_members WHERE folder_id = %s", (folder_id,))
@@ -3849,7 +3805,7 @@ index 2c3162d..c777505 100644
  
  
  def folder_member(payload: dict[str, Any]):
-@@ -1651,7 +1618,6 @@ def folder_member(payload: dict[str, Any]):
+@@ -1657,7 +1624,6 @@ def folder_member(payload: dict[str, Any]):
                              ON CONFLICT DO NOTHING""", (movie_path, folder_id, movie_path))
          else:
              conn.execute("DELETE FROM movie_folder_members WHERE folder_id = %s AND path = %s", (folder_id, movie_path))
@@ -3857,7 +3813,7 @@ index 2c3162d..c777505 100644
  
  
  WATCHLIST_ID_RE = re.compile(r"^(?:tmdb:[1-9]\d{0,9}|lib:[0-9a-f]{16})$")
-@@ -1755,7 +1721,6 @@ def upsert_watchlist_item(payload: dict[str, Any]):
+@@ -1761,7 +1727,6 @@ def upsert_watchlist_item(payload: dict[str, Any]):
              """,
              (item_id, tmdb_id, title, original_title, year, poster_url, rating, note, added_at, sort_order, event_at),
          )
@@ -3865,7 +3821,7 @@ index 2c3162d..c777505 100644
  
  
  def remove_watchlist_item(payload: dict[str, Any]):
-@@ -1774,7 +1739,6 @@ def remove_watchlist_item(payload: dict[str, Any]):
+@@ -1780,7 +1745,6 @@ def remove_watchlist_item(payload: dict[str, Any]):
              """,
              (item_id, event_at),
          )
@@ -3873,7 +3829,7 @@ index 2c3162d..c777505 100644
  
  
  def reorder_watchlist(payload: dict[str, Any]):
-@@ -1801,7 +1765,6 @@ def reorder_watchlist(payload: dict[str, Any]):
+@@ -1807,7 +1771,6 @@ def reorder_watchlist(payload: dict[str, Any]):
                  """,
                  pairs,
              )
@@ -3881,7 +3837,7 @@ index 2c3162d..c777505 100644
  
  
  def upsert_discover_feedback(payload: dict[str, Any]):
-@@ -1833,7 +1796,6 @@ def upsert_discover_feedback(payload: dict[str, Any]):
+@@ -1839,7 +1802,6 @@ def upsert_discover_feedback(payload: dict[str, Any]):
              """,
              (tmdb_id, kind, liked, title, year, poster_url, deleted, event_at),
          )
@@ -3889,7 +3845,7 @@ index 2c3162d..c777505 100644
  
  
  def _migrate_watchlist(payload: dict[str, Any]):
-@@ -1923,7 +1885,6 @@ def _sync_playback_tracks(payload: dict[str, Any]):
+@@ -1929,7 +1891,6 @@ def _sync_playback_tracks(payload: dict[str, Any]):
              """,
              (rel, Jsonb(audio) if audio is not None else None, Jsonb(subtitle) if subtitle is not None else None, event),
          )
@@ -3897,7 +3853,7 @@ index 2c3162d..c777505 100644
  
  
  def _sync_track_name(payload: dict[str, Any]):
-@@ -1946,7 +1907,6 @@ def _sync_track_name(payload: dict[str, Any]):
+@@ -1952,7 +1913,6 @@ def _sync_track_name(payload: dict[str, Any]):
              """,
              (rel, key, kind, Jsonb(track), _media_text(name, 80), event),
          )
@@ -3905,7 +3861,7 @@ index 2c3162d..c777505 100644
  
  
  def _sync_subtitle_appearance(payload: dict[str, Any]):
-@@ -1962,7 +1922,6 @@ def _sync_subtitle_appearance(payload: dict[str, Any]):
+@@ -1968,7 +1928,6 @@ def _sync_subtitle_appearance(payload: dict[str, Any]):
              """,
              (Jsonb(cleaned),),
          )
@@ -3913,7 +3869,7 @@ index 2c3162d..c777505 100644
  
  
  def _migrate_playback_settings(payload: dict[str, Any]):
-@@ -2031,7 +1990,8 @@ def exchange(payload: dict[str, Any]):
+@@ -2037,7 +1996,8 @@ def exchange(payload: dict[str, Any]):
          "/api/playback-settings/tracks": _sync_playback_tracks,
          "/api/playback-settings/track-names": _sync_track_name,
          "/api/playback-settings/subtitle-appearance": _sync_subtitle_appearance,
@@ -3924,7 +3880,7 @@ index 2c3162d..c777505 100644
          "/api/library/reconcile": _reconcile_library,
          "/api/library/remove": remove_library_file, "/api/library/space": _sync_space,
 diff --git a/server/test_sync.py b/server/test_sync.py
-index 17a0675..1f776cb 100644
+index 8005492..c812cf8 100644
 --- a/server/test_sync.py
 +++ b/server/test_sync.py
 @@ -119,7 +119,6 @@ class ConditionalReadTests(unittest.TestCase):
@@ -3935,7 +3891,7 @@ index 17a0675..1f776cb 100644
          self.assertEqual(self.client.post("/api/drive-activity/sync", json={"events": []}).status_code, 401)
          bad = {"events": [{"id": "not-a-uuid", "buckets": [{"minute": 60000, "read": -1, "upload": 0}]}]}
          self.assertEqual(self.client.post("/api/drive-activity/sync", headers=self.headers, json=bad).status_code, 422)
-@@ -981,11 +980,6 @@ class SyncTests(unittest.TestCase):
+@@ -987,11 +986,6 @@ class SyncTests(unittest.TestCase):
          self.assertEqual(second.status_code, 200, second.text)
          self.assertEqual(second.json()["buckets"], [{"minute": minute_ms, "read": 750, "upload": 1500}])
  
@@ -3948,7 +3904,7 @@ index 17a0675..1f776cb 100644
          hb1 = self.client.post("/api/transfers/heartbeat", headers=self.headers, json={
              "deviceId": "mac-studio",
 diff --git a/tv/tizen/css/tv.css b/tv/tizen/css/tv.css
-index b0227f7..b7095ff 100644
+index fae9aec..b7095ff 100644
 --- a/tv/tizen/css/tv.css
 +++ b/tv/tizen/css/tv.css
 @@ -13,7 +13,6 @@
@@ -3967,17 +3923,7 @@ index b0227f7..b7095ff 100644
    --on-accent: #111111;
    --green: #34d399;
    --yellow: #fbbf24;
-@@ -88,8 +86,7 @@ button {
-   visibility: visible;
- }
- 
--body.is-playing,
--body.is-playing html {
-+body.is-playing {
-   background: transparent;
- }
- 
-@@ -537,18 +534,6 @@ body.is-old-tv .ambient-glow {
+@@ -536,18 +534,6 @@ body.is-old-tv .ambient-glow {
    padding: 0 14px;
  }
  
@@ -3996,7 +3942,7 @@ index b0227f7..b7095ff 100644
  .tabs [data-action="phone"] {
    margin-left: auto;
  }
-@@ -606,38 +591,10 @@ body.is-old-tv .ambient-glow {
+@@ -605,38 +591,10 @@ body.is-old-tv .ambient-glow {
    object-position: left bottom;
  }
  
@@ -4035,7 +3981,7 @@ index b0227f7..b7095ff 100644
  .detail-overview {
    margin: 18px 0 0;
    color: rgba(255, 255, 255, 0.86);
-@@ -1422,10 +1379,6 @@ body.is-old-tv .ambient-glow {
+@@ -1421,10 +1379,6 @@ body.is-old-tv .ambient-glow {
    pointer-events: none;
  }
  
@@ -4047,7 +3993,7 @@ index b0227f7..b7095ff 100644
    -webkit-flex-shrink: 0;
    flex-shrink: 0;
 diff --git a/tv/tizen/js/app.js b/tv/tizen/js/app.js
-index 3fdfa38..f24f0f0 100644
+index 9cb2441..f24f0f0 100644
 --- a/tv/tizen/js/app.js
 +++ b/tv/tizen/js/app.js
 @@ -735,7 +735,6 @@
@@ -4058,24 +4004,6 @@ index 3fdfa38..f24f0f0 100644
      if (tab === "home") scheduleVisibleImages($("shelves"));
      if (tab === "movies") renderMovies();
      if (tab === "search") scheduleVisibleImages($("searchGrid"));
-@@ -2346,16 +2345,7 @@
-     applyReducedMotion(api.pref("reducedMotion", defaultReducedMotion));
-     // The IndexedDB backup brings back saved computers when the TV dropped localStorage.
-     api.restoreSettings().then(function () {
--      document.addEventListener("visibilitychange", function () {
--      if (document.hidden) {
--        stopDetailBackdropRotation();
--      } else {
--        scheduleDetailBackdropRotation();
--        refreshSyncedLibrary();
--      }
--    });
--
--    applyReducedMotion(api.pref("reducedMotion", defaultReducedMotion));
-+      applyReducedMotion(api.pref("reducedMotion", defaultReducedMotion));
-       if (api.listHosts().length) start();
-       else showSetup(api.droppedOutsideHost ? LAN_ONLY + " Then pair again." : "");
-     });
 diff --git a/tv/tizen/js/engine.js b/tv/tizen/js/engine.js
 index a5cd77a..9f44ea7 100644
 --- a/tv/tizen/js/engine.js
