@@ -32,7 +32,6 @@ export interface QuitConfirmRequest {
 
 export interface QuitConfirmContent {
   title: string;
-  heading: string;
   message: string;
   backgroundHint: string;
   quitLabel: string;
@@ -47,7 +46,6 @@ export function buildQuitConfirmContent(req: QuitConfirmRequest): QuitConfirmCon
   if (req.hasTransfers && req.hasBrowserShare) {
     return {
       title: "Lumex is active",
-      heading: "Quit Lumex?",
       message:
         "Lumex has active transfers and browser access running. Quitting will cancel active transfers, stop browser access, and sign out active browser sessions.",
       backgroundHint: "Run in background to hide the window and keep transfers and browser access running from the tray.",
@@ -60,7 +58,6 @@ export function buildQuitConfirmContent(req: QuitConfirmRequest): QuitConfirmCon
   if (req.hasBrowserShare) {
     return {
       title: "Browser access is running",
-      heading: "Quit Lumex?",
       message:
         "Browser access is currently running. Quitting will stop browser access and sign out active browser sessions.",
       backgroundHint: "Run in background to hide the window and keep browser access running from the tray.",
@@ -72,7 +69,6 @@ export function buildQuitConfirmContent(req: QuitConfirmRequest): QuitConfirmCon
 
   return {
     title: "Lumex transfers in progress",
-    heading: "Quit Lumex?",
     message: "Lumex has active downloads or uploads. Quitting will cancel active and queued transfers.",
     backgroundHint: "Run in background to hide the window and keep transferring from the tray.",
     quitLabel: "Quit and cancel transfers",

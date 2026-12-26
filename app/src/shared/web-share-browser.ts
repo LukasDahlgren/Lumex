@@ -9,27 +9,16 @@ import type {
   WebShareStreamToken,
 } from "./web-share-protocol";
 
-export type BrowserRole = "viewer" | "admin";
+export type BrowserRole = "viewer";
 export type BrowserPermission =
-  | "browse" | "play" | "editFavorites" | "editWatchlist"
-  | "viewTransfers" | "upload" | "cancelTransfer";
+  | "browse" | "play" | "editFavorites" | "editWatchlist";
 
-// Admin capabilities are reserved for a future authenticated administrator.
-// Neither role grants storage management. No network or legacy canUpload override.
+// Viewers never manage storage or transfers.
 export const WEB_SHARE_PERMISSIONS = Object.freeze({
   viewer: Object.freeze(["browse", "play", "editFavorites", "editWatchlist"] as const),
-  admin: Object.freeze(["browse", "play", "editFavorites", "editWatchlist",
-    "viewTransfers", "upload", "cancelTransfer"] as const),
 } satisfies Record<BrowserRole, readonly BrowserPermission[]>);
 
 export const WEB_SHARE_PROFILE_ID = "shared";
-
-// Host-only state. Profile IDs are independent of credentials and session lifetimes.
-export interface BrowserProfile {
-  readonly profileId: string;
-  readonly favorites: readonly string[];
-  readonly watchlist: readonly string[];
-}
 
 // Gateway-to-host context after service authentication. Never accept these fields from browser JSON.
 // sessionId identifies a revocable session, not the secret cookie. Times are Unix milliseconds.
@@ -126,10 +115,9 @@ export interface BrowserPlaybackAdmission {
 }
 
 // No secrets, hostname or machine-specific paths in shared configuration.
-// Viewer playback shares account history. Admin remains unavailable.
+// Viewer playback shares account history.
 export interface WebShareBrowserConfig {
   readonly publicAccessEnabled: boolean;
-  readonly adminEnabled: false;
   readonly historyEnabled: true;
   readonly maxStreams: number;
   readonly maxTranscodes: number;
@@ -149,7 +137,6 @@ export interface WebShareBrowserConfig {
 const minute = 60_000;
 export const WEB_SHARE_BROWSER_DEFAULTS = Object.freeze({
   publicAccessEnabled: false,
-  adminEnabled: false,
   historyEnabled: true,
   maxStreams: 4,
   maxTranscodes: 1,

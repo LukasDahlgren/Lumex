@@ -203,7 +203,6 @@ const state = {
   continueIds: [],
   watchlistIds: [],
   screens: [],
-  transfers: [],
   selectedScreenId: readStoredScreen(),
   query: "",
   // The sidebar list on show: "all" (Home), "continue", "favorites", "watchlist", "recent", "unwatched".
@@ -248,8 +247,7 @@ function clearSessionUi() {
   $("standbyPlayerFrame")?.remove();
   closeDetail(false);
   setMenuOpen(false);
-  setTransfersOpen(false);
-  for (const id of ["settingsDialog", "screenDialog", "downloadDialog", "connectDialog", "uploadDialog"]) {
+  for (const id of ["settingsDialog", "screenDialog", "downloadDialog", "connectDialog"]) {
     const dlg = $(id);
     if (dlg && dlg.open) dlg.close();
   }
@@ -258,7 +256,6 @@ function clearSessionUi() {
   state.watchlistIds = [];
   state.homeShelves = [];
   state.screens = [];
-  state.transfers = [];
   state.rendered = [];
   state.detailId = "";
   state.page = null;
@@ -545,181 +542,6 @@ const canEdit = () => state.capabilities.isBrowser
   : Boolean(state.session?.paired) && state.session?.guest !== true;
 const canEditFavorites = () => state.capabilities.canEditFavorites;
 const canEditWatchlist = () => state.capabilities.canEditWatchlist;
-const canViewTransfers = () => state.capabilities.canViewTransfers;
-const canUpload = () => state.capabilities.canUpload;
-const canCancelTransfer = () => state.capabilities.canCancelTransfer;
-
-// ---------- URL Uploads & Live Transfers (reserved for future administrator access) ----------
-
-function syncUploadUi() {
-  const allowUpload = canUpload();
-  const allowTransfers = canViewTransfers();
-  $("addMovieBtn").hidden = !allowUpload;
-  $("transfersWrap").hidden = !allowTransfers;
-  if (!allowTransfers) {
-    state.transfers = [];
-    setTransfersOpen(false);
-    $("meBadge").hidden = true;
-  }
-  if (!allowUpload && $("uploadDialog").open) {
-    $("uploadDialog").close();
-  }
-}
-
-function setTransfersOpen(open) {
-  const show = Boolean(open) && canViewTransfers();
-  $("transfersPopover").hidden = !show;
-  $("transfersBtn").setAttribute("aria-expanded", String(show));
-}
-
-function renderTransfers() {
-  if (!canViewTransfers()) return;
-  const list = Array.isArray(state.transfers) ? state.transfers : [];
-  const activeCount = list.filter((t) => t.status === "queued" || t.status === "running" || t.status === "paused").length;
-  const badge = $("transfersBadge");
-  badge.hidden = activeCount === 0;
-  badge.textContent = String(activeCount);
-  $("meBadge").hidden = activeCount === 0;
-  $("meBadge").textContent = String(activeCount);
-
-  const summary = $("transfersSummary");
-  if (activeCount > 0) summary.textContent = `${activeCount} active`;
-  else if (list.length > 0) summary.textContent = `${list.length} recent`;
-  else summary.textContent = "";
-
-  const container = $("transfersList");
-  if (!list.length) container.replaceChildren(view.buildTransfersEmpty(document));
-  else container.replaceChildren(...list.map((transfer) => view.buildTransferRow(document, transfer)));
-  refreshMePage();
-}
-
-function revokeTransferCapabilities() {
-  if (!state.session) return;
-  if (Array.isArray(state.session.permissions)) {
-    state.session = {
-      ...state.session,
-      permissions: state.session.permissions.filter((p) => p !== "viewTransfers" && p !== "upload" && p !== "cancelTransfer"),
-    };
-  } else {
-    state.session.canUpload = false;
-  }
-  state.capabilities = getSessionCapabilities(state.session);
-  syncUploadUi();
-}
-
-async function loadTransfers() {
-  if (!canViewTransfers()) return;
-  try {
-    state.transfers = await lumex.getTransfers();
-    renderTransfers();
-  } catch (err) {
-    if (err?.status === 401) return handleAuthLost(err);
-    if (err?.status === 403) revokeTransferCapabilities();
-  }
-}
-
-function describeUploadError(code) {
-  switch (code) {
-    case "invalid_url":
-      return "Enter a valid http:// or https:// direct video URL.";
-    case "invalid_filename":
-      return "Use a valid video filename without path separators (for example Movie.mkv or Movie.mp4).";
-    case "forbidden":
-      return "This device does not have upload permission. Enable uploads on the Lumex host.";
-    default:
-      return "Could not start the upload. Check the URL and try again.";
-  }
-}
-
-function showUploadError(message, focusId) {
-  $("uploadError").textContent = message;
-  $("uploadError").hidden = false;
-  if (focusId) $(focusId).focus();
-}
-
-function openUploadDialog() {
-  if (!canUpload()) return;
-  setMenuOpen(false);
-  setTransfersOpen(false);
-  $("uploadForm").reset();
-  $("uploadError").hidden = true;
-  if (!$("uploadDialog").open) $("uploadDialog").showModal();
-  $("uploadUrlInput").focus();
-}
-
-async function submitUpload(e) {
-  e.preventDefault();
-  if (!canUpload()) return;
-  $("uploadError").hidden = true;
-  const url = $("uploadUrlInput").value.trim();
-  const filename = $("uploadFilenameInput").value.trim();
-  const deepClean = $("uploadDeepClean").checked;
-  if (!url) return showUploadError("Enter a direct video URL.", "uploadUrlInput");
-
-  const submit = $("uploadSubmitBtn");
-  submit.disabled = true;
-  submit.textContent = "Starting…";
-  try {
-    await lumex.uploadUrl({
-      url,
-      ...(filename ? { filename } : {}),
-      ...(deepClean ? { deepClean: true } : {}),
-    });
-    $("uploadDialog").close();
-    showToast("Upload started", "ok");
-    if (canViewTransfers()) {
-      setTransfersOpen(true);
-      void loadTransfers();
-    }
-  } catch (err) {
-    if (err?.status === 401) return handleAuthLost(err);
-    if (err?.status === 403) {
-      revokeTransferCapabilities();
-      showToast(describeUploadError("forbidden"), "error");
-      return;
-    }
-    showUploadError(describeUploadError(err?.code), err?.code === "invalid_filename" ? "uploadFilenameInput" : "uploadUrlInput");
-  } finally {
-    submit.disabled = false;
-    submit.textContent = "Start upload";
-  }
-}
-
-function bindUploadUi() {
-  $("addMovieBtn").addEventListener("click", openUploadDialog);
-  $("uploadDialogClose").addEventListener("click", () => $("uploadDialog").close());
-  $("uploadCancelBtn").addEventListener("click", () => $("uploadDialog").close());
-  $("uploadForm").addEventListener("submit", submitUpload);
-  $("transfersBtn").addEventListener("click", (e) => {
-    e.stopPropagation();
-    if (!canViewTransfers()) return;
-    const next = $("transfersPopover").hidden;
-    setMenuOpen(false);
-    setTransfersOpen(next);
-    if (next) void loadTransfers();
-  });
-  $("transfersList").addEventListener("click", (e) => {
-    const btn = e.target.closest("button[data-cancel-job]");
-    if (btn) void cancelTransferFrom(btn);
-  });
-}
-
-/** A transfer's Stop button, in the sidebar popover or on the Me page. */
-async function cancelTransferFrom(btn) {
-  if (!canCancelTransfer() || btn.disabled) return;
-  const jobId = btn.dataset.cancelJob;
-  if (!jobId) return;
-  btn.disabled = true;
-  try {
-    await lumex.cancelTransfer(jobId);
-    showToast("Transfer stopped", "info");
-    void loadTransfers();
-  } catch (err) {
-    if (err?.status === 401) return handleAuthLost(err);
-    btn.disabled = false;
-    showToast(err?.code === "forbidden" ? "Only transfers on this host can be stopped." : "Could not stop transfer.", "error");
-  }
-}
 
 // ---------- Toast ----------
 
@@ -807,7 +629,7 @@ function renderSidebar() {
 
 /**
  * The Me page: the Library lists and the sidebar footer's settings, as rows. Labels and visibility
- * come from the sidebar's own controls, which enterHome/syncUploadUi/renderScreenChip keep current.
+ * come from the sidebar's own controls, which enterHome/renderScreenChip keep current.
  */
 function mePage() {
   const allowHistory = state.capabilities.allowHistory;
@@ -825,20 +647,10 @@ function mePage() {
     settings.push({ action: "screen", label: "Play on", iconName: "tv", detail: screen ? screen.name : "No screens", online: Boolean(screen?.online) });
   }
   if (!$("connectPhoneBtn").hidden) settings.push({ action: "connect-phone", label: "Connect phone", iconName: "phone" });
-  if (canUpload()) settings.push({ action: "add-movie", label: "Add movie", iconName: "plus" });
   settings.push({ action: "settings", label: "Subtitle appearance", iconName: "captions" });
   if (!$("modeLink").hidden) {
     settings.push({ href: $("modeLink").getAttribute("href") || "/remote", label: $("modeLinkLabel").textContent, iconName: "playCircle" });
   }
-
-  const transfers = canViewTransfers()
-    ? {
-        summary: $("transfersSummary").textContent,
-        nodes: state.transfers.length
-          ? state.transfers.map((transfer) => view.buildTransferRow(document, transfer))
-          : [view.buildTransfersEmpty(document)],
-      }
-    : null;
 
   const status = $("connectionStatus");
   return view.buildMePage(document, {
@@ -850,12 +662,11 @@ function mePage() {
     },
     lists,
     settings,
-    transfers,
     signOut: $("disconnectBtnLabel").textContent,
   });
 }
 
-/** Re-renders Me when something it shows changes (screens, transfers, the connection). */
+/** Re-renders Me when something it shows changes (screens, the connection). */
 function refreshMePage() {
   if (state.view === "me" && !state.query.trim() && !state.detailId) renderHome();
 }
@@ -863,7 +674,6 @@ function refreshMePage() {
 function runMeAction(action) {
   if (action === "screen") openScreenDialog();
   else if (action === "connect-phone") openConnectDialog();
-  else if (action === "add-movie") openUploadDialog();
   else if (action === "settings") $("settingsBtn").click();
   else if (action === "sign-out") $("disconnectBtn").click();
 }
@@ -1782,8 +1592,6 @@ function bindEvents() {
     if (meView) return setView(meView.dataset.meView);
     const meAction = e.target.closest("button[data-me-action]");
     if (meAction) return runMeAction(meAction.dataset.meAction);
-    const cancel = e.target.closest("button[data-cancel-job]");
-    if (cancel) return void cancelTransferFrom(cancel);
     const retry = e.target.closest('[data-action="retry-library"]');
     if (retry) {
       if (state.session) void loadLibrary();
@@ -1871,12 +1679,10 @@ function bindEvents() {
 
   $("menuBtn").addEventListener("click", (e) => {
     e.stopPropagation();
-    setTransfersOpen(false);
     setMenuOpen($("menu").hidden);
   });
   document.addEventListener("click", (e) => {
     if (!$("menu").hidden && !e.target.closest(".menu-wrap")) setMenuOpen(false);
-    if (!$("transfersPopover").hidden && !e.target.closest(".transfers-wrap")) setTransfersOpen(false);
   });
 
   document.addEventListener("keydown", (e) => {
@@ -1886,7 +1692,6 @@ function bindEvents() {
       $("downloadDialog").open ||
       $("pairDialog").open ||
       $("connectDialog").open ||
-      $("uploadDialog").open ||
       $("playerFrame")
     ) return;
     const inInput = /^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName || "");
@@ -1895,7 +1700,6 @@ function bindEvents() {
       focusSearch();
     } else if (e.key === "Escape") {
       if (!$("menu").hidden) setMenuOpen(false);
-      else if (!$("transfersPopover").hidden) setTransfersOpen(false);
       else if (inInput && state.query) setQuery("");
       else if (document.body.classList.contains("sidebar-open")) setSidebarOpen(false);
       else if (state.detailId) navigateBack();
@@ -1972,7 +1776,6 @@ function bindEvents() {
     if (!state.session) return;
     scheduleBackdropRotation();
     loadLibrary();
-    if (canViewTransfers()) void loadTransfers();
     if (state.capabilities.usePrefetch) {
       const item = state.detailId && byId().get(state.detailId);
       if (item) prefetcher.detailOpened(item, () => state.detailId === item.id && !$("playerFrame"));
@@ -2041,7 +1844,6 @@ async function init() {
   bindEvents();
   bindPairDialog();
   bindConnectDialog();
-  bindUploadUi();
   // Strip any QR secret from the address bar before anything can record it.
   initialLink = takeLinkSecret();
   await initSession();
@@ -2059,7 +1861,7 @@ async function enterHome(session) {
   $("connectionStatus").hidden = !caps.useEvents;
   $("disconnectBtnLabel").textContent = caps.isBrowser ? "Sign out" : "Disconnect";
   if (caps.isBrowser) {
-    $("menuDeviceName").textContent = caps.isAdmin ? "Administrator" : "Shared viewer";
+    $("menuDeviceName").textContent = "Shared viewer";
     $("menuHostName").textContent = "Shared library";
     $("avatarInitial").textContent = "L";
   } else {
@@ -2067,12 +1869,10 @@ async function enterHome(session) {
     $("menuHostName").textContent = `${session.guest ? "Guest · " : ""}Streaming from ${session.hostName || "Lumex"}`;
     $("avatarInitial").textContent = (session.deviceName || "L").trim().charAt(0).toUpperCase() || "L";
   }
-  syncUploadUi();
 
   const screens = caps.allowRemoteControls ? getScreens().catch(() => []) : Promise.resolve([]);
   await loadLibrary();
   if (!state.session) return;
-  if (canViewTransfers()) void loadTransfers();
   const list = await screens;
   state.screens = Array.isArray(list) ? list : [];
   renderScreenChip();
@@ -2089,11 +1889,6 @@ function startEvents(session) {
     onScreens: (next) => {
       state.screens = next;
       renderScreenChip();
-    },
-    onTransfers: (next) => {
-      if (!canViewTransfers()) return;
-      state.transfers = Array.isArray(next) ? next : [];
-      renderTransfers();
     },
     onLibrary: () => {
       void loadLibrary();

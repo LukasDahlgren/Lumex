@@ -1,3 +1,5 @@
+import { AsyncSemaphore } from "./async-semaphore";
+import { tmdbRecords } from "./tmdb-client";
 import { enrichSimilar, relatedRequests, type RelatedRequest } from "./movie-affinity";
 import { TMDB_API_KEY, utcNowIso } from "./config";
 import { getProgress } from "./cloud-sync";
@@ -56,34 +58,7 @@ const TMDB_CONCURRENCY = 4;
 const REFRESH_COOLDOWN_MS = 5 * 60 * 1000;
 const TMDB_IMAGE_PATH_RE = /^\/\w[\w.-]*$/;
 
-class AsyncSemaphore {
-  private active = 0;
-  private queue: Array<() => void> = [];
-
-  constructor(private readonly maxConcurrency: number) {}
-
-  async run<T>(fn: () => Promise<T>): Promise<T> {
-    if (this.active >= this.maxConcurrency) {
-      await new Promise<void>((resolve) => this.queue.push(resolve));
-    }
-    this.active += 1;
-    try {
-      return await fn();
-    } finally {
-      this.active -= 1;
-      const next = this.queue.shift();
-      if (next) next();
-    }
-  }
-}
-
 const tmdbSem = new AsyncSemaphore(TMDB_CONCURRENCY);
-
-function tmdbRecords(value: unknown): Record<string, unknown>[] {
-  return Array.isArray(value)
-    ? value.filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === "object"))
-    : [];
-}
 
 function isRateLimitError(err: unknown): boolean {
   const status = (err as { status?: unknown } | null)?.status;

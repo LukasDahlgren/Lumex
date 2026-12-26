@@ -595,6 +595,7 @@ test("TV app config.xml and index.html reference what the package needs", () => 
   assert.match(config, new RegExp(`id="${pkg}\\.[A-Za-z0-9]+"`));
   assert.match(config, /privilege\/tv\.inputdevice/);
   assert.match(config, /privilege\/avplay/);
+  assert.match(config, /developer\.samsung\.com\/privilege\/network\.public/, "reads the TV's own address");
   const html = fs.readFileSync(path.join(TV_DIR, "index.html"), "utf8");
   for (const file of tvScripts) assert.match(html, new RegExp(`src="js/${file}"`), `${file} is loaded`);
   const ids = new Set([...html.matchAll(/id="([^"]+)"/g)].map((m) => m[1]));
@@ -1241,16 +1242,6 @@ test("TV hosts: a legacy IndexedDB backup restores as a saved computer; an expli
   assert.equal(ctxApi.api.paired, false);
 });
 
-test("TV app: Setup, Settings and the offline banner have the saved-computer controls", () => {
-  const html = fs.readFileSync(path.join(TV_DIR, "index.html"), "utf8");
-  for (const id of ["savedHosts", "savedHostList", "foundTitle", "searchAgain", "foundHostList", "setupCancel", "setupLead", "setHosts", "setAddHost", "offlineTitle", "offlineHint"]) {
-    assert.match(html, new RegExp(`id="${id}"`), `#${id}`);
-  }
-  assert.doesNotMatch(html, /id="setUnpair"/, "Disconnect lives on each computer's row");
-  const app = fs.readFileSync(path.join(TV_DIR, "js", "app.js"), "utf8");
-  assert.match(app, /api\.findOnlineHost\(\)/, "launch falls back to another saved computer");
-});
-
 test("tv:package without --profile or --tv assembles dist/tizen with flattened CSS", () => {
   const { execFileSync } = require("node:child_process");
   execFileSync(process.execPath, [path.resolve(__dirname, "../scripts/build-tizen.mjs")], { cwd: path.resolve(__dirname, ".."), stdio: "pipe" });
@@ -1440,10 +1431,6 @@ test("TV app: a saved computer with a new address is offered but gets no old cre
   await adding.advance(60000);
   assert.equal(adding.scans.length, 32);
   assert.ok(adding.scans.every((s) => s.state === "aborted"));
-});
-
-test("TV app: config.xml asks for the privilege that reads the TV's own address", () => {
-  assert.match(fs.readFileSync(path.join(TV_DIR, "config.xml"), "utf8"), /privilege name="http:\/\/developer\.samsung\.com\/privilege\/network\.public"/);
 });
 
 // Minimal DOM + fake-clock harness for app.js. `hostAnswers[server](path)` returns a JSON body, or throws
@@ -2370,6 +2357,64 @@ test("TV app: movie page rotates multiple backdrops and updates indicator dots",
   // Advance another 8s -> rotates to third backdrop.
   await app.advance(8000);
   assert.equal(navEl.children[2].classList.contains("is-active"), true);
+});
+
+test("TV app: a focused Continue Watching card and an open movie page warm the same steps, and stop when left", async () => {
+  const movie = (id) => ({ id, title: id, durationSec: 3600, resumeSec: 600, playable: true, addedAt: "2026-01-01", favorite: true });
+  const movies = [movie("m1"), movie("m2")];
+  const host = sharingHost("Mac", movies);
+  const app = createMultiHostAppHarness(
+    { hosts: [{ server: PC, credential: "pc", lastUsedAt: 2 }], activeServer: PC },
+    { [PC]: (p) => (p === "/api/library" ? { movies, continueWatching: ["m1", "m2"], watchlist: [] } : host(p)) }
+  );
+  await app.advance(10);
+  const { L } = app;
+  let log = [];
+  let holdInfo = null;
+  const note = (...parts) => { log.push(parts.join(" ")); };
+  Object.assign(L.api, {
+    prefetch: async (id, reason, extra) => note("prefetch", id, reason, ...(extra ? [`live@${extra.live.start}`] : [])),
+    cancelPrefetch: async (id) => note("cancel", id),
+    warmStreamToken: async (id) => { note("token", id); return { token: `t-${id}` }; },
+    warmMovie: async (id) => { note("info", id); if (holdInfo) await holdInfo; return { id }; },
+  });
+  L.player.liveParams = (m, info, start) => ({ start, id: info.id });
+  L.player.preprepareSpec = (m, info, token, start) => ({ url: `${info.id}?${token}`, startSec: start, opts: {} });
+  L.preprepareAvplay = (url, start) => note("prepare", url, start);
+  L.cancelPreprepareAvplay = () => note("unprepare");
+  const card = (id) => app.doc.querySelector('[data-shelf="continue"]').querySelector(`[data-id="${id}"]`);
+  const steps = (id, reason) => [`prefetch ${id} ${reason}`, `token ${id}`, `info ${id}`, `prefetch ${id} ${reason} live@600`, `prepare ${id}?t-${id} 600`];
+
+  card("m1").focus();
+  await app.advance(499);
+  assert.deepEqual(log.filter((l) => l.startsWith("prefetch")), [], "nothing before the dwell time");
+  log = [];
+  await app.advance(1);
+  assert.deepEqual(log, steps("m1", "hover"));
+
+  // Moving on stops m1's work, and a late answer for m2 is ignored after it is left too.
+  log = [];
+  let release;
+  holdInfo = new Promise((resolve) => { release = resolve; });
+  card("m2").focus();
+  assert.deepEqual(log, ["cancel m1", "unprepare"]);
+  await app.advance(500);
+  assert.deepEqual(log.slice(2), steps("m2", "hover").slice(0, 3));
+  log = [];
+  card("m1").focus();
+  release();
+  holdInfo = null;
+  await app.advance(499);
+  assert.deepEqual(log, ["cancel m2", "unprepare"]);
+
+  log = [];
+  app.doc.querySelector('[data-shelf="favorites"]').querySelector('[data-id="m2"]').click();
+  await app.advance(349);
+  log = [];
+  await app.advance(1);
+  assert.deepEqual(log, steps("m2", "page"));
+  await app.advance(1000);
+  assert.deepEqual(log, steps("m2", "page"), "the card's timer never fires behind the page");
 });
 
 test("TV player: PGS overlay renders transparent PNG cues without restarting stream or burning in", async () => {

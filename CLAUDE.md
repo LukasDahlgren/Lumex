@@ -15,7 +15,10 @@ Lumex is an Electron desktop media player/library (Windows and macOS) that strea
 - `npm run typecheck` – type check only.
 - `npm run dev` – build and launch with dev playback (Drive smoke tests; opens a window, so only when the user asks). On Windows it also rebuilds the native player when `native/windows` changed.
 - `npm run test:stream` – streaming, range, and cache regression tests. Run it after playback changes.
-- `npm run test:sharing` – every headless Web Share and gateway suite (about 40 s). Run it after sharing changes; `ship` runs it too, since GitHub CI does not.
+- `npm run test:sharing` – every headless Web Share and gateway suite (about 40 s). Run it after sharing changes.
+- `npm run test:all` – typecheck, one build, then every headless suite, the gateway and the server once (under a minute). The final check for a large change; `ship` runs it too. For a small change run only the suite that covers it.
+- `npm run test:server` – sync server tests on a throwaway PostgreSQL (needs `uv`).
+- `npm run setup:worktree` – run first in a new git worktree: installs packages and copies the built media tools, without which many tests skip.
 - Headless suites: `test:local`, `test:sync`, `test:updater`, `test:player`, `test:safety`. Window-launching (user-run only): `test:folders-ui`, `test:window-controls`, `test:mac-player`.
 - `npm run fixture:video` – generate a small local media fixture for routine player/UI smoke tests.
 

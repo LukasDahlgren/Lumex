@@ -119,27 +119,11 @@ function ensureDisplayHdrListeners(): void {
   }
 }
 
-function parseSmokeScreenshotArg(argv: string[]): string | null {
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i] || "";
-    if (arg.startsWith("--smoke-screenshot=")) {
-      const value = arg.slice("--smoke-screenshot=".length).trim();
-      return value ? path.resolve(value) : null;
-    }
-    if (arg === "--smoke-screenshot" && argv[i + 1]) {
-      const value = argv[i + 1].trim();
-      return value ? path.resolve(value) : null;
-    }
-  }
-  return null;
-}
-
-const SMOKE_SCREENSHOT_PATH = app.isPackaged ? null : parseSmokeScreenshotArg(process.argv);
-const START_IN_BROWSER_SHARE_MODE = !SMOKE_SCREENSHOT_PATH && hasBrowserShareArg(process.argv);
+const START_IN_BROWSER_SHARE_MODE = hasBrowserShareArg(process.argv);
 const HIDE_WINDOW_ON_STARTUP = START_IN_BROWSER_SHARE_MODE && !hasShowWindowArg(process.argv);
 
 function scheduleWindowsPlayerPrewarmOnce(): void {
-  if (windowsPlayerPrewarmed || SMOKE_SCREENSHOT_PATH) return;
+  if (windowsPlayerPrewarmed) return;
   windowsPlayerPrewarmed = true;
   // Let the library finish opening before the background Windows player starts.
   setTimeout(() => { if (!isQuitting) prewarmWindowsPlayer(); }, 5000).unref();
@@ -762,42 +746,6 @@ function buildApplicationMenu(): Menu {
   return Menu.buildFromTemplate(template);
 }
 
-function setupSmokeScreenshot(win: BrowserWindow, outPath: string): void {
-  let finished = false;
-
-  const failSafe = setTimeout(() => {
-    if (finished) return;
-    finished = true;
-    console.error("[smoke] Timed out waiting for window render");
-    cleanupBeforeQuit();
-    app.exit(1);
-  }, 20_000);
-
-  win.webContents.once("did-finish-load", () => {
-    setTimeout(async () => {
-      if (finished) return;
-      finished = true;
-      clearTimeout(failSafe);
-      try {
-        // Wait two animation frames so layout/fonts/cards have painted
-        await win.webContents.executeJavaScript(
-          "new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))",
-        );
-        const image = await win.webContents.capturePage();
-        fs.mkdirSync(path.dirname(outPath), { recursive: true });
-        fs.writeFileSync(outPath, image.toPNG());
-        console.log(`[smoke] Screenshot saved to ${outPath}`);
-        cleanupBeforeQuit();
-        app.exit(0);
-      } catch (err) {
-        console.error("[smoke] Screenshot failed:", err);
-        cleanupBeforeQuit();
-        app.exit(1);
-      }
-    }, 1500);
-  });
-}
-
 function trackTitlebarHover(win: BrowserWindow, headerHeight: number): void {
   let hovered = false;
   let timer: NodeJS.Timeout | undefined;
@@ -972,11 +920,9 @@ function createMainWindow(initialHtml?: string): BrowserWindow {
   win.on("unmaximize", () => scheduleSaveWindowState(win));
 
   win.on("close", (event) => {
-    if (!SMOKE_SCREENSHOT_PATH) {
-      saveWindowState(win);
-    }
+    saveWindowState(win);
 
-    if (isQuitting || SMOKE_SCREENSHOT_PATH) {
+    if (isQuitting) {
       return;
     }
 
@@ -1051,10 +997,7 @@ function createMainWindow(initialHtml?: string): BrowserWindow {
     }
   });
 
-  if (SMOKE_SCREENSHOT_PATH) {
-    setupSmokeScreenshot(win, SMOKE_SCREENSHOT_PATH);
-  }
-  if (state.isMaximized && !SMOKE_SCREENSHOT_PATH) {
+  if (state.isMaximized) {
     win.maximize();
   }
   win.show();
@@ -1074,8 +1017,7 @@ function createMainWindow(initialHtml?: string): BrowserWindow {
   return win;
 }
 
-// Single-instance lock (bypassed only for headless/automated --smoke-screenshot runs)
-const gotSingleInstanceLock = SMOKE_SCREENSHOT_PATH ? true : app.requestSingleInstanceLock();
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
 
 // `--quit` with no Lumex running has nothing to do.
 if (!gotSingleInstanceLock || hasQuitArg(process.argv)) {
@@ -1117,17 +1059,16 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv)) {
     const rendererHtml = path.join(__dirname, "..", "renderer", "index.html");
     const startupHtml = path.join(__dirname, "..", "renderer", "startup.html");
     nativeTheme.themeSource = "dark";
-    if (!SMOKE_SCREENSHOT_PATH && !HIDE_WINDOW_ON_STARTUP) {
+    if (!HIDE_WINDOW_ON_STARTUP) {
       createMainWindow(startupHtml);
     }
     let startupSucceeded = false;
     try {
-      if (!SMOKE_SCREENSHOT_PATH) {
-        // The checks run in parallel off the main thread; caches are read only after they finish.
-        await protectWindowsStartupPaths(app.isPackaged ? getDataDir() : null, process.env.APPDATA);
-      }
+      // The checks run in parallel off the main thread; caches are read only after they finish.
+      await protectWindowsStartupPaths(app.isPackaged ? getDataDir() : null, process.env.APPDATA);
       loadAllCaches();
-      if (!SMOKE_SCREENSHOT_PATH) { startCleanRecovery(); startDeepCleanQueue(); }
+      startCleanRecovery();
+      startDeepCleanQueue();
       setPlaybackDiagnosticVersion(app.getVersion());
       startCloudSync((change = { reload: true }) => {
         if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("lumex:cloud-state", change);
@@ -1140,7 +1081,7 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv)) {
           void dialog.showMessageBox(mainWindow, { type: "error", title: "Playback unavailable", message, buttons: ["OK"] });
         }
       });
-      if (!SMOKE_SCREENSHOT_PATH && !HIDE_WINDOW_ON_STARTUP) {
+      if (!HIDE_WINDOW_ON_STARTUP) {
         scheduleWindowsPlayerPrewarmOnce();
       }
       setUnindexedPlaybackListener((relPath) => {
@@ -1230,9 +1171,6 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv)) {
       ));
       const controller = sharingController;
       registerRemoteControlHost({ getSharing: getLocalSharing, act: (action) => runSharingAction(controller, action) });
-      if (SMOKE_SCREENSHOT_PATH) {
-        showMainWindow();
-      }
       const iconPath = resolveIconPath(false, process.platform === "darwin");
       if (iconPath) {
         app.setAboutPanelOptions({ iconPath });
@@ -1246,48 +1184,46 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv)) {
         updateTrayTooltip(activeCount);
       });
 
-      if (!SMOKE_SCREENSHOT_PATH) {
-        const panelDependencies = {
-          getController: () => sharingController,
-          openLumex: showMainWindow,
-          openSharing: () => sendMenuAction("open-sharing"),
-          quit: requestQuit,
-        };
-        createTray({
-          getMainWindow: () => mainWindow,
-          onToggleWindow: toggleMainWindow,
-          onMenuAction: sendMenuAction,
-          onQuit: requestQuit,
-          isBrowserShareEnabled: isWebShareViewerEnabled,
-          onToggleBrowserShare: () => {
-            void toggleBrowserShareFromTray();
-          },
-          ...(process.platform === "darwin"
-            ? { onOpenPanel: (iconBounds: Electron.Rectangle) => toggleSharingPanel(iconBounds, panelDependencies) }
-            : {}),
-        });
-        if (process.platform === "darwin") startSharingPanelWatch(panelDependencies);
-        updateTrayBrowserShare(isWebShareViewerEnabled());
-        initAutoUpdater({
-          getMainWindow: () => mainWindow,
-          canInstall: async () => {
-            if (hasActiveJobs()) return false;
-            const jobs = await getMergedJobs();
-            return !hasActiveJobs() && !Object.values(jobs).some((job) => !job.queueId &&
-              (job.status === "running" || job.status === "queued" || job.status === "paused"));
-          },
-          beforeInstall: () => {
-            if (hasActiveJobs()) throw new Error("Wait for active transfers before installing an update.");
-            isQuitting = true;
-            cleanupBeforeQuit();
-          },
-        });
-      }
+      const panelDependencies = {
+        getController: () => sharingController,
+        openLumex: showMainWindow,
+        openSharing: () => sendMenuAction("open-sharing"),
+        quit: requestQuit,
+      };
+      createTray({
+        getMainWindow: () => mainWindow,
+        onToggleWindow: toggleMainWindow,
+        onMenuAction: sendMenuAction,
+        onQuit: requestQuit,
+        isBrowserShareEnabled: isWebShareViewerEnabled,
+        onToggleBrowserShare: () => {
+          void toggleBrowserShareFromTray();
+        },
+        ...(process.platform === "darwin"
+          ? { onOpenPanel: (iconBounds: Electron.Rectangle) => toggleSharingPanel(iconBounds, panelDependencies) }
+          : {}),
+      });
+      if (process.platform === "darwin") startSharingPanelWatch(panelDependencies);
+      updateTrayBrowserShare(isWebShareViewerEnabled());
+      initAutoUpdater({
+        getMainWindow: () => mainWindow,
+        canInstall: async () => {
+          if (hasActiveJobs()) return false;
+          const jobs = await getMergedJobs();
+          return !hasActiveJobs() && !Object.values(jobs).some((job) => !job.queueId &&
+            (job.status === "running" || job.status === "queued" || job.status === "paused"));
+        },
+        beforeInstall: () => {
+          if (hasActiveJobs()) throw new Error("Wait for active transfers before installing an update.");
+          isQuitting = true;
+          cleanupBeforeQuit();
+        },
+      });
       startupSucceeded = true;
     } finally {
       starting = false;
       // index.html shows the same splash until the library has loaded, so no minimum is needed here.
-      if (startupSucceeded && !SMOKE_SCREENSHOT_PATH && mainWindow && !mainWindow.isDestroyed()) {
+      if (startupSucceeded && mainWindow && !mainWindow.isDestroyed()) {
         void mainWindow.loadFile(rendererHtml).catch((err) => {
           if (mainWindow?.isDestroyed() || isAbortedNavigation(err)) return;
           console.error("[startup] Could not load the main window:", err);
@@ -1299,7 +1235,7 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv)) {
           });
         });
       }
-      if (startupSucceeded && !SMOKE_SCREENSHOT_PATH) {
+      if (startupSucceeded) {
         if (START_IN_BROWSER_SHARE_MODE || pendingBrowserShareStart) {
           pendingBrowserShareStart = false;
           startBrowserShareInBackground("startup");
@@ -1339,7 +1275,7 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv)) {
   });
 
   app.on("before-quit", (event) => {
-    if (!isQuitting && !SMOKE_SCREENSHOT_PATH && (closePromptOpen || hasActiveJobs() || isWebShareViewerEnabled())) {
+    if (!isQuitting && (closePromptOpen || hasActiveJobs() || isWebShareViewerEnabled())) {
       event.preventDefault();
       void confirmCloseOrQuit();
       return;

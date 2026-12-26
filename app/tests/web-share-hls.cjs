@@ -531,17 +531,14 @@ describe("H.264 fallback (?video=h264)", () => {
 
 describe("pass 2 commands and state", () => {
   const screenId = "screenAAAAAAAAAAAAAAAA";
-  test("audio, subtitle and subtitleStyle commands", () => {
+  test("audio and subtitle commands", () => {
     assert.deepEqual(ws.parseCommand({ type: "audio", screenId, trackId: "a1" }), { type: "audio", screenId, trackId: "a1" });
     assert.deepEqual(ws.parseCommand({ type: "subtitle", screenId, trackId: null }), { type: "subtitle", screenId, trackId: null });
     assert.deepEqual(ws.parseCommand({ type: "subtitle", screenId, trackId: "s0" }), { type: "subtitle", screenId, trackId: "s0" });
-    assert.deepEqual(ws.parseCommand({ type: "subtitleStyle", screenId, size: 1.5 }), { type: "subtitleStyle", screenId, size: 1.5 });
-    assert.deepEqual(ws.parseCommand({ type: "subtitleStyle", screenId, brightness: 0.2, size: 0.5 }), { type: "subtitleStyle", screenId, size: 0.5, brightness: 0.2 });
     for (const bad of [
       { type: "audio", screenId }, { type: "audio", screenId, trackId: "../a" }, { type: "audio", screenId, trackId: 1 },
       { type: "subtitle", screenId }, { type: "subtitle", screenId, trackId: "s 1" },
-      { type: "subtitleStyle", screenId }, { type: "subtitleStyle", screenId, size: 3 }, { type: "subtitleStyle", screenId, brightness: 0.1 },
-      { type: "subtitleStyle", screenId, size: "1" }, { type: "audio", screenId: "x", trackId: "a1" },
+      { type: "audio", screenId: "x", trackId: "a1" },
     ]) assert.equal(ws.parseCommand(bad), null, JSON.stringify(bad));
   });
 
@@ -1353,14 +1350,12 @@ describe("FFmpeg integration", { skip: canIntegrate ? false : "ffmpeg/ffprobe or
         assert.doesNotMatch(movie.playback.reason ?? "", /Cannot stream/);
         assert.equal(movie.subtitleTracks[0].available, true);
         assert.equal(movie.subtitleTracks[0].pageSeconds, 30);
-        assert.equal(reads.length, 3, JSON.stringify(reads));
-        const [prefix, cuesHeader, cues] = reads;
+        assert.equal(reads.length, 2, JSON.stringify(reads));
+        const [prefix, cues] = reads;
         assert.deepEqual(prefix, [0, probeBytes - 1]);
         assert.ok(cues[0] >= probeBytes, "Cues must be outside the probe prefix");
-        assert.deepEqual(cuesHeader, [cues[0], cues[0] + 15]);
-        assert.ok(cues[1] > cuesHeader[1]);
         await host.movieInfo("fx");
-        assert.equal(reads.length, 3, "warm inspection performs no source reads");
+        assert.equal(reads.length, 2, "warm inspection performs no source reads");
       }
     } finally {
       host.close();
@@ -1726,7 +1721,7 @@ describe("FFmpeg integration", { skip: canIntegrate ? false : "ffmpeg/ffprobe or
 
   test("?video=h264: HEVC 10-bit HDR10 becomes 8-bit SDR H.264 (tone-mapped, capped at 1080p)", async (t) => {
     const mkv = path.join(tmpRoot, "h264-fallback-hdr.mkv");
-    const r = spawnSync(ffmpeg, ["-v", "error", "-y", "-i", fixture, "-t", "10", "-vf", "scale=2560:1440", "-c:v", "libx265", "-preset", "ultrafast",
+    const r = spawnSync(ffmpeg, ["-v", "error", "-y", "-i", fixture, "-t", "7", "-vf", "scale=2560:1440", "-c:v", "libx265", "-preset", "ultrafast",
       "-x265-params", "keyint=48:min-keyint=48:log-level=error:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc",
       "-pix_fmt", "yuv420p10le", "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc", "-c:a", "copy", mkv]);
     if (r.status !== 0) return t.skip("this FFmpeg cannot encode the HEVC fixture");

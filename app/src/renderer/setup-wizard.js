@@ -39,9 +39,7 @@
   // Bumped on every render so a slow rclone call can't paint over a step the user left.
   let renderToken = 0;
 
-  const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (ch) => (
-    { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]
-  ));
+  const { escapeHtml } = window.LumexFormat;
   const remote = () => `${state.remoteName}:`;
   const isWin = () => state.platform === "win32";
 

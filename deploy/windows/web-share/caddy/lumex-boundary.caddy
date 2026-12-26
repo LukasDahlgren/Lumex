@@ -94,6 +94,14 @@
 		?Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
 	}
 
+	# Compress the player files and the library list only. Sign-in, /api/session and /api/stream replies
+	# carry secrets, and video is already compressed, so they are sent as they are.
+	@compressible {
+		method GET
+		path /assets/* /api/library
+	}
+	encode @compressible zstd gzip
+
 	# HSTS stays disabled until external HTTPS is verified (set LUMEX_ENABLE_HSTS=true).
 	@hsts_enabled expression `"{$LUMEX_ENABLE_HSTS:false}" == "true"`
 	header @hsts_enabled {

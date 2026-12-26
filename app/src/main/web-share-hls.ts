@@ -127,19 +127,11 @@ import {
 
 export {
   BlockSlicer,
-  type BlockSlicerOptions,
-  type CuePoint,
   parseMatroskaCues,
   readMatroskaLayout,
 } from "./web-share-hls-matroska";
 
 export {
-  type HlsRequest,
-  type HlsSegment,
-  type MasterVariant,
-  type SegmentPlanInput,
-  type StreamChoice,
-  type VariantKey,
   buildMasterPlaylist,
   buildMediaPlaylist,
   buildSegmentPlan,
@@ -155,24 +147,11 @@ export {
 } from "./web-share-hls-playlist";
 
 export {
-  FragmentFilter,
-  extractInitSegment,
-  videoCodecString,
-} from "./web-share-hls-fmp4";
-
-export {
   HLS_TIMESTAMP_OFFSET_SEC,
-  type SegmentArgsInput,
-  type SegmentTranscodeOptions,
-  buildProbeArgs,
   buildSegmentArgs,
   canDecodeWithVideoToolbox,
   cappedVideoSize,
 } from "./web-share-hls-ffmpeg-args";
-
-export {
-  type WorkerLaunch,
-} from "./web-share-hls-workers";
 
 // ---------- Integration types ----------
 
@@ -832,11 +811,6 @@ export class WebShareHls implements WebShareStreaming {
   }
 
   /**
-   * Stop all work started for one client (public playbacks use their playbackId): live streams,
-   * HLS prewarms and continuous sessions. For release and revocation, so FFmpeg does not outlive
-   * the playback until the idle timeout.
-   */
-  /**
    * The client's token was released. A short continuous session (at most HANDOFF_MAX_SEGMENTS
    * requested, as a detail-page preload does before Play) is parked for HANDOFF_IDLE_MS instead of
    * dropped, so the same owner's next token continues the same FFmpeg run: no cold start, and no
@@ -855,6 +829,11 @@ export class WebShareHls implements WebShareStreaming {
     }
   }
 
+  /**
+   * Stop all work started for one client (public playbacks use their playbackId): live streams,
+   * HLS prewarms and continuous sessions. For release and revocation, so FFmpeg does not outlive
+   * the playback until the idle timeout.
+   */
   cancelClient(client: string): void {
     if (!client) return;
     this.cancelClientLive(client);
@@ -869,8 +848,6 @@ export class WebShareHls implements WebShareStreaming {
     durationSec?: number;
     bufferedBytes: number;
     variant: string;
-    segmentIndex: number;
-    totalSegments: number;
   } | null {
     if (!client) return null;
     for (const session of [...this.sessions].reverse()) {
@@ -881,8 +858,6 @@ export class WebShareHls implements WebShareStreaming {
         ...(t.durationSec !== undefined ? { durationSec: t.durationSec } : {}),
         bufferedBytes: t.bufferedBytes,
         variant: t.variant,
-        segmentIndex: t.segmentIndex,
-        totalSegments: t.totalSegments,
       };
     }
     return null;

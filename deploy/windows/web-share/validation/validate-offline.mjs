@@ -18,6 +18,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 
 import { createMockGateway } from "./mock-gateway.mjs";
@@ -699,6 +700,28 @@ test("live offline loopback stack enforces TLS SNI, header stripping, X-Lumex-Ed
   assert.equal(libRes.status, 200);
   assert.equal(JSON.parse(libRes.text).movies[0].id, "fixture-movie-1");
 
+  // Only player files and the library are compressed. Replies with secrets, and video, never are.
+  const compressed = (reqPath, headers = {}) => httpsRequest({
+    port: httpsPort,
+    servername: stagingHost,
+    reqPath,
+    headers: { Cookie: sessionCookiePair, "Accept-Encoding": "gzip", ...headers },
+    ca: caCert,
+  });
+  const script = await compressed("/assets/app.js");
+  assert.equal(script.headers["content-encoding"], "gzip");
+  assert.equal(zlib.gunzipSync(script.body).toString(), "// player file\n".repeat(200));
+  const unchanged = await compressed("/assets/app.js", { "If-None-Match": script.headers.etag });
+  assert.deepEqual([unchanged.status, unchanged.body.length], [304, 0], "the compressed copy is recognized as current");
+  const library = await compressed("/api/library");
+  assert.equal(library.headers["content-encoding"], "gzip");
+  assert.deepEqual(JSON.parse(zlib.gunzipSync(library.body)), JSON.parse(libRes.text));
+  for (const plain of ["/", "/login", "/api/session", "/s/0123456789abcdef0123456789abcdef/media/fixture-movie-1"]) {
+    const reply = await compressed(plain);
+    assert.equal(reply.status, 200, plain);
+    assert.equal(reply.headers["content-encoding"], undefined, plain);
+  }
+
   // Verify gateway did NOT leak Cookie or Edge Key to Lumex backend.
   const lastBackendReq = backend.receivedRequests.at(-1);
   assert.equal(lastBackendReq.headers["x-lumex-service-key"], backendServiceKey);
@@ -741,6 +764,7 @@ test("live offline loopback stack enforces TLS SNI, header stripping, X-Lumex-Ed
   const streamToken = "tokSecret0123456789abcdef01234567";
   const mediaPath = `/s/${streamToken}/media/fixture-movie-1`;
 
+  const streamStarts = backend.getMediaStreamStarts();
   const headRes = await httpsRequest({
     port: httpsPort,
     servername: stagingHost,
@@ -752,7 +776,7 @@ test("live offline loopback stack enforces TLS SNI, header stripping, X-Lumex-Ed
   assert.equal(headRes.status, 200);
   assert.equal(headRes.headers["accept-ranges"], "bytes");
   assert.equal(headRes.headers["content-length"], String(backend.sampleMedia.length));
-  assert.equal(backend.getMediaStreamStarts(), 0, "HEAD must never start a media stream");
+  assert.equal(backend.getMediaStreamStarts(), streamStarts, "HEAD must never start a media stream");
 
   const rangeRes = await httpsRequest({
     port: httpsPort,
@@ -765,7 +789,7 @@ test("live offline loopback stack enforces TLS SNI, header stripping, X-Lumex-Ed
   assert.equal(rangeRes.headers["content-range"], `bytes 0-15/${backend.sampleMedia.length}`);
   assert.equal(rangeRes.headers["cache-control"], "no-store");
   assert.deepEqual(rangeRes.body, backend.sampleMedia.subarray(0, 16));
-  assert.equal(backend.getMediaStreamStarts(), 1);
+  assert.equal(backend.getMediaStreamStarts(), streamStarts + 1);
 
   const badRangeRes = await httpsRequest({
     port: httpsPort,

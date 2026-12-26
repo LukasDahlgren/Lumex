@@ -1,6 +1,6 @@
 // Compiled by npm run typecheck. No application or gateway process is started.
 import type {
-  BrowserLibrary, BrowserMovie, BrowserMovieInfo, BrowserProfile, BrowserSession,
+  BrowserLibrary, BrowserMovie, BrowserMovieInfo, BrowserSession,
   BrowserSessionContext, WebShareBrowserApi, WebShareBrowserConfig,
 } from "../src/shared/web-share-browser";
 
@@ -9,10 +9,8 @@ type Absent<T, Keys extends string> = Extract<Keys, keyof T> extends never ? tru
 
 export type BrowserContractChecks = [
   Assert<BrowserSessionContext["role"] extends "viewer" ? true : false>,
-  Assert<WebShareBrowserConfig["adminEnabled"] extends false ? true : false>,
   Assert<Absent<BrowserSession, "sessionId" | "credential" | "canUpload" | "imageToken">>,
   Assert<WebShareBrowserConfig["historyEnabled"]>,
-  Assert<Absent<BrowserProfile, "password" | "sessionId" | "deviceId" | "progress">>,
   Assert<Absent<BrowserLibrary, "transfers">>,
   Assert<Absent<BrowserMovie, "lastPlayedAt" | "relPath">>,
   Assert<Absent<BrowserMovieInfo, "relPath">>,

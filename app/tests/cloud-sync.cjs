@@ -319,15 +319,15 @@ test("media classifications sync as one value and survive servers that cannot st
   t.after(() => events.setSyncSink(null));
   const episode = { kind: "episode", show: "Show", season: 1, episode: 2 };
 
-  store.setMediaClassification("Show.S01E02.mkv", episode);
+  store.setMediaClassifications([{ path: "Show.S01E02.mkv", media: episode }]);
   assert.deepEqual(sent.at(-1), { endpoint: "/api/overrides", payload: { path: "Show.S01E02.mkv", media: episode } });
-  store.setMediaClassification("Show.S01E02.mkv", { ...episode });
+  store.setMediaClassifications([{ path: "Show.S01E02.mkv", media: { ...episode } }]);
   assert.equal(sent.length, 1, "an equal classification is not re-sent");
   store.setMovieFavorite("Show.S01E02.mkv", true);
   assert.deepEqual(sent.at(-1).payload, { path: "Show.S01E02.mkv", favorite: true }, "other edits do not resend media");
-  store.setMediaClassification("Fake.S01E01.mkv", { kind: "movie" });
-  store.setMediaClassification("@local/device/Local.S01E01.mkv", episode);
-  assert.throws(() => store.setMediaClassification("Bad.mkv", { kind: "episode", show: "" }));
+  store.setMediaClassifications([{ path: "Fake.S01E01.mkv", media: { kind: "movie" } }]);
+  store.setMediaClassifications([{ path: "@local/device/Local.S01E01.mkv", media: episode }]);
+  assert.throws(() => store.setMediaClassifications([{ path: "Bad.mkv", media: { kind: "episode", show: "" } }]));
   const count = sent.length;
 
   // An older server's snapshot has no media at all: local classifications must survive it.
@@ -355,6 +355,58 @@ test("media classifications sync as one value and survive servers that cannot st
   // Persisted across restarts.
   store.loadAllCaches();
   assert.deepEqual(store.getOverride("@local/device/Local.S01E01.mkv"), { media: episode });
+});
+
+test("a bulk classification is one durable outbox write and one override write, all or nothing", async (t) => {
+  const root = fixture(t);
+  const config = require(path.join(dist, "main/config"));
+  config.getDataDir = () => root;
+  config.getOverridesPath = () => path.join(root, "media-overrides.json");
+  const store = require(path.join(dist, "main/store"));
+  const events = require(path.join(dist, "main/sync-events"));
+  store.loadAllCaches();
+  let release;
+  const batches = [];
+  const item = engine(t, root, async (_url, options) => {
+    const batch = JSON.parse(options.body);
+    batches.push(batch.operations);
+    if (batches.length === 2) await new Promise((resolve) => { release = resolve; });
+    return answer(batch, state(store.getSharedState().overrides));
+  });
+  events.setSyncSink((...args) => item.enqueue(...args), (edits) => item.enqueueMany(edits));
+  t.after(() => events.setSyncSink(null));
+  await item.flush();
+
+  const episode = (number) => ({ kind: "episode", show: "Show", season: 1, episode: number });
+  store.setMediaClassifications([{ path: "First.mkv", media: { kind: "movie" } }]);
+  const flight = item.flush();
+  // Queued while an exchange is in flight: it must neither be dropped nor reordered.
+  const entries = Array.from({ length: 150 }, (_, i) => ({ path: `E${i + 1}.mkv`, media: episode(i + 1) }));
+  entries.push({ path: "@local/device/L.mkv", media: episode(1) }, { path: "E1.mkv", media: episode(900) });
+  const writes = [];
+  const rename = fs.renameSync;
+  fs.renameSync = (from, to) => { writes.push(path.basename(to)); return rename(from, to); };
+  try { store.setMediaClassifications(entries); } finally { fs.renameSync = rename; }
+  assert.deepEqual(writes, ["outbox.json", "media-overrides.json"]);
+  const saved = JSON.parse(fs.readFileSync(path.join(root, "outbox.json"), "utf8")).pending;
+  assert.equal(saved.length, 152, "the edit in flight, 150 episodes and the repeated one, without the local file");
+  assert.equal(saved.at(-1).payload.media.episode, 900);
+  assert.equal(store.getOverride("E1.mkv").media.episode, 900, "the last entry for a movie wins");
+  assert.equal(store.getOverride("@local/device/L.mkv").media.episode, 1);
+  release();
+  await flight;
+  await item.flush();
+  await item.flush();
+  assert.deepEqual(batches.slice(2).flat().map((op) => op.id), saved.slice(1).map((op) => op.id));
+
+  fs.renameSync = () => { throw new Error("disk full"); };
+  try {
+    assert.throws(() => store.setMediaClassifications([{ path: "E2.mkv", media: null }, { path: "E3.mkv", media: null }]), /disk full/);
+  } finally { fs.renameSync = rename; }
+  assert.equal(item.getStatus().pending, 0);
+  assert.equal(store.getOverride("E2.mkv").media.episode, 2, "nothing changed here either");
+  assert.throws(() => store.setMediaClassifications([{ path: "E2.mkv", media: null }, { path: "E3.mkv", media: { kind: "episode", show: "" } }]));
+  assert.equal(store.getOverride("E2.mkv").media.episode, 2);
 });
 
 test("mpv IPC handles partial messages, pause and EOF without resetting completion", { timeout: 10_000 }, async (t) => {

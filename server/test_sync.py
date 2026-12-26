@@ -5,6 +5,7 @@ Set LUMEX_TEST_DATABASE_URL to a PostgreSQL connection string, then run:
 """
 import os
 import asyncio
+import gzip
 import json
 import unittest
 import uuid
@@ -100,7 +101,7 @@ class ConditionalReadTests(unittest.TestCase):
         @contextmanager
         def connection():
             yield self.db
-        for name, value in (("pool", object()), ("db_connection", connection), ("SYNC_TOKEN", "test-token")):
+        for name, value in (("pool", object()), ("db_connection", connection), ("cache_connection", connection), ("SYNC_TOKEN", "test-token")):
             patcher = patch.object(backend, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -119,7 +120,6 @@ class ConditionalReadTests(unittest.TestCase):
         self.assertEqual(self.db.queries, [])
 
     def test_drive_activity_requires_auth_and_validates_payload(self):
-        self.assertEqual(self.client.get("/api/drive-activity").status_code, 401)
         self.assertEqual(self.client.post("/api/drive-activity/sync", json={"events": []}).status_code, 401)
         bad = {"events": [{"id": "not-a-uuid", "buckets": [{"minute": 60000, "read": -1, "upload": 0}]}]}
         self.assertEqual(self.client.post("/api/drive-activity/sync", headers=self.headers, json=bad).status_code, 422)
@@ -472,7 +472,7 @@ class SyncTests(unittest.TestCase):
 
     def setUp(self):
         with backend.db_connection() as conn:
-            conn.execute("TRUNCATE shared_cache, library_files, overrides, media_meta, posters, movie_progress, watch_history, kv_state, sync_receipts, movie_folder_members, movie_folders, playback_diagnostics, watchlist_items, discover_feedback, movie_track_names")
+            conn.execute("TRUNCATE shared_cache, library_files, overrides, media_meta, posters, movie_progress, watch_history, kv_state, sync_receipts, movie_folder_members, movie_folders, playback_diagnostics, watchlist_items, discover_feedback, movie_track_names, removed_media")
 
     def op(self, endpoint, payload):
         return {"id": str(uuid.uuid4()), "endpoint": endpoint, "payload": payload}
@@ -552,6 +552,119 @@ class SyncTests(unittest.TestCase):
                 self.assertTrue(cache.prune(conn, 600))
                 self.assertEqual(deleted()[4:], [cache.key(index), cache.key(subtitle), cache.key(tmdb)])
                 self.assertFalse(cache.prune(conn, 601))
+
+    def test_rows_older_than_a_year_are_deleted_but_never_resume_points(self):
+        def rows(query):
+            with backend.db_connection() as conn:
+                return sorted(next(iter(r.values())) for r in conn.execute(query))
+
+        def run(statement, params=()):
+            with backend.db_connection() as conn:
+                conn.execute(statement, params)
+
+        for age in ("13 months", "13 months", "13 months", "11 months"):
+            run("INSERT INTO sync_receipts VALUES (gen_random_uuid(), NOW() - %s::interval)", (age,))
+        # 150 recent plays and 100 old ones: the 200 newest stay, because the apps show them.
+        run("INSERT INTO watch_history (path, title, played_at) SELECT 'a.mkv', 'new', NOW() - n * interval '1 minute' FROM generate_series(1, 150) n")
+        run("INSERT INTO watch_history (path, title, played_at) SELECT 'a.mkv', 'old', NOW() - interval '2 years' - n * interval '1 minute' FROM generate_series(1, 100) n")
+        run("INSERT INTO library_files (path, name, size, mod_time) VALUES ('a.mkv', 'a.mkv', 5, 't2'), ('back.mkv', 'back.mkv', 1, 't1')")
+        run("INSERT INTO movie_progress (path, position_sec, updated_at, event_at) VALUES ('gone.mkv', 42, NOW() - interval '3 years', NOW() - interval '3 years')")
+        for key, age in (("a.mkv|4|t1", "2 years"), ("a.mkv|5|t2", "2 years"), ("a.mkv|6|t3", "1 month"),
+                         ("back.mkv|1|t1", "2 years"), ("gone.mkv|1|t1", "2 years")):
+            run("INSERT INTO media_meta VALUES (%s, %s, '{}', NOW() - %s::interval)", (key, key.split("|")[0], age))
+
+        with patch.object(backend, "CLEANUP_BATCH", 2):
+            backend.delete_old_rows()
+        self.assertEqual(len(rows("SELECT mutation_id FROM sync_receipts")), 1)
+        self.assertEqual(rows("SELECT title FROM watch_history"), ["new"] * 150 + ["old"] * 50)
+        self.assertEqual(rows("SELECT cache_key FROM media_meta"),
+                         ["a.mkv|5|t2", "a.mkv|6|t3", "back.mkv|1|t1", "gone.mkv|1|t1"],
+                         "only the replaced file: the year starts when the movie is seen missing")
+        self.assertEqual(rows("SELECT path FROM removed_media"), ["gone.mkv"])
+
+        # A movie that comes back in time keeps its details; one gone for a year does not.
+        run("INSERT INTO media_meta VALUES ('late.mkv|1|t1', 'late.mkv', '{}', NOW() - interval '2 years')")
+        run("INSERT INTO removed_media VALUES ('back.mkv', NOW() - interval '2 years'), ('late.mkv', NOW() - interval '11 months')")
+        run("UPDATE removed_media SET since = NOW() - interval '13 months' WHERE path = 'gone.mkv'")
+        backend.delete_old_rows()
+        self.assertEqual(rows("SELECT cache_key FROM media_meta"), ["a.mkv|5|t2", "a.mkv|6|t3", "back.mkv|1|t1", "late.mkv|1|t1"])
+        self.assertEqual(rows("SELECT position_sec FROM movie_progress"), [42])
+
+        before = rows("SELECT revision FROM sync_revisions")
+        backend.delete_old_rows()
+        self.assertEqual(rows("SELECT revision FROM sync_revisions"), before, "an idle cleanup makes no device refetch")
+
+    def test_shared_cache_reservation_leaves_expired_rows_to_the_batched_sweep(self):
+        cache = backend.shared_cache
+        with patch.object(cache, "storage") as storage, patch.object(cache, "LIMIT", 1000), patch.object(cache, "SWEEP_BATCH", 2):
+            count = lambda: storage.return_value.delete_object.call_count
+            with backend.cache_connection() as conn:
+                for _ in range(5):
+                    self.cache_row(conn, "start", 1, expires="now() - interval '1 second'")
+                live = self.cache_row(conn, "resume", 9)
+                self.assertTrue(cache.prune(conn, 100))
+                self.assertEqual(count(), 0, "room already")
+                self.assertTrue(cache.prune(conn, 600))
+                self.assertEqual(count(), 2, "only what the upload needs")
+            cache.sweep(backend.cache_connection)
+            self.assertEqual(count(), 5)
+            with backend.cache_connection() as conn:
+                self.assertEqual([r["object_id"] for r in conn.execute("SELECT object_id FROM shared_cache")], [live])
+
+    def test_shared_cache_existence_check_does_not_count_as_use(self):
+        cache = backend.shared_cache
+        with patch.object(cache, "storage") as storage, backend.cache_connection() as conn:
+            storage.return_value.generate_presigned_url.return_value = "https://fixture"
+            object_id = self.cache_row(conn, "start", 5)
+            row = conn.execute("SELECT slot, version, touched FROM shared_cache").fetchone()
+            conn.commit()
+            touched = lambda: conn.execute("SELECT touched FROM shared_cache WHERE object_id = %s", (object_id,)).fetchone()["touched"]
+            for body, moved in (({"touch": False}, False), ({}, True)):
+                response = self.client.post("/api/cache/lookup", headers=self.headers,
+                                            json={"slot": row["slot"], "version": row["version"], **body})
+                self.assertEqual(response.json()["bytes"], 100)
+                self.assertEqual(touched() > row["touched"], moved)
+                conn.commit()
+
+    def test_unchanged_storage_usage_does_not_resend_the_library(self):
+        def revision():
+            with backend.cache_connection() as conn:
+                return conn.execute("SELECT revision FROM sync_revisions WHERE domain = 'library'").fetchone()["revision"]
+        self.exchange(self.op("/api/library/space", {"space": {"used": 1}}))
+        first = revision()
+        self.exchange(self.op("/api/library/space", {"space": {"used": 1}}))
+        self.assertEqual(revision(), first)
+        self.exchange(self.op("/api/library/space", {"space": {"used": 2}}))
+        self.assertGreater(revision(), first)
+
+    def test_single_statement_reads_do_not_wait_for_the_exchange_lock(self):
+        with backend.db_connection():
+            with backend.cache_connection() as conn:
+                conn.execute("SELECT 1")
+            for path in ("/health", "/api/meta/lookup?cacheKey=a.mkv|1|date", "/api/descriptions/lookup?key=a"):
+                self.assertEqual(self.client.get(path, headers=self.headers).status_code, 200, path)
+
+    def test_large_replies_are_compressed_only_on_request(self):
+        for index in range(20):
+            self.exchange(self.op("/api/library/upsert", {"Path": f"Movie {index}.mkv", "Name": f"Movie {index}.mkv", "Size": 1,
+                                                         "ModTime": "2026-01-01T00:00:00Z"}))
+        messages = []
+        body = json.dumps({"operations": [], "domains": ["library"], "revisions": {}}).encode()
+        async def run(encoding):
+            messages.clear()
+            async def receive(): return {"type": "http.request", "body": body, "more_body": False}
+            async def send(message): messages.append(message)
+            await backend.app({"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST", "scheme": "http",
+                "path": "/api/sync/exchange", "raw_path": b"/api/sync/exchange", "query_string": b"", "root_path": "",
+                "headers": [(b"content-type", b"application/json"), *encoding, *((k.lower().encode(), v.encode()) for k, v in self.headers.items())],
+                "server": ("test", 80), "client": ("127.0.0.1", 1)}, receive, send)
+            headers = dict(messages[0]["headers"])
+            return headers.get(b"content-encoding"), b"".join(m.get("body", b"") for m in messages[1:])
+        encoding, packed = asyncio.run(run([(b"accept-encoding", b"gzip, deflate")]))
+        self.assertEqual(encoding, b"gzip")
+        plain_encoding, plain = asyncio.run(run([]))
+        self.assertIsNone(plain_encoding)
+        self.assertEqual(json.loads(gzip.decompress(packed))["state"], json.loads(plain)["state"])
 
     def test_shared_cache_resume_lasts_two_days_and_old_rows_are_shortened(self):
         cache = backend.shared_cache
@@ -1012,11 +1125,6 @@ class SyncTests(unittest.TestCase):
         ]})
         self.assertEqual(second.status_code, 200, second.text)
         self.assertEqual(second.json()["buckets"], [{"minute": minute_ms, "read": 750, "upload": 1500}])
-
-        summary = self.client.get("/api/drive-activity", headers=self.headers)
-        self.assertEqual(summary.status_code, 200, summary.text)
-        self.assertEqual(summary.json()["read24h"], 750)
-        self.assertEqual(summary.json()["upload24h"], 1500)
 
     def test_active_transfers_heartbeat_listing_and_expiry(self):
         hb1 = self.client.post("/api/transfers/heartbeat", headers=self.headers, json={

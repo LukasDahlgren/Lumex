@@ -3,6 +3,7 @@
 
   const lumex = window.lumex;
   if (!lumex) return;
+  const { escapeHtml, safeImageUrl: safeUrl } = window.LumexFormat;
 
   const WATCHLIST_SORT_KEY = "lumex.watchlist.sort";
   const VALID_SORTS = new Set(["custom", "added", "title", "rating"]);
@@ -13,11 +14,7 @@
     bookmark: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>',
     bookmarkFill: '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>',
     check: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>',
-    eye: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>',
-    thumbsUp: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 10v12"/><path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z"/></svg>',
-    close: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>',
     play: '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>',
-    refresh: '<svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>',
     trash: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>',
     film: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2" width="20" height="20" rx="2.18"/><line x1="7" y1="2" x2="7" y2="22"/><line x1="17" y1="2" x2="17" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/></svg>',
     toTop: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h14"/><path d="m7 13 5-5 5 5"/><path d="M12 8v12"/></svg>',
@@ -48,25 +45,6 @@
       return VALID_SORTS.has(saved) ? saved : "custom";
     } catch {
       return "custom";
-    }
-  }
-
-  function escapeHtml(value) {
-    return String(value ?? "")
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;")
-      .replace(/'/g, "&#39;");
-  }
-
-  function safeUrl(value) {
-    if (typeof value !== "string" || !value.trim()) return "";
-    try {
-      const parsed = new URL(value);
-      return parsed.protocol === "https:" || parsed.protocol === "http:" ? parsed.href : "";
-    } catch {
-      return "";
     }
   }
 
@@ -220,44 +198,6 @@
       });
     } catch (err) {
       host?.showToast?.(err?.message || "Could not remove from watchlist", "err");
-    }
-  }
-
-  async function recordDiscoverFeedback(item, kind, liked = false) {
-    const tmdbId = item.tmdbId || item.id;
-    if (!tmdbId) return;
-    try {
-      const res = await lumex.setDiscoverFeedback({
-        tmdbId,
-        kind,
-        liked,
-        title: item.title || "",
-        year: item.year || "",
-        posterUrl: item.posterUrl || "",
-      });
-      if (!res?.ok) throw new Error(res?.error || "Could not save feedback");
-      if (discoverData?.suggestions) {
-        discoverData = {
-          ...discoverData,
-          suggestions: discoverData.suggestions.filter((s) => s.tmdbId !== tmdbId),
-        };
-      }
-      if (activeView === "discover") renderDiscoverPage();
-      const label = kind === "dismissed"
-        ? `Hidden "${item.title}" from Discover`
-        : liked
-          ? `Marked "${item.title}" as seen & liked`
-          : `Marked "${item.title}" as seen`;
-      host?.showUndoToast?.(label, async () => {
-        const undone = await lumex.clearDiscoverFeedback(tmdbId);
-        if (undone?.ok) {
-          host?.showToast?.(`Restored "${item.title}"`, "ok");
-          if (discoverSettings.enabled) void refreshDiscover(false);
-        }
-      });
-      if (discoverSettings.enabled) void refreshDiscover(false);
-    } catch (err) {
-      host?.showToast?.(err?.message || "Could not save feedback", "err");
     }
   }
 
@@ -951,7 +891,6 @@
     },
     toggleWatchlistForLibraryMovie,
     toggleWatchlistForDiscoverItem,
-    recordDiscoverFeedback,
     async loadSettingsIntoForm() {
       if (lumex.getDiscoverSettings) {
         try { discoverSettings = await lumex.getDiscoverSettings(); } catch { /* Keep cached */ }

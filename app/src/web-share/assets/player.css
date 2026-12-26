@@ -8,11 +8,6 @@
 }
 
 /* The picture must not pan or rubber-band under a finger; taps and double-taps still reach the HUD. */
-/* Black from first paint, and over the ambient glow: the picture is about to start. */
-.player-body {
-  background: #000000;
-}
-
 .player-stage {
   touch-action: none;
 }
@@ -248,10 +243,6 @@ html.pseudo-fullscreen body {
   gap: 8px;
 }
 
-.hud-top-right .hud-btn[hidden] {
-  display: none;
-}
-
 .hud-top-right .hud-btn[aria-pressed="true"] {
   color: #ffffff;
 }
@@ -465,14 +456,6 @@ body.keyboard-nav .timeline-range:focus-visible {
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
 }
 
-.timeline-times {
-  display: flex;
-  justify-content: space-between;
-  font-size: 12px;
-  color: var(--text-2);
-  margin-top: -4px;
-}
-
 /* Top row: title (left) · volume, track tools & fullscreen (right), no plates — exact player-hud.h */
 .hud-controls-row {
   display: flex;
@@ -604,10 +587,6 @@ video::cue {
   text-shadow: 0 2px 6px #000;
 }
 
-.subtitle-text[hidden] {
-  display: none;
-}
-
 .subtitle-pgs-canvas {
   position: absolute;
   inset: 0;
@@ -617,10 +596,6 @@ video::cue {
   pointer-events: none;
   z-index: 10;
   opacity: var(--sub-brightness, 1);
-}
-
-.subtitle-pgs-canvas[hidden] {
-  display: none;
 }
 
 .player-stage.video-fill .subtitle-pgs-canvas {
@@ -658,10 +633,6 @@ video::cue {
   flex-direction: column;
   gap: 0;
   text-shadow: none;
-}
-
-.hud-menu[hidden] {
-  display: none;
 }
 
 .menu-head {
@@ -703,10 +674,6 @@ body.keyboard-nav .menu-head-btn:focus-visible {
 .menu-head-btn .icon {
   width: 14px;
   height: 14px;
-}
-
-.menu-view[hidden] {
-  display: none;
 }
 
 .menu-settings-body {

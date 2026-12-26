@@ -38,7 +38,7 @@ export function isBrowserSession(session) {
   return Boolean(
     session &&
     typeof session === "object" &&
-    (session.role === "viewer" || session.role === "admin") &&
+    session.role === "viewer" &&
     Array.isArray(session.permissions)
   );
 }
@@ -52,11 +52,8 @@ export function isAuthenticatedSession(session) {
 }
 
 /**
- * Derive effective frontend capabilities from either a BrowserSession (viewer / future admin)
+ * Derive effective frontend capabilities from either a BrowserSession (viewer)
  * or a legacy paired WebShareSession (player / remote).
- *
- * Legacy `canUpload` grants are ignored: transfer capabilities require an explicit administrator
- * browser session, which cannot be obtained in production v1.
  */
 export function getSessionCapabilities(session) {
   if (!isAuthenticatedSession(session)) {
@@ -64,14 +61,10 @@ export function getSessionCapabilities(session) {
       authenticated: false,
       isBrowser: false,
       isViewer: false,
-      isAdmin: false,
       canBrowse: false,
       canPlay: false,
       canEditFavorites: false,
       canEditWatchlist: false,
-      canViewTransfers: false,
-      canUpload: false,
-      canCancelTransfer: false,
       useEvents: false,
       reportState: false,
       usePrefetch: false,
@@ -85,20 +78,15 @@ export function getSessionCapabilities(session) {
 
   if (isBrowserSession(session)) {
     const perms = new Set(session.permissions.filter((p) => typeof p === "string"));
-    const isAdmin = session.role === "admin";
     const isViewer = session.role === "viewer";
     return Object.freeze({
       authenticated: true,
       isBrowser: true,
       isViewer,
-      isAdmin,
       canBrowse: perms.has("browse"),
       canPlay: perms.has("play"),
       canEditFavorites: perms.has("editFavorites"),
       canEditWatchlist: perms.has("editWatchlist"),
-      canViewTransfers: isAdmin && perms.has("viewTransfers"),
-      canUpload: isAdmin && perms.has("upload"),
-      canCancelTransfer: isAdmin && perms.has("cancelTransfer"),
       useEvents: false,
       reportState: false,
       usePrefetch: false,
@@ -120,14 +108,10 @@ export function getSessionCapabilities(session) {
     authenticated: true,
     isBrowser: false,
     isViewer: false,
-    isAdmin: false,
     canBrowse: true,
     canPlay: isPlayer,
     canEditFavorites: editable,
     canEditWatchlist: editable,
-    canViewTransfers: false,
-    canUpload: false,
-    canCancelTransfer: false,
     useEvents: true,
     reportState: isPlayer,
     usePrefetch: isPlayer,
@@ -634,13 +618,6 @@ export function connectEvents(handlers = {}) {
       }
     });
 
-    es.addEventListener("transfers", (event) => {
-      const data = safeParse(event);
-      if (Array.isArray(data) && handlers.onTransfers) {
-        handlers.onTransfers(data);
-      }
-    });
-
     es.addEventListener("library", (event) => {
       const data = safeParse(event);
       if (handlers.onLibrary) {
@@ -796,13 +773,6 @@ export function createSvgIcon(elements, options = {}) {
     svg.appendChild(el);
   }
   return svg;
-}
-
-export function createFilmIcon() {
-  return createSvgIcon([
-    { tag: "rect", attrs: { x: 2, y: 3, width: 20, height: 18, rx: 2.5 } },
-    { tag: "path", attrs: { d: "M7 3v18M17 3v18M2 9h5M2 15h5M17 9h5M17 15h5" } },
-  ], { width: 24, height: 24 });
 }
 
 export function createCheckIcon() {

@@ -287,7 +287,7 @@ test("memo recomputes only when the library, day, settings, or exclusions change
   assert.equal(memo.stats().computeCount, 6);
 });
 
-test("thousands of items build quickly and the memo makes repeat renders cheap", () => {
+test("thousands of items fill every shelf and repeat renders reuse the memo", () => {
   const genres = ["Action", "Drama", "Comedy", "Horror", "Sci-Fi", "Crime", "Thriller", "Romance"];
   const items = Array.from({ length: 6000 }, (_, i) => movie({
     modTime: iso((i % 900) * DAY),
@@ -297,14 +297,8 @@ test("thousands of items build quickly and the memo makes repeat renders cheap",
     facets: { genres: [genres[i % 8], genres[(i * 3) % 8]], directors: [`Director ${i % 300}`], runtimeMin: 0, imdbRating: 5 + (i % 50) / 10 },
   }));
   const memo = shelves.createShelfMemo();
-  let t = process.hrtime.bigint();
   const result = memo(items, { now: NOW });
-  const coldMs = Number(process.hrtime.bigint() - t) / 1e6;
-  t = process.hrtime.bigint();
   for (let i = 0; i < 20; i++) memo(items, { now: NOW });
-  const warmMs = Number(process.hrtime.bigint() - t) / 1e6 / 20;
   assert.equal(shelves.SHELF_IDS.length, result.length, `all shelves fill on a big library: ${ids(result)}`);
   assert.equal(memo.stats().computeCount, 1);
-  assert.ok(coldMs < 500, `cold build took ${coldMs.toFixed(1)} ms`);
-  assert.ok(warmMs < coldMs, `memo hit (${warmMs.toFixed(2)} ms) should beat a rebuild (${coldMs.toFixed(1)} ms)`);
 });

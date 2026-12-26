@@ -66,24 +66,6 @@
         <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="2" width="10" height="20" rx="2.5"/><path d="M11 18h2"/></svg>
         <span class="sidebar-item-label">Connect phone</span>
       </button>
-      <button class="sidebar-item" id="addMovieBtn" type="button" aria-haspopup="dialog" title="Add a movie from a direct URL" hidden>
-        <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-        <span class="sidebar-item-label">Add movie</span>
-      </button>
-      <div class="transfers-wrap" id="transfersWrap" hidden>
-        <button class="sidebar-item" id="transfersBtn" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="transfersPopover" title="Live transfers">
-          <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 8 5-5 5 5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
-          <span class="sidebar-item-label">Transfers</span>
-          <span class="transfers-badge" id="transfersBadge" hidden>0</span>
-        </button>
-        <div class="transfers-popover" id="transfersPopover" role="region" aria-label="Transfers" hidden>
-          <div class="transfers-pop-head">
-            <strong>Transfers</strong>
-            <span class="transfers-pop-summary" id="transfersSummary"></span>
-          </div>
-          <div class="transfers-list" id="transfersList"></div>
-        </div>
-      </div>
       <div class="sidebar-footer-row">
         <button class="sidebar-item" id="settingsBtn" type="button" aria-haspopup="dialog">
           <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
@@ -150,7 +132,6 @@
     <button class="tab-bar-item" type="button" data-tab="me">
       <svg class="icon" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4.5 21a7.5 7.5 0 0 1 15 0"/></svg>
       <span>Me</span>
-      <span class="tab-bar-badge" id="meBadge" hidden>0</span>
     </button>
   </nav>
 </div>
@@ -177,37 +158,6 @@
     </label>
     <p id="subtitleSettingsError" role="alert" hidden></p>
     <button class="btn btn-primary" type="submit">Save</button>
-  </form>
-</dialog>
-
-<dialog class="screen-dialog upload-dialog" id="uploadDialog" aria-labelledby="uploadDialogHeading">
-  <div class="screen-dialog-head">
-    <h3 id="uploadDialogHeading">Add movie</h3>
-    <button class="btn btn-icon dialog-close" id="uploadDialogClose" type="button" aria-label="Close">
-      <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
-    </button>
-  </div>
-  <form class="upload-form" id="uploadForm" novalidate>
-    <div class="field">
-      <label class="field-label" for="uploadUrlInput">Direct video URL</label>
-      <input id="uploadUrlInput" class="field-input" type="url" maxlength="4096" autocomplete="off" spellcheck="false" placeholder="https://example.com/movie.mkv" required />
-    </div>
-    <div class="field">
-      <label class="field-label" for="uploadFilenameInput">Filename (optional)</label>
-      <input id="uploadFilenameInput" class="field-input" type="text" maxlength="255" autocomplete="off" spellcheck="false" placeholder="Movie Title (2024).mkv" />
-    </div>
-    <label class="upload-check">
-      <input id="uploadDeepClean" type="checkbox" />
-      <span class="upload-check-copy">
-        <strong>Deep Clean after upload</strong>
-        <small>Queues background HEVC/AAC re-encoding for TV compatibility.</small>
-      </span>
-    </label>
-    <p class="upload-error" id="uploadError" role="alert" hidden></p>
-    <div class="upload-actions">
-      <button class="btn" id="uploadCancelBtn" type="button">Cancel</button>
-      <button class="btn btn-primary" id="uploadSubmitBtn" type="submit">Start upload</button>
-    </div>
   </form>
 </dialog>
 

@@ -14,19 +14,23 @@ const HLS_QUERY = ["quality", "video", "sound", "audio", "aacOnly", "start", "vi
 
 // kind: login-page | login-asset | login | logout | session | page | api | api-post | media
 // activity: whether the request counts toward the idle timeout.
+// cache: Cache-Control for a successful reply. Everything else is no-store. "private" keeps shared caches out.
+const REVALIDATE = "private, no-cache"; // Player files: the browser asks on every use, so updates never mix versions.
+const KEEP_IMAGE = "private, max-age=3600"; // Posters stay on the viewer's computer, also after signing out.
 const ROUTES = [
   { methods: ["GET"], re: /^\/login$/, kind: "login-page", anonymous: true },
   // Anonymous login assets (frontend LOGIN-GATEWAY.md allowlist). Listed before the authenticated /assets route.
-  { methods: ["GET"], re: /^\/assets\/(?:login\.(?:js|css)|tokens\.css|fonts\/Inter\.ttf)$/, kind: "login-asset", anonymous: true },
+  { methods: ["GET"], re: /^\/assets\/(?:login\.(?:js|css)|tokens\.css|fonts\/Inter\.ttf)$/, kind: "login-asset", anonymous: true, cache: REVALIDATE },
   { methods: ["POST"], re: /^\/login$/, kind: "login", anonymous: true },
   { methods: ["POST"], re: /^\/logout$/, kind: "logout", anonymous: true },
   { methods: ["GET"], re: /^\/api\/session$/, kind: "session", activity: false },
   { methods: ["GET"], re: /^\/$/, kind: "page", activity: true },
   { methods: ["GET"], re: /^\/player$/, kind: "page", activity: true, query: ["movieId", "startSec", "standby"] },
-  { methods: ["GET"], re: new RegExp(`^/assets/${ASSET}$`), kind: "api", activity: true },
+  { methods: ["GET"], re: new RegExp(`^/assets/${ASSET}$`), kind: "api", activity: true, cache: REVALIDATE },
   { methods: ["GET"], re: /^\/api\/library$/, kind: "api", activity: true },
-  { methods: ["GET"], re: new RegExp(`^/api/(?:movie|poster|stream)/${ID}$`), kind: "api", activity: true },
-  { methods: ["GET"], re: new RegExp(`^/api/art/${ID}/(?:backdrop(?:-[1-4])?|card-backdrop|logo|cast-(?:\\d|1[01]))$`), kind: "api", activity: true },
+  { methods: ["GET"], re: new RegExp(`^/api/(?:movie|stream)/${ID}$`), kind: "api", activity: true },
+  { methods: ["GET"], re: new RegExp(`^/api/poster/${ID}$`), kind: "api", activity: true, cache: KEEP_IMAGE },
+  { methods: ["GET"], re: new RegExp(`^/api/art/${ID}/(?:backdrop(?:-[1-4])?|card-backdrop|logo|cast-(?:\\d|1[01]))$`), kind: "api", activity: true, cache: KEEP_IMAGE },
   { methods: ["GET", "HEAD"], re: new RegExp(`^/api/download/${ID}/(?:1080p|4k)$`), kind: "media", activity: true },
   { methods: ["POST"], re: /^\/api\/playback$/, kind: "api-post", activity: false },
   { methods: ["POST"], re: /^\/api\/(?:favorite|watchlist)$/, kind: "api-post", activity: true },

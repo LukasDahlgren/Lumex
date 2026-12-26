@@ -1,3 +1,4 @@
+import { normalizeMovieTitle } from "./tmdb-client";
 import type {
   DiscoverFeedbackState,
   DiscoverSeedReason,
@@ -18,7 +19,6 @@ export const RECOMMENDATION_CONFIG = {
   WEIGHT_REWATCHED: 2.5,
   WEIGHT_COMPLETED: 1.5,
   WEIGHT_SEEN_LIKED: 2.2,
-  WEIGHT_SEEN_NEUTRAL: 0.0,
   WEIGHT_RECENCY_MAX_BOOST: 0.6,
   RECENCY_HALF_LIFE_DAYS: 45,
   WEIGHT_ABANDONED_EARLY: -1.5,
@@ -152,14 +152,7 @@ export interface OwnedMovieIdentity {
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export function normalizeComparableTitle(title: string | null | undefined): string {
-  return String(title || "")
-    .normalize("NFKD")
-    .toLowerCase()
-    .replace(/\p{M}/gu, "")
-    .replace(/['’]/g, "")
-    .replace(/&/g, " and ")
-    .replace(/[^\p{L}\p{N}]+/gu, " ")
-    .trim();
+  return normalizeMovieTitle(String(title || ""));
 }
 
 function normalizeCompactTitle(title: string | null | undefined): string {

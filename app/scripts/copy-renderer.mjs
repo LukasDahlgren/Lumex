@@ -1,5 +1,5 @@
 import { buildMacPlayer } from "./build-mac-player.mjs";
-import { cpSync, existsSync, mkdirSync, rmSync } from "node:fs";
+import { cpSync, mkdirSync, rmSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -10,34 +10,28 @@ const distRenderer = path.join(appRoot, "dist", "renderer");
 const srcWebShare = path.join(appRoot, "src", "web-share");
 const distWebShare = path.join(appRoot, "dist", "web-share");
 
-if (existsSync(srcRenderer)) {
-  mkdirSync(distRenderer, { recursive: true });
-  cpSync(srcRenderer, distRenderer, { recursive: true });
-  cpSync(path.join(appRoot, "fonts", "LumexSubtitles.ttf"), path.join(distRenderer, "subtitle-preview.ttf"));
-}
+mkdirSync(distRenderer, { recursive: true });
+cpSync(srcRenderer, distRenderer, { recursive: true });
+cpSync(path.join(appRoot, "fonts", "LumexSubtitles.ttf"), path.join(distRenderer, "subtitle-preview.ttf"));
 
-if (existsSync(srcWebShare)) {
-  // Start clean so pages deleted from src/web-share are not still served from dist.
-  rmSync(distWebShare, { recursive: true, force: true });
-  mkdirSync(distWebShare, { recursive: true });
-  cpSync(srcWebShare, distWebShare, { recursive: true });
+// Start clean so pages deleted from src/web-share are not still served from dist.
+rmSync(distWebShare, { recursive: true, force: true });
+mkdirSync(distWebShare, { recursive: true });
+cpSync(srcWebShare, distWebShare, { recursive: true });
 
-  // The home page (app.html) loads its modules and stylesheet from /assets/app-ui/ and the app icon.
-  const webShareAppUi = path.join(srcWebShare, "app-ui");
-  if (existsSync(webShareAppUi)) {
-    const destAppUi = path.join(distWebShare, "assets", "app-ui");
-    mkdirSync(destAppUi, { recursive: true });
-    cpSync(webShareAppUi, destAppUi, { recursive: true });
-  }
-  const destWebRenderer = path.join(distWebShare, "assets", "renderer");
-  mkdirSync(destWebRenderer, { recursive: true });
-  cpSync(path.resolve(appRoot, "build", "icons", "icon.png"), path.join(destWebRenderer, "icon.png"));
-  // The movie page's facts line shows the desktop's Dolby Vision and HDR marks.
-  const destFormatLogos = path.join(destWebRenderer, "format-logos");
-  mkdirSync(destFormatLogos, { recursive: true });
-  for (const name of ["dolby-vision.png", "hdr.svg"]) {
-    cpSync(path.join(srcRenderer, "format-logos", name), path.join(destFormatLogos, name));
-  }
+// The home page (app.html) loads its modules and stylesheet from /assets/app-ui/ and the app icon.
+const webShareAppUi = path.join(srcWebShare, "app-ui");
+const destAppUi = path.join(distWebShare, "assets", "app-ui");
+mkdirSync(destAppUi, { recursive: true });
+cpSync(webShareAppUi, destAppUi, { recursive: true });
+const destWebRenderer = path.join(distWebShare, "assets", "renderer");
+mkdirSync(destWebRenderer, { recursive: true });
+cpSync(path.resolve(appRoot, "build", "icons", "icon.png"), path.join(destWebRenderer, "icon.png"));
+// The movie page's facts line shows the desktop's Dolby Vision and HDR marks.
+const destFormatLogos = path.join(destWebRenderer, "format-logos");
+mkdirSync(destFormatLogos, { recursive: true });
+for (const name of ["dolby-vision.png", "hdr.svg"]) {
+  cpSync(path.join(srcRenderer, "format-logos", name), path.join(destFormatLogos, name));
 }
 
 // hls.js is vendored (no CDN) and only loaded by player.js when HLS delivery needs it.
@@ -65,4 +59,4 @@ const resourcesBinDir = path.join(appRoot, "resources-bin");
 mkdirSync(resourcesBinDir, { recursive: true });
 
 // update:mac sets this when it reuses the installed app's unchanged Lumex Player.
-if (process.platform === "darwin" && process.env.LUMEX_SKIP_NATIVE_PLAYER !== "1") buildMacPlayer();
+if (process.platform === "darwin" && process.env.LUMEX_SKIP_NATIVE_PLAYER !== "1") buildMacPlayer({ reuse: true });

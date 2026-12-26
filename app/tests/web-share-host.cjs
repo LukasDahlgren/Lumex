@@ -318,15 +318,6 @@ test("parseMdnsPacket rejects truncated, oversized, cyclic, and malformed packet
   assert.equal(parseMdnsPacket(badTxt), null);
 });
 
-test("isRfc1918Ipv4 allows only private RFC 1918 IPv4 addresses", () => {
-  for (const ok of ["10.0.0.1", "10.255.255.254", "172.16.0.1", "172.31.255.254", "192.168.0.1", "192.168.1.20", "::ffff:192.168.1.5"]) {
-    assert.equal(isRfc1918Ipv4(ok), true, ok);
-  }
-  for (const bad of ["127.0.0.1", "8.8.8.8", "169.254.1.1", "100.64.0.1", "172.15.0.1", "172.32.0.1", "192.167.1.1", "::1", "fe80::1", "192.168.1.01", "192.168.1.999", "", undefined]) {
-    assert.equal(isRfc1918Ipv4(bad), false, String(bad));
-  }
-});
-
 // ---------- mDNS responder lifecycle, query filtering, conflict rename, platform fail-soft ----------
 
 test("mDNS responder probes, announces twice (1s apart), answers RFC 1918 queries, ignores non-RFC1918, and sends goodbye on stop", async () => {

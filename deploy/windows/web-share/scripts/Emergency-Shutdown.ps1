@@ -58,7 +58,7 @@ if (-not $SkipLoopbackRevoke) {
                 -Headers (Get-LumexManagementHeaders -BaseDir $layout.baseDir) -ContentType 'application/json' -Body '{}' -TimeoutSec 3 -UseBasicParsing | Out-Null
             Write-Output "Loopback session revocation requested."
         } catch {
-            Write-Warning "Loopback revocation endpoint unreachable or not implemented yet ($($_.Exception.Message)); proceeding directly to service stop."
+            Write-Warning "Loopback revocation endpoint unreachable ($($_.Exception.Message)); proceeding directly to service stop."
         }
     }
 }

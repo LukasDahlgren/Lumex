@@ -605,34 +605,40 @@
   // ---------- Spotlight and backdrop ----------
 
   var spotTimer = null;
-  var backdropSide = "A";
-  var currentBackdrop = null;
 
-  function setBackdrop(path) {
-    if (path === currentBackdrop) return;
-    currentBackdrop = path;
-    var next = backdropSide === "A" ? $("backdropB") : $("backdropA");
-    var prev = backdropSide === "A" ? $("backdropA") : $("backdropB");
-    if (!path) {
-      prev.classList.remove("is-loaded");
-      return;
-    }
-    var apply = function (url) {
-      if (currentBackdrop !== path || !url) return;
-      var done = function () {
-        if (currentBackdrop !== path) return;
-        next.classList.add("is-loaded");
+  /** Fades between two stacked images; a null path fades out. */
+  function crossfader(idA, idB) {
+    var shown = idA;
+    var current = null;
+    return function (path) {
+      if (path === current) return;
+      current = path;
+      var next = $(shown === idA ? idB : idA);
+      var prev = $(shown);
+      if (!path) {
         prev.classList.remove("is-loaded");
-        backdropSide = backdropSide === "A" ? "B" : "A";
+        next.classList.remove("is-loaded");
+        return;
+      }
+      var apply = function (url) {
+        if (current !== path || !url) return;
+        var done = function () {
+          if (current !== path) return;
+          next.classList.add("is-loaded");
+          prev.classList.remove("is-loaded");
+          shown = shown === idA ? idB : idA;
+        };
+        next.onload = done;
+        next.src = url;
+        if (next.complete && next.naturalWidth > 0) done();
       };
-      next.onload = done;
-      next.src = url;
-      if (next.complete && next.naturalWidth > 0) done();
+      var direct = typeof api.imageUrl === "function" ? api.imageUrl(path) : null;
+      if (direct) apply(direct);
+      else api.image(path, true).then(apply);
     };
-    var direct = typeof api.imageUrl === "function" ? api.imageUrl(path) : null;
-    if (direct) apply(direct);
-    else api.image(path, true).then(apply);
   }
+
+  var setBackdrop = crossfader("backdropA", "backdropB");
 
   function titleBlock(target, m) {
     target.innerHTML = "";
@@ -735,7 +741,6 @@
     ["Home", "Movies", "Search", "Settings"].forEach(function (name) {
       $("view" + name).hidden = name.toLowerCase() !== tab;
     });
-    $("home").classList.toggle("is-home-tab", tab === "home");
     if (tab === "home") scheduleVisibleImages($("shelves"));
     if (tab === "movies") renderMovies();
     if (tab === "search") scheduleVisibleImages($("searchGrid"));
@@ -834,6 +839,42 @@
     }
   }
 
+  /**
+   * Prepares a likely Play: the host's prefetch, the stream token and the movie info, then the
+   * live stream and AVPlay. `current()` is false once the viewer has moved on.
+   */
+  function warmForPlay(m, reason, current) {
+    var seq = preloadSeq;
+    var live = function () { return !state.offline && seq === preloadSeq && current(); };
+    var ignore = function () {};
+    var resumeSec = m.resumeSec > 0 ? m.resumeSec : 0;
+    var canPrefetch = typeof api.prefetch === "function";
+    var info = null;
+    var token = null;
+    var tasks = [];
+    if (canPrefetch) tasks.push(api.prefetch(m.id, reason).catch(ignore));
+    if (typeof api.warmStreamToken === "function") {
+      tasks.push(api.warmStreamToken(m.id).then(function (tok) { token = (tok && tok.token) || null; }, ignore));
+    }
+    if (typeof api.warmMovie === "function") {
+      tasks.push(
+        api.warmMovie(m.id).then(function (result) {
+          info = result || null;
+          if (!info || !canPrefetch || !live() || !L.player || typeof L.player.liveParams !== "function") return;
+          var params = L.player.liveParams(m, info, resumeSec);
+          if (params) return api.prefetch(m.id, reason, { live: params }).catch(ignore);
+        }, ignore)
+      );
+    }
+    if (!tasks.length) return;
+    Promise.all(tasks).then(function () {
+      if (!live() || !info || !token || typeof L.preprepareAvplay !== "function") return;
+      if (!L.player || typeof L.player.preprepareSpec !== "function") return;
+      var spec = L.player.preprepareSpec(m, info, token, resumeSec);
+      if (spec) L.preprepareAvplay(spec.url, spec.startSec, spec.opts);
+    });
+  }
+
   function scheduleDetailPrefetch(m) {
     cancelContinuePrewarm();
     cancelDetailPrefetchTimer();
@@ -845,139 +886,25 @@
     }
     cancelActiveDetailPrefetch(m.id);
     var seq = preloadSeq;
+    var current = function () { return !$("detail").hidden && state.detailId === m.id; };
     detailPrefetchTimer = setTimeout(function () {
       detailPrefetchTimer = null;
-      if ($("detail").hidden || state.detailId !== m.id || state.offline || seq !== preloadSeq) return;
+      if (!current() || state.offline || seq !== preloadSeq) return;
       prefetchedDetailId = m.id;
-      var prefetchedInfo = null;
-      var prefetchedToken = null;
-      var tasks = [];
-      if (typeof api.prefetch === "function") {
-        tasks.push(
-          api.prefetch(m.id, "page").then(
-            function () { return true; },
-            function () { return false; }
-          )
-        );
-      }
-      if (typeof api.warmStreamToken === "function") {
-        tasks.push(
-          api.warmStreamToken(m.id).then(
-            function (tok) {
-              prefetchedToken = tok && tok.token ? tok.token : null;
-              return Boolean(prefetchedToken);
-            },
-            function () { return false; }
-          )
-        );
-      }
-      if (typeof api.warmMovie === "function") {
-        tasks.push(
-          api.warmMovie(m.id).then(
-            function (info) {
-              prefetchedInfo = info || null;
-              if (
-                info &&
-                !$("detail").hidden &&
-                state.detailId === m.id &&
-                !state.offline &&
-                seq === preloadSeq &&
-                typeof api.prefetch === "function" &&
-                L.player &&
-                typeof L.player.liveParams === "function"
-              ) {
-                var lp = L.player.liveParams(m, info, m.resumeSec > 0 ? m.resumeSec : 0);
-                if (lp) {
-                  return api.prefetch(m.id, "page", { live: lp }).then(
-                    function () { return true; },
-                    function () { return true; }
-                  );
-                }
-              }
-              return true;
-            },
-            function () { return false; }
-          )
-        );
-      }
-      if (!tasks.length) return;
-      Promise.all(tasks).then(function () {
-        if ($("detail").hidden || state.detailId !== m.id || state.offline || seq !== preloadSeq) return;
-        if (
-          prefetchedInfo &&
-          prefetchedToken &&
-          typeof L.preprepareAvplay === "function" &&
-          L.player &&
-          typeof L.player.preprepareSpec === "function"
-        ) {
-          var spec = L.player.preprepareSpec(m, prefetchedInfo, prefetchedToken, m.resumeSec > 0 ? m.resumeSec : 0);
-          if (spec) L.preprepareAvplay(spec.url, spec.startSec, spec.opts);
-        }
-      });
+      warmForPlay(m, "page", current);
     }, DETAIL_PREFETCH_DWELL_MS);
   }
 
   function scheduleFocusPrefetch(m) {
     cancelFocusPrefetchTimer(m && m.id);
-    if (!m || !m.playable || state.offline || state.tab !== "home" || $("home").hidden) return;
+    var current = function () { return !$("home").hidden && state.tab === "home"; };
+    if (!m || !m.playable || state.offline || !current()) return;
     var seq = ++preloadSeq;
     focusPrefetchTimer = setTimeout(function () {
       focusPrefetchTimer = null;
-      if ($("home").hidden || state.tab !== "home" || state.offline || seq !== preloadSeq) return;
+      if (!current() || state.offline || seq !== preloadSeq) return;
       prefetchedFocusId = m.id;
-      var prefetchedInfo = null;
-      var prefetchedToken = null;
-      var tasks = [];
-      if (typeof api.prefetch === "function") {
-        tasks.push(api.prefetch(m.id, "hover").catch(function () {}));
-      }
-      if (typeof api.warmStreamToken === "function") {
-        tasks.push(
-          api.warmStreamToken(m.id).then(
-            function (tok) {
-              prefetchedToken = tok && tok.token ? tok.token : null;
-            },
-            function () {}
-          )
-        );
-      }
-      if (typeof api.warmMovie === "function") {
-        tasks.push(
-          api.warmMovie(m.id).then(
-            function (info) {
-              prefetchedInfo = info || null;
-              if (
-                info &&
-                !$("home").hidden &&
-                state.tab === "home" &&
-                !state.offline &&
-                seq === preloadSeq &&
-                typeof api.prefetch === "function" &&
-                L.player &&
-                typeof L.player.liveParams === "function"
-              ) {
-                var lp = L.player.liveParams(m, info, m.resumeSec > 0 ? m.resumeSec : 0);
-                if (lp) return api.prefetch(m.id, "hover", { live: lp }).catch(function () {});
-              }
-            },
-            function () {}
-          )
-        );
-      }
-      if (!tasks.length) return;
-      Promise.all(tasks).then(function () {
-        if ($("home").hidden || state.tab !== "home" || state.offline || seq !== preloadSeq) return;
-        if (
-          prefetchedInfo &&
-          prefetchedToken &&
-          typeof L.preprepareAvplay === "function" &&
-          L.player &&
-          typeof L.player.preprepareSpec === "function"
-        ) {
-          var spec = L.player.preprepareSpec(m, prefetchedInfo, prefetchedToken, m.resumeSec > 0 ? m.resumeSec : 0);
-          if (spec) L.preprepareAvplay(spec.url, spec.startSec, spec.opts);
-        }
-      });
+      warmForPlay(m, "hover", current);
     }, FOCUS_PREFETCH_DWELL_MS);
   }
 
@@ -986,8 +913,6 @@
   var DETAIL_BACKDROP_INTERVAL_MS = 8000;
   var detailBackdrops = [];
   var detailBackdropIndex = 0;
-  var detailBackdropSide = "A";
-  var detailBackdropCurrent = null;
   var detailBackdropTimer = null;
   var lastDetailBackdropById = {};
 
@@ -1010,32 +935,7 @@
     navEl.hidden = false;
   }
 
-  function setDetailBackdropImage(path) {
-    if (path === detailBackdropCurrent) return;
-    detailBackdropCurrent = path;
-    var next = detailBackdropSide === "A" ? $("detailBackdropB") : $("detailBackdropA");
-    var prev = detailBackdropSide === "A" ? $("detailBackdropA") : $("detailBackdropB");
-    if (!path) {
-      if (prev) prev.classList.remove("is-loaded");
-      if (next) next.classList.remove("is-loaded");
-      return;
-    }
-    var apply = function (url) {
-      if (detailBackdropCurrent !== path || !url) return;
-      var done = function () {
-        if (detailBackdropCurrent !== path) return;
-        next.classList.add("is-loaded");
-        prev.classList.remove("is-loaded");
-        detailBackdropSide = detailBackdropSide === "A" ? "B" : "A";
-      };
-      next.onload = done;
-      next.src = url;
-      if (next.complete && next.naturalWidth > 0) done();
-    };
-    var direct = typeof api.imageUrl === "function" ? api.imageUrl(path) : null;
-    if (direct) apply(direct);
-    else api.image(path, true).then(apply);
-  }
+  var setDetailBackdropImage = crossfader("detailBackdropA", "detailBackdropB");
 
   function scheduleDetailBackdropRotation() {
     stopDetailBackdropRotation();
@@ -1077,9 +977,7 @@
     if (list.length) lastDetailBackdropById[m.id] = list[0];
     detailBackdrops = list;
     detailBackdropIndex = 0;
-    detailBackdropCurrent = null;
-    $("detailBackdropA").classList.remove("is-loaded");
-    $("detailBackdropB").classList.remove("is-loaded");
+    setDetailBackdropImage(null);
     setDetailBackdropImage(list[0] || null);
     renderDetailBackdropDots();
     scheduleDetailBackdropRotation();

@@ -1,7 +1,7 @@
 import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
-import { isSharedPath, queueSync } from "./sync-events";
+import { isSharedPath, queueSync, queueSyncBatch, type QueuedEdit } from "./sync-events";
 import { sameMediaClassification, sanitizeMediaClassification, type MediaClassification } from "../shared/episodes";
 import { sanitizeSkipMarkers } from "./skip-markers";
 import { loadFolders, removeFolderMovie, removeFolderMovies, renameFolderMovie } from "./folders";
@@ -534,14 +534,12 @@ export function getOverride(relPath: string): MovieOverride | null {
   return ov ? { ...ov } : null;
 }
 
-export function updateOverride(
-  relPath: string,
-  updater: (current: MovieOverride) => MovieOverride | null | undefined
-): MovieOverride | null {
-  const cleanPath = relPath.replace(/^\/+/, "");
-  const current: MovieOverride = overrides[cleanPath] ? { ...overrides[cleanPath] } : {};
-  const before = { ...current };
-  const next = updater(current);
+type OverrideUpdater = (current: MovieOverride) => MovieOverride | null | undefined;
+
+/** The result of an edit and the fields to sync, without changing anything yet. */
+function planOverride(cleanPath: string, saved: MovieOverride | undefined, updater: OverrideUpdater) {
+  const before: MovieOverride = { ...saved };
+  const next = updater({ ...before });
   const patch: Record<string, unknown> = { path: cleanPath };
   for (const key of ["title", "year", "poster", "archived", "favorite"] as const) {
     if (before[key] !== next?.[key]) patch[key] = next?.[key] ?? (key === "archived" || key === "favorite" ? false : null);
@@ -552,13 +550,18 @@ export function updateOverride(
   }
   if (!sameMediaClassification(before.media, next?.media)) patch.media = next?.media ?? null;
   if (JSON.stringify(before.markers ?? null) !== JSON.stringify(next?.markers ?? null)) patch.markers = next?.markers ?? null;
-  if (Object.keys(patch).length > 1) queueSync("/api/overrides", patch);
+  return {
+    next: next && typeof next === "object" && Object.keys(next).length > 0 ? { ...next } : undefined,
+    patch: Object.keys(patch).length > 1 ? patch : undefined,
+  };
+}
 
-  if (next && typeof next === "object" && Object.keys(next).length > 0) {
-    overrides[cleanPath] = { ...next };
-  } else {
-    delete overrides[cleanPath];
-  }
+export function updateOverride(relPath: string, updater: OverrideUpdater): MovieOverride | null {
+  const cleanPath = relPath.replace(/^\/+/, "");
+  const { next, patch } = planOverride(cleanPath, overrides[cleanPath], updater);
+  if (patch) queueSync("/api/overrides", patch);
+  if (next) overrides[cleanPath] = next;
+  else delete overrides[cleanPath];
   saveOverrides();
   return overrides[cleanPath] ? { ...overrides[cleanPath] } : null;
 }
@@ -650,14 +653,29 @@ export function applySharedState(state: Record<string, unknown>, features: Share
 }
 
 /** Sets (or with null clears) a file's manual movie/episode classification. */
-export function setMediaClassification(relPath: string, media: MediaClassification | null): MovieOverride | null {
-  const clean = media === null ? null : sanitizeMediaClassification(media);
-  if (media !== null && !clean) throw new Error("Invalid classification.");
-  return updateOverride(relPath, (ov) => {
-    if (clean) ov.media = clean;
-    else delete ov.media;
-    return ov;
-  });
+export function setMediaClassifications(entries: { path: string; media: MediaClassification | null }[]): void {
+  // Queue the whole edit before changing anything here, so it is applied in full or not at all.
+  const staged = new Map<string, MovieOverride | undefined>();
+  const edits: QueuedEdit[] = [];
+  for (const { path: relPath, media } of entries) {
+    const cleanPath = relPath.replace(/^\/+/, "");
+    const clean = media === null ? null : sanitizeMediaClassification(media);
+    if (media !== null && !clean) throw new Error("Invalid classification.");
+    const saved = staged.has(cleanPath) ? staged.get(cleanPath) : overrides[cleanPath];
+    const { next, patch } = planOverride(cleanPath, saved, (ov) => {
+      if (clean) ov.media = clean;
+      else delete ov.media;
+      return ov;
+    });
+    staged.set(cleanPath, next);
+    if (patch) edits.push({ endpoint: "/api/overrides", payload: patch });
+  }
+  queueSyncBatch(edits);
+  for (const [cleanPath, next] of staged) {
+    if (next) overrides[cleanPath] = next;
+    else delete overrides[cleanPath];
+  }
+  saveOverrides();
 }
 
 /** Saves (or with null clears) the viewer's intro/credits markers for a movie; they sync with its override. */

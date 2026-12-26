@@ -35,18 +35,6 @@ body {
   stroke: none;
 }
 
-.sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  border: 0;
-}
-
 /* ---------- Buttons (desktop styles.css) ---------- */
 
 .btn {
@@ -586,10 +574,6 @@ body.keyboard-nav .menu-item:focus-visible {
 
 .menu-status[data-tone="warn"] .status-dot {
   background: var(--yellow);
-}
-
-.transfers-badge {
-  margin-left: auto;
 }
 
 /* Collapsible sidebar: below 960px it folds away and reopens as an overlay. */
@@ -2120,11 +2104,6 @@ html.player-pseudo-fullscreen body {
   gap: 10px;
 }
 
-.subtitle-settings input[type="range"] {
-  flex: 1;
-  min-width: 0;
-}
-
 .subtitle-settings .subtitle-preview {
   --sub-base-size: 18px;
   display: grid;
@@ -2137,285 +2116,6 @@ html.player-pseudo-fullscreen body {
 
 .subtitle-settings button[type="submit"] {
   justify-self: end;
-}
-
-/* ---------- URL upload dialog & live transfers popover ---------- */
-
-.transfers-wrap {
-  position: relative;
-}
-
-.transfers-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: var(--accent);
-  color: var(--on-accent);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 650;
-  font-variant-numeric: tabular-nums;
-}
-
-.transfers-popover {
-  position: absolute;
-  left: 0;
-  bottom: calc(100% + 6px);
-  z-index: 70;
-  width: min(380px, calc(100vw - 24px));
-  max-height: min(440px, 70dvh);
-  display: flex;
-  flex-direction: column;
-  border-radius: var(--pop-radius);
-  background: var(--pop-bg);
-  border: 1px solid var(--pop-border);
-  box-shadow: var(--pop-shadow);
-  overflow: hidden;
-}
-
-.transfers-pop-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 12px 14px 10px;
-  border-bottom: 1px solid var(--pop-sep);
-}
-
-.transfers-pop-head strong {
-  font-size: 13.5px;
-  font-weight: 650;
-}
-
-.transfers-pop-summary {
-  color: var(--muted);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-}
-
-.transfers-list {
-  display: grid;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding: 4px;
-}
-
-.transfers-empty {
-  margin: 0;
-  padding: 18px 14px;
-  color: var(--muted);
-  font-size: 12.5px;
-  text-align: center;
-}
-
-.transfer-row {
-  display: grid;
-  gap: 6px;
-  padding: 9px 10px;
-  border-radius: var(--pop-control-radius);
-}
-
-.transfer-row + .transfer-row {
-  border-top: 1px solid var(--pop-sep);
-}
-
-.transfer-row-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.transfer-row-title-wrap {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.transfer-row-title {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text);
-}
-
-.transfer-device-pill {
-  flex-shrink: 0;
-  padding: 1px 6px;
-  border-radius: 999px;
-  border: 1px solid var(--pop-border-strong);
-  background: var(--surface-2);
-  color: var(--text-2);
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  max-width: 120px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.transfer-row-status {
-  flex-shrink: 0;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--text-2);
-}
-
-.transfer-row-status[data-status="done"] {
-  color: var(--green);
-}
-
-.transfer-row-status[data-status="paused"] {
-  color: var(--yellow);
-}
-
-.transfer-row-status[data-status="error"] {
-  color: var(--red);
-}
-
-.transfer-stop-btn {
-  min-height: 24px;
-  padding: 0 8px;
-  border-radius: var(--pop-control-radius);
-  font-size: 11.5px;
-  font-weight: 550;
-  color: var(--red);
-  border-color: rgba(248, 113, 113, 0.28);
-}
-
-.transfer-stop-btn:hover:not(:disabled),
-body.keyboard-nav .transfer-stop-btn:focus-visible:not(:disabled) {
-  background: rgba(248, 113, 113, 0.14);
-  border-color: rgba(248, 113, 113, 0.45);
-  color: var(--red);
-}
-
-.transfer-bar {
-  position: relative;
-  height: 3px;
-  border-radius: 2px;
-  background: rgba(255, 255, 255, 0.12);
-  overflow: hidden;
-}
-
-.transfer-bar-fill {
-  display: block;
-  height: 100%;
-  background: var(--accent);
-}
-
-.transfer-row[data-status="done"] .transfer-bar-fill {
-  background: var(--green);
-}
-
-.transfer-row[data-status="paused"] .transfer-bar-fill {
-  background: var(--yellow);
-}
-
-.transfer-bar-fill.is-indeterminate {
-  width: 35%;
-  animation: transfer-indeterminate 1.4s var(--sidebar-ease) infinite;
-}
-
-@keyframes transfer-indeterminate {
-  0% { transform: translateX(-100%); }
-  100% { transform: translateX(300%); }
-}
-
-.transfer-row-meta {
-  color: var(--muted);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.upload-dialog {
-  width: min(440px, calc(100vw - 32px));
-}
-
-.upload-form {
-  display: grid;
-  gap: 14px;
-  padding: 4px 20px 20px;
-}
-
-.upload-check {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 10px 12px;
-  border-radius: var(--pop-control-radius);
-  border: 1px solid var(--pop-border);
-  background: var(--surface-2);
-  user-select: none;
-}
-
-.upload-check:hover,
-body.keyboard-nav .upload-check:has(input:focus-visible) {
-  background: var(--pop-hover);
-  border-color: var(--pop-border-strong);
-}
-
-.upload-check input {
-  flex-shrink: 0;
-  width: 16px;
-  height: 16px;
-  margin: 2px 0 0;
-  accent-color: var(--accent);
-}
-
-.upload-check-copy {
-  display: grid;
-  gap: 2px;
-}
-
-.upload-check-copy strong {
-  font-size: 12.5px;
-  font-weight: 600;
-}
-
-.upload-check-copy small {
-  font-size: 11.5px;
-  line-height: 1.35;
-  color: var(--text-2);
-}
-
-.upload-error {
-  margin: 0;
-  padding: 9px 12px;
-  border-radius: var(--pop-control-radius);
-  background: rgba(248, 113, 113, 0.1);
-  border: 1px solid rgba(248, 113, 113, 0.3);
-  color: var(--red);
-  font-size: 12.5px;
-}
-
-.upload-actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 2px;
-}
-
-.upload-actions .btn {
-  min-height: 36px;
-  padding: 0 16px;
-  border-radius: var(--pop-control-radius);
-  font-size: 13px;
 }
 
 /* ---------- Phone tab bar and Me page (body.phone-tabs: 640px and narrower) ---------- */
@@ -2495,24 +2195,6 @@ body.keyboard-nav .tab-bar-item:focus-visible {
 
 .tab-bar-item[aria-current="page"] {
   font-weight: 600;
-}
-
-.tab-bar-badge {
-  position: absolute;
-  top: 5px;
-  left: calc(50% + 6px);
-  min-width: 16px;
-  height: 16px;
-  padding: 0 4px;
-  border-radius: 999px;
-  background: var(--accent);
-  color: var(--on-accent);
-  font-family: var(--font-mono);
-  font-size: 10px;
-  font-weight: 650;
-  line-height: 16px;
-  text-align: center;
-  font-variant-numeric: tabular-nums;
 }
 
 /* The pane ends above the bar; the toast and the movie page's Back clear it too. */
@@ -2629,24 +2311,11 @@ body.phone-tabs.tab-search .phone-search {
   background: var(--yellow);
 }
 
-.me-section-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 10px;
-}
-
 .me-section-title {
   margin: 0 0 8px 2px;
   color: var(--text-2);
   font-size: 13px;
   font-weight: 600;
-}
-
-.me-section-note {
-  color: var(--muted);
-  font-family: var(--font-mono);
-  font-size: 11px;
 }
 
 .me-group {
@@ -2730,10 +2399,6 @@ body.keyboard-nav .me-row:focus-visible {
 .me-row.is-danger,
 .me-row.is-danger > .icon {
   color: var(--red);
-}
-
-.me-transfers .transfers-list {
-  overflow: visible;
 }
 
 /* ---------- Narrow windows and phones ---------- */
@@ -2857,15 +2522,6 @@ body.keyboard-nav .me-row:focus-visible {
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation: none !important;
-    transition: none !important;
-    scroll-behavior: auto !important;
-  }
-}
 
 /* Hooks with no styling of their own: the brand heading is laid out by .sidebar-brand h1, the library
    view by .container, and cast entries by .movie-cast-list. */

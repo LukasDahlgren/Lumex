@@ -56,7 +56,6 @@ let sharingPage = null;
 let sharingCtl = null;
 const lastOpeningBackdropByPath = new Map();
 let selectedIdx = -1;
-let expandedPath = null;
 let isQuitting = false;
 let preferencesReady = false;
 let cloudRefreshTimer = null;
@@ -169,62 +168,6 @@ function animateMoviePageExit() {
   ], { duration: 280, easing: "cubic-bezier(0.4, 0, 0.9, 0.6)", fill: "forwards" });
   const cleanup = () => ghost.remove();
   animation.finished.then(cleanup, cleanup);
-}
-
-let legacyFavoritesMigrated = false;
-
-async function migrateLegacyFavorites() {
-  if (legacyFavoritesMigrated || !allMovies.length || !lumex.setMovieFavorite) return;
-  let raw = null;
-  try {
-    raw = localStorage.getItem("lumex.favorites");
-  } catch {
-    legacyFavoritesMigrated = true;
-    return;
-  }
-  if (raw === null) {
-    legacyFavoritesMigrated = true;
-    return;
-  }
-  let saved = null;
-  try {
-    saved = JSON.parse(raw);
-  } catch {
-    try { localStorage.removeItem("lumex.favorites"); } catch {}
-    legacyFavoritesMigrated = true;
-    return;
-  }
-  legacyFavoritesMigrated = true;
-  if (!Array.isArray(saved) || saved.length === 0) {
-    try { localStorage.removeItem("lumex.favorites"); } catch {}
-    return;
-  }
-  const byPath = new Map(allMovies.map((m) => [m.path, m]));
-  let changed = false;
-  let failed = false;
-  for (const moviePath of saved) {
-    if (typeof moviePath !== "string") continue;
-    const movie = byPath.get(moviePath);
-    if (!movie || movie.favorite) continue;
-    try {
-      const data = await lumex.setMovieFavorite(moviePath, true);
-      if (data && data.ok) {
-        movie.favorite = true;
-        movie.override = data.override || movie.override || { favorite: true };
-        changed = true;
-      } else {
-        failed = true;
-      }
-    } catch {
-      failed = true;
-    }
-  }
-  if (!failed) {
-    try { localStorage.removeItem("lumex.favorites"); } catch {}
-  } else {
-    legacyFavoritesMigrated = false;
-  }
-  if (changed) renderMovies({ keepContextMenu: true });
 }
 
 const savedSort = localStorage.getItem("lumex.sort");
@@ -901,11 +844,8 @@ function getFilteredMovies(now) {
       if (activeFilter === "recent" && !isRecentMovie(m, now)) return false;
       if (activeFilter === "favorites" && !m.favorite) return false;
       if (continuePaths && !continuePaths.has(m.path)) return false;
-      if (activeFilter === "cloud" && isLocalMovie(m)) return false;
       if (activeFilter === "local" && !isLocalMovie(m)) return false;
       if (activeFilter === "unwatched" && m.progress?.watched) return false;
-      if (activeFilter === "watched" && !m.progress?.watched) return false;
-      if (activeFilter === "history" && !(m.progress && m.progress.lastPlayedAt)) return false;
       if (homeFilter === "unwatched" && m.progress?.watched) return false;
       if (homeFilter === "watched" && !m.progress?.watched) return false;
       if (homeFilter === "4k" && m.meta?.resolution !== "4K") return false;
@@ -928,7 +868,7 @@ function getFilteredMovies(now) {
       return Date.parse(b.modTime) - Date.parse(a.modTime);
     }
     if (activeFilter === "continue") return (b._continueAt || "").localeCompare(a._continueAt || "");
-    if (sortBy === "watched" || activeFilter === "history") {
+    if (sortBy === "watched") {
       return ((b.progress && b.progress.lastPlayedAt) || "").localeCompare((a.progress && a.progress.lastPlayedAt) || "");
     }
     if (sortBy === "recent") {
@@ -1369,7 +1309,6 @@ const movieActions = window.LumexMovieActions.init({
   get shareMovieToTv() { return shareMovieToTv; },
   get showBackdrop() { return showBackdrop; },
   get skipMarkersEditor() { return skipMarkersEditor; },
-  get toggleTvPickMovie() { return toggleTvPickMovie; },
   get transfers() { return transfers; },
 });
 const { closeMovieContextMenu, closeMoviePageOptions, reprobeMovie, runMovieAction } = movieActions;
@@ -1377,9 +1316,7 @@ const { closeMovieContextMenu, closeMoviePageOptions, reprobeMovie, runMovieActi
 function renderMovieCard(m, idx, opts = {}) {
   // Landscape episode cards show the show's art and name; the episode is on its own line.
   const title = opts.landscape && LumexShows.isEpisode(m) ? m.episode.show : m.originalTitle || m._parsed.title;
-  const isExpanded = expandedPath === m.path;
   const isSelected = selectedIdx === idx;
-  const streamUrl = movieLocation(m);
   const posterUrl = safeImageUrl(m.poster);
   const posterHtml = posterUrl
     ? `<img class="poster-img${imageLoadedClass(posterUrl)}" src="${escapeHtml(posterUrl)}" alt="${escapeHtml(title)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" />
@@ -1388,20 +1325,6 @@ function renderMovieCard(m, idx, opts = {}) {
       ? ""
       : `<div class="poster-fallback">${ICONS.film}<span class="poster-fallback-title">${escapeHtml(title)}</span></div>`);
 
-  const detailsOverlay = isExpanded ? `
-    <div class="card-details-overlay" data-no-select="1">
-      <div class="card-details-head">
-        <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(title)}</span>
-        <button class="url-chip-btn" type="button" data-action="details" data-idx="${idx}" title="Close details" aria-label="Close details">
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
-        </button>
-      </div>
-      ${isImax(m) || (m.meta && !m.meta.error) ? `<div class="movie-specs" style="margin-top:0;">${renderBadges(m)}</div>` : ""}
-      <div class="card-details-field"><span class="details-k">File</span><span class="details-v">${escapeHtml(m.localPath || m.path)}</span></div>
-      <div class="card-details-field"><span class="details-k">Added</span><span class="details-v">${escapeHtml(formatDate(m.modTime))}</span></div>
-      <div class="card-details-field"><span class="details-k">${isLocalMovie(m) ? "Location" : "Stream"}</span><span class="details-v">${escapeHtml(streamUrl)}</span></div>
-    </div>` : "";
-
   if (opts.landscape) {
     const art = cardArtFor(m);
     const resume = resumePosition(m.progress);
@@ -1409,7 +1332,7 @@ function renderMovieCard(m, idx, opts = {}) {
     const progress = resume && total > resume ? resume / total : 0;
     const timeLeft = progress ? `${formatDuration(Math.max(60, total - resume))} left` : "";
     return `
-    <div class="movie-card is-landscape ${isSelected ? "selected" : ""} ${isExpanded ? "expanded" : ""}" data-idx="${idx}" tabindex="0" aria-haspopup="menu">
+    <div class="movie-card is-landscape ${isSelected ? "selected" : ""}" data-idx="${idx}" tabindex="0" aria-haspopup="menu">
       <div class="card-poster card-art${art.status === "pending" ? " is-loading" : ""}">
         <div class="card-art-media">${renderCardArtMedia(m, art)}</div>
         <div class="card-art-overlay">
@@ -1420,7 +1343,6 @@ function renderMovieCard(m, idx, opts = {}) {
         </div>
         <div class="card-badges">${renderCardPills(m)}</div>
         <div class="poster-launch-spinner" aria-label="Opening movie" role="status"></div>
-        ${detailsOverlay}
       </div>
     </div>`;
   }
@@ -1432,14 +1354,13 @@ function renderMovieCard(m, idx, opts = {}) {
   const progress = resume && total > resume ? resume / total : 0;
 
   return `
-    <div class="movie-card ${isSelected ? "selected" : ""} ${isExpanded ? "expanded" : ""}" data-idx="${idx}" tabindex="0" aria-haspopup="menu">
+    <div class="movie-card ${isSelected ? "selected" : ""}" data-idx="${idx}" tabindex="0" aria-haspopup="menu">
       <div class="card-poster ${!posterUrl && m.posterPending ? "is-loading" : ""}${progress ? " has-progress" : ""}">
         ${posterHtml}
         ${!posterUrl && m.posterPending ? `<span class="sr-only">${escapeHtml(title)}</span>` : ""}
         <div class="card-badges">${renderCardPills(m)}</div>
         ${progress ? `<div class="card-poster-progress" role="progressbar" aria-label="Watched" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(progress * 100)}"><span style="width:${(progress * 100).toFixed(1)}%"></span></div>` : ""}
         <div class="poster-launch-spinner" aria-label="Opening movie" role="status"></div>
-        ${detailsOverlay}
       </div>
     </div>`;
 }
@@ -1550,7 +1471,7 @@ function parseLibraryElement(html) {
 
 /** Cards in a unit's element, in render order. */
 function libraryUnitCards(el, grid) {
-  return grid ? [...el.children] : [...el.querySelectorAll(".movie-card[data-idx], .movie-row[data-idx]")];
+  return grid ? [...el.children] : [...el.querySelectorAll(".movie-card[data-idx]")];
 }
 
 function canPatchLibrary(list, prev, units, mode) {
@@ -1866,7 +1787,7 @@ function renderMovies(opts = {}) {
 
       if (keepContextMenu) {
         movieActions.movieContextTarget = selectedIdx >= 0
-          ? list.querySelector(`.movie-card[data-idx="${selectedIdx}"], .movie-row[data-idx="${selectedIdx}"]`)
+          ? list.querySelector(`.movie-card[data-idx="${selectedIdx}"]`)
           : null;
         if (movieActions.movieContextTarget) movieActions.movieContextTarget.classList.add("selected");
       }
@@ -1937,7 +1858,7 @@ function renderMovies(opts = {}) {
   commitLibraryList(list, [libraryUnit("", [...showCards, ...filtered.map((m, idx) => renderMovieCard(m, idx, { landscape: isContinuePage }))])], "grid");
   if (keepContextMenu) {
     movieActions.movieContextTarget = selectedIdx >= 0
-      ? list.querySelector(`.movie-card[data-idx="${selectedIdx}"], .movie-row[data-idx="${selectedIdx}"]`)
+      ? list.querySelector(`.movie-card[data-idx="${selectedIdx}"]`)
       : null;
     if (movieActions.movieContextTarget) movieActions.movieContextTarget.classList.add("selected");
   }
@@ -1995,8 +1916,6 @@ const editModal = window.LumexEditModal.init({
   $, lumex, ICONS,
   canCleanCloudMovie, escapeHtml, humanSize, isLocalMovie, isMovieMissing, parseTitle, renderBadges, resolveDisplay, safeImageUrl,
   showToast, openCleanConfirmModal, pollPosters, renderMovies, reprobeMovie,
-  get expandedPath() { return expandedPath; },
-  set expandedPath(value) { expandedPath = value; },
   get moviePage() { return moviePage; },
 });
 const { openEditModal, closeEditModal, updateEditPosterHints } = editModal;
@@ -2151,7 +2070,6 @@ async function loadLibrary(refresh = false, opts = {}) {
     validateLibrarySelection();
     renderMovies({ keepContextMenu: Boolean(opts.keepContextMenu) });
     window.LumexDiscoverWatchlist?.onLibraryOrCloudChanged({ reload: true });
-    void migrateLegacyFavorites();
 
     if (!driveSpace && !remoteHost?.enabled) {
       refreshCachedSpace(false);
@@ -2240,7 +2158,6 @@ async function setMovieArchivedState(movie, archived) {
     if (!data || !data.ok) throw new Error((data && data.error) || "Failed to update archive state");
     movie.archived = Boolean(data.archived);
     movie.override = data.override || null;
-    if (expandedPath === movie.path) expandedPath = null;
     validateLibrarySelection();
     renderMovies();
     return true;
@@ -2257,8 +2174,6 @@ const { openDeleteModal, closeDeleteModal } = window.LumexDeleteModal.init({
   renderFooterStatus, renderMovies, validateLibrarySelection,
   get allMovies() { return allMovies; },
   set allMovies(value) { allMovies = value; },
-  get expandedPath() { return expandedPath; },
-  set expandedPath(value) { expandedPath = value; },
   set totalBytes(value) { totalBytes = value; },
 });
 
@@ -2316,8 +2231,6 @@ const storage = window.LumexStoragePage.init({
   get allMovies() { return allMovies; },
   set allMovies(value) { allMovies = value; },
   set totalBytes(value) { totalBytes = value; },
-  get expandedPath() { return expandedPath; },
-  set expandedPath(value) { expandedPath = value; },
   get driveSpace() { return driveSpace; },
   set driveSpace(value) { driveSpace = value; },
   get remoteName() { return remoteName; },
@@ -2612,18 +2525,12 @@ $("movieList").addEventListener("click", (e) => {
     }
     const movie = (window._renderedMovies || [])[Number(btn.dataset.idx)];
     if (!movie) return;
-    if (action === "open-page") {
-      // Continue Watching cards resume on click; their info button opens the movie page instead.
-      selectedIdx = Number(btn.dataset.idx);
-      openMoviePage(movie, selectedIdx);
-      return;
-    }
     runMovieAction(action, movie, btn);
     return;
   }
 
-  const item = e.target.closest(".movie-row[data-idx], .movie-card[data-idx]");
-  if (item && !e.target.closest(".movie-details") && !e.target.closest(".card-details-overlay")) {
+  const item = e.target.closest(".movie-card[data-idx]");
+  if (item) {
     selectedIdx = Number(item.dataset.idx);
     const movie = (window._renderedMovies || [])[selectedIdx];
     if (movie) activateMovieItem(item, movie, selectedIdx);
@@ -2804,9 +2711,6 @@ document.addEventListener("keydown", (e) => {
     } else if ($("searchInput").value) {
       // Like Back: a search started from a movie page (a cast name, say) returns to that page.
       leaveSearch();
-    } else if (expandedPath) {
-      expandedPath = null;
-      renderMovies();
     } else if (inInput) {
       document.activeElement.blur();
     }
@@ -2876,7 +2780,7 @@ document.addEventListener("keydown", (e) => {
     if (el) el.scrollIntoView({ block: "nearest" });
   } else if (e.key === "Enter" && (!inInput || document.activeElement === $("searchInput"))) {
     if (e.target.closest("button, a")) return;
-    const focused = e.target.closest(".movie-card[data-idx], .movie-row[data-idx]");
+    const focused = e.target.closest(".movie-card[data-idx]");
     const idx = focused ? Number(focused.dataset.idx) : selectedIdx;
     const movie = list[idx];
     if (!movie) return;
@@ -2926,7 +2830,7 @@ if (lumex && typeof lumex.onMenuAction === "function") {
 }
 
 /* Boot */
-const { shareMovieToTv, toggleTvPickMovie } = window.LumexTvSettings.init({
+const { shareMovieToTv } = window.LumexTvSettings.init({
   $,
   lumex,
   showToast,

@@ -317,8 +317,10 @@ function runPrefetch(relPath: string, startSec: number, priority: PrefetchPriori
   const run = priority === "seed"
     ? seedPlaybackTarget(relPath, { windowBytes, signal: abort.signal }).then((result) => {
       tracePlayback(`prefetch (seed): ${result} ${relPath}`);
-      if (result !== "skipped") recordSeededMovie(relPath);
-      return result !== "skipped";
+      if (result === "full") backgroundQueue = backgroundQueue.filter((entry) => entry.priority !== "seed");
+      const seeded = result === "stored" || result === "present";
+      if (seeded) recordSeededMovie(relPath);
+      return seeded;
     })
     : prefetchPlaybackTarget(relPath, {
       startSec, windowBytes, sidecars, signal: abort.signal,

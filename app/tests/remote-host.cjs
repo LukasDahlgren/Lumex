@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
+const { waitFor } = require("./helpers/wait-for.cjs");
 const { test } = require("node:test");
 
 const {
@@ -593,8 +594,7 @@ test("RemoteHostManager end-to-end: login, Drive+local movies, loopback streamin
 
     onProgress(500, 9300, false, true, false);
     release();
-    // Wait a tick for best-effort async POST /api/playback to land
-    await new Promise((r) => setTimeout(r, 40));
+    await waitFor(() => gw.events.playbackPosts.some((p) => p.stop === true), "the best-effort stop report");
     assert.equal(manager.isPermittedStreamUrl(url, "movie"), false, "Stream token revoked on release");
     const afterRelease = await httpGet(url);
     assert.equal(afterRelease.status, 404);
@@ -669,13 +669,13 @@ test("RemoteHostManager prefetchMovie deduplicates movieInfo and head/tail lease
       manager.fetchMovieInfo("driveMovie1"),
     ]);
     assert.ok(info1 && info2 && info1.movieId === "driveMovie1");
-    await new Promise((r) => setTimeout(r, 25));
+    await waitFor(() => gw.events.prefetchPosts.some((p) => p.reason === "page"), "the page prefetch");
     assert.equal(gw.events.movieInfoRequests, 1, "Concurrent fetchMovieInfo after page prefetch must deduplicate to 1 upstream call");
     assert.ok(gw.events.prefetchPosts.some((p) => p.movieId === "driveMovie1" && p.reason === "page"));
 
     // 2. Cancel prefetch forwards to host
     await manager.cancelPrefetch("driveMovie1");
-    await new Promise((r) => setTimeout(r, 25));
+    await waitFor(() => gw.events.prefetchPosts.some((p) => p.cancel === true), "the cancelled prefetch");
     assert.ok(gw.events.prefetchPosts.some((p) => p.cancel === true && p.movieId === "driveMovie1"));
 
     // 3. Lease creation warms 1 MiB head + 512 KiB tail in parallel; startup reads hit RAM

@@ -39,3 +39,8 @@ When the user says one of these names (with or without the `@`), they mean that 
 - Add an entry only when a failure on the other OS, a phone, a TV or an installed release is plausible **and** only a person can check it there. Do not add one for anything a headless suite covers, code that runs on one platform and was checked there, or developer-only tools.
 - Extend the existing entry for that area instead of adding a new one. Put it under the platform or device that still needs the check, in one or two sentences: what to do and what should happen. Keep test logs, measurements and implementation notes out.
 - Delete an entry when its check passes, and when you change or remove the feature it describes. Do not record passes there; git keeps the history.
+
+# Shell and test output
+
+- The shell on the Mac is zsh: quote globs (`--include='*.ts'`) or use `rg -g '*.ts'`. An unquoted glob that matches nothing cancels the command, which can look like "no hits".
+- Send suite output to a log file, print the exit code, and search the log. Don't rerun a suite to see more of its output.

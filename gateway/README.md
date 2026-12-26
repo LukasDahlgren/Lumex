@@ -92,7 +92,9 @@ The gateway returns errors using the strings from `BrowserLoginResponse` and `Br
 
 The gateway clears a legacy `lumex_device` cookie whenever it sees one, and never forwards or honours it.
 
-**Response headers.** Every response carries `Cache-Control: no-store`, `nosniff`, `no-referrer` and COOP/CORP `same-origin`. Gateway pages use a strict CSP with `frame-ancestors 'none'`. Proxied HTML keeps the host's CSP and `X-Frame-Options`. Other proxied responses receive `default-src 'none'` when the host sends no CSP. Of the upstream response headers, only these pass: content-type, length, range, accept-ranges, etag, last-modified, CSP, Permissions-Policy, X-Frame-Options, Retry-After and `X-Lumex-Start-Sec`, plus a relative `Location`. The host's `Set-Cookie` is always dropped.
+**Browser cache.** Only two kinds of successful reply may be kept, always `private` so no shared cache stores them. Player files (`/assets/*`) use `no-cache` with an ETag: the browser asks on every use and gets a 304 when nothing changed. Posters and backdrops use `max-age=3600`, so they stay on the viewer's computer, also after signing out. Everything else is `no-store`: pages, sign-in, `/api/session`, the library, streams, errors, and any reply that sets a cookie. The gateway decides this per route in `routes.mjs` and ignores the host's own `Cache-Control`.
+
+**Response headers.** Every response carries `Cache-Control: no-store` (except as above), `nosniff`, `no-referrer` and COOP/CORP `same-origin`. Gateway pages use a strict CSP with `frame-ancestors 'none'`. Proxied HTML keeps the host's CSP and `X-Frame-Options`. Other proxied responses receive `default-src 'none'` when the host sends no CSP. Of the upstream response headers, only these pass: content-type, length, range, accept-ranges, etag, last-modified, CSP, Permissions-Policy, X-Frame-Options, Retry-After and `X-Lumex-Start-Sec`, plus a relative `Location`. The host's `Set-Cookie` is always dropped.
 
 ## Sessions
 

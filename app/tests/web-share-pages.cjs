@@ -116,7 +116,6 @@ describe("Web Sharing browser pages", () => {
 
   it("matches web-share-protocol routes, CSRF header, and SSE events", () => {
     const apiCode = readText(path.join(assetsDir, "api.js"));
-    const playerCode = readText(path.join(assetsDir, "player.js"));
     const remoteCode = readText(path.join(assetsDir, "remote.js"));
 
     assert.match(apiCode, /"x-lumex-csrf"/);
@@ -136,11 +135,7 @@ describe("Web Sharing browser pages", () => {
       assert.ok(apiCode.includes(`"${sseEvent}"`), `api.js should handle SSE event "${sseEvent}"`);
     }
 
-    assert.ok(playerCode.includes('streamUrl("hls"'), "player.js should load streams from /s/:token/hls/:movieId");
-    assert.ok(playerCode.includes("getStreamToken"), "player.js should fetch a per-stream token before attaching a source");
     assert.ok(apiCode.includes("/api/stream/"), "api.js should request stream tokens");
-    assert.ok(playerCode.includes("sessionSeq"), "player.js should track monotonic sessionSeq");
-    assert.ok(playerCode.includes("needsGesture"), "player.js should set needsGesture when autoplay is blocked");
 
     assert.ok(remoteCode.includes("onState"), "remote.js should render confirmed state from SSE state events");
     assert.ok(remoteCode.includes("jumpForm"), "remote.js should support Jump to exact time dialog");
@@ -170,25 +165,16 @@ describe("Web Sharing browser pages", () => {
     const player = readText(path.join(assetsDir, "player.js"));
     for (const needle of [
       'streamUrl("hls"',
-      "master.m3u8",
-      "?audio=",
       'streamUrl("subs"',
       "/s/${",
       "enableWorker: false",
-      "getMovieInfo",
-      "audioTrackId",
-      "subtitleTrackId",
-      'case "audio"',
-      'case "subtitle"',
-      'case "subtitleStyle"',
-      "getCueAsHTML",
       "Not available in browser",
       "localStorage",
       "can't decode",
     ]) {
       const haystack = needle === "can't decode"
         ? player + readText(path.join(assetsDir, "hls-loader.js"))
-        : needle === "Not available in browser" || needle === "localStorage" ? player : player;
+        : player;
       assert.ok(haystack.includes(needle), `player.js should contain ${needle}`);
     }
     assert.doesNotMatch(player, /streamUrl\("(?:media|file)"/, "browsers never open original files");
@@ -201,9 +187,7 @@ describe("Web Sharing browser pages", () => {
     // System cue rendering only where our overlay can't show: Apple's native fullscreen player.
     assert.match(player, /if \(state\.nativeFullscreen\)/);
     assert.match(player, /el\.track\.mode = state\.nativeFullscreen \? "showing" : "disabled";/);
-    // Subtitle style bounds from the protocol.
-    assert.match(player, /SUB_SIZE_MIN = 0\.5/);
-    assert.match(player, /SUB_SIZE_MAX = 2/);
+    // Subtitle brightness floor from the protocol.
     assert.match(player, /SUB_BRIGHTNESS_MIN = 0\.2/);
     // localStorage access is wrapped in try/catch.
     assert.match(player, /try \{\s*stored = JSON\.parse\(localStorage/);
@@ -252,7 +236,7 @@ describe("Web Sharing browser pages", () => {
     assert.match(css, /\.timeline-range \{\s*--buffered: 0%;[\s\S]*?var\(--buffered\)/);
   });
 
-  it("builds menus, info rows, and library/remote extras with DOM text APIs only", () => {
+  it("builds menus, info rows, and library/remote extras with DOM text APIs only", async () => {
     const player = readText(path.join(assetsDir, "player.js"));
     const info = readText(path.join(assetsDir, "playback-info.js"));
     const remote = readText(path.join(assetsDir, "remote.js"));
@@ -267,17 +251,13 @@ describe("Web Sharing browser pages", () => {
     assert.ok(remote.includes("confirmed.audioTrackId") && remote.includes("confirmed.subtitleTrackId"), "remote reflects confirmed track ids");
 
     // The playback-info helper is pure; exercise it.
-    const probe = `
-      import(${JSON.stringify(require("node:url").pathToFileURL(path.join(assetsDir, "playback-info.js")).href)}).then((m) => {
-        const rows = m.buildPlaybackInfoRows({
-          playback: { mode: "compatible", reason: "MKV repackaged", container: "MKV", videoCodec: "HEVC Main 10", width: 3840, height: 2160, hdr: "HDR10", bitrateKbps: 24500 },
-          delivery: "hls",
-          audioTrack: { id: "a1", label: "English", codec: "TrueHD", channels: 8, delivered: "aac" },
-        });
-        console.log(JSON.stringify(rows));
-      });`;
-    const out = JSON.parse(execFileSync(process.execPath, ["-e", probe], { encoding: "utf8" }));
-    const map = Object.fromEntries(out);
+    const m = await import(require("node:url").pathToFileURL(path.join(assetsDir, "playback-info.js")).href);
+    const rows = m.buildPlaybackInfoRows({
+      playback: { mode: "compatible", reason: "MKV repackaged", container: "MKV", videoCodec: "HEVC Main 10", width: 3840, height: 2160, hdr: "HDR10", bitrateKbps: 24500 },
+      delivery: "hls",
+      audioTrack: { id: "a1", label: "English", codec: "TrueHD", channels: 8, delivered: "aac" },
+    });
+    const map = Object.fromEntries(rows);
     assert.equal(map["Mode"], "Compatible");
     assert.equal(map["Resolution"], "3840 × 2160");
     assert.equal(map["HDR"], "HDR10");
@@ -286,54 +266,50 @@ describe("Web Sharing browser pages", () => {
     assert.match(map["Audio"], /TrueHD · 7\.1 → AAC/);
   });
 
-  it("chooses H.264 when the browser can't decode the source or show its HDR", () => {
+  it("chooses H.264 when the browser can't decode the source or show its HDR", async () => {
     const player = readText(path.join(assetsDir, "player.js"));
     const choice = readText(path.join(assetsDir, "hls-choice.js"));
     assert.ok(choice.includes('params.push("video=h264")'), "player requests ?video=h264 (hls-choice.js hlsMasterQuery)");
     assert.match(player, /fallBackToH264\(\)\)+ return;/, "decode errors retry with H.264 before failing");
 
-    const probe = `
-      import(${JSON.stringify(require("node:url").pathToFileURL(path.join(assetsDir, "video-format.js")).href)}).then(async (m) => {
-        const hevcHdr = { codec: "hevc", width: 3840, height: 2160, frameRate: 23.976, is10Bit: true, range: "PQ" };
-        const hevcSdr = { codec: "hevc", width: 1920, height: 1080, is10Bit: false, range: "SDR" };
-        const h264 = { codec: "h264", width: 1920, height: 1080, range: "SDR" };
-        const mse = (supported) => ({ isTypeSupported: (t) => supported.some((c) => t.includes(c)) });
-        const mc = (supported) => ({ decodingInfo: async (cfg) => ({ supported: supported.some((c) => cfg.video.contentType.includes(c)) }) });
-        const hdrScreen = (hdr) => (q) => ({ matches: q === "(dynamic-range: high)" && hdr });
-        const firefox = { MediaSource: mse(["avc1"]), mediaCapabilities: mc(["avc1"]), matchMedia: hdrScreen(false) };
-        const chromeHevcHdr = { MediaSource: mse(["avc1", "hvc1"]), mediaCapabilities: mc(["avc1", "hvc1"]), matchMedia: hdrScreen(true) };
-        const chromeHevcSdr = { ...chromeHevcHdr, matchMedia: hdrScreen(false) };
-        const mseOnlySaysNo = { MediaSource: mse(["avc1"]), matchMedia: hdrScreen(true) };
-        const mcSaysNo = { MediaSource: mse(["avc1", "hvc1"]), mediaCapabilities: mc(["avc1"]), matchMedia: hdrScreen(true) };
-        const throwing = { MediaSource: { isTypeSupported: () => { throw new Error("x"); } }, mediaCapabilities: { decodingInfo: async () => { throw new Error("x"); } } };
-        const safari = { nativeHls: true, canPlayType: (t) => (t.includes("hvc1") ? "maybe" : "probably"), matchMedia: hdrScreen(true) };
-        const oldSafari = { nativeHls: true, canPlayType: (t) => (t.includes("hvc1") ? "" : "probably"), matchMedia: hdrScreen(false) };
-        const out = {
-          firefoxHdr: await m.chooseVideoFormat(hevcHdr, "auto", firefox),
-          firefoxH264: await m.chooseVideoFormat(h264, "auto", firefox),
-          hdrScreen: await m.chooseVideoFormat(hevcHdr, "auto", chromeHevcHdr),
-          sdrScreen: await m.chooseVideoFormat(hevcHdr, "auto", chromeHevcSdr),
-          sdrScreen1080: await m.chooseVideoFormat(hevcHdr, "1080p", chromeHevcSdr),
-          sdrScreen720: await m.chooseVideoFormat(hevcHdr, "720p", chromeHevcSdr),
-          hdrScreen1080: await m.chooseVideoFormat(hevcHdr, "1080p", chromeHevcHdr),
-          sdrScreenCustom: await m.chooseVideoFormat(hevcHdr, "40mbps", chromeHevcSdr),
-          sdrScreenOriginal: await m.chooseVideoFormat(hevcHdr, "original", chromeHevcSdr),
-          sdrSource: await m.chooseVideoFormat(hevcSdr, "auto", chromeHevcSdr),
-          mseOnly: await m.chooseVideoFormat(hevcSdr, "auto", mseOnlySaysNo),
-          mcNo: await m.chooseVideoFormat(hevcSdr, "auto", mcSaysNo),
-          unknownApis: await m.chooseVideoFormat(hevcSdr, "auto", throwing),
-          safari: await m.chooseVideoFormat(hevcHdr, "auto", safari),
-          oldSafari: await m.chooseVideoFormat(hevcSdr, "auto", oldSafari),
-          noSource: await m.chooseVideoFormat(undefined, "auto", firefox),
-          codecs: [m.probeCodecString(hevcHdr), m.probeCodecString(hevcSdr), m.probeCodecString(h264), m.probeCodecString({ codec: "h264", is10Bit: true }), m.probeCodecString({ codec: "mpeg2video" })],
-          labels: [m.h264DeliveryLabel(hevcHdr), m.h264DeliveryLabel(hevcSdr), m.h264ReasonText("codec", hevcSdr), m.h264ReasonText("hdr", hevcHdr)],
-        };
-        console.log(JSON.stringify(out));
-      });`;
-    const out = JSON.parse(execFileSync(process.execPath, ["-e", probe], { encoding: "utf8" }));
-    const h264 = { format: "h264", reason: "codec" };
+    const m = await import(require("node:url").pathToFileURL(path.join(assetsDir, "video-format.js")).href);
+    const hevcHdr = { codec: "hevc", width: 3840, height: 2160, frameRate: 23.976, is10Bit: true, range: "PQ" };
+    const hevcSdr = { codec: "hevc", width: 1920, height: 1080, is10Bit: false, range: "SDR" };
+    const h264 = { codec: "h264", width: 1920, height: 1080, range: "SDR" };
+    const mse = (supported) => ({ isTypeSupported: (t) => supported.some((c) => t.includes(c)) });
+    const mc = (supported) => ({ decodingInfo: async (cfg) => ({ supported: supported.some((c) => cfg.video.contentType.includes(c)) }) });
+    const hdrScreen = (hdr) => (q) => ({ matches: q === "(dynamic-range: high)" && hdr });
+    const firefox = { MediaSource: mse(["avc1"]), mediaCapabilities: mc(["avc1"]), matchMedia: hdrScreen(false) };
+    const chromeHevcHdr = { MediaSource: mse(["avc1", "hvc1"]), mediaCapabilities: mc(["avc1", "hvc1"]), matchMedia: hdrScreen(true) };
+    const chromeHevcSdr = { ...chromeHevcHdr, matchMedia: hdrScreen(false) };
+    const mseOnlySaysNo = { MediaSource: mse(["avc1"]), matchMedia: hdrScreen(true) };
+    const mcSaysNo = { MediaSource: mse(["avc1", "hvc1"]), mediaCapabilities: mc(["avc1"]), matchMedia: hdrScreen(true) };
+    const throwing = { MediaSource: { isTypeSupported: () => { throw new Error("x"); } }, mediaCapabilities: { decodingInfo: async () => { throw new Error("x"); } } };
+    const safari = { nativeHls: true, canPlayType: (t) => (t.includes("hvc1") ? "maybe" : "probably"), matchMedia: hdrScreen(true) };
+    const oldSafari = { nativeHls: true, canPlayType: (t) => (t.includes("hvc1") ? "" : "probably"), matchMedia: hdrScreen(false) };
+    const out = {
+      firefoxHdr: await m.chooseVideoFormat(hevcHdr, "auto", firefox),
+      firefoxH264: await m.chooseVideoFormat(h264, "auto", firefox),
+      hdrScreen: await m.chooseVideoFormat(hevcHdr, "auto", chromeHevcHdr),
+      sdrScreen: await m.chooseVideoFormat(hevcHdr, "auto", chromeHevcSdr),
+      sdrScreen1080: await m.chooseVideoFormat(hevcHdr, "1080p", chromeHevcSdr),
+      sdrScreen720: await m.chooseVideoFormat(hevcHdr, "720p", chromeHevcSdr),
+      hdrScreen1080: await m.chooseVideoFormat(hevcHdr, "1080p", chromeHevcHdr),
+      sdrScreenCustom: await m.chooseVideoFormat(hevcHdr, "40mbps", chromeHevcSdr),
+      sdrScreenOriginal: await m.chooseVideoFormat(hevcHdr, "original", chromeHevcSdr),
+      sdrSource: await m.chooseVideoFormat(hevcSdr, "auto", chromeHevcSdr),
+      mseOnly: await m.chooseVideoFormat(hevcSdr, "auto", mseOnlySaysNo),
+      mcNo: await m.chooseVideoFormat(hevcSdr, "auto", mcSaysNo),
+      unknownApis: await m.chooseVideoFormat(hevcSdr, "auto", throwing),
+      safari: await m.chooseVideoFormat(hevcHdr, "auto", safari),
+      oldSafari: await m.chooseVideoFormat(hevcSdr, "auto", oldSafari),
+      noSource: await m.chooseVideoFormat(undefined, "auto", firefox),
+      codecs: [m.probeCodecString(hevcHdr), m.probeCodecString(hevcSdr), m.probeCodecString(h264), m.probeCodecString({ codec: "h264", is10Bit: true }), m.probeCodecString({ codec: "mpeg2video" })],
+      labels: [m.h264DeliveryLabel(hevcHdr), m.h264DeliveryLabel(hevcSdr), m.h264ReasonText("codec", hevcSdr), m.h264ReasonText("hdr", hevcHdr)],
+    };
+    const h264Choice = { format: "h264", reason: "codec" };
     const auto = { format: "auto", reason: null };
-    assert.deepEqual(out.firefoxHdr, h264, "Firefox has no HEVC");
+    assert.deepEqual(out.firefoxHdr, h264Choice, "Firefox has no HEVC");
     assert.deepEqual(out.firefoxH264, auto, "8-bit H.264 sources are already playable");
     assert.deepEqual(out.hdrScreen, auto, "HEVC HDR on an HDR screen stays the copy");
     assert.deepEqual(out.sdrScreen, auto, "Auto keeps 4K HDR on an SDR screen instead of the 1080p H.264 stream");
@@ -344,11 +320,11 @@ describe("Web Sharing browser pages", () => {
     assert.deepEqual(out.hdrScreen1080, auto);
     assert.deepEqual(out.sdrScreenOriginal, auto, "Original quality keeps the HDR copy");
     assert.deepEqual(out.sdrSource, auto);
-    assert.deepEqual(out.mseOnly, h264, "MSE rejection alone is enough");
-    assert.deepEqual(out.mcNo, h264, "MediaCapabilities rejection is enough");
+    assert.deepEqual(out.mseOnly, h264Choice, "MSE rejection alone is enough");
+    assert.deepEqual(out.mcNo, h264Choice, "MediaCapabilities rejection is enough");
     assert.deepEqual(out.unknownApis, auto, "unknown answers keep the copy (runtime fallback still applies)");
     assert.deepEqual(out.safari, auto);
-    assert.deepEqual(out.oldSafari, h264);
+    assert.deepEqual(out.oldSafari, h264Choice);
     assert.deepEqual(out.noSource, auto);
     assert.deepEqual(out.codecs, ["hvc1.2.4.L153.B0", "hvc1.1.6.L123.B0", "avc1.640029", "avc1.6E0029", null]);
     assert.deepEqual(out.labels.slice(0, 2), ["H.264 (HDR → SDR)", "H.264"]);
@@ -356,45 +332,41 @@ describe("Web Sharing browser pages", () => {
     assert.match(out.labels[3], /does not show HDR/);
   });
 
-  it("asks for lossless FLAC only for lossless tracks, uncapped quality and browsers that decode it", () => {
+  it("asks for lossless FLAC only for lossless tracks, uncapped quality and browsers that decode it", async () => {
     const player = readText(path.join(assetsDir, "player.js"));
     const choice = readText(path.join(assetsDir, "hls-choice.js"));
     assert.ok(choice.includes('params.push("sound=flac")'), "player requests ?sound=flac (hls-choice.js hlsMasterQuery)");
     assert.match(player, /fallBackFromFlac\(\) \|\| fallBackToH264\(\)\)\) return;/, "decode errors drop FLAC before H.264");
 
-    const probe = `
-      import(${JSON.stringify(require("node:url").pathToFileURL(path.join(assetsDir, "audio-format.js")).href)}).then(async (m) => {
-        const truehd = { id: "a0", codec: "TrueHD Atmos", channels: 8, delivered: "aac", lossless: true };
-        const eac3 = { id: "a1", codec: "E-AC-3", channels: 6, delivered: "copy" };
-        const mse = (supported) => ({ isTypeSupported: (t) => supported.some((c) => t.includes(c)) });
-        const mc = (max) => ({ decodingInfo: async (cfg) => ({ supported: Number(cfg.audio.channels) <= max }) });
-        const chrome = { MediaSource: mse(['"flac"', '"fLaC"']), mediaCapabilities: mc(8) };
-        const oldEngine = { MediaSource: mse(['"flac"']) };
-        const stereoOnly = { MediaSource: mse(['"fLaC"']), mediaCapabilities: mc(2) };
-        const noFlac = { MediaSource: mse(["mp4a"]), mediaCapabilities: mc(8) };
-        const throwing = { MediaSource: { isTypeSupported: () => { throw new Error("x"); } } };
-        const safari = { nativeHls: true, canPlayType: (t) => (t.includes("flac") || t.includes("fLaC") ? "maybe" : "") };
-        const oldSafari = { nativeHls: true, canPlayType: () => "" };
-        const uncapped = { capped: false };
-        const out = {
-          chromeAuto: await m.chooseAudioFormat(truehd, "auto", uncapped, chrome),
-          chromeOriginal: await m.chooseAudioFormat(truehd, "original", { capped: true }, chrome),
-          cappedAuto: await m.chooseAudioFormat(truehd, "auto", { capped: true }, chrome),
-          q1080: await m.chooseAudioFormat(truehd, "1080p", uncapped, chrome),
-          q720: await m.chooseAudioFormat(truehd, "720p", uncapped, chrome),
-          lossy: await m.chooseAudioFormat(eac3, "original", uncapped, chrome),
-          noTrack: await m.chooseAudioFormat(undefined, "original", uncapped, chrome),
-          oldEngine: await m.chooseAudioFormat(truehd, "original", uncapped, oldEngine),
-          stereoOnly: await m.chooseAudioFormat(truehd, "original", uncapped, stereoOnly),
-          noFlac: await m.chooseAudioFormat(truehd, "original", uncapped, noFlac),
-          throwing: await m.chooseAudioFormat(truehd, "original", uncapped, throwing),
-          noApis: await m.chooseAudioFormat(truehd, "original", uncapped, {}),
-          safari: await m.chooseAudioFormat(truehd, "original", uncapped, safari),
-          oldSafari: await m.chooseAudioFormat(truehd, "original", uncapped, oldSafari),
-        };
-        console.log(JSON.stringify(out));
-      });`;
-    const out = JSON.parse(execFileSync(process.execPath, ["-e", probe], { encoding: "utf8" }));
+    const m = await import(require("node:url").pathToFileURL(path.join(assetsDir, "audio-format.js")).href);
+    const truehd = { id: "a0", codec: "TrueHD Atmos", channels: 8, delivered: "aac", lossless: true };
+    const eac3 = { id: "a1", codec: "E-AC-3", channels: 6, delivered: "copy" };
+    const mse = (supported) => ({ isTypeSupported: (t) => supported.some((c) => t.includes(c)) });
+    const mc = (max) => ({ decodingInfo: async (cfg) => ({ supported: Number(cfg.audio.channels) <= max }) });
+    const chrome = { MediaSource: mse(['"flac"', '"fLaC"']), mediaCapabilities: mc(8) };
+    const oldEngine = { MediaSource: mse(['"flac"']) };
+    const stereoOnly = { MediaSource: mse(['"fLaC"']), mediaCapabilities: mc(2) };
+    const noFlac = { MediaSource: mse(["mp4a"]), mediaCapabilities: mc(8) };
+    const throwing = { MediaSource: { isTypeSupported: () => { throw new Error("x"); } } };
+    const safari = { nativeHls: true, canPlayType: (t) => (t.includes("flac") || t.includes("fLaC") ? "maybe" : "") };
+    const oldSafari = { nativeHls: true, canPlayType: () => "" };
+    const uncapped = { capped: false };
+    const out = {
+      chromeAuto: await m.chooseAudioFormat(truehd, "auto", uncapped, chrome),
+      chromeOriginal: await m.chooseAudioFormat(truehd, "original", { capped: true }, chrome),
+      cappedAuto: await m.chooseAudioFormat(truehd, "auto", { capped: true }, chrome),
+      q1080: await m.chooseAudioFormat(truehd, "1080p", uncapped, chrome),
+      q720: await m.chooseAudioFormat(truehd, "720p", uncapped, chrome),
+      lossy: await m.chooseAudioFormat(eac3, "original", uncapped, chrome),
+      noTrack: await m.chooseAudioFormat(undefined, "original", uncapped, chrome),
+      oldEngine: await m.chooseAudioFormat(truehd, "original", uncapped, oldEngine),
+      stereoOnly: await m.chooseAudioFormat(truehd, "original", uncapped, stereoOnly),
+      noFlac: await m.chooseAudioFormat(truehd, "original", uncapped, noFlac),
+      throwing: await m.chooseAudioFormat(truehd, "original", uncapped, throwing),
+      noApis: await m.chooseAudioFormat(truehd, "original", uncapped, {}),
+      safari: await m.chooseAudioFormat(truehd, "original", uncapped, safari),
+      oldSafari: await m.chooseAudioFormat(truehd, "original", uncapped, oldSafari),
+    };
     assert.equal(out.chromeAuto, "flac", "Auto without a host cap gets FLAC");
     assert.equal(out.chromeOriginal, "flac", "Original gets FLAC even when the host caps Auto");
     assert.equal(out.cappedAuto, "auto", "a host cap keeps AAC on Auto");

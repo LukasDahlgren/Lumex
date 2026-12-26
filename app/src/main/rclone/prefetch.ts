@@ -670,31 +670,34 @@ let seedUsage: { at: number; room: boolean } | undefined;
 async function sharedCacheHasRoom(signal?: AbortSignal): Promise<boolean> {
   if (seedUsage && Date.now() - seedUsage.at < SEED_USAGE_TTL_MS) return seedUsage.room;
   const usage = await sharedCacheUsage(signal);
+  if (signal?.aborted) return false;
   // Older servers can't report usage: don't seed blindly into their LRU.
   const room = usage !== undefined && usage.bytes < usage.limit * SEED_MAX_FILL;
   seedUsage = { at: Date.now(), room };
   return room;
 }
 
-export type SeedResult = "stored" | "present" | "skipped";
+/** "full" means no room for any movie, so the caller should drop the rest of its seeds. */
+export type SeedResult = "stored" | "present" | "skipped" | "full";
 
 /**
  * Puts a movie's header, seek index and start window in the shared cache without keeping them in
- * RAM. Movies already stored cost two lookups and no media bytes. "skipped" means no cache, no
- * room, or a failed fill, and the caller should stop or retry later.
+ * RAM. Movies already stored cost two lookups and no media bytes. "skipped" means no cache or a
+ * failed fill, and the caller should retry later.
  */
 export async function seedPlaybackTarget(relPath: string, options: { windowBytes: number; signal?: AbortSignal }): Promise<SeedResult> {
   const clean = normalizePlaybackRelPath(relPath);
   const item = clean ? libraryVersions.get(clean) : undefined;
   const shared = mediaCache(item);
   if (!clean || !shared?.has || options.signal?.aborted || playbackBackoffError()) return "skipped";
+  if (!(await sharedCacheHasRoom(options.signal))) return options.signal?.aborted ? "skipped" : "full";
   const startOffset = Math.min(shared.size, HEAD_CACHE_BYTES);
   const [index, start] = await Promise.all([
     shared.has("index", 0, options.signal),
     startOffset >= shared.size ? true : shared.has("start", startOffset, options.signal),
   ]);
   if (index && start) return "present";
-  if (options.signal?.aborted || !(await sharedCacheHasRoom(options.signal))) return "skipped";
+  if (options.signal?.aborted) return "skipped";
   // The client drops an upload that would queue behind another full window, so start clean.
   await sharedUploadsSettled();
   if (options.signal?.aborted) return "skipped";

@@ -241,7 +241,7 @@ export function createMockGateway({
       "x-lumex-role": session.role,
       "x-lumex-session-expires": String(session.expiresAtMs),
     };
-    for (const allowed of ["range", "accept", "accept-encoding", "content-type", "content-length"]) {
+    for (const allowed of ["range", "accept", "accept-encoding", "if-none-match", "content-type", "content-length"]) {
       if (req.headers[allowed] !== undefined) {
         upstreamHeaders[allowed] = req.headers[allowed];
       }

@@ -127,7 +127,7 @@ test("derived results are shared per movie version and name, apart from the seek
 function bucket(secret) {
   const id = crypto.randomUUID();
   const url = "https://fixture.t3.storageapi.dev/preload/v1/" + id;
-  const state = { stored: undefined, serve: undefined, gate: undefined };
+  const state = { stored: undefined, serve: undefined, gate: undefined, lookup: undefined };
   const request = async (target, options) => {
     if (String(target) === url) {
       if (options.method === "PUT") {
@@ -151,6 +151,7 @@ function bucket(secret) {
     const route = new URL(target).pathname;
     if (route.endsWith("/reserve")) return Response.json({ url, id });
     if (route.endsWith("/complete/" + id)) return new Response(null, { status: 204 });
+    state.lookup = JSON.parse(options.body);
     const body = state.serve ?? state.stored;
     return Response.json(body ? { url, bytes: body.length } : {});
   };
@@ -233,6 +234,9 @@ test("seeding checks presence without downloading and waits for uploads to settl
   await upload;
   assert.ok(state.stored);
   assert.equal(await cache.has("start", "movie.mkv", "v/1"), true);
+  assert.equal(state.lookup.touch, false, "a check is not a use");
+  await cache.read("start", "movie.mkv", "v/1", 4 * 1024 * 1024);
+  assert.equal(state.lookup.touch, undefined);
 });
 
 test("usage is optional: an older server without the route doesn't switch the cache off", async () => {

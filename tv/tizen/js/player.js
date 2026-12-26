@@ -1579,7 +1579,6 @@
     if (!s || !s.started) return;
     if (document.hidden) {
       s.engine.suspend();
-      s.wasPaused = s.paused;
       s.status = "paused";
       reportState();
     } else if (!s.engine.restore()) {

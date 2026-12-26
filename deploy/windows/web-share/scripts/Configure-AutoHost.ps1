@@ -73,7 +73,6 @@ function Resolve-LumexExePath {
     $programFiles = if ($env:ProgramFiles) { $env:ProgramFiles } else { 'C:\Program Files' }
     $candidates = @(
         (Join-Path $localAppData 'Programs\Lumex\Lumex.exe'),
-        (Join-Path $localAppData 'Programs\lumex\Lumex.exe'),
         (Join-Path $programFiles 'Lumex\Lumex.exe')
     )
     foreach ($path in $candidates) {

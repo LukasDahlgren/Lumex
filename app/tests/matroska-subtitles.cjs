@@ -66,6 +66,23 @@ test("reads only the indexed subtitle blocks, with timing, ASS markup and compre
   assert.ok(reads.every(([s, e]) => e - s < 2 * 1024 * 1024), "only bounded reads");
 });
 
+test("the Cues arrive in one read, and only a large index needs a second", async () => {
+  const track = { number: 2, codec: "S_TEXT/UTF8", language: "eng" };
+  // Bigger than the 1 MiB head, so the Cues have to be fetched.
+  const big = { track: 2, time: 500, duration: 100, payload: Buffer.alloc(1100 * 1024, 65) };
+  const line = (i) => ({ track: 2, time: 1000 + i * 10, duration: 10, payload: Buffer.from("x") });
+  for (const [count, extra] of [[1, 1], [12_000, 2]]) {
+    const mkv = buildMkv({ tracks: [track], lines: [big, ...Array.from({ length: count }, (_, i) => line(i))] });
+    const reads = [];
+    const index = await subs.readMatroskaSubtitleIndex(reader(mkv, reads), mkv.length);
+    assert.equal(index.cues.get(2).length, count + 1);
+    assert.equal(reads.length, 1 + extra, `${count} lines: ${JSON.stringify(reads)}`);
+    assert.equal(reads.at(-1)[1], mkv.length - 1, "never past the end of the file");
+    const cut = mkv.subarray(0, mkv.length - 4);
+    assert.equal((await subs.readMatroskaSubtitleIndex(reader(cut), cut.length)).cues.size, 0, "a truncated index is not used");
+  }
+});
+
 test("cluster size fields of any width are found", async () => {
   for (const width of [1, 4, 8]) {
     const mkv = buildMkv({
@@ -113,7 +130,7 @@ test("FFmpeg-muxed movies (seekable output) are read from their own Cues", ffmpe
   const mkv = path.join(tmp, "ff.mkv");
   const r = spawnSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-t", "6", "-i", "testsrc=size=160x90:rate=25", "-i", srt,
     "-map", "0", "-map", "1", "-c:v", "mpeg4", "-g", "25", "-c:s", "srt", "-metadata:s:s:0", "language=eng", mkv], { windowsHide: true });
-  if (r.status !== 0) return;
+  assert.equal(r.status, 0, String(r.stderr));
   const data = fs.readFileSync(mkv);
   const index = await subs.readMatroskaSubtitleIndex(reader(data), data.length);
   assert.equal(await subs.extractMatroskaSubtitle(reader(data), index, 0),
@@ -125,7 +142,7 @@ test("streamed uploads get subtitle cues from the indexer and read back the same
   fs.writeFileSync(srt, "1\n00:00:00,500 --> 00:00:01,000\nOne\n\n2\n00:00:03,000 --> 00:00:04,500\nTwo\n");
   const r = spawnSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-t", "5", "-i", "testsrc=size=160x90:rate=25", "-i", srt,
     "-map", "0", "-map", "1", "-c:v", "mpeg4", "-g", "25", "-c:s", "srt", "-f", "matroska", "pipe:1"], { windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
-  if (r.status !== 0) return;
+  assert.equal(r.status, 0, String(r.stderr));
   const indexer = new MatroskaStreamIndexer();
   for (let i = 0; i < r.stdout.length; i += 777) indexer.push(r.stdout.subarray(i, i + 777));
   const appended = indexer.finish();

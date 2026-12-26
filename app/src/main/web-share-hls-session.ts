@@ -226,9 +226,6 @@ export class ContinuousHlsSession {
     durationSec?: number;
     bufferedBytes: number;
     variant: string;
-    segmentIndex: number;
-    totalSegments: number;
-    isPrewarm: boolean;
   } {
     const segments = this.deps.layout.segments;
     const seg = segments[this.highestRequested];
@@ -238,9 +235,6 @@ export class ContinuousHlsSession {
       ...(last ? { durationSec: last.start + last.duration } : {}),
       bufferedBytes: this.totalBufferedBytes,
       variant: this.variant,
-      segmentIndex: this.highestRequested,
-      totalSegments: segments.length,
-      isPrewarm: this.prewarm,
     };
   }
 

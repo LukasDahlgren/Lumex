@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
-import path from "node:path";
 import { diagnosticLog } from "./diagnostic-log";
 import { startProfileSampler, type ProbeReading, type ProcessReading, type ProfileProbe, type ProfileSnapshot } from "./profile-sampler";
+import { windowsPowerShell } from "./windows-tools";
 
 export function windowsProfileEnabled(platform = process.platform, args = process.argv): boolean {
   return platform === "win32" && args.includes("--profile-windows");
@@ -147,8 +147,7 @@ export type ProbeRequest = (line: string) => Promise<string>;
 
 /** One long-lived PowerShell for the whole session: a cold start per sample would cost more than an idle Lumex. */
 function spawnPowerShellProbe(): { request: ProbeRequest; close: () => void } {
-  const executable = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-  const child = spawn(executable, ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(PROBE_SCRIPT, "utf16le").toString("base64")],
+  const child = spawn(windowsPowerShell(), ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(PROBE_SCRIPT, "utf16le").toString("base64")],
     { windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
   let closed = false;
   let pending = "";

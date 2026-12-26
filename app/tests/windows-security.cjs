@@ -350,6 +350,6 @@ test("verify-windows-pe.cjs CLI fails closed on weak PE binaries and reports lib
 test("main startup fails closed instead of loading the renderer when startup protection throws", () => {
   const indexSrc = fs.readFileSync(path.join(appRoot, "src/main/index.ts"), "utf8");
   assert.match(indexSrc, /let startupSucceeded = false;/);
-  assert.match(indexSrc, /if \(startupSucceeded && !SMOKE_SCREENSHOT_PATH && mainWindow && !mainWindow\.isDestroyed\(\)\)/);
+  assert.match(indexSrc, /if \(startupSucceeded && mainWindow && !mainWindow\.isDestroyed\(\)\)/);
   assert.match(indexSrc, /if \(mainWindow && !mainWindow\.isDestroyed\(\)\) mainWindow\.destroy\(\);\s*\n\s*dialog\.showErrorBox\("Lumex startup failed", detail\);\s*\n\s*app\.quit\(\);/);
 });

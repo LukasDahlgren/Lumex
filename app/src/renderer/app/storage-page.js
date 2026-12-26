@@ -493,7 +493,6 @@ async function confirmStorageDelete() {
     host.allMovies = host.allMovies.filter((movie) => isLocalMovie(movie) || !removed.has(movie.path));
     if (host.allMovies.length !== before) {
       host.totalBytes = host.allMovies.reduce((acc, m) => acc + (m.size || 0), 0);
-      if (host.expandedPath && removed.has(host.expandedPath)) host.expandedPath = null;
       validateLibrarySelection();
       renderMovies();
       renderFooterStatus();
