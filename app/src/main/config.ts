@@ -165,6 +165,11 @@ export function getDataDir(): string {
 
   if (electronApp?.isPackaged && electronApp.getPath) {
     dir = electronApp.getPath("userData");
+  } else if (process.env.NODE_TEST_CONTEXT) {
+    // Under `node --test`: never read or write this checkout's development data.
+    const testDir = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-test-data-"));
+    process.once("exit", () => fs.rmSync(testDir, { recursive: true, force: true }));
+    dir = testDir;
   } else if (isDirWritable(REPO_ROOT)) {
     if (electronApp) migrateDevelopmentData();
     dir = electronApp ? DEV_DATA_DIR : REPO_ROOT;
