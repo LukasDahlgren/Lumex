@@ -2,9 +2,9 @@
  * Phase 2 frontend track tests (headless, mocked API responses only).
  * Covers:
  * - Login page template, CSP hygiene, anonymous assets, gateway interface doc, and login.js controller
- * - BrowserSession (viewer) vs future admin vs legacy paired capabilities in api.js & bridge.js
+ * - BrowserSession (viewer) vs legacy paired capabilities in api.js & bridge.js
  * - Viewer home UI (app.js): shared lists, playback launch, suppression of transfers/private calls,
- *   sign-out (POST /logout), session expiry cleanup -> /login, and future admin preservation
+ *   sign-out (POST /logout), session expiry cleanup -> /login
  * - Viewer player UI (player.js): viewer playback, busy (429/503) & unavailable states, expired session
  *   stop/clear -> /login, in-memory playhead/track/quality choices (zero localStorage/state/SSE writes)
  */
@@ -52,13 +52,6 @@ const VIEWER_SESSION = Object.freeze({
   role: "viewer",
   permissions: ["browse", "play", "editFavorites", "editWatchlist"],
   csrfToken: "viewer-csrf-token-123",
-  expiresAtMs: Date.now() + 60 * 60_000,
-});
-
-const ADMIN_SESSION = Object.freeze({
-  role: "admin",
-  permissions: ["browse", "play", "editFavorites", "editWatchlist", "viewTransfers", "upload", "cancelTransfer"],
-  csrfToken: "admin-csrf-token-456",
   expiresAtMs: Date.now() + 60 * 60_000,
 });
 
@@ -635,21 +628,17 @@ test("login.js handles invalid_credentials, rate_limited countdown, forbidden, u
 
 // ---------- 3. Session capabilities, api.js, bridge.js, and view.js ----------
 
-test("api.js capability model isolates viewer, future admin, and legacy paired sessions", async () => {
+test("api.js capability model separates viewer and legacy paired sessions", async () => {
   const api = await loadWebShare("assets/api.js", "?run=caps-1");
 
   const viewerCaps = api.getSessionCapabilities(VIEWER_SESSION);
   assert.equal(viewerCaps.authenticated, true);
   assert.equal(viewerCaps.isBrowser, true);
   assert.equal(viewerCaps.isViewer, true);
-  assert.equal(viewerCaps.isAdmin, false);
   assert.equal(viewerCaps.canBrowse, true);
   assert.equal(viewerCaps.canPlay, true);
   assert.equal(viewerCaps.canEditFavorites, true);
   assert.equal(viewerCaps.canEditWatchlist, true);
-  assert.equal(viewerCaps.canViewTransfers, false);
-  assert.equal(viewerCaps.canUpload, false);
-  assert.equal(viewerCaps.canCancelTransfer, false);
   assert.equal(viewerCaps.useEvents, false);
   assert.equal(viewerCaps.reportState, false);
   assert.equal(viewerCaps.usePrefetch, false);
@@ -659,26 +648,12 @@ test("api.js capability model isolates viewer, future admin, and legacy paired s
   assert.equal(viewerCaps.allowRemoteControls, false);
   assert.equal(viewerCaps.authRedirectUrl, "/login");
 
-  // Even a spoofed legacy canUpload or extra transfer permission on role:"viewer" never grants transfer access.
-  const spoofedViewer = api.getSessionCapabilities({
-    ...VIEWER_SESSION,
-    canUpload: true,
-    permissions: [...VIEWER_SESSION.permissions, "viewTransfers", "upload", "cancelTransfer"],
-  });
-  assert.equal(spoofedViewer.canViewTransfers, false);
-  assert.equal(spoofedViewer.canUpload, false);
-  assert.equal(spoofedViewer.canCancelTransfer, false);
+  // No other role is a browser session.
+  assert.equal(api.getSessionCapabilities({ ...VIEWER_SESSION, role: "admin" }).authenticated, false);
 
-  // Future admin session retains transfer capabilities.
-  const adminCaps = api.getSessionCapabilities(ADMIN_SESSION);
-  assert.equal(adminCaps.isAdmin, true);
-  assert.equal(adminCaps.canViewTransfers, true);
-  assert.equal(adminCaps.canUpload, true);
-  assert.equal(adminCaps.canCancelTransfer, true);
-
-  // Legacy paired player preserves native compatibility while ignoring legacy canUpload grant.
+  // Legacy paired player preserves native compatibility.
   const legacyPlayer = api.getSessionCapabilities({
-    paired: true, role: "player", deviceId: "d1", deviceName: "TV", csrfToken: "c1", hostName: "Home", canUpload: true,
+    paired: true, role: "player", deviceId: "d1", deviceName: "TV", csrfToken: "c1", hostName: "Home",
   });
   assert.equal(legacyPlayer.authenticated, true);
   assert.equal(legacyPlayer.isBrowser, false);
@@ -687,9 +662,6 @@ test("api.js capability model isolates viewer, future admin, and legacy paired s
   assert.equal(legacyPlayer.reportState, true);
   assert.equal(legacyPlayer.usePrefetch, true);
   assert.equal(legacyPlayer.allowHistory, true);
-  assert.equal(legacyPlayer.canViewTransfers, false, "legacy canUpload ignored");
-  assert.equal(legacyPlayer.canUpload, false, "legacy canUpload ignored");
-  assert.equal(legacyPlayer.canCancelTransfer, false, "legacy canUpload ignored");
 
   // In gateway mode the legacy listener keeps phones as remote-only controllers: no list edits or history.
   const remoteOnly = api.getSessionCapabilities({
@@ -738,7 +710,7 @@ test("api.js caches BrowserSession CSRF token and logoutSession sends bodyless P
   }
 });
 
-test("bridge.js suppresses viewer transfers locally, shares playback history, and preserves future admin transfers", async () => {
+test("bridge.js shares playback history and list edits with a viewer, and has no transfer methods", async () => {
   const api = await loadWebShare("assets/api.js", "?run=bridge-1");
   const { createWebBridge, BridgeError } = await loadWebShare("app-ui/bridge.js", "?run=bridge-1");
 
@@ -786,27 +758,10 @@ test("bridge.js suppresses viewer transfers locally, shares playback history, an
   assert.equal(await viewerBridge.setWatchlist("m1", true), true);
 
   const countBefore = viewerFetch.calls.length;
-  await assert.rejects(viewerBridge.getTransfers(), (e) => e instanceof BridgeError && e.code === "forbidden" && e.status === 403);
-  await assert.rejects(viewerBridge.uploadUrl({ url: "https://example.com/a.mkv" }), (e) => e instanceof BridgeError && e.code === "forbidden");
-  await assert.rejects(viewerBridge.cancelTransfer("job1"), (e) => e instanceof BridgeError && e.code === "forbidden");
-  assert.equal(viewerFetch.calls.length, countBefore, "viewer transfer calls never touch the network");
-
-  // Simulated future admin retains transfer access through the same bridge.
-  const adminFetch = makeMockFetch((url) => {
-    if (url === "/api/transfers") return makeJsonResponse(200, { transfers: [{ id: "j1", title: "Dune", filename: "Dune.mkv", kind: "copyurl", status: "running", pct: 40, canCancel: true }] });
-    if (url === "/api/transfers/url") return makeJsonResponse(200, { ok: true, jobId: "j2" });
-    if (url === "/api/transfers/cancel") return makeJsonResponse(200, { ok: true });
-    return makeJsonResponse(404, { ok: false, error: "not_found" });
-  });
-  const adminBridge = createWebBridge({
-    fetch: adminFetch,
-    csrfToken: () => ADMIN_SESSION.csrfToken,
-    capabilities: () => api.getSessionCapabilities(ADMIN_SESSION),
-  });
-  const transfers = await adminBridge.getTransfers();
-  assert.equal(transfers.length, 1);
-  assert.equal((await adminBridge.uploadUrl({ url: "https://example.com/b.mkv" })).jobId, "j2");
-  assert.equal((await adminBridge.cancelTransfer("j1")).ok, true);
+  for (const name of ["getTransfers", "uploadUrl", "cancelTransfer"]) {
+    await assert.rejects(viewerBridge[name]("x"), (e) => e instanceof BridgeError && e.code === "unavailable_on_web");
+  }
+  assert.equal(viewerFetch.calls.length, countBefore);
 });
 
 test("view.js omits resume/progress controls when allowHistory is false", async () => {
@@ -857,14 +812,6 @@ async function runAppScenario(runId, { fetchHandler, initialSearch = "", initial
     searchKbd: "span",
     phoneSearchSlot: "div",
     tabBar: "nav",
-    meBadge: { tag: "span", hidden: true },
-    addMovieBtn: { tag: "button", hidden: true },
-    transfersWrap: { tag: "div", hidden: true },
-    transfersBtn: "button",
-    transfersBadge: { tag: "span", hidden: true },
-    transfersPopover: { tag: "div", hidden: true },
-    transfersSummary: "span",
-    transfersList: "div",
     connectPhoneBtn: { tag: "button", hidden: true },
     screenChip: { tag: "button", hidden: true },
     screenChipName: "span",
@@ -895,15 +842,6 @@ async function runAppScenario(runId, { fetchHandler, initialSearch = "", initial
     subtitleColor: { tag: "select", value: "white" },
     subtitleBackground: { tag: "input", type: "checkbox", checked: false },
     subtitleSettingsError: { tag: "p", hidden: true },
-    uploadDialog: "dialog",
-    uploadDialogClose: "button",
-    uploadForm: "form",
-    uploadUrlInput: "input",
-    uploadFilenameInput: "input",
-    uploadDeepClean: { tag: "input", type: "checkbox", checked: false },
-    uploadError: { tag: "p", hidden: true },
-    uploadCancelBtn: "button",
-    uploadSubmitBtn: "button",
     screenDialog: "dialog",
     screenDialogClose: "button",
     screenChoices: "div",
@@ -1117,9 +1055,7 @@ test("app.js viewer session: shared lists work, transfers/private calls suppress
   });
 
   try {
-    // Viewer UI hides transfers, remote controls, connect phone, and SSE status; menu says Sign out.
-    assert.equal(h.byId.get("addMovieBtn").hidden, true);
-    assert.equal(h.byId.get("transfersWrap").hidden, true);
+    // Viewer UI hides remote controls, connect phone, and SSE status; menu says Sign out.
     assert.equal(h.byId.get("connectPhoneBtn").hidden, true);
     assert.equal(h.byId.get("screenChip").hidden, true);
     assert.equal(h.byId.get("modeLink").hidden, true);
@@ -1344,41 +1280,12 @@ test("app.js redirects to /login and clears view when GET /api/session returns 4
   }
 });
 
-test("app.js preserves transfer UI for a simulated future admin session", async () => {
-  const h = await runAppScenario("app-admin-1", {
-    fetchHandler: (url) => {
-      if (url === "/api/session") return makeJsonResponse(200, ADMIN_SESSION);
-      if (url === "/api/library") return makeJsonResponse(200, { movies: [], watchlist: [] });
-      if (url === "/api/transfers") {
-        return makeJsonResponse(200, {
-          transfers: [{ id: "t1", title: "Dune", filename: "Dune.mkv", kind: "copyurl", status: "running", pct: 60, canCancel: true }],
-        });
-      }
-      return makeJsonResponse(404, { ok: false, error: "not_found" });
-    },
-  });
-  try {
-    assert.equal(h.byId.get("addMovieBtn").hidden, false, "admin sees Add movie");
-    assert.equal(h.byId.get("transfersWrap").hidden, false, "admin sees Transfers");
-    assert.equal(h.byId.get("transfersBadge").hidden, false);
-    assert.equal(h.byId.get("transfersBadge").textContent, "1");
-    assert.equal(h.mockFetch.calls.some((c) => c.url === "/api/transfers"), true);
-  } finally {
-    h.cleanup();
-  }
-});
-
 test("app.js on a phone: a Home / Search / Me tab bar, with the lists and settings under Me", async () => {
   const h = await runAppScenario("app-phone-tabs-1", {
     phone: true,
     fetchHandler: (url) => {
-      if (url === "/api/session") return makeJsonResponse(200, ADMIN_SESSION);
+      if (url === "/api/session") return makeJsonResponse(200, VIEWER_SESSION);
       if (url === "/api/library") return makeJsonResponse(200, { movies: [], watchlist: [] });
-      if (url === "/api/transfers") {
-        return makeJsonResponse(200, {
-          transfers: [{ id: "t1", title: "Dune", filename: "Dune.mkv", kind: "copyurl", status: "running", pct: 60, canCancel: true }],
-        });
-      }
       return makeJsonResponse(404, { ok: false, error: "not_found" });
     },
   });
@@ -1394,8 +1301,6 @@ test("app.js on a phone: a Home / Search / Me tab bar, with the lists and settin
     const body = h.doc.body;
     assert.equal(body.classList.contains("phone-tabs"), true);
     assert.equal(h.byId.get("searchBox").parentNode, h.byId.get("phoneSearchSlot"), "the search field moves out of the sidebar");
-    assert.equal(h.byId.get("meBadge").hidden, false, "active transfers badge the Me tab");
-    assert.equal(h.byId.get("meBadge").textContent, "1");
 
     const me = tab("me");
     me.click();
@@ -1405,9 +1310,8 @@ test("app.js on a phone: a Home / Search / Me tab bar, with the lists and settin
     const home = h.byId.get("home");
     assert.equal(home.querySelectorAll(".me-page").length, 1);
     const actions = home.querySelectorAll("[data-me-action]").map((n) => n.dataset.meAction);
-    assert.deepEqual(actions, ["add-movie", "settings", "sign-out"]);
+    assert.deepEqual(actions, ["settings", "sign-out"]);
     assert.deepEqual(home.querySelectorAll("[data-me-view]").map((n) => n.dataset.meView), ["favorites", "watchlist"]);
-    assert.equal(home.querySelectorAll(".transfer-row").length, 1, "transfers list inline on Me");
 
     home.querySelector('[data-me-view="favorites"]').click();
     await settle();
@@ -1755,7 +1659,7 @@ test("player.js stops playback, clears view, and returns to /login on session ex
   }
 });
 
-test("app.js handles embedded player expiry, unavailable library retry, and legacy paired compatibility without canUpload", async () => {
+test("app.js handles embedded player expiry, unavailable library retry, and legacy paired compatibility", async () => {
   // 1. Embedded player sends lumex-player-expired -> closes frame, clears view, redirects to /login.
   let libraryDown = true;
   const h = await runAppScenario("app-unavailable-and-expiry-1", {
@@ -1801,7 +1705,7 @@ test("app.js handles embedded player expiry, unavailable library retry, and lega
     h.cleanup();
   }
 
-  // 2. Legacy paired player preserves native features while ignoring legacy canUpload grant.
+  // 2. Legacy paired player preserves native features.
   const legacy = await runAppScenario("app-legacy-compat-1", {
     fetchHandler: (url) => {
       if (url === "/api/session") {
@@ -1812,7 +1716,6 @@ test("app.js handles embedded player expiry, unavailable library retry, and lega
           deviceName: "Living Room TV",
           csrfToken: "legacy-csrf",
           hostName: "Studio",
-          canUpload: true, // Legacy grant must NOT unlock transfer UI!
         });
       }
       if (url === "/api/library") {
@@ -1830,9 +1733,6 @@ test("app.js handles embedded player expiry, unavailable library retry, and lega
     assert.equal(legacy.byId.get("disconnectBtnLabel").textContent, "Disconnect");
     assert.equal(legacy.sseUrls.includes("/api/events"), true, "legacy player keeps SSE events");
     assert.equal(legacy.byId.get("home").querySelectorAll('[data-home-row="continue"]').length, 1, "legacy player keeps Continue Watching");
-    assert.equal(legacy.byId.get("addMovieBtn").hidden, true, "legacy canUpload grant ignored");
-    assert.equal(legacy.byId.get("transfersWrap").hidden, true, "legacy canUpload grant ignored");
-    assert.equal(legacy.mockFetch.calls.some((c) => c.url === "/api/transfers"), false, "no /api/transfers call for legacy canUpload");
   } finally {
     legacy.cleanup();
   }

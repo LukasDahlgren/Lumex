@@ -72,7 +72,7 @@ export interface WebShareViewerStreaming {
 /**
  * Everything a browser viewer may reach on the host. Each call rechecks current sharing.
  * Deliberately absent: onProgress, readTrackMemory, saveTrackMemory (service options instead), setFavorite, setWatchlist,
- * prefetch, cancelPrefetch, listTransfers, uploadUrl, cancelTransfer.
+ * prefetch, cancelPrefetch.
  */
 export interface WebShareViewerCatalog {
   /** Shared titles with account progress. List membership comes from the profile. */

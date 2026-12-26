@@ -5,7 +5,7 @@ Public Web Share has been live on Windows since 2026-12-20. How it works is docu
 ## Decisions to keep
 
 - **Viewers never manage anything.** Browser sessions cannot upload, transfer, rename, delete or change what is shared. The host enforces this itself and does not rely on the gateway.
-- **Transfer code stays dormant.** The transfer views and handlers remain behind an administrator permission that no session can get. Adding an administrator needs its own sign-in. A viewer password, paired device or familiar network must never grant it.
+- **No administrator.** The unused transfer views and administrator permission were removed on 2026-12-26 (commit "Remove the unused transfer views from Web Share"). If transfers ever come to the browser, they need their own sign-in: a viewer password, paired device or familiar network must never grant them.
 - **One shared profile.** Anyone with the password sees and edits the same Favorites, Watchlist and progress.
 - **Exposure.** Only TCP 443 is forwarded. Never forward port 47100, and keep video off Cloudflare Tunnel.
 

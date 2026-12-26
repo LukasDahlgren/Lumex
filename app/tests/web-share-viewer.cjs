@@ -19,7 +19,7 @@ const policy = require(path.join(distMain, "web-share-viewer-policy.js"));
 const viewer = require(path.join(distMain, "web-share-viewer.js"));
 const { WEB_SHARE_PERMISSIONS, WEB_SHARE_PROFILE_ID } = require(path.join(distMain, "..", "shared", "web-share-browser.js"));
 
-const { matchViewerRoute, checkViewerRequestShape, parseViewerListBody, parseViewerTrackBody, validateViewerSession, roleCan, webShareRoleFor, isWebShareAdminAvailable } = policy;
+const { matchViewerRoute, checkViewerRequestShape, parseViewerListBody, parseViewerTrackBody, validateViewerSession, roleCan } = policy;
 const { projectBrowserLibrary, projectBrowserMovieInfo, WebShareViewerService, ViewerApiError, WEB_SHARE_VIEWER_CATALOG_KEYS } = viewer;
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-webshare-viewer-"));
@@ -294,18 +294,10 @@ test("gateway session context validates strictly and fails closed", () => {
   assert.equal(validateViewerSession({ ...SESSION }, NaN), null);
 });
 
-test("every principal is a viewer; transfer permissions are reserved for a disabled admin", () => {
-  assert.equal(isWebShareAdminAvailable(), false);
-  for (const principal of [
-    { deviceId: "d", role: "player", guest: false, canUpload: true },
-    { role: "admin" }, SESSION, null, undefined, "admin",
-  ]) {
-    assert.equal(webShareRoleFor(principal), "viewer");
-  }
+test("a viewer holds only viewer permissions, and no other role holds any", () => {
   for (const perm of ["browse", "play", "editFavorites", "editWatchlist"]) assert.equal(roleCan("viewer", perm), true);
   for (const perm of ["viewTransfers", "upload", "cancelTransfer", "manageStorage", "admin"]) assert.equal(roleCan("viewer", perm), false);
-  assert.equal(roleCan("admin", "viewTransfers"), true, "reserved for the future administrator");
-  for (const role of ["owner", "__proto__", "constructor", "toString"]) assert.equal(roleCan(role, "browse"), false);
+  for (const role of ["admin", "owner", "__proto__", "constructor", "toString"]) assert.equal(roleCan(role, "browse"), false);
 });
 
 // ---------- Projection ----------

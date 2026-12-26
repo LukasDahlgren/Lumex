@@ -350,6 +350,20 @@ test("pairing again from the same browser replaces its old entry instead of addi
   assert.equal(reloaded.getDevice(renamed.device.deviceId), null);
 });
 
+test("an upload grant stored by an earlier release is dropped on load, and the device stays trusted", () => {
+  const deviceId = "legacyDeviceAAAAAAAAAA";
+  const secret = "s".repeat(43);
+  const device = {
+    deviceId, name: "Old MacBook", role: "player", canUpload: true,
+    tokenHash: hashDeviceSecret(HOST_A, deviceId, secret), pairedAt: "2026-01-01T00:00:00.000Z",
+  };
+  const store = memoryStore({ version: 1, hostId: HOST_A, devices: [device] });
+  const pairing = new WebSharePairing({ now: makeClock().now, hostId: HOST_A, store });
+  assert.equal(JSON.stringify(store.data).includes("canUpload"), false);
+  assert.equal(store.data.devices[0].deviceId, deviceId);
+  assert.equal("canUpload" in pairing.authenticate(`v1.${deviceId}.${secret}`), false);
+});
+
 test("a different host id cannot use a stored credential", () => {
   const store = memoryStore();
   const a = new WebSharePairing({ hostId: HOST_A, store });
@@ -886,6 +900,23 @@ test("list toggles 404 when the host doesn't provide them", async (t) => {
   const owner = await pairDevice(port, "remote");
   const res = await request(port, { method: "POST", reqPath: "/api/favorite", headers: authed(owner), body: { movieId: "movie1", on: true } });
   assert.equal(res.status, 404);
+});
+
+test("transfers are not reachable for any paired device, and a library change still reaches it", async (t) => {
+  const { port } = await startTestServer();
+  t.after(() => stopWebShare({ silent: true }));
+  const player = await pairDevice(port, "player");
+  const app = await pairApp(port);
+  for (const headers of [authed(player), app.headers]) {
+    assert.equal((await request(port, { reqPath: "/api/transfers", headers })).status, 404);
+    for (const reqPath of ["/api/transfers/url", "/api/transfers/cancel"]) {
+      assert.equal((await request(port, { method: "POST", reqPath, headers, body: {} })).status, 404);
+    }
+  }
+  const sse = await openSse(port, player);
+  ws.broadcastWebShareLibraryChanged();
+  await sse.waitFor("library");
+  sse.close();
 });
 
 test("revocation closes SSE streams and invalidates the cookie", async (t) => {

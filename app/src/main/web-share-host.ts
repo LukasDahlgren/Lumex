@@ -17,8 +17,6 @@ import {
   type WebShareMovie,
   type WebShareMovieProgressUpdate,
   type WebShareState,
-  type WebShareTransfer,
-  type WebShareUploadUrlRequest,
 } from "../shared/web-share-protocol";
 import { qrSvgFor } from "./qr-code";
 import { recordPlayback, savePlaybackProgress, getPreferences, getProgress, notifyCloudChange, type CloudChange } from "./cloud-sync";
@@ -74,13 +72,12 @@ import {
   configureWebShareTrust,
   getWebShareState,
   normalizeCustomDomain,
-  notifyWebShareTransfersChanged,
   startWebShare,
   type WebShareMediaSource,
   type WebSharePoster,
   type WebShareProgressMeta,
 } from "./web-share";
-import { cancelJob, enqueueCopyUrlJob, getMergedJobs, onJobsChanged } from "./jobs";
+import { getMergedJobs, onJobsChanged } from "./jobs";
 import { classifyForListing, WebShareHls, type WebShareSidecarSubtitle, type WebShareSource } from "./web-share-hls";
 import {
   getWebShareArtCacheDir,
@@ -1439,138 +1436,6 @@ let unsubJobsChanged: (() => void) | null = null;
 const seenJobStatuses = new Map<string, TransferJob["status"]>();
 let hostGeneration = 0;
 
-const VIDEO_EXT_RE = /\.(?:mkv|mp4|m4v|webm|mov|avi|wmv|ts|m2ts)$/i;
-const ACTIVE_JOB_STATUSES = new Set<TransferJob["status"]>(["queued", "running", "paused"]);
-
-function sanitizeHostTransferLog(job: TransferJob): string | undefined {
-  if (job.kind === "download" && job.status === "done") return "Download complete";
-  const raw = typeof job.log === "string" ? job.log : "";
-  const lines = raw.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-  const last = lines.length ? lines[lines.length - 1] : "";
-  const cleaned = last
-    .replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/gu, " ")
-    .replace(/\b(?:https?|file):\/\/\S+/gi, "")
-    .replace(/[A-Za-z]:\\[^\s"']+/g, "")
-    .replace(/(?:^|\s)\/(?:[^\s/]+\/)+[^\s"']*/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  if (cleaned) return cleaned.slice(0, 160);
-  switch (job.status) {
-    case "queued": return "Waiting in queue…";
-    case "running": return "Transferring…";
-    case "paused": return "Paused";
-    case "done": return "Complete";
-    case "error": return "Transfer failed";
-    case "cancelled": return "Stopped";
-    default: return undefined;
-  }
-}
-
-/** Convert an internal TransferJob into a secret-free WebShareTransfer for authorized browsers. */
-export function sanitizeTransferJob(job: TransferJob): WebShareTransfer {
-  const rawName = (job.filename || job.stats?.name || "").trim();
-  const baseName = rawName ? path.posix.basename(rawName.replace(/\\/g, "/")) : "";
-  const filename = baseName || (job.kind === "copyurl" ? "Movie upload" : "Transfer");
-  const title = filename.replace(VIDEO_EXT_RE, "") || filename;
-
-  const bytes = typeof job.stats?.bytes === "number" && Number.isFinite(job.stats.bytes) && job.stats.bytes >= 0
-    ? Math.floor(job.stats.bytes)
-    : undefined;
-  const totalCandidate = typeof job.stats?.totalBytes === "number" && Number.isFinite(job.stats.totalBytes) && job.stats.totalBytes > 0
-    ? job.stats.totalBytes
-    : typeof job.sourceBytes === "number" && Number.isFinite(job.sourceBytes) && job.sourceBytes > 0
-      ? job.sourceBytes
-      : undefined;
-  const totalBytes = totalCandidate !== undefined ? Math.floor(totalCandidate) : undefined;
-
-  let pct: number | undefined;
-  if (typeof job.stats?.percentage === "number" && Number.isFinite(job.stats.percentage)) {
-    pct = Math.round(Math.max(0, Math.min(100, job.stats.percentage)) * 10) / 10;
-  } else if (typeof job.stats?.percent === "number" && Number.isFinite(job.stats.percent)) {
-    pct = Math.round(Math.max(0, Math.min(100, job.stats.percent)) * 10) / 10;
-  } else if (typeof job.conversion?.fraction === "number" && Number.isFinite(job.conversion.fraction)) {
-    pct = Math.round(Math.max(0, Math.min(1, job.conversion.fraction)) * 1000) / 10;
-  } else if (bytes !== undefined && totalBytes !== undefined && totalBytes > 0) {
-    pct = Math.round(Math.min(100, (bytes / totalBytes) * 100) * 10) / 10;
-  } else if (job.status === "done") {
-    pct = 100;
-  }
-
-  const speedCandidate = typeof job.stats?.speed === "number" && Number.isFinite(job.stats.speed) && job.stats.speed >= 0
-    ? job.stats.speed
-    : typeof job.sourceStats?.speed === "number" && Number.isFinite(job.sourceStats.speed) && job.sourceStats.speed >= 0
-      ? job.sourceStats.speed
-      : undefined;
-  const speed = speedCandidate !== undefined ? Math.round(speedCandidate) : undefined;
-
-  const etaCandidate = typeof job.stats?.eta === "number" && Number.isFinite(job.stats.eta) && job.stats.eta >= 0
-    ? Math.round(job.stats.eta)
-    : typeof job.conversion?.eta === "number" && Number.isFinite(job.conversion.eta) && job.conversion.eta >= 0
-      ? Math.round(job.conversion.eta)
-      : null;
-
-  const exact = typeof job.stats?.exact === "boolean"
-    ? job.stats.exact
-    : job.stats?.etaEstimated === true
-      ? false
-      : undefined;
-
-  const log = sanitizeHostTransferLog(job);
-  const remote = job.remote === true;
-  const deviceName = remote && typeof job.deviceName === "string" && job.deviceName.trim()
-    ? job.deviceName.trim().slice(0, 80)
-    : undefined;
-
-  return {
-    id: job.id,
-    title,
-    filename,
-    kind: typeof job.kind === "string" && job.kind ? job.kind : "copyurl",
-    status: job.status,
-    ...(pct !== undefined ? { pct } : {}),
-    ...(bytes !== undefined ? { bytes } : {}),
-    ...(totalBytes !== undefined ? { totalBytes } : {}),
-    ...(speed !== undefined ? { speed } : {}),
-    eta: etaCandidate,
-    ...(exact !== undefined ? { exact } : {}),
-    ...(log ? { stage: log, log } : {}),
-    ...(remote ? { remote: true } : {}),
-    ...(deviceName ? { deviceName } : {}),
-    canCancel: !remote && !job.external && !job.queueId && ACTIVE_JOB_STATUSES.has(job.status),
-  };
-}
-
-async function listTransfers(): Promise<WebShareTransfer[]> {
-  const merged = await getMergedJobs();
-  const entries = Object.values(merged).filter((job) => !job.queueId);
-  entries.sort((a, b) => {
-    const aActive = ACTIVE_JOB_STATUSES.has(a.status) ? 0 : 1;
-    const bActive = ACTIVE_JOB_STATUSES.has(b.status) ? 0 : 1;
-    if (aActive !== bActive) return aActive - bActive;
-    const aTime = a.updatedAt ?? (a.startedAt ? a.startedAt * 1000 : 0);
-    const bTime = b.updatedAt ?? (b.startedAt ? b.startedAt * 1000 : 0);
-    return bTime - aTime || a.id.localeCompare(b.id);
-  });
-  return entries.slice(0, 50).map(sanitizeTransferJob);
-}
-
-function uploadUrl(req: WebShareUploadUrlRequest): string {
-  return enqueueCopyUrlJob({
-    url: req.url,
-    ...(req.filename ? { filename: req.filename } : {}),
-    ...(req.deepClean ? { deepClean: true } : {}),
-  });
-}
-
-async function cancelTransfer(jobId: string): Promise<{ ok: boolean; error?: string }> {
-  const merged = await getMergedJobs();
-  const job = merged[jobId];
-  if (!job) return { ok: false, error: "not_found" };
-  if (job.remote || job.external || job.queueId) return { ok: false, error: "forbidden" };
-  const result = await cancelJob(jobId);
-  return { ok: Boolean(result.ok), ...(result.error ? { error: result.error } : {}) };
-}
-
 async function handleHostJobsChanged(generation: number): Promise<void> {
   if (generation !== hostGeneration) return;
   try {
@@ -1597,9 +1462,6 @@ async function handleHostJobsChanged(generation: number): Promise<void> {
     }
   } catch {
     // Best-effort job inspection.
-  }
-  if (generation === hostGeneration) {
-    notifyWebShareTransfersChanged();
   }
 }
 
@@ -1731,9 +1593,6 @@ export async function startWebShareHost(
     saveTrackMemory,
     setFavorite,
     setWatchlist,
-    listTransfers,
-    uploadUrl,
-    cancelTransfer,
     prefetch(movieId, reason, live, client, hlsPrewarm) {
       const entry = sharedEntry(movieId);
       if (reason === "episode") {

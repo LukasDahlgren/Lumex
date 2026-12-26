@@ -21,9 +21,6 @@ const EXPECTED_METHODS = [
   "getMovieInfo",
   "setFavorite",
   "setWatchlist",
-  "getTransfers",
-  "uploadUrl",
-  "cancelTransfer",
 ];
 
 /** Published path (under /assets/) -> source file, as the copy step must lay them out. */

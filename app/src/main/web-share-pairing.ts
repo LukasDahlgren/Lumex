@@ -46,11 +46,6 @@ export interface WebShareTrustRecord {
   lastSeenAt?: string;
   /** LAN address the device last connected from; used to spot a browser pairing again. */
   lastIp?: string;
-  /**
-   * Legacy upload grant from earlier releases. Ignored for authorization, never written again and
-   * scrubbed from the store on load. It can never become administrator access.
-   */
-  canUpload?: boolean;
 }
 
 export interface WebShareTrustData {
@@ -92,8 +87,6 @@ export interface AuthenticatedDevice {
   name: string;
   role: WebShareRole;
   guest: boolean;
-  /** Always false: paired devices never get transfer access (see webShareRoleFor). */
-  canUpload: false;
 }
 
 export type PairAttemptResult =
@@ -246,6 +239,7 @@ export class WebSharePairing {
     }
     this.hostId = opts.hostId ?? storedHostId ?? randomId(24);
     // A pairing stored under another host identity is never inherited.
+    // Earlier releases stored a `canUpload` grant; it means nothing now and is dropped.
     let legacyGrant = false;
     if (storedHostId && storedHostId === this.hostId && Array.isArray(loaded?.devices)) {
       for (const rec of loaded!.devices) {
@@ -413,7 +407,7 @@ export class WebSharePairing {
     this.notifyRevoked(replaced.map((e) => e.deviceId));
     this.changed();
     return {
-      device: { deviceId, name, role, guest, canUpload: false },
+      device: { deviceId, name, role, guest },
       credential: `${CREDENTIAL_PREFIX}.${deviceId}.${secret}`,
     };
   }
@@ -590,7 +584,6 @@ export class WebSharePairing {
       name: entry.name,
       role: entry.role,
       guest: entry.guest,
-      canUpload: false,
     };
   }
 
@@ -619,16 +612,8 @@ export class WebSharePairing {
   getDevice(deviceId: string): AuthenticatedDevice | null {
     const e = this.devices.get(deviceId);
     return e
-      ? { deviceId: e.deviceId, name: e.name, role: e.role, guest: e.guest, canUpload: false }
+      ? { deviceId: e.deviceId, name: e.name, role: e.role, guest: e.guest }
       : null;
-  }
-
-  /**
-   * Retired: upload grants are no longer issued. Transfer access needs a future administrator role.
-   * Always false; nothing is stored or announced.
-   */
-  setDeviceCanUpload(_deviceId: string, _canUpload: boolean): false {
-    return false;
   }
 
   listDevices(): WebShareTrustedDevice[] {
@@ -639,8 +624,7 @@ export class WebSharePairing {
         name: e.name,
         role: e.role,
         guest: e.guest,
-        canUpload: false,
-        pairedAt: new Date(e.pairedAt).toISOString(),
+          pairedAt: new Date(e.pairedAt).toISOString(),
         ...(e.lastSeenAt !== undefined ? { lastSeenAt: new Date(e.lastSeenAt).toISOString() } : {}),
       }));
   }

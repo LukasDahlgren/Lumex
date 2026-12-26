@@ -9,7 +9,6 @@ type Absent<T, Keys extends string> = Extract<Keys, keyof T> extends never ? tru
 
 export type BrowserContractChecks = [
   Assert<BrowserSessionContext["role"] extends "viewer" ? true : false>,
-  Assert<WebShareBrowserConfig["adminEnabled"] extends false ? true : false>,
   Assert<Absent<BrowserSession, "sessionId" | "credential" | "canUpload" | "imageToken">>,
   Assert<WebShareBrowserConfig["historyEnabled"]>,
   Assert<Absent<BrowserLibrary, "transfers">>,
