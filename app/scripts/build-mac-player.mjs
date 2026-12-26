@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import bundles from './mac-helper-bundle.cjs';
@@ -44,7 +45,37 @@ export function resolveLibmpvPrefix() {
   return choice;
 }
 
-export function buildMacPlayer() {
+/** Hash of everything the player is built from, or null for an unpinned libmpv, whose libraries are not tracked. */
+function playerInputs(prefix, pinned) {
+  if (!pinned) return null;
+  const hash = createHash('sha256');
+  const add = (file) => hash.update(path.basename(file)).update(readFileSync(file));
+  const addTree = (directory) => {
+    for (const entry of readdirSync(directory, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+      const file = path.join(directory, entry.name);
+      if (entry.isDirectory()) addTree(file);
+      else if (entry.name !== '.DS_Store') add(file);
+    }
+  };
+  addTree(path.join(appRoot, 'native/mac'));
+  for (const file of ['native/remote-connection.h', 'native/skip-join.h', 'build/icons/icon-mac.png', 'scripts/build-mac-player.mjs',
+    'scripts/mac-helper-bundle.cjs', 'scripts/mac-player-entitlements.plist']) add(path.join(appRoot, file));
+  addTree(prefix);
+  // MoltenVK may come from Homebrew.
+  const moltenVk = [prefix, homebrewPrefix].map(root => path.join(root, 'lib/libMoltenVK.dylib')).find(existsSync);
+  if (moltenVk) add(moltenVk);
+  return hash.digest('hex');
+}
+
+function signatureIsValid(bundle) {
+  try {
+    execFileSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', bundle], { stdio: 'pipe' });
+    return true;
+  } catch { return false; }
+}
+
+/** `reuse` keeps the last build when none of its inputs changed. `npm run clean` drops the stamp, so releases rebuild. */
+export function buildMacPlayer({ reuse = false } = {}) {
   if (process.platform !== 'darwin') return;
   const { prefix, pinned } = resolveLibmpvPrefix();
   if (!existsSync(path.join(prefix, 'lib/libmpv.dylib'))) throw new Error('libmpv is missing; run npm run build:mac-libmpv or set MPV_PREFIX.');
@@ -54,6 +85,9 @@ export function buildMacPlayer() {
   const playerApp = path.join(output, 'Lumex Player.app');
   const contents = path.join(playerApp, 'Contents');
   const libraries = path.join(contents, 'Frameworks');
+  const stamp = path.join(output, '.inputs');
+  const inputs = playerInputs(prefix, pinned);
+  if (reuse && inputs && existsSync(stamp) && readFileSync(stamp, 'utf8') === inputs && existsSync(launcherPath) && signatureIsValid(playerApp)) return;
   rmSync(output, { recursive: true, force: true });
   const png = readFileSync(path.join(appRoot, 'build/icons/icon-mac.png'));
   // ic09 stores a 512 × 512 PNG in an ICNS container.
@@ -135,6 +169,7 @@ export function buildMacPlayer() {
   run('/usr/bin/codesign', ['--force', '--sign', '-', '--options', 'runtime',
     '--entitlements', path.join(appRoot, 'scripts/mac-player-entitlements.plist'), playerApp]);
   run('/usr/bin/codesign', ['--verify', '--deep', '--strict', playerApp]);
+  if (inputs) writeFileSync(stamp, inputs);
   console.log(`[native-player] Built ${process.arch} Lumex Player with ${seen.size} bundled libraries`
     + ` (${pinned ? 'pinned libmpv' : `libmpv from ${prefix}`}).`);
 }

@@ -59,4 +59,4 @@ const resourcesBinDir = path.join(appRoot, "resources-bin");
 mkdirSync(resourcesBinDir, { recursive: true });
 
 // update:mac sets this when it reuses the installed app's unchanged Lumex Player.
-if (process.platform === "darwin" && process.env.LUMEX_SKIP_NATIVE_PLAYER !== "1") buildMacPlayer();
+if (process.platform === "darwin" && process.env.LUMEX_SKIP_NATIVE_PLAYER !== "1") buildMacPlayer({ reuse: true });
