@@ -95,8 +95,24 @@ export async function readCachedPosterFile(
   return { contentType: detected.contentType, data };
 }
 
-/** Locate an already-cached poster file in `cacheDir` for `posterUrl`, without touching the network. */
-export function findCachedPosterFile(cacheDir: string, posterUrl: string | null | undefined): string | null {
+/** File names in an image cache folder, read once when many movies are looked up. Empty when it is missing. */
+export function listCacheFiles(cacheDir: string): ReadonlySet<string> {
+  try {
+    return new Set(fs.readdirSync(cacheDir));
+  } catch {
+    return new Set();
+  }
+}
+
+/**
+ * Locate an already-cached poster file in `cacheDir` for `posterUrl`, without touching the network.
+ * `files` is an optional listCacheFiles(cacheDir), which avoids checking the disk per movie.
+ */
+export function findCachedPosterFile(
+  cacheDir: string,
+  posterUrl: string | null | undefined,
+  files?: ReadonlySet<string>,
+): string | null {
   if (!posterUrl || typeof posterUrl !== "string") return null;
   const trimmed = posterUrl.trim();
   if (!trimmed) return null;
@@ -104,7 +120,7 @@ export function findCachedPosterFile(cacheDir: string, posterUrl: string | null 
   for (const ext of POSTER_CACHE_EXTS) {
     const fileName = `${stem}.${ext}`;
     try {
-      if (fs.existsSync(path.join(cacheDir, fileName))) return fileName;
+      if (files ? files.has(fileName) : fs.existsSync(path.join(cacheDir, fileName))) return fileName;
     } catch {
       // Ignore unreadable directory.
     }

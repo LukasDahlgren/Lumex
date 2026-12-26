@@ -558,6 +558,7 @@ test("mDNS fails soft (returns null, logs) on Windows-style port 5353 bind/membe
 
 // ---------- Poster path containment & image validation ----------
 
+const { listCacheFiles } = require("../dist/main/web-share-host-posters");
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-webshare-host-test-"));
 after(() => {
   fs.rmSync(tmpRoot, { recursive: true, force: true });
@@ -587,6 +588,11 @@ test("poster disk reader enforces realpath containment, image magic bytes, exten
 
   // Valid JPEG/PNG/WebP inside cacheDir succeed.
   assert.equal(findCachedPosterFile(cacheDir, posterUrl), jpgName);
+  // A folder listing gives the same answers as checking the disk, and a missing folder is an empty one.
+  const files = listCacheFiles(cacheDir);
+  assert.equal(findCachedPosterFile(cacheDir, posterUrl, files), jpgName);
+  assert.equal(findCachedPosterFile(cacheDir, `${posterUrl}x`, files), findCachedPosterFile(cacheDir, `${posterUrl}x`));
+  assert.equal(listCacheFiles(path.join(cacheDir, "missing")).size, 0);
   const jpg = await readCachedPosterFile(cacheDir, jpgName);
   assert.equal(jpg?.contentType, "image/jpeg");
   assert.ok(jpg?.data.equals(JPEG_BYTES));
