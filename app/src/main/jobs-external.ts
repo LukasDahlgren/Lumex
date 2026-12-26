@@ -54,7 +54,7 @@ function _shortUrlLabel(rawUrl: string): string {
     let tail = "";
     if (segs.length > 0) {
       const last = decodeURIComponent(segs[segs.length - 1]);
-      tail = segs.length > 1 ? `/â€¦/${last}` : `/${last}`;
+      tail = segs.length > 1 ? `/…/${last}` : `/${last}`;
     }
     return `${host}${tail}` || rawUrl.slice(0, 60);
   } catch {
