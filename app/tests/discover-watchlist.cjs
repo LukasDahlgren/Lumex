@@ -363,6 +363,16 @@ test("Discover is opt-in by default and makes zero TMDB requests until enabled; 
   assert.equal(cached.suggestions.length, 1);
   assert.deepEqual(requests, ["/3/movie/10/recommendations"], "second call must hit on-disk cache");
 
+  // A burst of new entries is saved once, by the timer or on quit.
+  const writes = t.mock.method(fs, "renameSync");
+  for (let id = 1; id <= 20; id += 1) discoverCache.writeCachedTmdbId(`burst-${id}`, id);
+  assert.equal(writes.mock.callCount(), 0);
+  discoverCache.flushDiscoverCache();
+  discoverCache.flushDiscoverCache();
+  assert.equal(writes.mock.callCount(), 1);
+  writes.mock.restore();
+  assert.equal(JSON.parse(fs.readFileSync(config.getDiscoverCachePath(), "utf8")).tmdbIds["burst-20"].tmdbId, 20);
+
   // Offline fallback: force stale cache and fail fetch
   const cacheFile = config.getDiscoverCachePath();
   const rawCache = JSON.parse(fs.readFileSync(cacheFile, "utf8"));

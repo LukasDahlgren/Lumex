@@ -35,6 +35,7 @@ import {
   notifyWebShareCloudChange,
   stopWebShareHostMdns,
 } from "./web-share-host";
+import { flushDiscoverCache } from "./discover-cache";
 import { flushDriveActivity, getDriveActivity } from "./drive-activity";
 import { macProfileEnabled, startMacProfile } from "./mac-profile";
 import { startWindowsProfile, windowsProfileEnabled } from "./windows-profile";
@@ -572,6 +573,7 @@ function cleanupBeforeQuit(): void {
   stopPlaybackPowerSaveBlocker();
   stopSharingPowerSaveBlocker();
   flushDriveActivity();
+  flushDiscoverCache();
   stopAllPlayers();
   stopCloudSync();
   if (saveBoundsTimer) {
