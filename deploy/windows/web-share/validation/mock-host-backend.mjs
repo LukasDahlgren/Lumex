@@ -127,12 +127,19 @@ export function createMockHostBackend({
       return res.end(html);
     }
 
+    if (req.method === "GET" && url.pathname === "/assets/app.js") {
+      const known = req.headers["if-none-match"] === '"v1"';
+      res.writeHead(known ? 304 : 200, { "Content-Type": "text/javascript; charset=utf-8", "Cache-Control": "private, no-cache", ETag: '"v1"' });
+      return res.end(known ? undefined : "// player file\n".repeat(200));
+    }
+
     if (req.method === "GET" && url.pathname === "/api/library") {
       return sendJson(res, 200, {
         movies: [
           {
             id: "fixture-movie-1",
             title: "Offline Staging Fixture",
+            overview: "Long enough to be compressed. ".repeat(20),
             year: 2026,
             playable: true,
             delivery: "original",

@@ -38,4 +38,6 @@ const suites = readdirSync(path.join(appRoot, "tests"))
   .map((name) => path.join("tests", name));
 run(process.execPath, ["--test", ...suites]);
 run(npmCmd, ["--prefix", "../gateway", "test"]);
+// The Caddy checks inside these two skip without Caddy on the PATH.
+run(process.execPath, ["--test", "tests/web-share-integration.mjs", "../deploy/windows/web-share/validation/validate-offline.mjs"]);
 run(process.execPath, ["scripts/test-server.mjs"]);
