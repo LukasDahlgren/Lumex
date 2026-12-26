@@ -357,6 +357,11 @@ test("/file/ serves every container the host offers, including WMV", async () =>
   await ws.stopWebShare({ silent: true });
 });
 
+test("TV app refreshes once per wake", () => {
+  const source = fs.readFileSync(path.join(TV_DIR, "js/app.js"), "utf8");
+  assert.equal(source.match(/addEventListener\("visibilitychange"/g).length, 1);
+});
+
 test("/file/ is absent unless the host provides originals", async () => {
   const { port } = await startServer({ openOriginal: undefined });
   const paired = await pairTv(port);
