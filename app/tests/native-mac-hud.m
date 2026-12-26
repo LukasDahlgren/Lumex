@@ -261,24 +261,33 @@ int main(void) {
             require(row.frame.size.width <= 236 && row.lineBreakMode == NSLineBreakByTruncatingTail && [row.title isEqual:TrackLabel(tracks.lastObject)] && [row.toolTip containsString:tracks.lastObject[@"title"]], @"Long track names must truncate with full tooltip");
             require(menu.frame.origin.x >= 12, @"Menu content missing horizontal padding");
             if ([type isEqual:@"sub"]) {
+                [hud openSubtitleSettings:nil];
+                CinemaMaterialPanel *settingsCard = (CinemaMaterialPanel *)hud.popover.contentViewController.view;
+                NSStackView *settings = (NSStackView *)settingsCard.content.subviews.firstObject;
+                [settings layoutSubtreeIfNeeded];
                 NSUInteger count = 0;
-                for (NSView *view in menu.arrangedSubviews) {
+                for (NSView *view in settings.arrangedSubviews) {
                     if (![view isKindOfClass:CinemaMaterialPanel.class]) continue;
                     CinemaMaterialPanel *panel = (CinemaMaterialPanel *)view;
                     if (@available(macOS 26.0, *)) require([panel.material isKindOfClass:NSGlassEffectView.class], @"Subtitle setting must use native glass");
                     CinemaSlider *setting = (CinemaSlider *)panel.content.subviews.firstObject;
                     require([setting isKindOfClass:CinemaSlider.class], @"Subtitle slider missing from glass content");
                     require(setting.frame.origin.x >= 16 && setting.frame.origin.y >= 4, @"Slider missing padding");
-                    BOOL brightness = setting.action == @selector(brightness:);
-                    setting.doubleValue = brightness ? 200 : 1.5;
+                    BOOL brightness = setting.action == @selector(brightness:), size = setting.action == @selector(subtitleSize:);
+                    setting.doubleValue = brightness ? 200 : size ? 150 : 20;
                     require([setting sendAction:setting.action to:setting.target], @"Glass subtitle slider action disconnected");
                     if (brightness) {
                         require([player.commands containsObject:@[@"set",@"sub-hdr-peak",@"200"]], @"Text subtitle brightness dispatch failed");
                         require([player.commands containsObject:@[@"set",@"image-subs-hdr-peak",@"200"]], @"Image subtitle brightness dispatch failed");
-                    } else require([player.lastCommand[1] isEqual:@"sub-scale"] && [player.lastCommand[2] doubleValue] == 1.5, @"Glass subtitle size dispatch failed");
+                    } else {
+                        NSArray *expected = size ? @[@"set",@"sub-scale",@"1.50"] : @[@"set",@"sub-pos",@"80"];
+                        require([player.lastCommand isEqual:expected], size ? @"Glass subtitle size dispatch failed" : @"Glass subtitle position dispatch failed");
+                    }
                     count++;
                 }
-                require(count == 2, @"Both subtitle sliders must have glass surfaces");
+                require(count == 3, @"Subtitle size, position and brightness must have glass surfaces");
+                [hud closeSubtitleSettings:nil];
+                require(trackRows(hud).count == 41, @"Back must return to the subtitle list");
             }
             NSPopover *closed = hud.popover;
             [hud popoverWillClose:[NSNotification notificationWithName:NSPopoverWillCloseNotification object:closed]];

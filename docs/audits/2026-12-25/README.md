@@ -28,7 +28,7 @@ Details for each item are further down.
 3. **Speed you can notice.** Title matching, returning to Home and title sorting, adding a local folder, the IMDb freeze, Discover cache and own-edit reloads, Web Share file checks. Bulk edits last (medium risk). Done.
 4. **Sync server.** Reply compression, no access log, lighter shared cache cleanup. Done; the same redeploy turns on the Spotlight fix and track name sync.
 5. **Agent workflow and tests.** Incremental TypeScript, `test:all`, worktree setup, FFmpeg check, flaky tests, sync and server tests in `ship`. Done.
-6. **Later.** The rest of the cleanup in `slop-main-review-gemini.md`. Done, but not yet checked in a player window on either platform.
+6. **Later.** The rest of the cleanup in `slop-main-review-gemini.md`. Done. No movie has been played on Windows with it yet.
 
 One commit or PR per fix. Lukas looks before anything is pushed or deployed.
 
@@ -130,7 +130,7 @@ One commit or PR per fix. Lukas looks before anything is pushed or deployed.
 - [ ] **GitHub billing.** Native Smoke Tests has failed since 2026-12-09; the latest run says payments failed or the spending limit was reached. The CI and release workflows are also turned off.
 - [x] **Merge the branch, then redeploy the sync server** before the desktop release. Any later server deploy must include this merge.
 - [x] **After the server:** desktop release, `npm run update:gateway` on the PC (then play a movie in a browser: compression and caching are new there), and a new TV package.
-- [ ] **Run `npm run test:mac-player`** again: step 6 removed the picture adjustments and the self-test mode from the Mac player.
+- [x] **Run `npm run test:mac-player`** after step 6. Passes on 26 December, once an outdated check of the subtitle sliders was updated.
 - [ ] **Play a movie on Windows** with a player built after step 6. It compiles, and the track menu and stream plugin checks pass on the PC, but no movie has been played in it.
 - [x] **Try renaming a track** in the Mac player (right-click a row), and on Windows as described in `platform-verification.md`.
 
