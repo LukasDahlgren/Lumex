@@ -188,6 +188,12 @@ class ConditionalReadTests(unittest.TestCase):
             [("SELECT domain, revision FROM sync_revisions WHERE domain = ANY(%s)", (list(backend.SYNC_DOMAINS),))],
         )
 
+    def test_home_shelves_keep_spotlight_and_convert_its_old_name(self):
+        rest = ["because", "tonight", "recent", "rated", "rewatch", "forgotten", "random"]
+        for name in ("spotlight", "premium"):
+            self.assertEqual(backend._clean_home_shelves({"order": [name, *rest], "hidden": [name, "nope", 3]}),
+                             {"order": ["spotlight", *rest], "hidden": ["spotlight"]})
+
     def test_transfer_limit_preferences_sync_and_seed(self):
         for endpoint in ("/api/preferences", "/api/preferences/seed"):
             for value in (1, 2, 3, 4):
@@ -909,7 +915,7 @@ class SyncTests(unittest.TestCase):
     def test_conditional_exchange_skips_idle_and_unchanged_library_then_tracks_other_device_writes(self):
         self.seed()
         first = self.client.post("/api/sync/exchange", headers=self.headers, json={"operations": [], "revisions": {}}).json()
-        self.assertEqual(set(first["state"]), set(backend.SYNC_DOMAINS))
+        self.assertEqual(set(first["state"]), set(backend.BASE_SYNC_DOMAINS))
         known = first["revisions"]
         idle = self.client.post("/api/sync/exchange", headers=self.headers, json={"operations": [], "revisions": known}).json()
         self.assertEqual(idle["state"], {})

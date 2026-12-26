@@ -1396,7 +1396,11 @@ def upsert_poster(payload: dict[str, Any]):
     return {"ok": True, "posterKey": pkey}
 
 
-_HOME_SHELF_IDS = ("because", "tonight", "premium", "recent", "rated", "rewatch", "forgotten", "random")
+_HOME_SHELF_IDS = ("because", "tonight", "spotlight", "recent", "rated", "rewatch", "forgotten", "random")
+
+
+# Shelf ids saved by older versions, and the shelf that replaced each (as in cloud-sync.ts).
+_RENAMED_HOME_SHELVES = {"premium": "spotlight"}
 
 
 def _clean_home_shelves(raw: Any) -> dict | None:
@@ -1406,6 +1410,8 @@ def _clean_home_shelves(raw: Any) -> dict | None:
     raw_hidden = raw.get("hidden")
     if not isinstance(raw_order, list) or not isinstance(raw_hidden, list):
         return None
+    raw_order, raw_hidden = ([_RENAMED_HOME_SHELVES.get(item, item) if isinstance(item, str) else item for item in items]
+                             for items in (raw_order, raw_hidden))
     order: list[str] = []
     for item in raw_order:
         if isinstance(item, str) and item in _HOME_SHELF_IDS and item not in order:
