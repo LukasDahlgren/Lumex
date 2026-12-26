@@ -262,6 +262,17 @@ test("store sync excludes local paths and emits field patches without cloud echo
   assert.equal(store.getOverride("@local/device/Local.mkv").favorite, true);
   assert.ok(!JSON.stringify(store.getSharedState()).includes("@local/"));
 
+  // The same overrides and posters in another order are not a change, so nothing reloads.
+  const posters = { a: { posterUrl: "https://x/a.jpg", ts: 1 }, b: { posterUrl: "https://x/b.jpg", ts: 2 } };
+  const two = { "Movie.mkv": { year: "2026", favorite: true }, "Other.mkv": { title: "Other" } };
+  store.applySharedState({ ...state(two), posters });
+  const reordered = {
+    ...state({ "Other.mkv": two["Other.mkv"], "Movie.mkv": { favorite: true, year: "2026" } }),
+    posters: { b: posters.b, a: posters.a },
+  };
+  assert.equal(store.applySharedState(reordered), false);
+  assert.equal(store.applySharedState({ ...reordered, posters: { ...reordered.posters, a: { ...posters.a, ts: 3 } } }), true);
+
   // Skip markers sync with the override and are cleared with null.
   store.setMovieMarkers("Movie.mkv", { introEnd: 90, creditsStart: 5400, junk: 1 });
   assert.deepEqual(sent.at(-1).payload, { path: "Movie.mkv", markers: { introEnd: 90, creditsStart: 5400 } });

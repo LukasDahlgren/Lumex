@@ -592,6 +592,11 @@ export function getSharedState(): Record<string, unknown> {
   };
 }
 
+const sortObjectKeys = (_key: string, value: unknown): unknown =>
+  value && typeof value === "object" && !Array.isArray(value)
+    ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+    : value;
+
 /** Returns whether any library, override, metadata, or poster data changed. */
 export function applySharedState(state: Record<string, unknown>, features: SharedStateFeatures = {}): boolean {
   const remote = state.library as LibraryCacheFile;
@@ -600,7 +605,10 @@ export function applySharedState(state: Record<string, unknown>, features: Share
   // serialize the whole library, metadata and poster caches.
   const touched = [hasLibrary, Boolean(state.overrides), Boolean(state.meta), Boolean(state.posters)];
   if (!touched.some(Boolean)) return false;
-  const snapshot = (value: unknown, i: number) => touched[i] ? JSON.stringify(value) : "";
+  // Overrides and posters are keyed maps the server may return in any order; a new order is not a change.
+  const keyed = [false, true, false, true];
+  const snapshot = (value: unknown, i: number) =>
+    touched[i] ? JSON.stringify(value, keyed[i] ? sortObjectKeys : undefined) : "";
   const before = [libraryCache, overrides, metaCache, posterCache].map(snapshot);
   if (remote && Array.isArray(remote.files)) libraryCache = {
     ...remote, version: 1, remote: REMOTE,

@@ -797,7 +797,7 @@ def _read_state(domains: set[str], history_limit: int = 200) -> dict:
                 }
 
             if "overrides" in domains:
-                cur.execute("SELECT path, title, year, poster, archived, favorite, media, markers FROM overrides")
+                cur.execute("SELECT path, title, year, poster, archived, favorite, media, markers FROM overrides ORDER BY path")
                 state["overrides"] = {}
                 for r in cur.fetchall():
                     ov = _row_to_override(r)
@@ -865,7 +865,7 @@ def _read_state(domains: set[str], history_limit: int = 200) -> dict:
                 state["meta"] = {r["cache_key"]: r["meta"] for r in cur.fetchall()}
 
             if "posters" in domains:
-                cur.execute("SELECT poster_key, poster_url, title, year, source, ts FROM posters")
+                cur.execute("SELECT poster_key, poster_url, title, year, source, ts FROM posters ORDER BY poster_key")
                 state["posters"] = {}
                 for r in cur.fetchall():
                     entry: dict[str, Any] = {"posterUrl": r["poster_url"], "ts": int(r["ts"] or 0)}
