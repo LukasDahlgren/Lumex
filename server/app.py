@@ -20,6 +20,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
@@ -284,6 +285,7 @@ def _init_db():
 
 
 def cache_connection():
+    """No exchange lock: for the shared cache, remote control and single-statement reads."""
     assert pool is not None
     return pool.connection()
 
@@ -320,6 +322,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+# Library and history replies shrink about tenfold. The default level 9 costs more CPU for 3% less.
+app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=6)
 
 
 def require_auth(authorization: str | None = Header(default=None)):
@@ -725,10 +729,8 @@ def _iso(dt) -> str | None:
 @app.get("/health")
 def health():
     assert pool is not None
-    with db_connection() as conn:
-        with conn.cursor() as cur:
-            cur.execute("SELECT 1 AS ok")
-            cur.fetchone()
+    with cache_connection() as conn:
+        conn.execute("SELECT 1")
     return {"ok": True, "db": "ok"}
 
 
@@ -894,7 +896,7 @@ def lookup_meta(cacheKey: str = Query(min_length=1)):
     if len(parts) != 3:
         raise HTTPException(400, "Invalid cacheKey")
     _clean_path(parts[0])
-    with db_connection() as conn:
+    with cache_connection() as conn:
         row = conn.execute("SELECT meta FROM media_meta WHERE cache_key = %s", (cacheKey,)).fetchone()
     return {"meta": row["meta"] if row else None}
 
@@ -955,7 +957,7 @@ def _clean_description(value: Any) -> dict[str, Any]:
 
 @app.get("/api/descriptions/lookup", dependencies=[Depends(require_auth)])
 def lookup_description(key: str = Query(min_length=1, max_length=1024)):
-    with db_connection() as conn:
+    with cache_connection() as conn:
         row = conn.execute(
             "SELECT description FROM movie_descriptions WHERE description_key = %s", (key,)
         ).fetchone()
@@ -1561,7 +1563,8 @@ def _migrate_desktop(payload):
 def _sync_space(payload):
     with db_connection() as conn:
         conn.execute("""INSERT INTO kv_state (key, value) VALUES ('space', %s)
-                        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()""", (Jsonb(payload.get("space")),))
+                        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
+                        WHERE kv_state.value IS DISTINCT FROM EXCLUDED.value""", (Jsonb(payload.get("space")),))
 
 
 def _reconcile_library(payload):
