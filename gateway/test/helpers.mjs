@@ -59,7 +59,7 @@ export async function startFakeHost(clock) {
         res.writeHead(200, { "content-type": "application/json", "set-cookie": "evil=1", "x-private": "secret", location: "//evil.example" });
         return res.end('{"movies":[],"watchlist":[]}');
       }
-      if (req.url === "/api/tracks") {
+      if (req.url === "/api/tracks" || req.url === "/api/prefetch") {
         res.writeHead(200, { "content-type": "application/json" });
         return res.end('{"ok":true}');
       }

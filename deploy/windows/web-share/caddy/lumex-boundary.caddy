@@ -177,7 +177,8 @@
 				{path} == "/api/playback" ||
 				{path} == "/api/favorite" ||
 				{path} == "/api/watchlist" ||
-				{path} == "/api/tracks"
+				{path} == "/api/tracks" ||
+				{path} == "/api/prefetch"
 			)) ||
 			(({method} == "GET" || {method} == "HEAD") &&
 				{path}.matches("^/s/[A-Za-z0-9_-]{16,128}/(media|file)/[A-Za-z0-9_-]{1,128}$")

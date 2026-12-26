@@ -72,7 +72,7 @@ export function validateViewerSession(raw: unknown, nowMs: number): BrowserSessi
 
 export type ViewerRouteKind =
   | "page" | "asset" | "session" | "library" | "movie" | "poster" | "art"
-  | "lease" | "favorite" | "watchlist" | "tracks" | "stream" | "media" | "file" | "hls" | "subs" | "download";
+  | "lease" | "favorite" | "watchlist" | "tracks" | "prefetch" | "stream" | "media" | "file" | "hls" | "subs" | "download";
 
 export interface ViewerRoute {
   kind: ViewerRouteKind;
@@ -285,6 +285,7 @@ export function matchViewerRoute(method: string, rawUrl: string, opts: ViewerRou
     if (path === "/api/playback") return route("lease", "play", NO_QUERY);
     if (path === "/api/favorite") return route("favorite", "editFavorites", NO_QUERY);
     if (path === "/api/tracks") return route("tracks", "play", NO_QUERY);
+    if (path === "/api/prefetch") return route("prefetch", "play", NO_QUERY);
     if (path === "/api/watchlist") return route("watchlist", "editWatchlist", NO_QUERY);
     return deny();
   }
@@ -381,6 +382,15 @@ export function parseViewerTrackBody(body: unknown): { movieId: string; audioTra
     return id === null || (typeof id === "string" && TRACK_ID_RE.test(id)) ? { movieId: b.movieId, subtitleTrackId: id } : null;
   }
   return null;
+}
+
+/** Exactly {movieId, reason} to start a preload, or {movieId, cancel: true} to drop it. */
+export function parseViewerPrefetchBody(body: unknown): { movieId: string; reason?: "page" | "hover" } | null {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return null;
+  const b = body as Record<string, unknown>;
+  if (Object.keys(b).length !== 2 || typeof b.movieId !== "string" || !MOVIE_ID_RE.test(b.movieId)) return null;
+  if (b.cancel === true) return { movieId: b.movieId };
+  return b.reason === "page" || b.reason === "hover" ? { movieId: b.movieId, reason: b.reason } : null;
 }
 
 export function parseViewerListBody(body: unknown): { movieId: string; on: boolean } | null {

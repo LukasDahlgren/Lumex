@@ -85,6 +85,7 @@ test("viewer route allowlist admits only the browser player's routes, with the r
     ["POST", "/api/favorite", "favorite", "editFavorites"],
     ["POST", "/api/watchlist", "watchlist", "editWatchlist"],
     ["POST", "/api/tracks", "tracks", "play"],
+    ["POST", "/api/prefetch", "prefetch", "play"],
   ];
   for (const [method, url, kind, permission] of allowed) {
     const d = matchViewerRoute(method, url);
@@ -108,7 +109,7 @@ test("viewer route allowlist admits only the browser player's routes, with the r
 test("everything private or unlisted is denied, whatever the method", () => {
   const denied = [
     ["POST", "/api/pair"], ["POST", "/api/connect"], ["POST", "/api/invite"], ["POST", "/api/command"],
-    ["POST", "/api/state"], ["GET", "/api/tracks"], ["POST", "/api/prefetch"], ["POST", "/api/unpair"],
+    ["POST", "/api/state"], ["GET", "/api/tracks"], ["GET", "/api/prefetch"], ["POST", "/api/unpair"],
     ["GET", "/api/events"], ["GET", "/api/screens"], ["GET", "/api/stream-rate"],
     ["GET", "/api/transfers"], ["POST", "/api/transfers/url"], ["POST", "/api/transfers/cancel"],
     ["GET", "/remote"], ["GET", "/assets/remote.js"], ["GET", "/assets/remote.css"],
@@ -590,6 +591,24 @@ test("viewer service: track choices read from and save to the host's per-movie t
   assert.deepEqual(await svc.saveTracks(SESSION, { movieId: "m1", audioTrackId: "a7" }), { ok: true });
   assert.equal(saves.length, before);
   await expectErr(() => new WebShareViewerService({ catalog }).saveTracks(SESSION, { movieId: "m1", audioTrackId: "a0" }), 503);
+});
+
+test("viewer service: a preload starts or cancels for one shared movie, with an exact body", () => {
+  const calls = [];
+  const svc = new WebShareViewerService({ catalog: fakeCatalog(), prefetchMovie: (id, reason) => calls.push([id, reason]) });
+  assert.deepEqual(svc.prefetch(SESSION, { movieId: "m1", reason: "page" }), { ok: true });
+  assert.deepEqual(svc.prefetch(SESSION, { movieId: "m1", cancel: true }), { ok: true });
+  assert.deepEqual(calls, [["m1", "page"], ["m1", undefined]]);
+
+  const expectErr = (fn, status) => assert.throws(fn, (e) => e instanceof ViewerApiError && e.status === status);
+  for (const body of [null, {}, { cancel: true }, { movieId: "m1" }, { movieId: "m1", reason: "episode" }, { movieId: "m1", cancel: false },
+    { movieId: "m1", reason: "page", cancel: true }, { movieId: "m1", reason: "page", hls: {} }]) {
+    expectErr(() => svc.prefetch(SESSION, body), 400);
+  }
+  expectErr(() => svc.prefetch(SESSION, { movieId: "gone", reason: "page" }), 404);
+  expectErr(() => svc.prefetch({ ...SESSION, role: "admin" }, { movieId: "m1", reason: "page" }), 403);
+  expectErr(() => new WebShareViewerService({ catalog: fakeCatalog() }).prefetch(SESSION, { movieId: "m1", reason: "page" }), 503);
+  assert.equal(calls.length, 2);
 });
 
 // ---------- Host adapter: synced lists & progress, no transfers/jobs ----------

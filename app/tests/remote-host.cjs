@@ -1106,6 +1106,15 @@ test("works against the real gateway: sign-in, POSTs, restart, host off, revoke 
   assert.deepEqual(h.gateway.devices.list().map((d) => [d.kind, d.name]), [["app", "Study PC"]]);
   assert.equal((await manager.testConnection()).ok, true);
 
+  // Preloads must get through the gateway to the host, not just leave this computer.
+  manager.moviesById.set("m1", { id: "m1" });
+  const preloads = () => h.fakeHost.requests.filter((r) => r.url === "/api/prefetch").map((r) => JSON.parse(r.body));
+  await manager.prefetchMovie("m1", "hover");
+  await until(() => preloads().length === 1, "preload");
+  await manager.cancelPrefetch("m1");
+  await until(() => preloads().length === 2, "preload cancel");
+  assert.deepEqual(preloads(), [{ movieId: "m1", reason: "hover" }, { movieId: "m1", cancel: true }]);
+
   h.gateway.sessions.revokeAll("restart");
   assert.equal((await manager.testConnection()).ok, true, "the remembered device restores the session");
 

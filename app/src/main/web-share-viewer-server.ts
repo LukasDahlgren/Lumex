@@ -260,6 +260,7 @@ export async function listenViewer(opts: Options) {
       case "library": return json(await service.library(session));
       case "favorite":
       case "watchlist": return json(await service.setListMembership(session, r.kind, parseJson(raw)));
+      case "prefetch": return json(service.prefetch(session, parseJson(raw)));
       case "tracks": {
         const done = probes.tryEnter(sid);
         if (!done) return busy();

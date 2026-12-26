@@ -1042,6 +1042,14 @@ const viewerStreaming: WebShareViewerStreaming = Object.freeze({
   },
 } satisfies WebShareViewerStreaming);
 
+/** Preload for another Lumex computer. The same Drive allowance and playback checks apply as for a TV. */
+function prefetchViewerMovie(movieId: string, reason?: "page" | "hover"): void {
+  const entry = sharedEntry(movieId);
+  if (!entry || entry.localPath) return;
+  if (reason) requestMoviePrefetch(entry.relPath, reason);
+  else cancelSpeculativeMoviePrefetch(entry.relPath);
+}
+
 /**
  * The only host surface a browser viewer may reach: shared-title lookup, read-only media and
  * streaming. No progress writes, track memory, prefetch, owner lists, Drive mutation, job or
@@ -1232,6 +1240,7 @@ export function setWebShareViewerEnabled(enabled: boolean): Promise<void> {
         setWatchlist,
         readTrackMemory,
         saveTrackMemory,
+        prefetchMovie: prefetchViewerMovie,
         cancelClient: id => hls.cancelClient(id),
         handOffClient: (id, owner) => hls.handOffClient(id, owner),
       });
