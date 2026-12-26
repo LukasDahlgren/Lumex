@@ -113,7 +113,7 @@ test("FFmpeg-muxed movies (seekable output) are read from their own Cues", ffmpe
   const mkv = path.join(tmp, "ff.mkv");
   const r = spawnSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-t", "6", "-i", "testsrc=size=160x90:rate=25", "-i", srt,
     "-map", "0", "-map", "1", "-c:v", "mpeg4", "-g", "25", "-c:s", "srt", "-metadata:s:s:0", "language=eng", mkv], { windowsHide: true });
-  if (r.status !== 0) return;
+  assert.equal(r.status, 0, String(r.stderr));
   const data = fs.readFileSync(mkv);
   const index = await subs.readMatroskaSubtitleIndex(reader(data), data.length);
   assert.equal(await subs.extractMatroskaSubtitle(reader(data), index, 0),
@@ -125,7 +125,7 @@ test("streamed uploads get subtitle cues from the indexer and read back the same
   fs.writeFileSync(srt, "1\n00:00:00,500 --> 00:00:01,000\nOne\n\n2\n00:00:03,000 --> 00:00:04,500\nTwo\n");
   const r = spawnSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-t", "5", "-i", "testsrc=size=160x90:rate=25", "-i", srt,
     "-map", "0", "-map", "1", "-c:v", "mpeg4", "-g", "25", "-c:s", "srt", "-f", "matroska", "pipe:1"], { windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
-  if (r.status !== 0) return;
+  assert.equal(r.status, 0, String(r.stderr));
   const indexer = new MatroskaStreamIndexer();
   for (let i = 0; i < r.stdout.length; i += 777) indexer.push(r.stdout.subarray(i, i + 777));
   const appended = indexer.finish();

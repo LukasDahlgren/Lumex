@@ -6,6 +6,8 @@ const Module = require("node:module");
 const { test } = require("node:test");
 const vm = require("node:vm");
 const { appSource, loadAppModules } = require("./helpers/renderer-app.cjs");
+// Movie lookups would otherwise reach TMDB and IMDb.
+globalThis.fetch = async () => { throw new Error("offline"); };
 const distRoot = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
 
 test("local library lifecycle never uses Drive or upload jobs", async (t) => {

@@ -1723,7 +1723,7 @@ describe("FFmpeg integration", { skip: canIntegrate ? false : "ffmpeg/ffprobe or
 
   test("?video=h264: HEVC 10-bit HDR10 becomes 8-bit SDR H.264 (tone-mapped, capped at 1080p)", async (t) => {
     const mkv = path.join(tmpRoot, "h264-fallback-hdr.mkv");
-    const r = spawnSync(ffmpeg, ["-v", "error", "-y", "-i", fixture, "-t", "10", "-vf", "scale=2560:1440", "-c:v", "libx265", "-preset", "ultrafast",
+    const r = spawnSync(ffmpeg, ["-v", "error", "-y", "-i", fixture, "-t", "7", "-vf", "scale=2560:1440", "-c:v", "libx265", "-preset", "ultrafast",
       "-x265-params", "keyint=48:min-keyint=48:log-level=error:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc",
       "-pix_fmt", "yuv420p10le", "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc", "-c:a", "copy", mkv]);
     if (r.status !== 0) return t.skip("this FFmpeg cannot encode the HEVC fixture");

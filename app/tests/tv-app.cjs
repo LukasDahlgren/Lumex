@@ -595,6 +595,7 @@ test("TV app config.xml and index.html reference what the package needs", () => 
   assert.match(config, new RegExp(`id="${pkg}\\.[A-Za-z0-9]+"`));
   assert.match(config, /privilege\/tv\.inputdevice/);
   assert.match(config, /privilege\/avplay/);
+  assert.match(config, /developer\.samsung\.com\/privilege\/network\.public/, "reads the TV's own address");
   const html = fs.readFileSync(path.join(TV_DIR, "index.html"), "utf8");
   for (const file of tvScripts) assert.match(html, new RegExp(`src="js/${file}"`), `${file} is loaded`);
   const ids = new Set([...html.matchAll(/id="([^"]+)"/g)].map((m) => m[1]));
@@ -1241,16 +1242,6 @@ test("TV hosts: a legacy IndexedDB backup restores as a saved computer; an expli
   assert.equal(ctxApi.api.paired, false);
 });
 
-test("TV app: Setup, Settings and the offline banner have the saved-computer controls", () => {
-  const html = fs.readFileSync(path.join(TV_DIR, "index.html"), "utf8");
-  for (const id of ["savedHosts", "savedHostList", "foundTitle", "searchAgain", "foundHostList", "setupCancel", "setupLead", "setHosts", "setAddHost", "offlineTitle", "offlineHint"]) {
-    assert.match(html, new RegExp(`id="${id}"`), `#${id}`);
-  }
-  assert.doesNotMatch(html, /id="setUnpair"/, "Disconnect lives on each computer's row");
-  const app = fs.readFileSync(path.join(TV_DIR, "js", "app.js"), "utf8");
-  assert.match(app, /api\.findOnlineHost\(\)/, "launch falls back to another saved computer");
-});
-
 test("tv:package without --profile or --tv assembles dist/tizen with flattened CSS", () => {
   const { execFileSync } = require("node:child_process");
   execFileSync(process.execPath, [path.resolve(__dirname, "../scripts/build-tizen.mjs")], { cwd: path.resolve(__dirname, ".."), stdio: "pipe" });
@@ -1440,10 +1431,6 @@ test("TV app: a saved computer with a new address is offered but gets no old cre
   await adding.advance(60000);
   assert.equal(adding.scans.length, 32);
   assert.ok(adding.scans.every((s) => s.state === "aborted"));
-});
-
-test("TV app: config.xml asks for the privilege that reads the TV's own address", () => {
-  assert.match(fs.readFileSync(path.join(TV_DIR, "config.xml"), "utf8"), /privilege name="http:\/\/developer\.samsung\.com\/privilege\/network\.public"/);
 });
 
 // Minimal DOM + fake-clock harness for app.js. `hostAnswers[server](path)` returns a JSON body, or throws

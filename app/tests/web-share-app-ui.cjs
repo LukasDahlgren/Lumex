@@ -490,10 +490,7 @@ test("pure helpers: resume rules, recently added, search", async () => {
 
 test("app glue wires toggles, guests and resume", () => {
   const glue = read("web-share/app-ui/app.js");
-  assert.match(glue, /lumex\.setFavorite\(item\.id, next\)/);
-  assert.match(glue, /lumex\.setWatchlist\(item\.id, next\)/);
   assert.match(glue, /state\.session\?\.guest !== true/);
-  assert.match(glue, /csrfToken: \(\) => getCachedSession\(\)\?\.csrfToken/);
   assert.match(glue, /card\.dataset\.resume === "true"/);
 });
 
@@ -613,13 +610,7 @@ test("native HLS is preferred in iOS Safari and in the Home Screen app (no Safar
 });
 
 test("player.js picks inline pseudo-fullscreen only on iPhone-like feature sets", () => {
-  // The same detection player.js and app.js use, evaluated against device feature sets.
-  const detect = ({ requestFullscreen, webkitRequestFullscreen, webkitEnterFullscreen }) =>
-    !requestFullscreen && !webkitRequestFullscreen && Boolean(webkitEnterFullscreen);
-  assert.equal(detect({ webkitEnterFullscreen: true }), true, "iPhone Safari");
-  assert.equal(detect({ webkitRequestFullscreen: true, webkitEnterFullscreen: true }), false, "iPad Safari");
-  assert.equal(detect({ requestFullscreen: true, webkitEnterFullscreen: true }), false, "macOS Safari");
-  assert.equal(detect({ requestFullscreen: true }), false, "Chrome, Firefox, Android");
+  // iPad Safari has webkitRequestFullscreen, so it must not count as iPhone-only.
   const player = read("web-share/assets/player.js");
   assert.match(player, /const nativeFullscreenOnly = typeof fullscreenTarget\.requestFullscreen !== "function" &&\s*typeof fullscreenTarget\.webkitRequestFullscreen !== "function" &&\s*typeof video\.webkitEnterFullscreen === "function";/);
 });

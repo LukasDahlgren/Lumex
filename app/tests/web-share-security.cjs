@@ -1055,7 +1055,7 @@ test("lan-network isRfc1918Ipv4 is the strict shared check (also used by mDNS)",
   for (const ok of ["10.0.0.1", "10.255.255.254", "172.16.0.1", "172.31.255.254", "192.168.0.1", "::ffff:192.168.1.5", "::FFFF:10.1.2.3"]) {
     assert.equal(lanIsRfc1918Ipv4(ok), true, ok);
   }
-  for (const bad of ["172.32.0.1", "172.15.0.1", "8.8.8.8", "127.0.0.1", "010.0.0.1", "192.168.01.1", "192.168.1.256", "1.2.3", "10.0.0.0.1", "10.0.0.-1", "10.0.0.1x", "abc", "", undefined, null, 42]) {
+  for (const bad of ["172.32.0.1", "172.15.0.1", "192.167.1.1", "8.8.8.8", "127.0.0.1", "169.254.1.1", "100.64.0.1", "::1", "fe80::1", "010.0.0.1", "192.168.01.1", "192.168.1.256", "1.2.3", "10.0.0.0.1", "10.0.0.-1", "10.0.0.1x", "abc", "", undefined, null, 42]) {
     assert.equal(lanIsRfc1918Ipv4(bad), false, String(bad));
   }
   assert.equal(require(path.join(distMain, "web-share-mdns.js")).isRfc1918Ipv4, lanIsRfc1918Ipv4);
