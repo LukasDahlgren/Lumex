@@ -541,6 +541,23 @@
             </div>
           </div>
         </section>
+
+        <section class="sharing-section" id="remoteControlCard" aria-labelledby="remoteControlTitle">
+          <header class="sharing-section-head">
+            <span class="sharing-section-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M8 20h8"/><path d="M12 16v4"/></svg></span>
+            <div class="sharing-section-text">
+              <div class="sharing-section-title-row">
+                <h3 class="sharing-section-title" id="remoteControlTitle">Control from your Mac</h3>
+                <span class="sharing-state" id="remoteControlStatus" data-state="off">Off</span>
+              </div>
+              <p class="sharing-section-hint" id="remoteControlHint">Lets the Lumex menu bar panel on your Mac turn sharing on or off here, and see or stop streams. Works through your sync server.</p>
+            </div>
+            <div class="sharing-head-actions">
+              <button class="btn" id="remoteControlToggleBtn" type="button" disabled>Allow control</button>
+            </div>
+          </header>
+          <p class="folder-error web-share-error sharing-card-error" id="remoteControlError" role="alert"></p>
+        </section>
       </div>
     </main>
   </div>

@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { app, Menu, nativeImage, Tray, type BrowserWindow, type NativeImage } from "electron";
+import { app, Menu, nativeImage, Tray, type BrowserWindow, type NativeImage, type Rectangle } from "electron";
 import { REPO_ROOT } from "./config";
 
 export interface TrayCallbacks {
@@ -10,6 +10,8 @@ export interface TrayCallbacks {
   onQuit: () => void;
   isBrowserShareEnabled?: () => boolean;
   onToggleBrowserShare?: () => void;
+  /** macOS: a click opens the sharing panel under the icon, and a right-click opens the menu. */
+  onOpenPanel?: (iconBounds: Rectangle) => void;
 }
 
 let trayInstance: Tray | null = null;
@@ -141,6 +143,8 @@ function buildContextMenu(): Menu {
 
 export function refreshTrayMenu(): void {
   if (!trayInstance || trayInstance.isDestroyed()) return;
+  // On macOS a set menu would open on every click and hide the panel's click event.
+  if (trayCallbacks?.onOpenPanel) return;
   trayInstance.setContextMenu(buildContextMenu());
 }
 
@@ -176,15 +180,20 @@ export function createTray(callbacks: TrayCallbacks): Tray | null {
     const icon = createTrayImage();
     trayInstance = new Tray(icon);
     updateTrayTooltip(lastActiveJobCount);
-    trayInstance.setContextMenu(buildContextMenu());
+    refreshTrayMenu();
 
-    trayInstance.on("click", () => {
+    trayInstance.on("click", (_event, bounds) => {
+      if (trayCallbacks?.onOpenPanel) {
+        trayCallbacks.onOpenPanel(bounds);
+        return;
+      }
       trayCallbacks?.onToggleWindow();
       refreshTrayMenu();
     });
 
     trayInstance.on("right-click", () => {
-      refreshTrayMenu();
+      if (trayCallbacks?.onOpenPanel) trayInstance?.popUpContextMenu(buildContextMenu());
+      else refreshTrayMenu();
     });
 
     return trayInstance;

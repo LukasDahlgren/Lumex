@@ -24,6 +24,7 @@ import {
 import { isWebShareViewerEnabled, setWebShareViewerEnabled, stopWebShareViewerPlayback, getWebShareHostState, initWebShareTrust, startWebShareHost, withActiveMdnsUrl } from "../web-share-host";
 import { getWebShareManagementClient, type WebShareManagementClient } from "../web-share-management";
 import { getHostCacheStatus, setHostCacheSize } from "../web-share-host-cache-service";
+import { getRemoteControlStatus, setRemoteControlAllowed } from "../remote-control";
 import { getSharingActivity } from "../sharing-dashboard";
 import { errorMessage, type IpcContext } from "./shared";
 
@@ -37,6 +38,11 @@ export interface SharingIpcDependencies {
 export interface SharingController {
   setBrowserShareEnabled: (enabled: boolean) => Promise<WebShareManagementActionResult>;
   endAllBrowserSessions: () => Promise<boolean>;
+  setTvAccessRunning: (running: boolean) => Promise<WebShareState>;
+  /** Starts with the saved TV Sharing settings. */
+  setDlnaRunning: (running: boolean) => void;
+  respondDlnaDevice: (ip: string, decision: DlnaDeviceDecision) => void;
+  stopBrowserStream: (playbackId: string) => boolean;
 }
 
 function unavailableState(viewerEnabled: boolean, message: string): WebShareManagementState {
@@ -263,6 +269,8 @@ export function registerSharingIpcHandlers(
 
   handleTrusted("lumex:getWebShareHostCache", () => getHostCacheStatus());
   handleTrusted("lumex:setWebShareHostCache", (_event, sizeGb: unknown) => setHostCacheSize(sizeGb));
+  handleTrusted("lumex:getRemoteControl", () => getRemoteControlStatus());
+  handleTrusted("lumex:setRemoteControlAllowed", (_event, allowed: unknown) => setRemoteControlAllowed(allowed));
   handleTrusted("lumex:getSharingActivity", () => getSharingActivity());
   handleTrusted("lumex:getDlnaSettings", () => getDlnaSettings());
   handleTrusted("lumex:updateDlnaSettings", (_event, patch: Partial<DlnaSettings>) =>
@@ -278,5 +286,15 @@ export function registerSharingIpcHandlers(
       pendingEndAll = true;
       return flushPendingEnd(managementClient());
     },
+    setTvAccessRunning: async (running) =>
+      withActiveMdnsUrl(running ? await startWebShareHost(publishWebShareState) : await stopWebShare()),
+    setDlnaRunning: (running) => {
+      if (running) startDlnaServer(undefined, publishDlnaState);
+      else stopDlnaServer(publishDlnaState);
+    },
+    respondDlnaDevice: (ip, decision) => {
+      respondDlnaDevice(ip, decision, undefined, publishDlnaState);
+    },
+    stopBrowserStream: (playbackId) => stopWebShareViewerPlayback(playbackId),
   };
 }

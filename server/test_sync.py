@@ -415,6 +415,15 @@ class ConditionalReadTests(unittest.TestCase):
         self.assertEqual(serialized["filename"], "Dune.mkv")
         self.assertEqual(upsert[4], backend.ACTIVE_TRANSFER_TTL_SEC)
 
+    def test_remote_control_needs_auth_and_known_actions(self):
+        self.assertEqual(self.client.get("/api/remote-control/hosts?excludeDevice=mac").status_code, 401)
+        for name in ("report", "remove", "command"):
+            self.assertEqual(self.client.post("/api/remote-control/" + name, json={}).status_code, 401)
+        for action in ({"type": "quit"}, {"type": "switch", "name": "gateway", "on": True},
+                       {"type": "stop-stream", "playbackId": "../x"}, {"type": "switch", "name": "tv", "on": True, "path": "/"}):
+            response = self.client.post("/api/remote-control/command", headers=self.headers, json={"deviceId": "pc", "action": action})
+            self.assertEqual(response.status_code, 422, response.text)
+
 
 @unittest.skipUnless(os.environ.get("LUMEX_TEST_DATABASE_URL"), "LUMEX_TEST_DATABASE_URL is required")
 class SyncTests(unittest.TestCase):
@@ -1023,6 +1032,46 @@ class SyncTests(unittest.TestCase):
         })
         self.assertEqual(cleared.status_code, 200, cleared.text)
         self.assertEqual(self.client.get("/api/transfers", headers=self.headers).json()["transfers"], [])
+
+    def test_remote_control_reports_commands_and_expiry(self):
+        def call(method, path, body=None, status=200):
+            response = self.client.request(method, "/api/remote-control/" + path, headers=self.headers, json=body)
+            self.assertEqual(response.status_code, status, response.text)
+            return response.json()
+
+        state = {"switches": {"browser": {"on": False}}, "streams": [], "results": []}
+        report = {"deviceId": "windows-pc", "deviceName": "Windows PC", "state": state}
+        turn_on = {"deviceId": "windows-pc", "action": {"type": "switch", "name": "browser", "on": True}}
+        stop = {"deviceId": "windows-pc", "action": {"type": "stop-stream", "playbackId": "playback-1"}}
+        try:
+            call("POST", "command", turn_on, 409)  # The host does not allow control.
+            self.assertEqual(call("POST", "report", report), {"watched": False, "commands": []})
+            self.assertEqual(call("GET", "hosts?excludeDevice=windows-pc")["hosts"], [])
+            self.assertFalse(call("POST", "report", report)["watched"], "a host does not watch itself")
+            self.assertEqual([h["deviceName"] for h in call("GET", "hosts?excludeDevice=mac")["hosts"]], ["Windows PC"])
+
+            sent = [call("POST", "command", body)["id"] for body in (turn_on, stop)]
+            collected = call("POST", "report", report)
+            self.assertTrue(collected["watched"])
+            self.assertEqual([(c["id"], c["action"]) for c in collected["commands"]], list(zip(sent, (turn_on["action"], stop["action"]))))
+            self.assertEqual(call("POST", "report", report)["commands"], [], "a command is collected once")
+
+            call("POST", "command", turn_on)
+            with backend.db_connection() as conn:
+                conn.execute("UPDATE remote_commands SET created_at = NOW() - INTERVAL '1 minute'")
+            self.assertEqual(call("POST", "report", report)["commands"], [], "a late command is dropped")
+
+            call("POST", "command", turn_on)
+            call("POST", "remove", {"deviceId": "windows-pc"})
+            self.assertEqual(call("GET", "hosts?excludeDevice=mac")["hosts"], [])
+            self.assertEqual(call("POST", "report", report)["commands"], [], "removing a host drops its commands")
+
+            with backend.db_connection() as conn:
+                conn.execute("UPDATE remote_hosts SET expires_at = NOW()")
+            call("POST", "command", turn_on, 409)
+            self.assertEqual(call("GET", "hosts?excludeDevice=mac")["hosts"], [], "a host that stops reporting disappears")
+        finally:
+            call("POST", "remove", {"deviceId": "windows-pc"})
 
 
 if __name__ == "__main__":

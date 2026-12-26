@@ -2919,6 +2919,8 @@ if (lumex && typeof lumex.onMenuAction === "function") {
     } else if (action === "check-updates") {
       showToast("Checking for updates...");
       lumex.checkForUpdates().then(renderUpdateState).catch(() => {});
+    } else if (action === "open-sharing") {
+      openSharingPage();
     }
   });
 }

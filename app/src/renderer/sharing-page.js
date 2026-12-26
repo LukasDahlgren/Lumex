@@ -1285,6 +1285,28 @@ function initSharingPage(host) {
     if (event.target.closest?.("[data-open-tv-settings]")) openSettingsToTab("tv");
   });
 
+  // ----- Control from another computer -----
+  let remoteControl = null;
+  const renderRemoteControl = (status, error = "") => {
+    remoteControl = status;
+    const { available, allowed } = status;
+    setText("remoteControlStatus", allowed ? "Allowed" : "Off");
+    if ($("remoteControlStatus")) $("remoteControlStatus").dataset.state = allowed ? "on" : "off";
+    setText("remoteControlToggleBtn", allowed ? "Stop allowing" : "Allow control");
+    $("remoteControlToggleBtn").disabled = !available && !allowed;
+    setText("remoteControlError", error || status.problem || (available ? "" : "Set up cloud sync on both computers to use this."));
+  };
+  const refreshRemoteControl = () => lumex.getRemoteControl?.().then((status) => renderRemoteControl(status)).catch(() => {});
+  $("remoteControlToggleBtn")?.addEventListener("click", async () => {
+    $("remoteControlToggleBtn").disabled = true;
+    try {
+      renderRemoteControl(await lumex.setRemoteControlAllowed(!remoteControl?.allowed));
+    } catch (err) {
+      renderRemoteControl(remoteControl, err?.message || "Could not change this.");
+    }
+  });
+  void refreshRemoteControl();
+
   // ----- Sidebar live indicator -----
   const syncNavIndicator = () => {
     const viewerOn = Boolean(mgmtState?.viewerEnabled);
@@ -1348,6 +1370,7 @@ function initSharingPage(host) {
     show() {
       shown = true;
       renderDlnaCard();
+      void refreshRemoteControl();
       if (lastActivity) renderActivity(lastActivity);
       syncTimer();
     },

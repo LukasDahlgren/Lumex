@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
 import asyncio
+import remote_control
 import shared_cache
 import hmac
 import json
@@ -264,6 +265,7 @@ def _init_db():
         with conn.cursor() as cur:
             cur.execute(SCHEMA_SQL)
             cur.execute(shared_cache.SCHEMA)
+            cur.execute(remote_control.SCHEMA)
             # Names below are code-owned constants, never request parameters.
             for table, domain in REVISION_TABLES.items():
                 cur.execute(f"DROP TRIGGER IF EXISTS lumex_revision ON {table}")
@@ -331,6 +333,7 @@ def require_auth(authorization: str | None = Header(default=None)):
 
 
 app.include_router(shared_cache.routes(cache_connection), prefix="/api/cache", dependencies=[Depends(require_auth)])
+app.include_router(remote_control.routes(cache_connection), prefix="/api/remote-control", dependencies=[Depends(require_auth)])
 
 
 class PlaybackDiagnostic(BaseModel):

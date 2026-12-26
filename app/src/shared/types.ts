@@ -1035,6 +1035,15 @@ export interface HostCacheStatus {
   error?: string;
 }
 
+/** Whether the owner's other computers may control sharing on this one. */
+export interface RemoteControlStatus {
+  /** False until cloud sync is set up, which carries the control. */
+  available: boolean;
+  allowed: boolean;
+  /** Why other computers cannot see this one right now. */
+  problem?: string;
+}
+
 export type WebShareManagementErrorCode =
   | "key_missing"
   | "key_unreadable"
@@ -1162,6 +1171,8 @@ export interface LumexBridge {
   revokeAllWebShareSessions: () => Promise<WebShareManagementActionResult>;
   getWebShareHostCache: () => Promise<HostCacheStatus>;
   setWebShareHostCache: (sizeGb: number) => Promise<HostCacheStatus>;
+  getRemoteControl: () => Promise<RemoteControlStatus>;
+  setRemoteControlAllowed: (allowed: boolean) => Promise<RemoteControlStatus>;
   stopWebShareBrowserStream: (playbackId: string) => Promise<{ ok: boolean; stopped?: boolean; error?: string; message?: string }>;
   getSharingActivity: () => Promise<SharingActivity>;
   getDlnaSettings: () => Promise<DlnaSettings>;
