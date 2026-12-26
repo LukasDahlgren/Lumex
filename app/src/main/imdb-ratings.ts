@@ -143,24 +143,6 @@ function lineId(dataset: Buffer, lineStart: number): Buffer | null {
   return dataset.subarray(lineStart, tab);
 }
 
-/** Whether every line is in title order, so binary search can be trusted. Checked once per download. */
-const sortedDatasets = new WeakMap<Buffer, boolean>();
-function isSorted(dataset: Buffer): boolean {
-  const known = sortedDatasets.get(dataset);
-  if (known !== undefined) return known;
-  let sorted = true;
-  let prev: Buffer | null = null;
-  let lineStart = dataset.indexOf(NEWLINE) + 1;
-  while (lineStart > 0 && lineStart < dataset.length) {
-    const id = lineId(dataset, lineStart);
-    if (!id || (prev && compareIds(prev, id) >= 0)) { sorted = false; break; }
-    prev = id;
-    lineStart = dataset.indexOf(NEWLINE, lineStart) + 1;
-  }
-  sortedDatasets.set(dataset, sorted);
-  return sorted;
-}
-
 /** IMDb publishes the dataset sorted by title; binary search over byte offsets, snapping to line starts. */
 function findLine(dataset: Buffer, titleId: string): number {
   const key = Buffer.from(titleId, "ascii");
@@ -186,14 +168,13 @@ function findLine(dataset: Buffer, titleId: string): number {
 
 function readRating(dataset: Buffer, titleId: string): number | null {
   let lineStart = findLine(dataset, titleId);
-  if (lineStart < 0 && !isSorted(dataset)) {
-    // Out-of-order data must not hide a rating: fall back to a scan.
+  if (lineStart < 0) {
+    // Out-of-order data must not hide a rating: fall back to a native scan (about 20 ms for the full file).
     const key = `\n${titleId}\t`;
     const match = dataset.indexOf(key);
     if (match < 0) return null;
     lineStart = match + 1;
   }
-  if (lineStart < 0) return null;
   return parseScore(dataset, lineStart + titleId.length + 1);
 }
 
