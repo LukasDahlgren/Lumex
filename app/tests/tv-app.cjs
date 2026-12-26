@@ -2359,6 +2359,64 @@ test("TV app: movie page rotates multiple backdrops and updates indicator dots",
   assert.equal(navEl.children[2].classList.contains("is-active"), true);
 });
 
+test("TV app: a focused Continue Watching card and an open movie page warm the same steps, and stop when left", async () => {
+  const movie = (id) => ({ id, title: id, durationSec: 3600, resumeSec: 600, playable: true, addedAt: "2026-01-01", favorite: true });
+  const movies = [movie("m1"), movie("m2")];
+  const host = sharingHost("Mac", movies);
+  const app = createMultiHostAppHarness(
+    { hosts: [{ server: PC, credential: "pc", lastUsedAt: 2 }], activeServer: PC },
+    { [PC]: (p) => (p === "/api/library" ? { movies, continueWatching: ["m1", "m2"], watchlist: [] } : host(p)) }
+  );
+  await app.advance(10);
+  const { L } = app;
+  let log = [];
+  let holdInfo = null;
+  const note = (...parts) => { log.push(parts.join(" ")); };
+  Object.assign(L.api, {
+    prefetch: async (id, reason, extra) => note("prefetch", id, reason, ...(extra ? [`live@${extra.live.start}`] : [])),
+    cancelPrefetch: async (id) => note("cancel", id),
+    warmStreamToken: async (id) => { note("token", id); return { token: `t-${id}` }; },
+    warmMovie: async (id) => { note("info", id); if (holdInfo) await holdInfo; return { id }; },
+  });
+  L.player.liveParams = (m, info, start) => ({ start, id: info.id });
+  L.player.preprepareSpec = (m, info, token, start) => ({ url: `${info.id}?${token}`, startSec: start, opts: {} });
+  L.preprepareAvplay = (url, start) => note("prepare", url, start);
+  L.cancelPreprepareAvplay = () => note("unprepare");
+  const card = (id) => app.doc.querySelector('[data-shelf="continue"]').querySelector(`[data-id="${id}"]`);
+  const steps = (id, reason) => [`prefetch ${id} ${reason}`, `token ${id}`, `info ${id}`, `prefetch ${id} ${reason} live@600`, `prepare ${id}?t-${id} 600`];
+
+  card("m1").focus();
+  await app.advance(499);
+  assert.deepEqual(log.filter((l) => l.startsWith("prefetch")), [], "nothing before the dwell time");
+  log = [];
+  await app.advance(1);
+  assert.deepEqual(log, steps("m1", "hover"));
+
+  // Moving on stops m1's work, and a late answer for m2 is ignored after it is left too.
+  log = [];
+  let release;
+  holdInfo = new Promise((resolve) => { release = resolve; });
+  card("m2").focus();
+  assert.deepEqual(log, ["cancel m1", "unprepare"]);
+  await app.advance(500);
+  assert.deepEqual(log.slice(2), steps("m2", "hover").slice(0, 3));
+  log = [];
+  card("m1").focus();
+  release();
+  holdInfo = null;
+  await app.advance(499);
+  assert.deepEqual(log, ["cancel m2", "unprepare"]);
+
+  log = [];
+  app.doc.querySelector('[data-shelf="favorites"]').querySelector('[data-id="m2"]').click();
+  await app.advance(349);
+  log = [];
+  await app.advance(1);
+  assert.deepEqual(log, steps("m2", "page"));
+  await app.advance(1000);
+  assert.deepEqual(log, steps("m2", "page"), "the card's timer never fires behind the page");
+});
+
 test("TV player: PGS overlay renders transparent PNG cues without restarting stream or burning in", async () => {
   const movie = { id: "m1", title: "Oppenheimer", durationSec: 9000, playable: true, addedAt: "2026-01-01" };
   const samplePng = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAYAAAB/qH1jAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
