@@ -296,7 +296,7 @@ export class SharedCache {
     try {
       const identity = await this.identity(kind, name, revision);
       if (!identity || signal.aborted) return false;
-      const result = await this.post("lookup", { slot: identity.slot, version: identity.version }, signal);
+      const result = await this.post("lookup", { slot: identity.slot, version: identity.version, touch: false }, signal);
       const { bytes, url } = await result.json() as { bytes?: number; url?: string };
       return Boolean(url) && Number.isSafeInteger(bytes) && plainBytes(bytes!) !== undefined;
     } catch {
