@@ -179,6 +179,33 @@ test("proxy sends a signed context, strips credentials and filters response head
   }
 }));
 
+test("only player files and posters may be kept by the browser, and never by a shared cache", () => withHarness({}, async (h) => {
+  const script = await h.request({ path: "/assets/login.js" });
+  assert.equal(script.headers["cache-control"], "private, no-cache");
+  const same = await h.request({ path: "/assets/login.js", headers: { "if-none-match": script.headers.etag } });
+  assert.deepEqual([same.status, same.body, same.headers.etag], [304, "", script.headers.etag]);
+
+  const { jar } = await h.login({ rememberDevice: true });
+  const rules = { "/assets/app-ui/app.js": "private, no-cache", "/api/poster/m1": "private, max-age=3600", "/api/art/m1/logo": "private, max-age=3600" };
+  for (const [path, rule] of Object.entries(rules)) {
+    const first = await h.request({ path, jar });
+    assert.deepEqual([first.status, first.body, first.headers["cache-control"], first.headers.etag], [200, "bytes", rule, '"v1"'], path);
+    const again = await h.request({ path, jar, headers: { "if-none-match": '"v1"' } });
+    assert.deepEqual([again.status, again.body, again.headers["cache-control"]], [304, "", rule], path);
+    // The copy in the browser is no way in: the gateway still asks for a session first.
+    const signedOut = await h.request({ path, headers: { "if-none-match": '"v1"' } });
+    assert.deepEqual([signedOut.status, signedOut.headers["cache-control"]], [401, "no-store"], path);
+  }
+  for (const path of ["/", "/login", "/api/session", "/api/library"]) {
+    assert.equal((await h.request({ path, jar })).headers["cache-control"], "no-store", path);
+  }
+  // A restored session renews the remember cookie. No cache may hold on to that reply.
+  jar.delete("__Host-lumex_session");
+  const restored = await h.request({ path: "/api/poster/m1", jar });
+  assert.ok(restored.setCookie.length);
+  assert.deepEqual([restored.status, restored.headers["cache-control"]], [200, "no-store"]);
+}));
+
 test("media: ranges, 416 and HEAD pass through without a body", () => withHarness({}, async (h) => {
   const { jar } = await h.login();
   // Original files are for the desktop app; anything that identifies itself as a browser is refused.

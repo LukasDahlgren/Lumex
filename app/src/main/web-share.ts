@@ -39,6 +39,7 @@ import {
   type WebShareTrustStore,
 } from "./web-share-pairing";
 import {
+  ASSET_CACHE_CONTROL,
   HttpError,
   WEB_SHARE_CSP,
   buildCookie,
@@ -51,6 +52,7 @@ import {
   redirect,
   resolveStaticPath,
   safeRealpath,
+  sendCacheable,
   sendJson,
   setSecurityHeaders,
   writeEvent,
@@ -634,10 +636,10 @@ class WebShareServer {
         // Remotes have their own page; a Player stays here and opens /player only for a movie.
         if (ctx.device.role === "remote" && ctx.search.get("role") === "remote") return redirect(res, "/remote");
       }
-      return this.serveStatic(res, page.file, head, true);
+      return this.serveStatic(ctx.req, res, page.file, true);
     }
     if (pathname.startsWith("/assets/")) {
-      return this.serveStatic(res, `assets/${pathname.slice("/assets/".length)}`, head, false);
+      return this.serveStatic(ctx.req, res, `assets/${pathname.slice("/assets/".length)}`, false);
     }
     if (pathname.startsWith("/media/")) {
       return this.serveMedia(ctx, pathname.slice("/media/".length), head);
@@ -714,7 +716,7 @@ class WebShareServer {
     sendJson(ctx.res, 200, this.opts.browserGatewayEnabled?.() && !ctx.bearer ? { ...session, remoteOnly: true } : session);
   }
 
-  private async serveStatic(res: http.ServerResponse, subPath: string, head: boolean, isPage: boolean): Promise<void> {
+  private async serveStatic(req: http.IncomingMessage, res: http.ServerResponse, subPath: string, isPage: boolean): Promise<void> {
     const full = resolveStaticPath(this.pagesRoot, subPath);
     const type = full ? STATIC_TYPES[path.extname(full).toLowerCase()] : undefined;
     if (!full || !type) return sendJson(res, 404, { error: "not_found" });
@@ -729,11 +731,12 @@ class WebShareServer {
       return sendJson(res, 404, { error: "not_found" });
     }
     if (!stat.isFile() || stat.size > MAX_STATIC_FILE_BYTES) return sendJson(res, 404, { error: "not_found" });
+    if (!isPage) return sendCacheable(req, res, type, await fs.promises.readFile(real), ASSET_CACHE_CONTROL);
     res.statusCode = 200;
     res.setHeader("Content-Type", type);
     res.setHeader("Content-Length", stat.size);
-    res.setHeader("Cache-Control", isPage ? "no-store" : "no-cache");
-    if (head) return void res.end();
+    res.setHeader("Cache-Control", "no-store");
+    if (req.method === "HEAD") return void res.end();
     const stream = fs.createReadStream(real);
     res.on("close", () => stream.destroy());
     await pipeline(stream, res).catch(() => undefined);

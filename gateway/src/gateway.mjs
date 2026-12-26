@@ -569,6 +569,10 @@ export function createGateway({ config, now = () => Date.now(), logger = () => {
       if (!out["content-security-policy"] && !/^text\/html\b/i.test(out["content-type"] || "")) {
         out["content-security-policy"] = "default-src 'none'; frame-ancestors 'none'";
       }
+      // A reply that renews a cookie is never kept: replaying a rotated remember cookie would revoke the device.
+      if (c.route.cache && (ur.statusCode === 200 || ur.statusCode === 304) && !res.hasHeader("set-cookie")) {
+        out["cache-control"] = c.route.cache;
+      }
       res.writeHead(ur.statusCode || 502, out);
       if (head) {
         ur.resume();
@@ -627,7 +631,9 @@ export function createGateway({ config, now = () => Date.now(), logger = () => {
       case "login-asset": {
         const asset = login.assets.get(c.path);
         if (!asset) return sendJson(res, 404, { ok: false, error: "not_found" });
-        return sendBody(res, 200, asset.type, asset.body, { "Content-Security-Policy": LOGIN_CSP });
+        const headers = { "Content-Security-Policy": LOGIN_CSP, "Cache-Control": c.route.cache, ETag: asset.etag };
+        if (req.headers["if-none-match"] === asset.etag) return void res.writeHead(304, headers).end();
+        return sendBody(res, 200, asset.type, asset.body, headers);
       }
       case "login-page":
         if (authenticate(cookies, res)) return sendBody(res, 303, "text/plain; charset=utf-8", "", { Location: "/" });

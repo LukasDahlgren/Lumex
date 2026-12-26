@@ -24,7 +24,7 @@ Serve only the login document and these four local files without an authenticate
   <input id="csrfTokenInput" type="hidden" name="csrfToken" value="__LUMEX_CSRF_TOKEN__" />
   ```
   Replace `__LUMEX_CSRF_TOKEN__` with the generated token (URL-safe base64url / hex characters only). `login.js` refuses submission if the input is empty or still equals `__LUMEX_CSRF_TOKEN__`.
-- Send `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and a strict CSP (`default-src 'none'; style-src 'self'; script-src 'self'; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'`).
+- Send `Cache-Control: no-store` (the four login assets use `private, no-cache` with an ETag), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and a strict CSP (`default-src 'none'; style-src 'self'; script-src 'self'; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'`).
 
 ## `POST /login`
 

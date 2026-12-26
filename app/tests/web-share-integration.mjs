@@ -51,6 +51,8 @@ async function stack(t) {
       copies: () => [{ kind: "1080p", size: media.length }],
       openCopy: async (id, kind) => kind === "1080p"
         ? { ...await open(), filename: 'Léon "The" Pro (1080p).mp4', version: "v1" } : null,
+      openPoster: async () => ({ contentType: "image/png", data: Buffer.from("poster") }),
+      openArt: async () => ({ contentType: "image/png", data: Buffer.from("art") }),
       streaming: {
         hls: async () => ({ contentType: "application/vnd.apple.mpegurl", body: Buffer.from("#EXTM3U") }),
         subtitle: async () => ({ contentType: "text/vtt", body: Buffer.from("WEBVTT") }),
@@ -105,6 +107,24 @@ test("a phone downloads a smaller copy through the gateway and can continue a pa
   assert.equal((await send({ path: "/api/download/fixture/original" })).status, 404);
 });
 
+test("a browser keeps player files and posters, and asks again instead of downloading", async t => {
+  const { port } = await stack(t);
+  const jar = new Map();
+  const send = (path, headers) => request(port, { jar, path, headers });
+  await login(options => request(port, { jar, ...options }));
+  for (const [path, rule] of [["/assets/app-ui/app.js", "private, no-cache"], ["/assets/fonts/Inter.ttf", "private, no-cache"],
+    ["/api/poster/fixture", "private, max-age=3600"], ["/api/art/fixture/logo", "private, max-age=3600"]]) {
+    const first = await send(path);
+    assert.deepEqual([first.status, first.headers["cache-control"]], [200, rule], path);
+    const again = await send(path, { "if-none-match": first.headers.etag });
+    assert.deepEqual([again.status, again.body, again.headers["cache-control"]], [304, "", rule], path);
+    assert.equal((await send(path, { "if-none-match": '"older"' })).status, 200, path);
+  }
+  for (const path of ["/", "/player", "/api/library", "/api/session", "/api/stream/fixture"]) {
+    assert.equal((await send(path)).headers["cache-control"], "no-store", path);
+  }
+});
+
 test("gateway, management and host enforce viewer ownership and revoke active playback", async t => {
   const { host, port, management, cancelled, handedOff, progress } = await stack(t);
   const jar = new Map();
@@ -115,6 +135,7 @@ test("gateway, management and host enforce viewer ownership and revoke active pl
   const a = await token();
   const b = await token();
   assert.ok(a && b && a !== b);
+  assert.ok(await token() && await token(), "four streams fit at once (maxStreams)");
   assert.equal((await send({ path: "/api/stream/fixture" })).status, 429);
   const second = new Map();
   await login(opts => request(port, { jar: second, ...opts }));

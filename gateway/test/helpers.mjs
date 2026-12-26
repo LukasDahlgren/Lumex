@@ -59,6 +59,11 @@ export async function startFakeHost(clock) {
         res.writeHead(200, { "content-type": "application/json", "set-cookie": "evil=1", "x-private": "secret", location: "//evil.example" });
         return res.end('{"movies":[],"watchlist":[]}');
       }
+      if (req.url.startsWith("/assets/") || /^\/api\/(?:poster|art)\//.test(req.url)) {
+        const known = req.headers["if-none-match"] === '"v1"';
+        res.writeHead(known ? 304 : 200, { "content-type": "image/png", "cache-control": "public, max-age=99", etag: '"v1"' });
+        return res.end(known ? undefined : "bytes");
+      }
       if (req.url === "/api/tracks" || req.url === "/api/prefetch") {
         res.writeHead(200, { "content-type": "application/json" });
         return res.end('{"ok":true}');
