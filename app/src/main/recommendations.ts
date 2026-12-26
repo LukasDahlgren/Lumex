@@ -393,43 +393,53 @@ export function buildTasteProfile(
   };
 }
 
+interface LibraryMatchTarget {
+  tmdbId?: number | null;
+  title?: string;
+  originalTitle?: string;
+  year?: string;
+  libraryPath?: string | null;
+}
+
+const matchYear = (year: string | undefined): number => (/^\d{4}$/.test(String(year || "")) ? Number(year) : 0);
+
 /**
- * Checks whether a TMDB movie is already in the user's library.
- * Matches by TMDB ID first, falling back to normalized title/originalTitle + release year (±1 year).
+ * Checks whether TMDB movies are already in the user's library, by path, then TMDB ID, then normalized
+ * title/originalTitle + release year (±1 year). The first movie in library order wins.
+ * Titles are normalized once here, so make one matcher per batch and do not keep it: the library can change.
  */
-export function findMatchingLibraryMovie(
-  target: { tmdbId?: number | null; title?: string; originalTitle?: string; year?: string; libraryPath?: string | null },
+export function createLibraryMatcher(
   libraryMovies: OwnedMovieIdentity[],
-): OwnedMovieIdentity | null {
-  if (target.libraryPath) {
-    const direct = libraryMovies.find((movie) => movie.path === target.libraryPath);
-    if (direct) return direct;
-  }
-
-  if (Number.isSafeInteger(target.tmdbId) && (target.tmdbId as number) > 0) {
-    const byId = libraryMovies.find((movie) => movie.tmdbId === target.tmdbId);
-    if (byId) return byId;
-  }
-
-  const targetKeys = new Set(
-    [normalizeCompactTitle(target.title), normalizeCompactTitle(target.originalTitle)].filter(Boolean),
-  );
-  if (!targetKeys.size) return null;
-
-  const targetYear = /^\d{4}$/.test(String(target.year || "")) ? Number(target.year) : 0;
-
-  for (const movie of libraryMovies) {
-    const movieKeys = [
-      normalizeCompactTitle(movie.title),
-      normalizeCompactTitle(movie.originalTitle),
-    ].filter(Boolean);
-    if (!movieKeys.some((key) => targetKeys.has(key))) continue;
-    const ownedYear = /^\d{4}$/.test(String(movie.year || "")) ? Number(movie.year) : 0;
-    if (!targetYear || !ownedYear || Math.abs(ownedYear - targetYear) <= 1) {
-      return movie;
+): (target: LibraryMatchTarget) => OwnedMovieIdentity | null {
+  const byPath = new Map<string, OwnedMovieIdentity>();
+  const byTmdbId = new Map<number, OwnedMovieIdentity>();
+  const byTitle = new Map<string, { index: number; year: number; movie: OwnedMovieIdentity }[]>();
+  libraryMovies.forEach((movie, index) => {
+    if (!byPath.has(movie.path)) byPath.set(movie.path, movie);
+    if (movie.tmdbId && !byTmdbId.has(movie.tmdbId)) byTmdbId.set(movie.tmdbId, movie);
+    const entry = { index, year: matchYear(movie.year), movie };
+    for (const key of new Set([normalizeCompactTitle(movie.title), normalizeCompactTitle(movie.originalTitle)])) {
+      if (!key) continue;
+      const entries = byTitle.get(key);
+      if (entries) entries.push(entry);
+      else byTitle.set(key, [entry]);
     }
-  }
-  return null;
+  });
+
+  return (target) => {
+    const direct = target.libraryPath ? byPath.get(target.libraryPath) : undefined;
+    if (direct) return direct;
+    const byId = target.tmdbId ? byTmdbId.get(target.tmdbId) : undefined;
+    if (byId) return byId;
+    const year = matchYear(target.year);
+    let best: { index: number; movie: OwnedMovieIdentity } | undefined;
+    for (const title of [target.title, target.originalTitle]) {
+      const hit = byTitle.get(normalizeCompactTitle(title))
+        ?.find((entry) => !year || !entry.year || Math.abs(entry.year - year) <= 1);
+      if (hit && (!best || hit.index < best.index)) best = hit;
+    }
+    return best?.movie ?? null;
+  };
 }
 
 function genreNamesFromIds(genreIds: number[]): string[] {
@@ -525,6 +535,7 @@ export function scoreRecommendations(options: ScoreRecommendationsOptions): Disc
 
   const accums = new Map<number, CandidateAccum>();
 
+  const findOwned = createLibraryMatcher(libraryMovies);
   const isEligibleMovie = (candidate: TmdbRecommendationCandidate): boolean => {
     if (!candidate || !Number.isSafeInteger(candidate.id) || candidate.id <= 0) return false;
     if (candidate.adult === true) return false;
@@ -532,12 +543,12 @@ export function scoreRecommendations(options: ScoreRecommendationsOptions): Disc
     if (candidate.voteAverage < RECOMMENDATION_CONFIG.MIN_VOTE_AVERAGE) return false;
     if (candidate.voteCount < RECOMMENDATION_CONFIG.MIN_VOTE_COUNT) return false;
     if (excludedIds.has(candidate.id)) return false;
-    if (findMatchingLibraryMovie({
+    if (findOwned({
       tmdbId: candidate.id,
       title: candidate.title,
       originalTitle: candidate.originalTitle,
       year: candidate.year,
-    }, libraryMovies)) {
+    })) {
       return false;
     }
     return true;
@@ -726,12 +737,13 @@ export function rankSimilarMovies(options: {
     Boolean(candidate) && Number.isSafeInteger(candidate.id) && !excluded.has(candidate.id)
     && candidate.adult !== true && (!candidate.mediaType || candidate.mediaType === "movie")
     && /^\d{4}$/.test(candidate.year) && Number(candidate.year) <= currentYear;
-  const ownedMatch = (candidate: TmdbRecommendationCandidate) => findMatchingLibraryMovie({
+  const findOwned = createLibraryMatcher(libraryMovies);
+  const ownedMatch = (candidate: TmdbRecommendationCandidate) => findOwned({
     tmdbId: candidate.id,
     title: candidate.title,
     originalTitle: candidate.originalTitle,
     year: candidate.year,
-  }, libraryMovies);
+  });
 
   const franchise: DiscoverSuggestion[] = [];
   const franchiseIds = new Set<number>();
@@ -812,14 +824,15 @@ export function matchWatchlistWithLibrary(
   items: WatchlistItem[],
   libraryMovies: OwnedMovieIdentity[],
 ): WatchlistEntryView[] {
+  const findOwned = createLibraryMatcher(libraryMovies);
   return items.map((item) => {
-    const match = findMatchingLibraryMovie({
+    const match = findOwned({
       libraryPath: item.libraryPath,
       tmdbId: item.tmdbId,
       title: item.title,
       originalTitle: item.originalTitle,
       year: item.year,
-    }, libraryMovies);
+    });
     return {
       ...item,
       inLibrary: Boolean(match),

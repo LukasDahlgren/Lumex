@@ -268,8 +268,10 @@ async function refreshCloudState(reload = false, progressPatch = null, forceRend
     footerSync = state.sync;
     renderFooterStatus();
     if (reload) {
-      await loadLibrary(false, { keepContextMenu: true });
-      window.LumexDiscoverWatchlist?.onLibraryOrCloudChanged({ reload: true, watchlistChanged });
+      // A successful load already refreshes the Watchlist and Discover.
+      if (!(await loadLibrary(false, { keepContextMenu: true }))) {
+        window.LumexDiscoverWatchlist?.onLibraryOrCloudChanged({ reload: true, watchlistChanged });
+      }
       return;
     }
     if (watchlistChanged) {
@@ -2174,6 +2176,7 @@ async function loadLibrary(refresh = false, opts = {}) {
         showToast(`Synced ${driveCount} ${driveCount === 1 ? "file" : "files"} from cloud storage`, "ok");
       }
     }
+    return true;
   } catch (err) {
     libraryCommit = null;
     dockLibraryControlsToTop();

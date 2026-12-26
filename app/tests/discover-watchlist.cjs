@@ -247,6 +247,45 @@ test("watchlist matches library movies by TMDB ID, title+year fallback, and libr
   assert.equal(matched.find((m) => m.tmdbId === 999999).inLibrary, false);
 });
 
+test("the library matcher agrees with checking every movie in turn", () => {
+  // The straightforward version of the rule, kept as the reference.
+  const compact = (value) => String(value || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
+    .replace(/&/g, "and").replace(/[^\p{L}\p{N}]+/gu, "");
+  const yearOf = (value) => (/^\d{4}$/.test(value || "") ? Number(value) : 0);
+  const reference = (target, movies) => movies.find((m) => target.libraryPath && m.path === target.libraryPath)
+    || movies.find((m) => target.tmdbId && m.tmdbId === target.tmdbId)
+    || movies.find((m) => {
+      const wanted = [target.title, target.originalTitle].map(compact).filter(Boolean);
+      const [a, b] = [yearOf(target.year), yearOf(m.year)];
+      return [m.title, m.originalTitle].map(compact).some((key) => key && wanted.includes(key))
+        && (!a || !b || Math.abs(a - b) <= 1);
+    }) || null;
+
+  const titles = ["Amélie", "Amelie", "Fast & Furious", "Fast and Furious", "千と千尋の神隠し", "Spirited Away", "Dune", "DUNE!",
+    "...", "", undefined, "2001: A Space Odyssey", "Солярис", "Solaris"];
+  const years = ["1971", "1972", "1973", "1984", "2021", "", "0000", "19xx", undefined];
+  let seed = 7;
+  const pick = (list) => list[(seed = (seed * 48271) % 2147483647) % list.length];
+  const ids = [null, undefined, 1, 2, 3, 4, 5];
+  let found = 0;
+  for (let round = 0; round < 60; round += 1) {
+    const movies = Array.from({ length: 1 + round % 20 }, (_, i) => ({
+      path: `m${i}.mkv`, title: pick(titles), originalTitle: pick(titles), year: pick(years), tmdbId: pick(ids),
+    }));
+    const match = recs.createLibraryMatcher(movies);
+    for (let i = 0; i < 80; i += 1) {
+      const target = {
+        title: pick(titles), originalTitle: pick(titles), year: pick(years), tmdbId: pick([...ids, 99]),
+        libraryPath: pick([null, undefined, null, "m3.mkv", "gone.mkv"]),
+      };
+      const expected = reference(target, movies);
+      if (expected) found += 1;
+      assert.equal(match(target), expected, JSON.stringify({ target, movies }));
+    }
+  }
+  assert.ok(found > 500 && found < 4800, "the cases cover both matches and misses");
+});
+
 test("watchlist supports notes, custom reorder, persistence across reload, and local-only path privacy", () => {
   const first = watchlistStore.addToWatchlist({ tmdbId: 11, title: "Star Wars", year: "1977", posterUrl: "", note: "Watch in 4K HDR" });
   const second = watchlistStore.addToWatchlist({ tmdbId: 12, title: "Finding Nemo", year: "2003", posterUrl: "" });
