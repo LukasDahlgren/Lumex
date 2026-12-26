@@ -30,6 +30,8 @@ lumex?.onTitlebarHover?.((hovered) => {
 const { ICONS, SIDEBAR_JOB_ICONS } = window.LumexIcons;
 const { describeRemoteHost, isRemoteHostDown } = window.LumexRemoteHostStatus;
 
+/** One collator for every title comparison: localeCompare with options builds a new one each time. */
+const titleCollator = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
 const VIDEO_EXT_RE = /\.(mkv|mp4|avi|mov|m4v|webm|ts|m2ts|wmv|mpg|mpeg|flv|iso)$/i;
 
 let appInfo = null;
@@ -936,7 +938,7 @@ function getFilteredMovies(now) {
     if (sortBy === "duration") {
       return ((b.meta && b.meta.duration) || 0) - ((a.meta && a.meta.duration) || 0);
     }
-    return (a.originalTitle || a._parsed.title).localeCompare(b.originalTitle || b._parsed.title, undefined, { sensitivity: "base", numeric: true });
+    return titleCollator.compare(a.originalTitle || a._parsed.title, b.originalTitle || b._parsed.title);
   });
 
   return filtered;
@@ -1450,18 +1452,22 @@ function scrollRowStrip(scrollBtn) {
 }
 
 function syncHomeRowScrollButtons() {
+  // Measure every shelf before changing any: a write between reads lays out the whole page again.
+  const rows = [];
   document.querySelectorAll("#movieList .home-row, #moviePageContent .movie-page-similar").forEach((section) => {
     const strip = section.querySelector(".home-row-strip");
     const nav = section.querySelector(".home-row-nav");
     if (!strip || !nav) return;
-    const maxScroll = Math.max(0, strip.scrollWidth - strip.clientWidth);
+    rows.push({ nav, maxScroll: Math.max(0, strip.scrollWidth - strip.clientWidth), scrollLeft: strip.scrollLeft });
+  });
+  rows.forEach(({ nav, maxScroll, scrollLeft }) => {
     const hasOverflow = maxScroll > 2;
     nav.hidden = !hasOverflow;
     if (!hasOverflow) return;
     const prevBtn = nav.querySelector('[data-row-scroll="prev"]');
     const nextBtn = nav.querySelector('[data-row-scroll="next"]');
-    if (prevBtn) prevBtn.disabled = strip.scrollLeft <= 1;
-    if (nextBtn) nextBtn.disabled = strip.scrollLeft >= maxScroll - 1;
+    if (prevBtn) prevBtn.disabled = scrollLeft <= 1;
+    if (nextBtn) nextBtn.disabled = scrollLeft >= maxScroll - 1;
   });
 }
 
@@ -1792,7 +1798,7 @@ function renderMovies(opts = {}) {
           || (b._continueAt || "").localeCompare(a._continueAt || ""));
       const favoriteMovies = activeAll
         .filter((m) => m.favorite && !LumexShows.isEpisode(m))
-        .sort((a, b) => (a.originalTitle || a._parsed.title).localeCompare(b.originalTitle || b._parsed.title, undefined, { sensitivity: "base", numeric: true }));
+        .sort((a, b) => titleCollator.compare(a.originalTitle || a._parsed.title, b.originalTitle || b._parsed.title));
       // The watchlist in the order set on its page; movies you don't have open their TMDB page.
       const activeByPath = new Map(activeAll.map((m) => [m.path, m]));
       const watchlistMovies = (window.LumexDiscoverWatchlist?.getWatchlistHomeEntries?.() || [])

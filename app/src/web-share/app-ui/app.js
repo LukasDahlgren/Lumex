@@ -1130,15 +1130,19 @@ function startRoutes() {
 
 /** Arrows show only when a shelf overflows, and disable at either end. */
 function syncRowArrows() {
+  // Measure every shelf before changing any: a write between reads lays out the whole page again.
+  const rows = [];
   document.querySelectorAll("#home .home-row").forEach((row) => {
     const strip = row.querySelector(".home-row-strip");
     const nav = row.querySelector(".home-row-nav");
     if (!strip || !nav) return;
-    const max = Math.max(0, strip.scrollWidth - strip.clientWidth);
+    rows.push({ nav, max: Math.max(0, strip.scrollWidth - strip.clientWidth), scrollLeft: strip.scrollLeft });
+  });
+  rows.forEach(({ nav, max, scrollLeft }) => {
     nav.hidden = max <= 2;
     const [prev, next] = nav.querySelectorAll("button");
-    if (prev) prev.disabled = strip.scrollLeft <= 1;
-    if (next) next.disabled = strip.scrollLeft >= max - 1;
+    if (prev) prev.disabled = scrollLeft <= 1;
+    if (next) next.disabled = scrollLeft >= max - 1;
   });
 }
 

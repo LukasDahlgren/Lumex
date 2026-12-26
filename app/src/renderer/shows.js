@@ -8,6 +8,7 @@
  * when the user set one, otherwise detection from the file name and folders.
  */
 window.createLumexShows = (app) => {
+  const titleCollator = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
   const SHOW_FILTER = "shows";
   const SHOW_PAGE_PREFIX = "show:";
 
@@ -41,7 +42,7 @@ window.createLumexShows = (app) => {
     const sa = a.episode.season === 0 ? Infinity : a.episode.season;
     const sb = b.episode.season === 0 ? Infinity : b.episode.season;
     return sa - sb || a.episode.episode - b.episode.episode
-      || a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+      || titleCollator.compare(a.name, b.name);
   }
 
   const isEpisode = (m) => Boolean(m && m.isVideo !== false && m.episode && typeof m.episode === "object");
@@ -248,7 +249,7 @@ window.createLumexShows = (app) => {
     const shows = [...buildShows().values()];
     if (sortBy === "recent") return shows.sort((a, b) => b.newestAt.localeCompare(a.newestAt));
     if (sortBy === "watched") return shows.sort((a, b) => b.lastPlayedAt.localeCompare(a.lastPlayedAt) || a.title.localeCompare(b.title));
-    return shows.sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: "base", numeric: true }));
+    return shows.sort((a, b) => titleCollator.compare(a.title, b.title));
   }
 
   function showCardHtml(show) {
@@ -787,7 +788,7 @@ window.createLumexShows = (app) => {
   let dialogBusy = false;
 
   function naturalByName(a, b) {
-    return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+    return titleCollator.compare(a.name, b.name);
   }
 
   function setDialogMode(mode) {
