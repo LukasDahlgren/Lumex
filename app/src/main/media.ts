@@ -32,7 +32,6 @@ export {
 
 export {
   bestMovieTitleMatches,
-  clearTmdbResponseCache,
   getTmdbJson,
 } from "./tmdb-client";
 
@@ -44,7 +43,6 @@ export {
 } from "./poster-search";
 
 export {
-  getMovieAudioLanguage,
   getMovieDescription,
   getPlaybackAudioLanguage,
   getShowDescription,

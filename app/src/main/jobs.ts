@@ -54,7 +54,6 @@ import { createEphemeralRcAuth } from "./rclone/rc-stats";
 import { system32 } from "./windows-tools";
 import { type CleanSwap } from "./clean-swap";
 import {
-  parseRcloneTransfer,
   scanExternalTransfers as scanExternalRcloneTransfers,
   stopExternalTransfer as stopExternalRcloneTransfer,
 } from "./jobs-external";
@@ -69,8 +68,6 @@ export {
 } from "./jobs-clean-recovery";
 
 const execFileAsync = promisify(execFile);
-
-export { parseRcloneTransfer };
 
 type QueueItem =
   | {

@@ -2,7 +2,6 @@ import { diagnosticLog } from "./diagnostic-log";
 import { tracePlayback } from "./playback-trace";
 import { isPlaybackVolume } from "./playback-volume";
 import { isSubtitlePosition } from "./subtitle-position";
-import { isPictureValue, PICTURE_KEYS, type PictureKey } from "./video-picture";
 import type { MpvInheritedIpc } from "./mpv-inherited-ipc";
 import type { HelperStatus } from "./native-mac-player";
 import { sanitizeChapters, type ChapterEntry } from "./skip-markers";
@@ -99,10 +98,6 @@ export function observePlayback(inherited: MpvInheritedIpc, callbacks: {
         [17, "sub-pos"],
         [14, "user-data/lumex-sub-yellow"],
         [15, "user-data/lumex-sub-background"],
-        [20, "brightness"],
-        [21, "contrast"],
-        [22, "gamma"],
-        [23, "saturation"],
       ]
     : [];
   const observers = [...baseObservers, ...settingsObservers];
@@ -189,9 +184,6 @@ export function observePlayback(inherited: MpvInheritedIpc, callbacks: {
       if (event.name === "sub-pos" && isSubtitlePosition(event.data)) patch.subPos = event.data;
       if (event.name === "user-data/lumex-sub-yellow" && typeof event.data === "boolean") patch.subYellow = event.data;
       if (event.name === "user-data/lumex-sub-background" && typeof event.data === "boolean") patch.subBackground = event.data;
-      if ((PICTURE_KEYS as readonly string[]).includes(event.name as string) && isPictureValue(event.data)) {
-        patch[event.name as PictureKey] = event.data;
-      }
       if (started && loaded && !ended) callbacks.settings?.(patch);
       notify();
     }

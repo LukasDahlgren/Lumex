@@ -67,6 +67,7 @@ import { refreshCloudOnFocus, startCloudSync, stopCloudSync } from "./cloud-sync
 import { setPlaybackDiagnosticVersion } from "./playback-diagnostics";
 import { lastPlaybackRequestAt } from "./playback-trace";
 import { diagnosticLog } from "./diagnostic-log";
+import { writeJsonAtomic } from "./json-file";
 import { createTray, destroyTray, refreshTrayMenu, resolveIconPath, updateTrayBrowserShare, updateTrayTooltip } from "./tray";
 import { registerRemoteControlHost } from "./remote-control";
 import { destroySharingPanel, getLocalSharing, runSharingAction, startSharingPanelWatch, toggleSharingPanel } from "./sharing-panel";
@@ -263,11 +264,7 @@ function saveWindowState(win: BrowserWindow): void {
       height: Math.max(MIN_HEIGHT, bounds.height),
       isMaximized,
     };
-    const statePath = getWindowStatePath();
-    fs.mkdirSync(path.dirname(statePath), { recursive: true });
-    const tmpPath = `${statePath}.tmp`;
-    fs.writeFileSync(tmpPath, JSON.stringify(state, null, 2), "utf-8");
-    fs.renameSync(tmpPath, statePath);
+    writeJsonAtomic(getWindowStatePath(), state);
   } catch {
     // Best effort persistence
   }

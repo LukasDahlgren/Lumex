@@ -30,12 +30,6 @@ namespace glass {
 inline float clamp01(float v) { return std::clamp(v, 0.0f, 1.0f); }
 inline float smoothstep(float t) { t = clamp01(t); return t * t * (3.0f - 2.0f * t); }
 inline float easeOutCubic(float t) { t = clamp01(t); const float u = 1.0f - t; return 1.0f - u * u * u; }
-inline float easeOutBack(float t, float overshoot = 1.15f) {
-    t = clamp01(t);
-    const float u = t - 1.0f;
-    return 1.0f + u * u * ((overshoot + 1.0f) * u + overshoot);
-}
-inline float lerp(float a, float b, float t) { return a + (b - a) * t; }
 
 // Frame-rate independent exponential approach toward a target.
 inline float approach(float current, float target, float rate, float dt) {
@@ -110,7 +104,6 @@ public:
     void* bits() const { return pixels; }
     int w() const { return width; }
     int h() const { return height; }
-    bool everPresented() const { return presented; }
 
     // Pushes the surface (or only the constant alpha) to the layered window.
     void present(HWND window, const RECT* dirty, BYTE constantAlpha, bool pixelsChanged) {

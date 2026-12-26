@@ -1,5 +1,7 @@
-// From app/, with MSYS2 UCRT64 bin on PATH:
-// g++ -std=c++17 -static -include shobjidl.h tests/windows-track-menu.cpp -o release-native/track-menu-check.exe -lgdiplus -luser32 -lgdi32 -ldwmapi
+// From app/, with MSYS2 CLANG64 bin on PATH. The player's manifest must be linked in, or hud.create fails:
+// echo 1 24 "native/windows/lumex-player.manifest" > release-native/track-menu-check.rc
+// llvm-windres release-native/track-menu-check.rc release-native/track-menu-check.o
+// clang++ -std=c++17 -static -include shobjidl.h tests/windows-track-menu.cpp release-native/track-menu-check.o -o release-native/track-menu-check.exe -lgdiplus -luser32 -lgdi32 -ldwmapi
 // Run release-native/track-menu-check.exe; renders release-native/track-menu-check.png.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -30,8 +32,8 @@ int main() {
     {
         PlayerHud fr;
         fr.setOriginalLanguage("fr");
-        fr.audioTracks = {{"no","audio",L"Off",L"",false,""}, {"1","audio",L"English",L"",false,"eng"},
-            {"2","audio",L"French",L"",false,"fra"}, {"3","audio",L"German",L"",false,"ger"}};
+        fr.audioTracks = {{"no","audio",L"Off",false,""}, {"1","audio",L"English",false,"eng"},
+            {"2","audio",L"French",false,"fra"}, {"3","audio",L"German",false,"ger"}};
         auto shown = fr.visibleTracks(false);
         assert(shown.size()==4 && shown[2].id=="2" && shown.back().id=="lumex-language-toggle");
         fr.showAllAudio = true;
@@ -43,11 +45,11 @@ int main() {
     HWND owner = CreateWindowExW(0, L"STATIC", L"Track test", WS_OVERLAPPEDWINDOW, 0, 0, 1000, 760, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
     assert(hud.create(owner, GetModuleHandleW(nullptr)));
     std::vector<TrackItem> tracks = {
-        {"no","audio",L"Off",L"",false,""},
-        {"1","audio",L"English - AAC 2.0",L"",false,"eng"},
-        {"2","audio",L"Swedish - AAC 2.0",L"",false,"sv-SE"},
-        {"3","audio",L"French - AAC 2.0",L"",false,"fra"},
-        {"4","audio",L"Unknown language - AAC 2.0",L"",false,"und"}
+        {"no","audio",L"Off",false,""},
+        {"1","audio",L"English - AAC 2.0",false,"eng"},
+        {"2","audio",L"Swedish - AAC 2.0",false,"sv-SE"},
+        {"3","audio",L"French - AAC 2.0",false,"fra"},
+        {"4","audio",L"Unknown language - AAC 2.0",false,"und"}
     };
     hud.setTracks(tracks, tracks, "3", "no");
     hud.layout(false);

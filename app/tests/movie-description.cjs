@@ -15,7 +15,8 @@ config.getEpisodeTitlesPath = () => path.join(root, "episode-titles.json");
 config.getDescriptionCachePath = () => path.join(root, `description-${cacheFile}.json`);
 test.beforeEach(() => { cacheFile++; });
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
-const { getMovieAudioLanguage, getMovieDescription, searchPosters } = require("../dist/main/media");
+const { getMovieDescription, searchPosters } = require("../dist/main/media");
+const { getMovieAudioLanguage } = require("../dist/main/media-descriptions");
 const { ART_VERSION, sanitizeDescription } = require("../dist/main/description-cache");
 
 const sith = {

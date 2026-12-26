@@ -80,7 +80,7 @@ export function registerSharingIpcHandlers(
 
   const managementClient = (): WebShareManagementClient | null => {
     if (deps.management) return deps.management;
-    return typeof getWebShareManagementClient === "function" ? getWebShareManagementClient() : null;
+    return getWebShareManagementClient();
   };
 
   // Stopping browser access ends live sessions but keeps remembered devices: only an explicit revoke forgets them.
@@ -265,7 +265,7 @@ export function registerSharingIpcHandlers(
       if (typeof playbackId !== "string" || !/^[A-Za-z0-9_-]{8,128}$/.test(playbackId)) {
         return { ok: false, error: "bad_request", message: "Invalid stream identifier." };
       }
-      const stopped = typeof stopWebShareViewerPlayback === "function" ? stopWebShareViewerPlayback(playbackId) : false;
+      const stopped = stopWebShareViewerPlayback(playbackId);
       return { ok: true, stopped };
     },
   );

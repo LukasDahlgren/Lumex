@@ -128,68 +128,71 @@ export interface VerifyRemoteFileResult {
   error: string | null;
 }
 
-export async function verifyRemoteFile(relPath: string): Promise<VerifyRemoteFileResult> {
-  const cleanPath = relPath.replace(/^\/+/, "");
-  const rcloneBin = getResolvedBins().rclone;
-  if (!rcloneBin) {
-    return { status: "error", info: null, error: "rclone was not found" };
-  }
+type RemoteStat =
+  | { status: "ok"; entry: unknown }
+  | { status: "missing" }
+  | { status: "error"; error: string };
 
+/**
+ * `rclone lsjson --stat` for one path. "missing" means the remote answered that nothing is there; every
+ * other failure is "error", so a delete or rename never mistakes a network problem for a missing file.
+ */
+async function statRemotePath(target: string, place: string): Promise<RemoteStat> {
+  const rcloneBin = getResolvedBins().rclone;
+  if (!rcloneBin) return { status: "error", error: "rclone was not found" };
   let res: ExecResult;
   try {
-    res = await runProcess(rcloneBin, ["lsjson", "--stat", `${REMOTE}${cleanPath}`], 25_000);
+    res = await runProcess(rcloneBin, ["lsjson", "--stat", target], 25_000);
   } catch (err) {
-    return { status: "error", info: null, error: err instanceof Error ? err.message : String(err) };
+    return { status: "error", error: err instanceof Error ? err.message : String(err) };
   }
-
-  if (res.timedOut) {
-    return { status: "error", info: null, error: "Timed out checking cloud storage" };
-  }
-
+  if (res.timedOut) return { status: "error", error: `Timed out checking ${place}` };
   if (res.code === 0 && res.stdout.trim()) {
     try {
-      const info = JSON.parse(res.stdout) as Record<string, unknown>;
-      if (info && typeof info === "object" && !info.IsDir) {
-        const parsedSize = Number.parseInt(String(info.Size ?? 0), 10);
-        const normalized: LibraryRawItem = {
-          ...(typeof info.ID === "string" && info.ID ? { ID: info.ID } : {}),
-          Path: cleanPath,
-          Name: cleanPath.includes("/") ? cleanPath.slice(cleanPath.lastIndexOf("/") + 1) : cleanPath,
-          Size: Number.isFinite(parsedSize) && parsedSize > 0 ? parsedSize : 0,
-          ModTime: String(info.ModTime ?? ""),
-          MimeType: String(info.MimeType ?? ""),
-        };
-        return { status: "ok", info: normalized, error: null };
-      }
-      return {
-        status: "missing",
-        info: null,
-        error: "File not found in cloud storage — it may have been moved or deleted.",
-      };
+      return { status: "ok", entry: JSON.parse(res.stdout) };
     } catch (err) {
-      return {
-        status: "error",
-        info: null,
-        error: `Unexpected rclone output: ${err instanceof Error ? err.message : String(err)}`,
-      };
+      return { status: "error", error: `Unexpected rclone output: ${err instanceof Error ? err.message : String(err)}` };
     }
   }
-
   const errText = (res.stderr || res.stdout || "").trim();
-  const low = errText.toLowerCase();
-  if (isNotFoundError(res.code, low)) {
-    return {
-      status: "missing",
-      info: null,
-      error: "File not found in cloud storage — it may have been moved or deleted.",
-    };
-  }
+  if (isNotFoundError(res.code, errText.toLowerCase())) return { status: "missing" };
+  return { status: "error", error: errText || `rclone check failed (exit code ${res.code})` };
+}
 
+/** statRemotePath for a video file; a folder at the path counts as missing. */
+async function statRemoteFile(
+  target: string,
+  cleanPath: string,
+  place: string,
+  missingError: string,
+): Promise<VerifyRemoteFileResult> {
+  const stat = await statRemotePath(target, place);
+  if (stat.status === "error") return { status: "error", info: null, error: stat.error };
+  const entry = stat.status === "ok" ? stat.entry as Record<string, unknown> | null : null;
+  if (!entry || typeof entry !== "object" || entry.IsDir) return { status: "missing", info: null, error: missingError };
+  const parsedSize = Number.parseInt(String(entry.Size ?? 0), 10);
   return {
-    status: "error",
-    info: null,
-    error: errText || `rclone check failed (exit code ${res.code})`,
+    status: "ok",
+    info: {
+      ...(typeof entry.ID === "string" && entry.ID ? { ID: entry.ID } : {}),
+      Path: cleanPath,
+      Name: cleanPath.includes("/") ? cleanPath.slice(cleanPath.lastIndexOf("/") + 1) : cleanPath,
+      Size: Number.isFinite(parsedSize) && parsedSize > 0 ? parsedSize : 0,
+      ModTime: String(entry.ModTime ?? ""),
+      MimeType: String(entry.MimeType ?? ""),
+    },
+    error: null,
   };
+}
+
+export function verifyRemoteFile(relPath: string): Promise<VerifyRemoteFileResult> {
+  const cleanPath = relPath.replace(/^\/+/, "");
+  return statRemoteFile(
+    `${REMOTE}${cleanPath}`,
+    cleanPath,
+    "cloud storage",
+    "File not found in cloud storage — it may have been moved or deleted.",
+  );
 }
 
 export interface RenameRemoteMovieResult {
@@ -433,26 +436,11 @@ export interface RemoteEntryStat {
 
 export async function statRemoteEntry(relPath: string): Promise<RemoteEntryStat> {
   const cleanPath = relPath.replace(/^\/+|\/+$/g, "");
-  const rcloneBin = getResolvedBins().rclone;
-  if (!rcloneBin) return { status: "error", isDir: false, error: "rclone was not found" };
-  let res: ExecResult;
-  try {
-    res = await runProcess(rcloneBin, ["lsjson", "--stat", `${REMOTE}${cleanPath}`], 25_000);
-  } catch (err) {
-    return { status: "error", isDir: false, error: err instanceof Error ? err.message : String(err) };
+  const stat = await statRemotePath(`${REMOTE}${cleanPath}`, "cloud storage");
+  if (stat.status === "ok") {
+    return { status: "ok", isDir: (stat.entry as { IsDir?: unknown } | null)?.IsDir === true, error: null };
   }
-  if (res.timedOut) return { status: "error", isDir: false, error: "Timed out checking cloud storage" };
-  if (res.code === 0 && res.stdout.trim()) {
-    try {
-      const info = JSON.parse(res.stdout) as Record<string, unknown>;
-      return { status: "ok", isDir: info?.IsDir === true, error: null };
-    } catch (err) {
-      return { status: "error", isDir: false, error: `Unexpected rclone output: ${err instanceof Error ? err.message : String(err)}` };
-    }
-  }
-  const errText = (res.stderr || res.stdout || "").trim();
-  if (isNotFoundError(res.code, errText.toLowerCase())) return { status: "missing", isDir: false, error: null };
-  return { status: "error", isDir: false, error: errText || `rclone check failed (exit code ${res.code})` };
+  return { status: stat.status, isDir: false, error: stat.status === "error" ? stat.error : null };
 }
 
 export interface DeleteRemoteFolderResult {
@@ -609,46 +597,5 @@ export async function statSourceRemoteFile(
   if (!cleanPath || cleanPath.includes("\0") || cleanPath.split("/").includes("..")) {
     return { status: "error", info: null, error: "Invalid source file path" };
   }
-  const rcloneBin = getResolvedBins().rclone;
-  if (!rcloneBin) return { status: "error", info: null, error: "rclone was not found" };
-
-  let res: ExecResult;
-  try {
-    res = await runProcess(rcloneBin, ["lsjson", "--stat", `${remote}${cleanPath}`], 25_000);
-  } catch (err) {
-    return { status: "error", info: null, error: err instanceof Error ? err.message : String(err) };
-  }
-  if (res.timedOut) return { status: "error", info: null, error: `Timed out checking ${remote}` };
-  if (res.code === 0 && res.stdout.trim()) {
-    try {
-      const info = JSON.parse(res.stdout) as Record<string, unknown>;
-      if (info && typeof info === "object" && !info.IsDir) {
-        const parsedSize = Number.parseInt(String(info.Size ?? 0), 10);
-        return {
-          status: "ok",
-          info: {
-            ...(typeof info.ID === "string" && info.ID ? { ID: info.ID } : {}),
-            Path: cleanPath,
-            Name: cleanPath.includes("/") ? cleanPath.slice(cleanPath.lastIndexOf("/") + 1) : cleanPath,
-            Size: Number.isFinite(parsedSize) && parsedSize > 0 ? parsedSize : 0,
-            ModTime: String(info.ModTime ?? ""),
-            MimeType: String(info.MimeType ?? ""),
-          },
-          error: null,
-        };
-      }
-      return { status: "missing", info: null, error: "Source file was not found." };
-    } catch (err) {
-      return {
-        status: "error",
-        info: null,
-        error: `Unexpected rclone output: ${err instanceof Error ? err.message : String(err)}`,
-      };
-    }
-  }
-  const errText = (res.stderr || res.stdout || "").trim();
-  if (isNotFoundError(res.code, errText.toLowerCase())) {
-    return { status: "missing", info: null, error: "Source file was not found." };
-  }
-  return { status: "error", info: null, error: errText || `rclone check failed (exit code ${res.code})` };
+  return statRemoteFile(`${remote}${cleanPath}`, cleanPath, remote, "Source file was not found.");
 }

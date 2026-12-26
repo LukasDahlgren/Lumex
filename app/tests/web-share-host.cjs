@@ -6,6 +6,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { test, after } = require("node:test");
+const { forgetRclone, freshRclone } = require("./helpers/fresh-rclone.cjs");
 
 // A private build dir outside app/ cannot resolve app/node_modules (electron) on its own.
 const Module = require("node:module");
@@ -19,6 +20,7 @@ const distMain = process.env.LUMEX_DIST_MAIN
 const mdns = require(path.join(distMain, "web-share-mdns.js"));
 const host = require(path.join(distMain, "web-share-host.js"));
 const ws = require(path.join(distMain, "web-share.js"));
+const shareHttp = require(path.join(distMain, "web-share-http.js"));
 const hostRcloneStreamServer = require(path.join(distMain, "rclone", "stream-server.js"));
 const hostRclonePrefetch = require(path.join(distMain, "rclone", "prefetch.js"));
 const hostRcloneProxy = require(path.join(distMain, "rclone", "proxy.js"));
@@ -29,7 +31,6 @@ const {
   MAX_MDNS_PACKET_BYTES,
   DNS_TYPE,
   DNS_CLASS,
-  isRfc1918Ipv4,
   candidateHostName,
   encodeDnsName,
   decodeDnsName,
@@ -41,14 +42,13 @@ const {
 const {
   applyShareRestrictions,
   extractBoundEndpoint,
-  findCachedPosterFile,
-  posterFileStem,
-  readCachedPosterFile,
-  sniffPosterImageType,
-  verifyLocalVideoHeader,
-  verifyStreamVideoHeader,
   withMdnsUrl,
 } = host;
+const { isRfc1918Ipv4 } = require(path.join(distMain, "lan-network.js"));
+const { verifyLocalVideoHeader, verifyStreamVideoHeader } = require(path.join(distMain, "web-share-host-media.js"));
+const {
+  findCachedPosterFile, listCacheFiles, posterFileStem, readCachedPosterFile, sniffPosterImageType,
+} = require(path.join(distMain, "web-share-host-posters.js"));
 
 // ---------- Fake UDP socket & deterministic fake clock ----------
 
@@ -345,7 +345,7 @@ test("mDNS responder probes, announces twice (1s apart), answers RFC 1918 querie
   const handle = await startPromise;
   assert.ok(handle);
   assert.equal(handle.hostName, "lumex.local");
-  assert.equal(ws.isAllowedHost(`${handle.hostName}:47100`, "192.168.1.20", 47100), true);
+  assert.equal(shareHttp.isAllowedHost(`${handle.hostName}:47100`, "192.168.1.20", 47100), true);
 
   // 3 probes + announcement #1 should be sent so far.
   const probes = sock.sent.filter((s) => s.packet && !s.packet.isResponse);
@@ -506,7 +506,7 @@ test("mDNS conflict detection renames lumex.local -> lumex-2.local -> lumex-3.lo
   assert.ok(seenProbeNames.includes("lumex.local"));
   assert.ok(seenProbeNames.includes("lumex-2.local"));
   assert.equal(seenProbeNames.filter((n) => n === "lumex-3.local").length, 3);
-  assert.equal(ws.isAllowedHost(`${handle.hostName}:47100`, "192.168.1.20", 47100), true);
+  assert.equal(shareHttp.isAllowedHost(`${handle.hostName}:47100`, "192.168.1.20", 47100), true);
   await handle.stop();
 });
 
@@ -549,7 +549,6 @@ test("mDNS fails soft (returns null, logs) on Windows-style port 5353 bind/membe
 
 // ---------- Poster path containment & image validation ----------
 
-const { listCacheFiles } = require("../dist/main/web-share-host-posters");
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-webshare-host-test-"));
 after(() => {
   fs.rmSync(tmpRoot, { recursive: true, force: true });
@@ -778,16 +777,14 @@ test("openPlaybackRangeStream serves ranges in-process without loopback proxy so
     return child;
   });
 
-  const rclonePath = path.join(distMain, "rclone.js");
-  delete require.cache[require.resolve(rclonePath)];
-  const rclone = require(rclonePath);
+  const rclone = freshRclone(distMain);
 
   t.after(() => {
     rclone.stopStreamServer();
     rclone.closePlaybackProxy();
     backendServer.close();
     try { child?.kill(); } catch {}
-    delete require.cache[require.resolve(rclonePath)];
+    forgetRclone(distMain);
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 
@@ -800,7 +797,7 @@ test("openPlaybackRangeStream serves ranges in-process without loopback proxy so
   const chunks = [];
   for await (const c of stream) chunks.push(c);
   assert.ok(Buffer.concat(chunks).equals(payload.subarray(0, 4096)));
-  assert.equal(rclone.countOpenProxySockets(), 0);
+  assert.equal(require(path.join(distMain, "rclone", "proxy.js")).countOpenProxySockets(), 0);
 
   // 2. Second range read within cached head hits RAM without hitting backend again.
   const hitsBeforeCache = backendHits;
@@ -812,14 +809,14 @@ test("openPlaybackRangeStream serves ranges in-process without loopback proxy so
 
   // 3. Active in-process stream keeps hasActiveStreamConnections() true so idle watchdog will not kill rclone.
   const slowStream = await rclone.openPlaybackRangeStream("Movies/Slow.mkv", 0, payload.length - 1, { size: payload.length });
-  assert.equal(await rclone.hasActiveStreamConnections(), true);
-  assert.equal(rclone.countOpenProxySockets(), 0);
+  assert.equal(await require(path.join(distMain, "rclone", "stream-server.js")).hasActiveStreamConnections(), true);
+  assert.equal(require(path.join(distMain, "rclone", "proxy.js")).countOpenProxySockets(), 0);
   holdSlowRequest?.();
   const slowChunks = [];
   for await (const c of slowStream) slowChunks.push(c);
   assert.equal(Buffer.concat(slowChunks).length, payload.length);
   await flushMicrotasks();
-  assert.equal(await rclone.hasActiveStreamConnections(), false);
+  assert.equal(await require(path.join(distMain, "rclone", "stream-server.js")).hasActiveStreamConnections(), false);
 
   // 4. 404 rejects cleanly without unhandled stream errors.
   await assert.rejects(

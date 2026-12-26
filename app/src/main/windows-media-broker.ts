@@ -9,7 +9,6 @@ import { matroskaCuesOffset } from "./matroska";
 import { getLiveStreamPort, isPermittedPlaybackStreamUrl } from "./rclone";
 import { getRemoteStreamPort, isPermittedRemoteStreamUrl } from "./remote-host";
 
-export { matroskaCuesOffset };
 
 export type WindowsStreamKind = "movie" | "subtitle";
 

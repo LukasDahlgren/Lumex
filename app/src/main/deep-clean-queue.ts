@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { writeJsonAtomic } from "./json-file";
 import type { MovieCopyKind } from "../shared/types";
 import { isMovieCopyKind } from "./movie-copies";
 
@@ -181,14 +182,7 @@ export class DeepCleanQueue {
       ...(copies.length ? { copies } : {}),
       ...(pendingStages.length ? { pendingStages } : {}),
     };
-    const tmp = `${this.options.file}.${process.pid}.tmp`;
-    try {
-      fs.mkdirSync(path.dirname(this.options.file), { recursive: true });
-      fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { encoding: "utf8", mode: 0o600 });
-      fs.renameSync(tmp, this.options.file);
-    } catch {
-      try { fs.rmSync(tmp, { force: true }); } catch { /* best effort */ }
-    }
+    writeJsonAtomic(this.options.file, data, { mode: 0o600 });
   }
 
   private changed(): void {

@@ -10,10 +10,11 @@ import {
   REMOTE,
   STREAM_IDLE_GRACE_MS,
   buildVfsPlaybackArgs,
+  createRcloneEnv,
   findFreePort,
   getResolvedBins,
 } from "../config";
-import { isProcAlive, probeTcpConnect, safeRcloneEnv, sleep, terminateProc } from "./process";
+import { isProcAlive, probeTcpConnect, sleep, terminateProc } from "./process";
 import {
   EnsureStreamResult,
   destroyBackendAgents,
@@ -306,7 +307,7 @@ async function launchBackend(
     ? createDriveRequestTrace(line => backendErrors.push(line))
     : null;
 
-  const env = safeRcloneEnv({
+  const env = createRcloneEnv({
     RCLONE_RC_USER: rcUser,
     RCLONE_RC_PASS: rcPass,
     ...(requestTrace ? { RCLONE_LOG_SYSTEMD: "false" } : {}),

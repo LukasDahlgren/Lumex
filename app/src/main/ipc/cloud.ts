@@ -29,7 +29,7 @@ export function registerCloudIpcHandlers(ctx: IpcContext): void {
     progress: Object.fromEntries(getLibrarySnapshot().files.map((file) => [file.Path, getProgress(file.Path)]).filter(([, value]) => value)),
     history: getHistory(),
     sync: getSyncStatus(),
-    watchlistCount: typeof getWatchlistCount === "function" ? getWatchlistCount() : 0,
+    watchlistCount: getWatchlistCount(),
   }));
   handleTrusted("lumex:setMovieWatched", (_event, moviePath: string, watched: boolean) => {
     try {

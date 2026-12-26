@@ -85,7 +85,7 @@ export function getSharingActivity(now = Date.now()): SharingActivity {
     totals.bytesSent += c.bytesSent;
     totals.clientsOnline += c.online ? 1 : 0;
   }
-  const browser = typeof getWebShareViewerActivity === "function" ? getWebShareViewerActivity() : undefined;
+  const browser = getWebShareViewerActivity();
   if (browser?.enabled) {
     totals.activeStreams += browser.totals.activeStreams;
     totals.bitsPerSecond += browser.totals.bitsPerSecond;

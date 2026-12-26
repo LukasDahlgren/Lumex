@@ -362,13 +362,10 @@ struct Player {
     bool sourceHdr = false;                       // video-params/gamma is PQ or HLG
     bool targetHdr = false;                       // video-target-params/gamma is PQ or HLG
     double targetPeak = 0;                        // video-target-params/max-luma, 0 when unknown
-    ULONGLONG lastTick = 0;
     WINDOWPLACEMENT savedPlacement{sizeof(WINDOWPLACEMENT), 0, 0, {}, {}, {}};
     LONG_PTR savedStyle = 0;
     bool full = false;
-    bool dragging = false;
     bool seekPending = false;
-    int dragOffset = 0;
     bool loaded = false;
     bool minimized = false;
     bool buffering = false;
@@ -396,11 +393,9 @@ struct Player {
     bool pointerInPlayer = false;
     POINT lastPointer{};
     ULONGLONG lastActivity = 0;
-    int displayedSecond = -1;
     double position = 0;
     bool positionCurrent = false;               // position has been reported for the file now loaded
     double duration = 0;
-    const wchar_t* status = L"Loading…";
     FrameDriver driver;
     LARGE_INTEGER lastFrame{};
     glass::LayerSurface inspectorSurface;
@@ -438,7 +433,6 @@ struct Player {
     uint64_t renderSyncGeneration = 0;
     int renderSyncLeft = 0;
     bool renderSynced = false;
-    ULONGLONG renderSyncStartedAt = 0;
     ULONGLONG renderSyncedAt = 0;
 
     ~Player() {
@@ -1044,7 +1038,6 @@ struct Player {
         if (!handle) return;
         renderSynced = false;
         renderSyncLeft = renderSyncReads;
-        renderSyncStartedAt = GetTickCount64();
         mpv.getAsync(handle, renderSyncReply + ++renderSyncGeneration, "vo-passes", MPV_FORMAT_NODE);
     }
 
@@ -1313,14 +1306,14 @@ struct Player {
         audioTracks.clear();
         subTracks.clear();
         subChoices.clear();
-        audioTracks.push_back({"no", "audio", L"Off", L"Off", false, ""});
-        subTracks.push_back({"no", "sub", L"Off", L"Off", false, ""});
+        audioTracks.push_back({"no", "audio", L"Off", false, ""});
+        subTracks.push_back({"no", "sub", L"Off", false, ""});
         std::vector<TrackItem> defaultSubs, otherSubs;
         if (node.format == MPV_FORMAT_NODE_ARRAY && node.u.list) {
             for (int i = 0; i < node.u.list->num; ++i) {
                 const auto& item = node.u.list->values[i];
                 if (item.format != MPV_FORMAT_NODE_MAP || !item.u.list) continue;
-                std::string type, id, lang, codec, profile, channels, titleStr;
+                std::string type, id, lang, codec, profile, channels;
                 bool isDef = false, forced = false, sdh = false, visImp = false, commentary = false, external = false;
                 for (int k = 0; k < item.u.list->num; ++k) {
                     const char* key = item.u.list->keys[k];
@@ -1332,7 +1325,6 @@ struct Player {
                     else if (std::strcmp(key, "codec") == 0 && val.format == MPV_FORMAT_STRING) codec = val.u.string;
                     else if (std::strcmp(key, "codec-profile") == 0 && val.format == MPV_FORMAT_STRING) profile = val.u.string;
                     else if (std::strcmp(key, "demux-channels") == 0 && val.format == MPV_FORMAT_STRING) channels = val.u.string;
-                    else if (std::strcmp(key, "title") == 0 && val.format == MPV_FORMAT_STRING) titleStr = val.u.string;
                     else if (std::strcmp(key, "default") == 0 && val.format == MPV_FORMAT_FLAG) isDef = val.u.flag != 0;
                     else if (std::strcmp(key, "forced") == 0 && val.format == MPV_FORMAT_FLAG) forced = val.u.flag != 0;
                     else if (std::strcmp(key, "hearing-impaired") == 0 && val.format == MPV_FORMAT_FLAG) sdh = val.u.flag != 0;
@@ -1344,7 +1336,7 @@ struct Player {
                 const bool isSub = type == "sub";
                 if (isSub) subChoices.push_back({id, subtitleLanguage(lang), external, forced, commentary, sdh, isDef});
                 const auto label = buildTrackLabel(id, isSub, lang, codec, profile, channels, forced, sdh, visImp, commentary);
-                TrackItem t{id, type, label, wideString(titleStr.c_str()), isDef, lang, label};
+                TrackItem t{id, type, label, isDef, lang, label};
                 if (!isSub) audioTracks.push_back(std::move(t));
                 else if (isDef) defaultSubs.push_back(std::move(t));
                 else otherSubs.push_back(std::move(t));
@@ -1747,7 +1739,6 @@ struct Player {
                     break;
                 case 2:
                     duration = *static_cast<const double*>(change->data);
-                    displayedSecond = -1;
                     break;
                 case 3: position = *static_cast<const double*>(change->data); positionCurrent = true; break;
                 case 4: {
@@ -1851,12 +1842,6 @@ struct Player {
                 case 15:
                     hud.setOriginalLanguage(hudLower(*static_cast<char* const*>(change->data)));
                     break;
-                case 16: case 17: case 18: case 19:
-                    if (change->format == MPV_FORMAT_INT64) {
-                        hud.setPicture(static_cast<int>(event->reply_userdata - 16),
-                            static_cast<int>(*static_cast<const int64_t*>(change->data)));
-                    }
-                    break;
                 case 20:
                     settingsPending = *static_cast<const int*>(change->data) != 0;
                     break;
@@ -1930,8 +1915,6 @@ struct Player {
                 infoValues.fill({});
                 inspectorDirty = true;
                 syncHudInspector();
-                status = end->reason == MPV_END_FILE_REASON_ERROR ? L"Playback failed"
-                    : end->reason == MPV_END_FILE_REASON_STOP ? L"Loading…" : L"Ended";
                 showLoadingScreen(end->reason == MPV_END_FILE_REASON_STOP);
             } else if (event->event_id == MPV_EVENT_SHUTDOWN) {
                 close();
@@ -2387,9 +2370,9 @@ int wmain(int argc, wchar_t** argv) {
     centerWindowedPlayer(player.window);
     const BOOL dark = TRUE;
     DwmSetWindowAttribute(player.window, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
-    const auto child = [&](HWND parent, const wchar_t* type, const wchar_t* text, DWORD style, int id = 0, DWORD exStyle = 0) {
+    const auto child = [&](HWND parent, const wchar_t* type, const wchar_t* text, DWORD style, DWORD exStyle = 0) {
         const auto control = CreateWindowExW(exStyle, type, text, WS_CHILD | WS_VISIBLE | style, 0, 0, 0, 0,
-            parent, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), instance, nullptr);
+            parent, nullptr, instance, nullptr);
         if (control) SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
         return control;
     };
@@ -2398,11 +2381,11 @@ int wmain(int argc, wchar_t** argv) {
     if (!player.hud.create(player.window, instance)) return fail("Could not create the playback HUD.");
     player.inspector = CreateWindowExW(WS_EX_LAYERED, inspectorClass.lpszClassName, L"Playback info", WS_CHILD | WS_CLIPSIBLINGS,
         0, 0, 0, 0, player.window, nullptr, instance, nullptr);
-    player.loadingScreen = child(player.window, loadingClass.lpszClassName, L"Loading movie", WS_CLIPSIBLINGS, 0, WS_EX_LAYERED);
+    player.loadingScreen = child(player.window, loadingClass.lpszClassName, L"Loading movie", WS_CLIPSIBLINGS, WS_EX_LAYERED);
     if (player.loadingScreen) SetLayeredWindowAttributes(player.loadingScreen, 0, 255, LWA_ALPHA);
     if (!player.inspector || !player.loadingScreen)
         return fail("Could not create playback controls.");
-    if (!player.caption.create(player.window, player.hud.hwnd(), instance)) return fail("Could not create the window caption.");
+    if (!player.caption.create(player.window, instance)) return fail("Could not create the window caption.");
 
     player.hud.callbacks.onPlayPause = [&] {
         if (!player.handle || !player.loaded || player.startupHold) return;
@@ -2493,13 +2476,6 @@ int wmain(int argc, wchar_t** argv) {
         if (!player.handle) return;
         player.publishSubStyle(yellow, background);
     };
-    player.hud.callbacks.onPicture = [&](const char* property, int value) {
-        if (!player.handle) return;
-        char val[16]{};
-        std::snprintf(val, sizeof(val), "%d", std::clamp(value, -100, 100));
-        const char* args[] = {"set", property, val, nullptr};
-        player.mpv.command(player.handle, 0, args);
-    };
     player.hud.callbacks.onActivity = [&] { player.wakeControls(); };
     player.hud.callbacks.onSkip = [&] {
         if (player.hud.skipActionable()) player.notifyLumex("lumex-skip", player.hud.skipPromptKind().c_str());
@@ -2549,9 +2525,6 @@ int wmain(int argc, wchar_t** argv) {
     player.mpv.observe(player.handle, 26, "video-params/gamma", MPV_FORMAT_STRING);
     // Lumex sets alang to the title's original language; the track menus also show that language.
     player.mpv.observe(player.handle, 15, "alang", MPV_FORMAT_STRING);
-    // Picture adjustments, in PlayerHud::kPictureProps order (ids 16-19).
-    for (int i = 0; i < PlayerHud::kPictureCount; ++i)
-        player.mpv.observe(player.handle, 16 + i, PlayerHud::kPictureProps[i], MPV_FORMAT_INT64);
     // Startup and resize holds (ids 20-24).
     player.mpv.observe(player.handle, 20, "user-data/lumex-settings-pending", MPV_FORMAT_FLAG);
     player.mpv.observe(player.handle, 21, "demuxer-cache-duration", MPV_FORMAT_DOUBLE);

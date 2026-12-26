@@ -6,6 +6,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { Readable } = require("node:stream");
 const { test } = require("node:test");
+const { mediaCache } = require("./helpers/media-cache.cjs");
 
 const dist = process.env.LUMEX_DIST_MAIN || path.resolve(__dirname, "../dist/main");
 const { HostCache, MIN_FREE_BYTES, openCachedRange } = require(path.join(dist, "web-share-host-cache.js"));
@@ -348,8 +349,8 @@ test("this PC's player reads the cache, continues from Drive, and never writes t
   asked.length = 0;
   const player = prefetch.rangeCacheFor({ relPath, encodedName: "" });
   const lookups = [];
-  const shared = { size: file.length, read: async (kind) => { lookups.push(kind); }, has: async (kind) => kind === "start",
-    write: (kind) => { lookups.push(`write ${kind}`); } };
+  const shared = mediaCache({ size: file.length, read: async (kind) => { lookups.push(kind); }, has: async (kind) => kind === "start",
+    write: (kind) => { lookups.push(`write ${kind}`); } });
   assert.equal(await player.prefetch({ startSec: 0, windowBytes: 9 * MIB, shared, diskCoveredTo: (at) => cache.coveredTo(version, at) }), true);
   assert.deepEqual(lookups, ["write index"], "disk replaces the shared lookups; only what other devices lack is published");
   assert.deepEqual(asked, [[8 * MIB, 9 * MIB - 1]]);

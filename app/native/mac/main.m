@@ -31,11 +31,6 @@ static NSString *initialTrack(id value) {
     return [value rangeOfString:@"^[1-9][0-9]{0,5}$" options:NSRegularExpressionSearch].location == NSNotFound ? @"auto" : value;
 }
 
-// Picture adjustments (mpv's equalizer, -100..100). The HUD sliders cover a gentler range.
-static NSString *const PictureProperties[] = { @"brightness", @"contrast", @"gamma", @"saturation" };
-static NSString *const PictureLabels[] = { @"Brightness", @"Contrast", @"Gamma", @"Saturation" };
-static const NSInteger PictureCount = 4;
-static const NSInteger PictureSliderLimit = 30;
 // osd-overlay id for the startup subtitle warm-up glyph.
 static const char *const WarmupOverlayId = "4242";
 // Subtitle slots: reads of sid and secondary-sid after a file loads, and the writes that set them.
@@ -109,8 +104,8 @@ static void check(int result, const char *operation) {
 
 // Lumex sizes the in-memory playback buffers from installed RAM (playback-memory.ts) and passes
 // them in the environment. Missing or out-of-range values keep the smallest (default) sizes.
-static long bufferSetting(BOOL hosted, const char *name, long minValue, long maxValue) {
-    const char *raw = hosted ? getenv(name) : NULL;
+static long bufferSetting(const char *name, long minValue, long maxValue) {
+    const char *raw = getenv(name);
     if (!raw || !*raw) return minValue;
     char *end = NULL;
     errno = 0;
@@ -127,8 +122,7 @@ static void disableScriptOption(mpv_handle *mpv, const char *option, const char 
 #import "playback-window.h"
 
 @class NativeHUD;
-@interface Prototype : NSObject <NSApplicationDelegate, NSWindowDelegate, PlaybackInput>
-@property int failureCode;
+@interface Prototype : NSObject <NSApplicationDelegate>
 @property BOOL hosted;
 @property NSString *ipcSocketPath;
 @property NSString *resourcesPath;
@@ -138,21 +132,16 @@ static void disableScriptOption(mpv_handle *mpv, const char *option, const char 
 @property NSMutableData *rpcReadBuffer;
 @property NSTimeInterval lastStatusSentAt;
 @property BOOL statusPending; // a throttled update still owed to Lumex
-@property NSWindow *window;
 @property (weak) NSWindow *styledWindow;
-@property NSView *surface;
-@property VideoView *video;
 @property mpv_handle *mpv;
 @property NSTimer *timer;
 @property NSTimeInterval timerInterval;
-@property BOOL testing;
-@property NSString *reportPath;
-@property NSMutableDictionary *results;
-@property NSDate *started;
-@property NSInteger phase;
-@property BOOL enteredFullscreen;
-@property BOOL leftFullscreen;
-@property BOOL audioReady;
+// --snapshot, for the windowed integration test: one screenshot once frames are advancing.
+@property NSString *snapshotPath;
+@property int64_t snapshotFrame;
+@property BOOL frameQueryPending;
+@property BOOL snapshotPending;
+@property BOOL snapshotWritten;
 @property BOOL videoReady;
 // A video-out-params read for the current file is in flight (see PLAYBACK_RESTART).
 @property BOOL videoParamsPending;
@@ -160,13 +149,10 @@ static void disableScriptOption(mpv_handle *mpv, const char *option, const char 
 @property BOOL hasPosition;
 @property double duration;
 @property BOOL hasDuration;
-@property double pausePosition;
 @property BOOL paused;
 @property double volume;
 @property NSString *audioTrack;
 @property NSString *subtitleTrack;
-@property NSUInteger checkpointFrames;
-@property BOOL testReady;
 @property BOOL stopping;
 @property BOOL fullscreenTransition;
 @property BOOL startupTransition;
@@ -210,7 +196,6 @@ static void disableScriptOption(mpv_handle *mpv, const char *option, const char 
 @property NSInteger renderSyncCancels;
 @property NSString *renderSyncCancelReason;
 @property NSMutableArray<NSString *> *renderSyncSteps;
-@property BOOL desiredFullscreen;
 @property NativeHUD *hud;
 @property BOOL mpvFullscreen;
 @property BOOL muted;
@@ -232,7 +217,6 @@ static void disableScriptOption(mpv_handle *mpv, const char *option, const char 
 @property double subPos;
 @property BOOL subYellow;
 @property BOOL subBackground;
-@property NSMutableDictionary<NSString *, NSNumber *> *picture;
 @property NSString *mediaTitle;
 @property (nonatomic) NSArray<NSDictionary *> *trackList;
 // Names the viewer gave tracks, by "audio:<id>" or "sub:<id>". Lumex stores them and sends them here.
@@ -280,12 +264,10 @@ static void disableScriptOption(mpv_handle *mpv, const char *option, const char 
 @property NSString *remoteHost;
 @property NSString *remoteConnection;
 - (NSDictionary *)currentStatsDictionary;
-- (NSInteger)pictureValue:(NSString *)property;
-- (void)setPicture:(NSString *)property value:(NSInteger)value;
 - (void)setSubtitleYellow:(BOOL)yellow background:(BOOL)background;
 - (void)selectRemoteQuality:(NSString *)quality;
+- (void)command:(NSArray<NSString *> *)arguments;
 - (void)pause:(id)sender;
-- (void)fullscreen:(id)sender;
 - (void)selectSubtitle:(NSString *)trackId;
 - (void)sendNotification:(NSString *)method params:(NSDictionary *)params;
 @end
@@ -663,7 +645,6 @@ static void mpvWakeup(void *ctx);
     if (isfinite(self.subPos) && self.subPos >= 20 && self.subPos <= 100) status[@"subPos"] = @(self.subPos);
     status[@"subYellow"] = self.subYellow ? @YES : @NO;
     status[@"subBackground"] = self.subBackground ? @YES : @NO;
-    for (NSString *property in self.picture) status[property] = self.picture[property];
     if (self.mediaTitle.length) status[@"mediaTitle"] = self.mediaTitle;
     if (self.hasPosition && isfinite(self.position) && self.position >= 0) {
         status[@"positionSec"] = @(self.position);
@@ -704,7 +685,7 @@ static void mpvWakeup(void *ctx);
 }
 
 - (NSWindow *)activeWindow {
-    return self.window ?: NSApp.keyWindow ?: NSApp.mainWindow ?: NSApp.windows.firstObject;
+    return NSApp.keyWindow ?: NSApp.mainWindow ?: NSApp.windows.firstObject;
 }
 
 - (NSDictionary *)currentWindowStateDictionary {
@@ -1065,7 +1046,6 @@ static void mpvWakeup(void *ctx);
             [self.rpcReadBuffer appendBytes:chunk length:(NSUInteger)n];
             if (self.rpcReadBuffer.length > kMaxRpcBufferBytes) {
                 fprintf(stderr, "RPC frame exceeded maximum size\n");
-                self.failureCode = 1;
                 [self finish];
                 return;
             }
@@ -1136,7 +1116,6 @@ static void mpvWakeup(void *ctx);
             double candidate = [params[@"start"] doubleValue];
             if (isfinite(candidate) && candidate >= 0) start = candidate;
         }
-        self.window.title = title;
         // Lumex restores the remembered tracks once the file loads, then calls startupSettingsReady.
         self.settingsPending = YES;
         self.hasPosition = NO;
@@ -1185,10 +1164,8 @@ static void mpvWakeup(void *ctx);
             [self sendRpcError:requestId code:-32000 message:[NSString stringWithUTF8String:mpv_error_string(loadRes)]];
             return;
         }
-        [self.window deminiaturize:nil];
         [[self activeWindow] makeKeyAndOrderFront:nil];
         [NSApp activateIgnoringOtherApps:YES];
-        self.desiredFullscreen = YES;
         [self sendRpcResult:requestId result:@{ @"ok": @YES }];
         return;
     }
@@ -1468,26 +1445,6 @@ static void mpvWakeup(void *ctx);
         return;
     }
 
-    if ([method isEqualToString:@"setPicture"]) {
-        // All four values are required, as integers in mpv's -100..100 range.
-        for (NSInteger i = 0; i < PictureCount; i++) {
-            NSNumber *value = params[PictureProperties[i]];
-            if (![value isKindOfClass:NSNumber.class] || value.doubleValue != floor(value.doubleValue) ||
-                value.doubleValue < -100 || value.doubleValue > 100) {
-                [self sendRpcError:requestId code:-32602 message:@"Invalid picture"];
-                return;
-            }
-        }
-        for (NSInteger i = 0; i < PictureCount; i++) {
-            NSInteger value = [params[PictureProperties[i]] integerValue];
-            // Setting a value, even an unchanged one, makes mpv rebuild its renderer. Unknown
-            // values are mpv's neutral 0.
-            if ([self pictureValue:PictureProperties[i]] != value) [self setPicture:PictureProperties[i] value:value];
-        }
-        [self sendRpcResult:requestId result:@{ @"ok": @YES }];
-        return;
-    }
-
     if ([method isEqualToString:@"setVideoQuality"]) {
         if (![params[@"high"] isKindOfClass:NSNumber.class]) {
             [self sendRpcError:requestId code:-32602 message:@"Invalid quality"];
@@ -1613,7 +1570,6 @@ static void mpvWakeup(void *ctx);
 
 - (void)playbackFailed:(NSString *)message {
     fprintf(stderr, "Native playback failed: %s\n", message.UTF8String);
-    self.failureCode = 1;
     exitStatus = 1;
     dispatch_async(dispatch_get_main_queue(), ^{ [self finish]; });
 }
@@ -1746,7 +1702,6 @@ static void mpvWakeup(void *ctx);
         if (!self.videoReady && sinceLoaded >= 30) {
             [self sendNotification:@"event" params:@{ @"type": @"end-file", @"reason": @"error",
                 @"error": @"Timed out waiting for the initial playback buffer" }];
-            self.failureCode = 1;
             [self finish];
             return;
         }
@@ -1803,15 +1758,6 @@ static void mpvWakeup(void *ctx);
     }
     self.renderWarmup = 2;
 }
-- (NSInteger)pictureValue:(NSString *)property {
-    return self.picture[property].integerValue;
-}
-- (void)setPicture:(NSString *)property value:(NSInteger)value {
-    value = MAX(-100, MIN(100, value));
-    if (!self.picture) self.picture = [NSMutableDictionary dictionary];
-    self.picture[property] = @(value); // The observer confirms it; this keeps the HUD labels current.
-    [self command:@[@"set", property, [NSString stringWithFormat:@"%ld", (long)value]]];
-}
 - (void)selectRemoteQuality:(NSString *)quality {
     if (!quality.length) return;
     [self sendNotification:@"event" params:@{ @"type": @"select-quality", @"quality": quality }];
@@ -1852,31 +1798,9 @@ static void mpvWakeup(void *ctx);
         [self refreshTrackBuffer];
     }
 }
-- (void)testPointerAt:(NSPoint)point type:(NSEventType)type {
-    NSEvent *event = [NSEvent mouseEventWithType:type
-        location:[self.video convertPoint:NSMakePoint(point.x, self.video.bounds.size.height-point.y) toView:nil]
-        modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
-        windowNumber:self.window.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1];
-    if (type == NSEventTypeLeftMouseDown) [self.video mouseDown:event];
-    else if (type == NSEventTypeLeftMouseUp) [self.video mouseUp:event];
-    else [self.video mouseMoved:event];
-}
-- (NSPoint)testPlayPoint { return NSMakePoint(self.video.bounds.size.width/2, self.video.bounds.size.height/2); }
-- (void)openFile:(id)sender {
-    NSOpenPanel *panel = [NSOpenPanel openPanel];
-    panel.canChooseDirectories = NO;
-    [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
-        if (response == NSModalResponseOK) [self command:@[@"loadfile", panel.URL.path]];
-    }];
-}
 - (void)pause:(id)sender {
     if (self.startupTransition) return; // The startup hold owns pause until the movie starts.
     [self command:@[@"cycle", @"pause"]];
-}
-- (void)fullscreen:(id)sender { [self command:@[@"cycle", @"fullscreen"]]; }
-- (void)windowDidChangeScreen:(NSNotification *)notification {
-    if (self.hosted && !self.fullscreenTransition && !(self.window.styleMask & NSWindowStyleMaskFullScreen))
-        [self.window setFrame:[self windowedFrameForScreen:self.window.screen] display:YES];
 }
 /** Where the window goes when it leaves fullscreen. */
 - (NSRect)windowedFrameForScreen:(NSScreen *)screen {
@@ -1912,10 +1836,6 @@ static void mpvWakeup(void *ctx);
     NSRect target = NSMakeRect(round(NSMidX(frame) - width / 2), round(NSMidY(frame) - height / 2), width, height);
     if (!NSEqualRects(target, win.frame)) [win setFrame:target display:YES];
 }
-- (void)applyFullscreen {
-    if (!self.fullscreenTransition && self.desiredFullscreen != !!(self.window.styleMask & NSWindowStyleMaskFullScreen))
-        [self.window toggleFullScreen:nil];
-}
 static BOOL isClosePlayerShortcut(NSEvent *event) {
     NSEventModifierFlags mods = event.modifierFlags &
         (NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption | NSEventModifierFlagShift);
@@ -1943,54 +1863,30 @@ static SEL editingShortcut(NSEvent *event) {
 }
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     NSArray *args = NSProcessInfo.processInfo.arguments;
-    self.testing = [args containsObject:@"--self-test"];
-    self.results = [NSMutableDictionary dictionary];
-    NSString *media = nil, *snapshot = nil, *title = nil, *startArg = nil;
     for (NSUInteger i = 1; i < args.count; i++) {
-        if ([args[i] isEqual:@"--report"] && i+1 < args.count) self.reportPath = args[++i];
-        else if ([args[i] isEqual:@"--snapshot"] && i+1 < args.count) snapshot = args[++i];
+        if ([args[i] isEqual:@"--snapshot"] && i+1 < args.count) self.snapshotPath = args[++i];
         else if ([args[i] isEqual:@"--ipc-socket"] && i+1 < args.count) self.ipcSocketPath = args[++i];
         else if ([args[i] isEqual:@"--resources"] && i+1 < args.count) self.resourcesPath = args[++i];
-        else if ([args[i] isEqual:@"--title"] && i+1 < args.count) title = args[++i];
-        else if ([args[i] isEqual:@"--start"] && i+1 < args.count) startArg = args[++i];
-        else if ([args[i] isEqual:@"--url"] && i+1 < args.count) media = args[++i];
-        else if (![args[i] hasPrefix:@"-"]) media = args[i];
     }
-    self.hosted = self.ipcSocketPath.length > 0;
-    if (!self.hosted && !media) media = [NSBundle.mainBundle pathForResource:@"sdr-fixture" ofType:@"mp4"];
-
-    if (self.hosted) {
-        if (![self connectRpcSocket:self.ipcSocketPath]) {
-            exitStatus = 1;
-            [NSApp terminate:nil];
-            return;
-        }
-        signal(SIGTERM, SIG_IGN);
-        __weak typeof(self) weakSelf = self;
-        self.termSignalSource = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGTERM, 0, dispatch_get_main_queue());
-        dispatch_source_set_event_handler(self.termSignalSource, ^{ [weakSelf finish]; });
-        dispatch_resume(self.termSignalSource);
-        NSMenu *menu = [NSMenu new];
-        NSMenuItem *appItem = [menu addItemWithTitle:@"Lumex" action:nil keyEquivalent:@""];
-        appItem.submenu = [NSMenu new];
-        [appItem.submenu addItemWithTitle:@"Close Player" action:@selector(closePlayer:) keyEquivalent:@"w"].target = self;
-        [appItem.submenu addItemWithTitle:@"Quit Lumex" action:@selector(quitLumex:) keyEquivalent:@"q"].target = self;
-        NSApp.mainMenu = menu;
-    } else {
-        NSMenu *menu = [NSMenu new];
-        NSMenuItem *appItem = [menu addItemWithTitle:@"Prototype" action:nil keyEquivalent:@""];
-        appItem.submenu = [NSMenu new];
-        [appItem.submenu addItemWithTitle:@"Open Local Video…" action:@selector(openFile:) keyEquivalent:@"o"].target = self;
-        [appItem.submenu addItemWithTitle:@"Play / Pause" action:@selector(pause:) keyEquivalent:@" "].target = self;
-        [appItem.submenu addItemWithTitle:@"Fullscreen" action:@selector(fullscreen:) keyEquivalent:@"f"].target = self;
-        [appItem.submenu addItemWithTitle:@"Close Window" action:@selector(closePlayer:) keyEquivalent:@"w"].target = self;
-        [appItem.submenu addItem:[NSMenuItem separatorItem]];
-        [appItem.submenu addItemWithTitle:@"Quit Prototype" action:@selector(terminate:) keyEquivalent:@"q"];
-        NSApp.mainMenu = menu;
+    // Only Lumex starts this player, and always with a socket.
+    if (![self connectRpcSocket:self.ipcSocketPath]) {
+        exitStatus = 1;
+        [NSApp terminate:nil];
+        return;
     }
+    self.hosted = YES;
+    signal(SIGTERM, SIG_IGN);
+    __weak typeof(self) weakSelf = self;
+    self.termSignalSource = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGTERM, 0, dispatch_get_main_queue());
+    dispatch_source_set_event_handler(self.termSignalSource, ^{ [weakSelf finish]; });
+    dispatch_resume(self.termSignalSource);
+    NSMenu *menu = [NSMenu new];
+    NSMenuItem *appItem = [menu addItemWithTitle:@"Lumex" action:nil keyEquivalent:@""];
+    appItem.submenu = [NSMenu new];
+    [appItem.submenu addItemWithTitle:@"Close Player" action:@selector(closePlayer:) keyEquivalent:@"w"].target = self;
+    [appItem.submenu addItemWithTitle:@"Quit Lumex" action:@selector(quitLumex:) keyEquivalent:@"q"].target = self;
+    NSApp.mainMenu = menu;
 
-    self.video = [[VideoView alloc] initWithFrame:NSZeroRect];
-    self.video.snapshotPath = snapshot;
     self.mpv = mpv_create();
     if (!self.mpv) { fprintf(stderr, "Could not create libmpv\n"); exit(1); }
     check(mpv_set_option_string(self.mpv, "config", "no"), "disable user config");
@@ -2011,13 +1907,11 @@ static SEL editingShortcut(NSEvent *event) {
         check(mpv_set_option_string(self.mpv, "gpu-shader-cache-dir", shaderCache), "set GPU shader cache dir");
     }
     check(mpv_set_option_string(self.mpv, "macos-app-activation-policy", "accessory"), "keep accessory policy");
-    if (self.hosted) {
-        // Borderless fullscreen keeps the video on the current macOS Space so
-        // the native HUD stays in the same window above HDR video.
-        check(mpv_set_option_string(self.mpv, "native-fs", "no"), "enable borderless fullscreen");
-        check(mpv_set_option_string(self.mpv, "window-dragging", "no"), "disable body window dragging");
-        check(mpv_set_option_string(self.mpv, "keepaspect-window", "no"), "allow free window aspect");
-    }
+    // Borderless fullscreen keeps the video on the current macOS Space so
+    // the native HUD stays in the same window above HDR video.
+    check(mpv_set_option_string(self.mpv, "native-fs", "no"), "enable borderless fullscreen");
+    check(mpv_set_option_string(self.mpv, "window-dragging", "no"), "disable body window dragging");
+    check(mpv_set_option_string(self.mpv, "keepaspect-window", "no"), "allow free window aspect");
     check(mpv_set_option_string(self.mpv, "cursor-autohide", "no"), "auto-hide cursor");
     check(mpv_set_option_string(self.mpv, "input-vo-keyboard", "yes"), "enable VO keyboard input");
     check(mpv_set_option_string(self.mpv, "title", " "), "blank window title");
@@ -2027,7 +1921,7 @@ static SEL editingShortcut(NSEvent *event) {
     // Hardware bilinear chroma filtering eliminates that pass with negligible visual difference.
     check(mpv_set_option_string(self.mpv, "cscale", "bilinear"), "chroma scaler");
     // Set before the first load: changing these while video shows makes mpv rebuild its shaders.
-    const char *highQuality = self.hosted ? getenv("LUMEX_HIGH_QUALITY_VIDEO") : NULL;
+    const char *highQuality = getenv("LUMEX_HIGH_QUALITY_VIDEO");
     if (highQuality && strcmp(highQuality, "1") == 0) applyVideoQuality(self.mpv, YES, YES);
     __weak typeof(self) weakKeySelf = self;
     [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
@@ -2045,23 +1939,23 @@ static SEL editingShortcut(NSEvent *event) {
         NSString *key = keys[@(event.keyCode)] ?: event.characters;
         // The startup hold owns pause until the movie starts.
         if ([key isEqualToString:@"SPACE"] && weakKeySelf.startupTransition) return nil;
-        if (weakKeySelf.hosted && [key isEqualToString:@"I"]) {
+        if ([key isEqualToString:@"I"]) {
             [weakKeySelf.hud toggleInspector];
             return nil;
         }
         // S presses Skip Intro / Skip Credits / Up Next while one is offered (shown or not).
-        if (weakKeySelf.hosted && ([key isEqualToString:@"s"] || [key isEqualToString:@"S"]) && [weakKeySelf.hud activateSkipPrompt]) {
+        if (([key isEqualToString:@"s"] || [key isEqualToString:@"S"]) && [weakKeySelf.hud activateSkipPrompt]) {
             [weakKeySelf.hud wake];
             return nil;
         }
         // [ and ] mark where the intro ends and the credits start; Lumex saves them and confirms.
-        if (weakKeySelf.hosted && ([key isEqualToString:@"["] || [key isEqualToString:@"]"])) {
+        if ([key isEqualToString:@"["] || [key isEqualToString:@"]"]) {
             [weakKeySelf sendNotification:@"event" params:@{ @"type": @"mark",
                 @"kind": [key isEqualToString:@"["] ? @"intro-end" : @"credits-start" }];
             return nil;
         }
         // In-player Up Next row: arrow keys move selection, Enter plays it, Esc dismisses the row.
-        if (weakKeySelf.hosted && weakKeySelf.hud.upNextVisible) {
+        if (weakKeySelf.hud.upNextVisible) {
             if ([key isEqualToString:@"LEFT"] || [key isEqualToString:@"RIGHT"]) {
                 [weakKeySelf.hud moveUpNextSelection:[key isEqualToString:@"LEFT"] ? -1 : 1];
                 return nil;
@@ -2078,10 +1972,10 @@ static SEL editingShortcut(NSEvent *event) {
         }
         if ([key isEqualToString:@"UP"] || [key isEqualToString:@"DOWN"]) {
             [weakKeySelf command:@[@"add", @"volume", [key isEqualToString:@"UP"] ? @"5" : @"-5"]];
-            if (weakKeySelf.hosted) [weakKeySelf.hud wake];
+            [weakKeySelf.hud wake];
             return nil;
         }
-        if (weakKeySelf.hosted && ([key isEqualToString:@"LEFT"] || [key isEqualToString:@"RIGHT"])) {
+        if ([key isEqualToString:@"LEFT"] || [key isEqualToString:@"RIGHT"]) {
             [weakKeySelf.hud flashSeekDirection:[key isEqualToString:@"LEFT"] ? -1 : 1];
             // mpv's own bindings skip 5 s for a key press; joined ones must match.
             if ([weakKeySelf joinSkip:[key isEqualToString:@"LEFT"] ? -5 : 5]) return nil;
@@ -2094,16 +1988,13 @@ static SEL editingShortcut(NSEvent *event) {
         }
         return event;
     }];
-    if (self.hosted) {
-        [NSEvent addLocalMonitorForEventsMatchingMask:(NSEventMaskMouseMoved | NSEventMaskLeftMouseDown) handler:^NSEvent *(NSEvent *event) {
-            weakKeySelf.hud.pointerActivity = YES;
-            [weakKeySelf.hud wake];
-            return event;
-        }];
-    }
-    check(mpv_set_option_string(self.mpv, "keep-open", "yes"), "keep the last frame visible");
-    const char *savedVolume = self.hosted ? getenv("GW_PLAYBACK_VOLUME") : NULL;
-    const char *volume = self.testing ? "3" : (savedVolume ?: "15");
+    [NSEvent addLocalMonitorForEventsMatchingMask:(NSEventMaskMouseMoved | NSEventMaskLeftMouseDown) handler:^NSEvent *(NSEvent *event) {
+        weakKeySelf.hud.pointerActivity = YES;
+        [weakKeySelf.hud wake];
+        return event;
+    }];
+    const char *savedVolume = getenv("GW_PLAYBACK_VOLUME");
+    const char *volume = savedVolume ?: "15";
     self.volume = strtod(volume, NULL);
     check(mpv_set_option_string(self.mpv, "volume", volume), "volume");
     check(mpv_set_option_string(self.mpv, "volume-max", "100"), "cap volume at the slider range");
@@ -2132,9 +2023,9 @@ static SEL editingShortcut(NSEvent *event) {
     check(mpv_set_option_string(self.mpv, "input-default-bindings", "yes"), "keyboard bindings");
     // mpv limits rewind by bytes. Keep the in-player buffer lean so total RAM stays steady near ~1 GiB.
     char forwardBytes[24], backBytes[24], readaheadSecs[24];
-    snprintf(forwardBytes, sizeof forwardBytes, "%ldMiB", bufferSetting(self.hosted, "LUMEX_BUFFER_FORWARD_MIB", 192, 1024));
-    snprintf(backBytes, sizeof backBytes, "%ldMiB", bufferSetting(self.hosted, "LUMEX_BUFFER_BACK_MIB", 96, 1024));
-    snprintf(readaheadSecs, sizeof readaheadSecs, "%ld", bufferSetting(self.hosted, "LUMEX_BUFFER_READAHEAD_SECS", 30, 120));
+    snprintf(forwardBytes, sizeof forwardBytes, "%ldMiB", bufferSetting("LUMEX_BUFFER_FORWARD_MIB", 192, 1024));
+    snprintf(backBytes, sizeof backBytes, "%ldMiB", bufferSetting("LUMEX_BUFFER_BACK_MIB", 96, 1024));
+    snprintf(readaheadSecs, sizeof readaheadSecs, "%ld", bufferSetting("LUMEX_BUFFER_READAHEAD_SECS", 30, 120));
     check(mpv_set_option_string(self.mpv, "demuxer-max-bytes", forwardBytes), "demuxer forward buffer");
     check(mpv_set_option_string(self.mpv, "demuxer-max-back-bytes", backBytes), "demuxer back buffer");
     check(mpv_set_option_string(self.mpv, "demuxer-donate-buffer", "no"), "keep buffer limits separate");
@@ -2142,7 +2033,7 @@ static SEL editingShortcut(NSEvent *event) {
     check(mpv_set_option_string(self.mpv, "cache", "yes"), "enable buffering for local and remote media");
     check(mpv_set_option_string(self.mpv, "cache-secs", readaheadSecs), "cache readahead");
     check(mpv_set_option_string(self.mpv, "cache-on-disk", "no"), "keep the demuxer buffer in memory");
-    if (self.hosted) check(mpv_set_option_string(self.mpv, "pause", "yes"), "hold initial load");
+    check(mpv_set_option_string(self.mpv, "pause", "yes"), "hold initial load");
     // No cache-pause-initial/cache-pause-wait: like Windows, the startup hold (startupBufferReady)
     // already waits for ~3 s of buffer at launch, and mpv's own initial pause would add a second
     // multi-second stall to every cold seek.
@@ -2151,55 +2042,41 @@ static SEL editingShortcut(NSEvent *event) {
     // MKVs with indexed subtitle Cues otherwise walk back 10 s (mpv's default), jumping before
     // Lumex's 5 s resume preroll window and forcing a cold Drive round trip on resume.
     check(mpv_set_option_string(self.mpv, "demuxer-mkv-subtitle-preroll-secs-index", "4"), "subtitle preroll secs index");
-    if (self.hosted) {
-        check(mpv_set_option_string(self.mpv, "idle", "yes"), "reuse core");
-        check(mpv_set_option_string(self.mpv, "keep-open", "no"), "report EOF");
-        if (startArg.length) check(mpv_set_option_string(self.mpv, "start", startArg.UTF8String), "resume time");
-        if (title.length) check(mpv_set_option_string(self.mpv, "force-media-title", title.UTF8String), "movie title");
-    }
+    check(mpv_set_option_string(self.mpv, "idle", "yes"), "reuse core");
+    check(mpv_set_option_string(self.mpv, "keep-open", "no"), "report EOF");
     check(mpv_initialize(self.mpv), "initialize libmpv");
     mpv_request_log_messages(self.mpv, "warn");
     check(mpv_observe_property(self.mpv, 19, "demuxer-cache-state", MPV_FORMAT_NODE), "observe cache EOF");
     // Observe asynchronously: no blocking core API calls on the render thread.
-    check(mpv_observe_property(self.mpv, 1, self.hosted ? "playback-time" : "time-pos", MPV_FORMAT_DOUBLE), "observe time");
-    check(mpv_observe_property(self.mpv, 2, "audio-out-params", MPV_FORMAT_NODE), "observe audio");
+    check(mpv_observe_property(self.mpv, 1, "playback-time", MPV_FORMAT_DOUBLE), "observe time");
     check(mpv_observe_property(self.mpv, 3, "video-out-params", MPV_FORMAT_NODE), "observe video");
     check(mpv_observe_property(self.mpv, 4, "pause", MPV_FORMAT_FLAG), "observe pause");
     check(mpv_observe_property(self.mpv, 5, "fullscreen", MPV_FORMAT_FLAG), "observe fullscreen");
-    if (self.hosted) {
-        check(mpv_observe_property(self.mpv, 6, "duration", MPV_FORMAT_DOUBLE), "observe duration");
-        check(mpv_observe_property(self.mpv, 7, "aid", MPV_FORMAT_STRING), "observe audio track");
-        check(mpv_observe_property(self.mpv, 9, "volume", MPV_FORMAT_DOUBLE), "observe volume");
-        check(mpv_observe_property(self.mpv, 10, "mute", MPV_FORMAT_FLAG), "observe mute");
-        check(mpv_observe_property(self.mpv, 11, "seekable", MPV_FORMAT_FLAG), "observe seekable");
-        check(mpv_observe_property(self.mpv, 12, "media-title", MPV_FORMAT_STRING), "observe media title");
-        check(mpv_observe_property(self.mpv, 13, "sub-scale", MPV_FORMAT_DOUBLE), "observe sub scale");
-        check(mpv_observe_property(self.mpv, 8, "sub-pos", MPV_FORMAT_DOUBLE), "observe sub position");
-        check(mpv_observe_property(self.mpv, 14, "track-list", MPV_FORMAT_NODE), "observe track list");
-        check(mpv_observe_property(self.mpv, 34, "chapter-list", MPV_FORMAT_NODE), "observe chapters");
-        check(mpv_observe_property(self.mpv, 15, "paused-for-cache", MPV_FORMAT_FLAG), "observe buffering");
-        check(mpv_observe_property(self.mpv, 16, "cache-buffering-state", MPV_FORMAT_INT64), "observe buffer percent");
-        check(mpv_observe_property(self.mpv, 17, "user-data/lumex-sub-brightness", MPV_FORMAT_DOUBLE), "observe sub brightness");
-        check(mpv_observe_property(self.mpv, 18, "demuxer-cache-duration", MPV_FORMAT_DOUBLE), "observe cache duration");
-        check(mpv_observe_property(self.mpv, 30, "osd-dimensions", MPV_FORMAT_NODE), "observe render size");
-        check(mpv_observe_property(self.mpv, 31, "frame-drop-count", MPV_FORMAT_INT64), "observe dropped frames");
-        check(mpv_observe_property(self.mpv, 32, "decoder-frame-drop-count", MPV_FORMAT_INT64), "observe decoder drops");
-        check(mpv_observe_property(self.mpv, 33, "vo-delayed-frame-count", MPV_FORMAT_INT64), "observe late frames");
-        for (NSInteger i = 0; i < PictureCount; i++)
-            check(mpv_observe_property(self.mpv, 20 + i, PictureProperties[i].UTF8String, MPV_FORMAT_INT64), "observe picture");
-        NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
-        [nc addObserver:self selector:@selector(onObservedWindowChanged:) name:NSApplicationDidBecomeActiveNotification object:NSApp];
-        [nc addObserver:self selector:@selector(onObservedWindowChanged:) name:NSApplicationDidResignActiveNotification object:NSApp];
-    }
-    self.started = NSDate.date;
+    check(mpv_observe_property(self.mpv, 6, "duration", MPV_FORMAT_DOUBLE), "observe duration");
+    check(mpv_observe_property(self.mpv, 7, "aid", MPV_FORMAT_STRING), "observe audio track");
+    check(mpv_observe_property(self.mpv, 9, "volume", MPV_FORMAT_DOUBLE), "observe volume");
+    check(mpv_observe_property(self.mpv, 10, "mute", MPV_FORMAT_FLAG), "observe mute");
+    check(mpv_observe_property(self.mpv, 11, "seekable", MPV_FORMAT_FLAG), "observe seekable");
+    check(mpv_observe_property(self.mpv, 12, "media-title", MPV_FORMAT_STRING), "observe media title");
+    check(mpv_observe_property(self.mpv, 13, "sub-scale", MPV_FORMAT_DOUBLE), "observe sub scale");
+    check(mpv_observe_property(self.mpv, 8, "sub-pos", MPV_FORMAT_DOUBLE), "observe sub position");
+    check(mpv_observe_property(self.mpv, 14, "track-list", MPV_FORMAT_NODE), "observe track list");
+    check(mpv_observe_property(self.mpv, 34, "chapter-list", MPV_FORMAT_NODE), "observe chapters");
+    check(mpv_observe_property(self.mpv, 15, "paused-for-cache", MPV_FORMAT_FLAG), "observe buffering");
+    check(mpv_observe_property(self.mpv, 16, "cache-buffering-state", MPV_FORMAT_INT64), "observe buffer percent");
+    check(mpv_observe_property(self.mpv, 17, "user-data/lumex-sub-brightness", MPV_FORMAT_DOUBLE), "observe sub brightness");
+    check(mpv_observe_property(self.mpv, 18, "demuxer-cache-duration", MPV_FORMAT_DOUBLE), "observe cache duration");
+    check(mpv_observe_property(self.mpv, 30, "osd-dimensions", MPV_FORMAT_NODE), "observe render size");
+    check(mpv_observe_property(self.mpv, 31, "frame-drop-count", MPV_FORMAT_INT64), "observe dropped frames");
+    check(mpv_observe_property(self.mpv, 32, "decoder-frame-drop-count", MPV_FORMAT_INT64), "observe decoder drops");
+    check(mpv_observe_property(self.mpv, 33, "vo-delayed-frame-count", MPV_FORMAT_INT64), "observe late frames");
+    NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+    [nc addObserver:self selector:@selector(onObservedWindowChanged:) name:NSApplicationDidBecomeActiveNotification object:NSApp];
+    [nc addObserver:self selector:@selector(onObservedWindowChanged:) name:NSApplicationDidResignActiveNotification object:NSApp];
     // Events are drained when mpv signals them; the timer only runs time-based holds and checks.
     mpv_set_wakeup_callback(self.mpv, mpvWakeup, (__bridge void *)self);
     [self updateTickRate];
-    if (self.hosted) {
-        [self sendNotification:@"ready" params:@{ @"pid": @(getpid()) }];
-    }
-    if (media) [self command:@[@"loadfile", media]];
-    else if (!self.hosted) [self openFile:nil];
+    [self sendNotification:@"ready" params:@{ @"pid": @(getpid()) }];
 }
 - (void)hideTitlebarBackdropIn:(NSView *)root {
     // Only strip titlebar chrome; materials in the playback content belong to the HUD.
@@ -2256,36 +2133,6 @@ static SEL editingShortcut(NSEvent *event) {
     [app activateIgnoringOtherApps:YES];
     return NO;
 }
-- (BOOL)application:(NSApplication *)app openFile:(NSString *)filename {
-    if (!self.mpv || self.hosted) return NO;
-    [self command:@[@"loadfile", filename]];
-    return YES;
-}
-- (NSApplicationPresentationOptions)window:(NSWindow *)window
-        willUseFullScreenPresentationOptions:(NSApplicationPresentationOptions)options {
-    // Detach the native toolbar in fullscreen so it only appears with the menu
-    // bar at the screen edge, rather than covering the top of the movie.
-    return (options & ~(NSApplicationPresentationHideMenuBar | NSApplicationPresentationHideDock))
-        | NSApplicationPresentationFullScreen | NSApplicationPresentationAutoHideMenuBar
-        | NSApplicationPresentationAutoHideDock | NSApplicationPresentationAutoHideToolbar;
-}
-- (void)windowWillEnterFullScreen:(NSNotification *)notification { self.fullscreenTransition = YES; }
-- (void)windowWillExitFullScreen:(NSNotification *)notification { self.fullscreenTransition = YES; }
-- (void)windowDidEnterFullScreen:(NSNotification *)notification {
-    self.surface.layer.cornerRadius = 0;
-    self.enteredFullscreen = YES;
-    self.fullscreenTransition = NO;
-    [self command:@[@"set", @"fullscreen", @"yes"]];
-    [self sendStatusForce:YES];
-}
-- (void)windowDidExitFullScreen:(NSNotification *)notification {
-    self.surface.layer.cornerRadius = 0;
-    self.leftFullscreen = YES;
-    self.fullscreenTransition = NO;
-    if (self.hosted) [self.window setFrame:[self windowedFrameForScreen:self.window.screen] display:YES];
-    [self command:@[@"set", @"fullscreen", @"no"]];
-    [self sendStatusForce:YES];
-}
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender { return YES; }
 - (void)mpvDidWakeUp {
     if (atomic_exchange(&_drainQueued, true)) return;
@@ -2296,11 +2143,11 @@ static SEL editingShortcut(NSEvent *event) {
     });
 }
 /**
- * Startup and fullscreen holds, the self-test and the pre-macOS 14 HUD need ~30 Hz checks;
+ * Startup and fullscreen holds, the test snapshot and the pre-macOS 14 HUD need ~30 Hz checks;
  * otherwise the 0.25 s timer is enough for throttled status flushes and frame-health reports.
  */
 - (BOOL)needsFastTick {
-    if (self.fsExitAwaitingRender || self.testing || self.video.snapshotPath.length) return YES;
+    if (self.fsExitAwaitingRender || self.snapshotPath.length) return YES;
     if (self.hosted && self.startupTransition) return YES;
     if (@available(macOS 14.0, *)) return NO;
     return self.hud != nil;
@@ -2388,8 +2235,6 @@ static SEL editingShortcut(NSEvent *event) {
         }
         if (self.hosted && event->event_id == MPV_EVENT_FILE_LOADED) {
             [self applicationShouldHandleReopen:NSApp hasVisibleWindows:YES];
-            self.desiredFullscreen = YES;
-            [self applyFullscreen];
             if (!self.fullscreenTransition) {
                 [self command:@[@"set", @"fullscreen", @"yes"]];
             }
@@ -2440,22 +2285,15 @@ static SEL editingShortcut(NSEvent *event) {
         // A changed video filter or format can need new shaders; draw again before starting.
         if (self.hosted && event->event_id == MPV_EVENT_VIDEO_RECONFIG && self.startupTransition) [self cancelRenderSync:@"reconfig"];
         if (event->event_id == MPV_EVENT_GET_PROPERTY_REPLY && event->reply_userdata == FrameNumberReply) {
-            self.video.frameQueryPending = NO;
+            self.frameQueryPending = NO;
             mpv_event_property *property = event->data;
             if (event->error >= 0 && property && property->format == MPV_FORMAT_INT64 && property->data) {
-                int64_t frameNo = *(int64_t *)property->data;
-                if (frameNo > 0 && (NSUInteger)frameNo > self.video.colorfulFrames) {
-                    if (self.video.colorfulFrames > 0) self.video.moving = YES;
-                    self.video.colorfulFrames = (NSUInteger)frameNo;
-                    self.video.frames = (NSUInteger)frameNo;
-                }
+                self.snapshotFrame = MAX(self.snapshotFrame, *(int64_t *)property->data);
             }
         }
         if (event->event_id == MPV_EVENT_COMMAND_REPLY && event->reply_userdata == SnapshotCommand) {
-            self.video.snapshotPending = NO;
-            if (event->error >= 0 && [[NSFileManager defaultManager] fileExistsAtPath:self.video.snapshotPath]) {
-                self.video.captured = YES;
-            }
+            self.snapshotPending = NO;
+            if (event->error >= 0 && [NSFileManager.defaultManager fileExistsAtPath:self.snapshotPath]) self.snapshotWritten = YES;
         }
         if (event->event_id == MPV_EVENT_GET_PROPERTY_REPLY && event->reply_userdata > RenderSyncReply) {
             [self renderSyncReplied:event->reply_userdata - RenderSyncReply error:event->error];
@@ -2478,7 +2316,6 @@ static SEL editingShortcut(NSEvent *event) {
                 self.hasPosition = YES;
                 [self sendStatusForce:NO];
             }
-            if (event->reply_userdata == 2 && property->format == MPV_FORMAT_NODE) self.audioReady = YES;
             if (event->reply_userdata == 3 && property->format == MPV_FORMAT_NODE) {
                 self.videoReady = YES;
                 [self updateVideoAspect:(const mpv_node *)property->data];
@@ -2491,13 +2328,11 @@ static SEL editingShortcut(NSEvent *event) {
                 BOOL wasFs = self.mpvFullscreen;
                 BOOL nextFs = (*(int *)property->data) != 0;
                 self.mpvFullscreen = nextFs;
-                self.desiredFullscreen = nextFs;
                 self.fullscreenChangedAt = NSProcessInfo.processInfo.systemUptime;
                 if (self.startupTransition) {
                     self.startupLeftFullscreen = !nextFs;
                     [self cancelRenderSync:@"fs"];
                 }
-                [self applyFullscreen];
                 if (self.hosted && wasFs && !nextFs) {
                     self.fullscreenTransition = YES;
                     // The startup hold keeps the movie paused and redraws at the new size itself.
@@ -2614,11 +2449,6 @@ static SEL editingShortcut(NSEvent *event) {
                 self.subBrightness = *(double *)property->data;
                 [self sendStatusForce:NO];
             }
-            if (event->reply_userdata >= 20 && event->reply_userdata < 20 + (uint64_t)PictureCount && property->format == MPV_FORMAT_INT64) {
-                if (!self.picture) self.picture = [NSMutableDictionary dictionary];
-                self.picture[PictureProperties[event->reply_userdata - 20]] = @(*(int64_t *)property->data);
-                [self sendStatusForce:NO];
-            }
             if (event->reply_userdata >= 31 && event->reply_userdata <= 33 && property->format == MPV_FORMAT_INT64) {
                 int64_t count = *(int64_t *)property->data;
                 if (event->reply_userdata == 31) self.frameDrops = count;
@@ -2702,7 +2532,6 @@ static SEL editingShortcut(NSEvent *event) {
             if (end->error < 0) {
                 fprintf(stderr, "Playback failed: %s\n", mpv_error_string(end->error));
                 exitStatus = 1;
-                self.failureCode = 1;
                 [self finish];
                 return;
             }
@@ -2731,105 +2560,20 @@ static SEL editingShortcut(NSEvent *event) {
             self.styledWindow = win;
             [self attachWindowObservers:win];
         }
-        if (self.testing || self.video.snapshotPath.length) {
+        if (self.snapshotPath.length) {
             // Async only: on stop, mpv tears the video output down holding its core lock while the
             // VO waits on the main queue, so a synchronous call here would deadlock the helper.
-            if (!self.video.frameQueryPending) {
-                self.video.frameQueryPending = YES;
+            if (!self.frameQueryPending) {
+                self.frameQueryPending = YES;
                 mpv_get_property_async(self.mpv, FrameNumberReply, "estimated-frame-number", MPV_FORMAT_INT64);
             }
-            if (self.video.snapshotPath.length && !self.video.captured && !self.video.snapshotPending &&
-                self.video.colorfulFrames > 2) {
-                self.video.snapshotPending = YES;
-                const char *cmd[] = { "screenshot-to-file", self.video.snapshotPath.UTF8String, "video", NULL };
+            if (!self.snapshotWritten && !self.snapshotPending && self.snapshotFrame > 2) {
+                self.snapshotPending = YES;
+                const char *cmd[] = { "screenshot-to-file", self.snapshotPath.UTF8String, "video", NULL };
                 mpv_command_async(self.mpv, SnapshotCommand, cmd);
             }
         }
     }
-    if (!self.testing) return;
-    // HUD startup is outside the interaction test timeline.
-    if (!self.testReady) {
-        if (!self.hud || self.position < 0.6 || self.video.colorfulFrames < 15) return;
-        self.testReady = YES;
-        self.started = NSDate.date;
-    }
-    double elapsed = -self.started.timeIntervalSinceNow;
-    if (self.phase == 0 && elapsed > 2) {
-        self.results[@"nativeControlsLoaded"] = @(self.hud != nil);
-        self.results[@"initialVideo"] = @(self.video.colorfulFrames > 10 && self.video.moving);
-        self.results[@"audioOutputConfigured"] = @(self.audioReady);
-        self.results[@"playbackClockAdvances"] = @(self.position > 0.5);
-        [self.window setContentSize:NSMakeSize(960, 540)];
-        self.checkpointFrames = self.video.colorfulFrames;
-        self.phase++;
-    } else if (self.phase == 1 && elapsed > 3) {
-        self.results[@"rendersAfterResize"] = @(self.video.colorfulFrames > self.checkpointFrames + 5);
-        [self testPointerAt:NSMakePoint(46, 26) type:NSEventTypeMouseMoved];
-        self.phase++;
-    } else if (self.phase == 2 && elapsed > 3.2) {
-        NSButton *minimize = [self.window standardWindowButton:NSWindowMiniaturizeButton];
-        self.results[@"nativeWindowButtons"] = @(!minimize.hidden && !minimize.superview.hidden);
-        [minimize performClick:nil];
-        self.phase++;
-    } else if (self.phase == 3 && elapsed > 3.4) {
-        // Native minimize was dispatched through the standard AppKit button.
-        self.phase++;
-    } else if (self.phase == 4 && elapsed > 4) {
-        self.results[@"minimized"] = @(self.window.miniaturized);
-        [self applicationShouldHandleReopen:NSApp hasVisibleWindows:NO];
-        self.phase++;
-    } else if (self.phase == 5 && elapsed > 5) {
-        self.results[@"reopenRestoresWindow"] = @(!self.window.miniaturized && self.window.keyWindow);
-        [self fullscreen:nil];
-        self.phase++;
-    } else if (self.phase == 6 && elapsed > 7) {
-        self.results[@"enteredFullscreen"] = @(self.enteredFullscreen);
-        if (self.window.styleMask & NSWindowStyleMaskFullScreen) [self fullscreen:nil];
-        self.phase++;
-    } else if (self.phase == 7 && elapsed > 9 && self.leftFullscreen) {
-        [self testPointerAt:self.testPlayPoint type:NSEventTypeMouseMoved];
-        self.phase++;
-    } else if (self.phase == 8 && elapsed > 9.2) {
-        [self testPointerAt:self.testPlayPoint type:NSEventTypeLeftMouseDown];
-        self.phase++;
-    } else if (self.phase == 9 && elapsed > 9.4) {
-        [self testPointerAt:self.testPlayPoint type:NSEventTypeLeftMouseUp];
-        self.phase++;
-    } else if (self.phase == 10 && elapsed > 9.8) {
-        self.results[@"luaPlayButtonPauses"] = @(self.paused);
-        self.pausePosition = self.position;
-        self.phase++;
-    } else if (self.phase == 11 && elapsed > 10.8) {
-        self.results[@"pausePreservesPosition"] = @(self.paused && fabs(self.position-self.pausePosition) < 0.15);
-        [self testPointerAt:NSMakePoint(100, 100) type:NSEventTypeMouseMoved];
-        self.phase++;
-    } else if (self.phase == 12 && elapsed > 11) {
-        [self testPointerAt:self.testPlayPoint type:NSEventTypeMouseMoved];
-        self.phase++;
-    } else if (self.phase == 13 && elapsed > 11.2) {
-        [self testPointerAt:self.testPlayPoint type:NSEventTypeLeftMouseDown];
-        self.checkpointFrames = self.video.colorfulFrames;
-        self.phase++;
-    } else if (self.phase == 14 && elapsed > 11.4) {
-        [self testPointerAt:self.testPlayPoint type:NSEventTypeLeftMouseUp];
-        self.phase++;
-    } else if (self.phase == 15 && elapsed > 13.5) {
-        self.results[@"nativeWindowFrame"] = @((self.window.styleMask & NSWindowStyleMaskTitled) && (self.window.styleMask & NSWindowStyleMaskFullSizeContentView));
-        self.results[@"exitedFullscreen"] = @(self.leftFullscreen);
-        self.results[@"rendersAfterResume"] = @(self.video.colorfulFrames > self.checkpointFrames + 5 && self.position > self.pausePosition + 0.5);
-        self.results[@"videoOutputConfigured"] = @(self.videoReady);
-        self.results[@"snapshotWritten"] = @(self.video.captured);
-        BOOL passed = YES;
-        for (NSNumber *result in self.results.allValues) passed &= result.boolValue;
-        NSData *json = [NSJSONSerialization dataWithJSONObject:self.results options:NSJSONWritingPrettyPrinted error:nil];
-        if (self.reportPath) [json writeToFile:self.reportPath atomically:YES];
-        puts([[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding].UTF8String);
-        exitStatus = passed ? 0 : 1;
-        [self finish];
-    }
-}
-- (void)windowWillClose:(NSNotification *)notification {
-    if (self.hosted) [self finish];
 }
 - (void)applicationWillTerminate:(NSNotification *)notification { [self shutdown]; }
 - (void)shutdown {
@@ -2852,10 +2596,6 @@ static SEL editingShortcut(NSEvent *event) {
         close(self.rpcFd);
         self.rpcFd = -1;
     }
-    if (self.window) {
-        self.window.delegate = nil;
-        [self.window close];
-    }
     if (self.mpv) {
         mpv_handle *mpv = self.mpv;
         mpv_set_wakeup_callback(mpv, NULL, NULL);
@@ -2876,7 +2616,6 @@ static void mpvWakeup(void *ctx) { [(__bridge Prototype *)ctx mpvDidWakeUp]; }
 
 int main(int argc, const char **argv) {
     signal(SIGPIPE, SIG_IGN);
-    BOOL hosted = NO;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--verify-sandbox-deny") == 0 && i + 1 < argc) {
             // Security regression helper: attempts open() only, never reads contents.
@@ -2894,13 +2633,10 @@ int main(int argc, const char **argv) {
             printf("ERRNO=%d (%s)\n", err, strerror(err));
             return 2;
         }
-        if (strcmp(argv[i], "--ipc-socket") == 0) {
-            hosted = YES;
-        }
     }
     @autoreleasepool {
         NSApplication *app = NSApplication.sharedApplication;
-        [app setActivationPolicy:hosted ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular];
+        [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
         Prototype *delegate = [Prototype new];
         app.delegate = delegate;
         [app run];

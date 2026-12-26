@@ -1,6 +1,7 @@
 // TV Sharing (DLNA) settings: sanitizing, persistence and updates.
 import * as fs from "fs";
 import { normalizeMac } from "./lan-mac";
+import { isRfc1918Ipv4, parseIpv4Octets } from "./lan-network";
 import { DlnaAllowedDevice, DlnaBlockedDevice, DlnaSettings } from "../shared/types";
 import { getDlnaSettingsPath, utcNowIso } from "./config";
 import { readJsonFile, writeJsonAtomic } from "./json-file";
@@ -14,6 +15,7 @@ const DEFAULT_DLNA_SETTINGS: DlnaSettings = {
   selectedPaths: [],
   idleTimeoutMinutes: 30,
   maxBitrateMbps: 0,
+  maxResolution: 0,
   startAtSeconds: 0,
   resumeFromProgress: false,
   burnImageSubtitles: true,
@@ -21,23 +23,8 @@ const DEFAULT_DLNA_SETTINGS: DlnaSettings = {
   blockedIps: [],
 };
 
-let dlnaSettings: DlnaSettings = {
-  ...DEFAULT_DLNA_SETTINGS,
-  allowedIps: [],
-  blockedIps: [],
-};
+let dlnaSettings: DlnaSettings = { ...DEFAULT_DLNA_SETTINGS };
 let dlnaSettingsLoaded = false;
-
-function isValidLanIpString(ip: unknown): ip is string {
-  if (typeof ip !== "string") return false;
-  const trimmed = ip.trim();
-  const parts = trimmed.split(".").map((n) => Number(n));
-  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
-  if (parts[0] === 10) return true;
-  if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
-  if (parts[0] === 192 && parts[1] === 168) return true;
-  return false;
-}
 
 function sanitizeDlnaName(raw: unknown): string {
   if (typeof raw !== "string") return DEFAULT_DLNA_SETTINGS.name;
@@ -91,60 +78,57 @@ function sanitizeSelectedPaths(raw: unknown): string[] {
   return out;
 }
 
-function sanitizeAllowedDevices(raw: unknown): DlnaAllowedDevice[] {
+/** The shared part of allowed and blocked devices: one entry per LAN address. `build` adds its own date. */
+function sanitizeDevices<T>(raw: unknown, build: (device: Omit<DlnaAllowedDevice, "addedAt">, rec: Record<string, unknown>) => T): T[] {
   if (!Array.isArray(raw)) return [];
   const seen = new Set<string>();
-  const out: DlnaAllowedDevice[] = [];
+  const out: T[] = [];
   for (const item of raw) {
     if (!item || typeof item !== "object" || Array.isArray(item)) continue;
     const rec = item as Record<string, unknown>;
-    if (!isValidLanIpString(rec.ip)) continue;
-    const ip = rec.ip.trim();
-    if (seen.has(ip)) continue;
+    const ip = typeof rec.ip === "string" ? parseIpv4Octets(rec.ip)?.join(".") : undefined;
+    if (!ip || !isRfc1918Ipv4(ip) || seen.has(ip)) continue;
     seen.add(ip);
-    const entry: DlnaAllowedDevice = {
-      ip,
-      addedAt: typeof rec.addedAt === "string" && rec.addedAt ? rec.addedAt : utcNowIso(),
-    };
     const mac = normalizeMac(rec.mac);
-    if (mac) entry.mac = mac;
-    if (typeof rec.label === "string" && rec.label.trim()) {
-      entry.label = rec.label.trim().slice(0, 64);
-    }
-    if (typeof rec.userAgent === "string" && rec.userAgent.trim()) {
-      entry.userAgent = rec.userAgent.trim().slice(0, 200);
-    }
-    out.push(entry);
+    const label = typeof rec.label === "string" ? rec.label.trim().slice(0, 64) : "";
+    const userAgent = typeof rec.userAgent === "string" ? rec.userAgent.trim().slice(0, 200) : "";
+    out.push(build({ ip, ...(mac ? { mac } : {}), ...(label ? { label } : {}), ...(userAgent ? { userAgent } : {}) }, rec));
   }
   return out;
 }
 
+const savedTime = (value: unknown): string => typeof value === "string" && value ? value : utcNowIso();
+
+function sanitizeAllowedDevices(raw: unknown): DlnaAllowedDevice[] {
+  return sanitizeDevices(raw, (device, rec) => ({ ...device, addedAt: savedTime(rec.addedAt) }));
+}
+
 function sanitizeBlockedDevices(raw: unknown): DlnaBlockedDevice[] {
-  if (!Array.isArray(raw)) return [];
-  const seen = new Set<string>();
-  const out: DlnaBlockedDevice[] = [];
-  for (const item of raw) {
-    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-    const rec = item as Record<string, unknown>;
-    if (!isValidLanIpString(rec.ip)) continue;
-    const ip = rec.ip.trim();
-    if (seen.has(ip)) continue;
-    seen.add(ip);
-    const entry: DlnaBlockedDevice = {
-      ip,
-      blockedAt: typeof rec.blockedAt === "string" && rec.blockedAt ? rec.blockedAt : utcNowIso(),
-    };
-    const mac = normalizeMac(rec.mac);
-    if (mac) entry.mac = mac;
-    if (typeof rec.label === "string" && rec.label.trim()) {
-      entry.label = rec.label.trim().slice(0, 64);
-    }
-    if (typeof rec.userAgent === "string" && rec.userAgent.trim()) {
-      entry.userAgent = rec.userAgent.trim().slice(0, 200);
-    }
-    out.push(entry);
+  return sanitizeDevices(raw, (device, rec) => ({ ...device, blockedAt: savedTime(rec.blockedAt) }));
+}
+
+const BOOLEAN_KEYS = [
+  "requireApproval", "cleanedOnly", "deepCleanedOnly", "selectedOnly", "resumeFromProgress", "burnImageSubtitles",
+] as const;
+
+/** `base` with every setting present in `raw` cleaned and applied; the rest stays as it was. */
+function withDlnaSettings(base: DlnaSettings, raw: unknown): DlnaSettings {
+  const next = { ...base };
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return next;
+  const values = raw as Record<string, unknown>;
+  for (const key of BOOLEAN_KEYS) {
+    const value = values[key];
+    if (typeof value === "boolean") next[key] = value;
   }
-  return out;
+  if (values.name !== undefined) next.name = sanitizeDlnaName(values.name);
+  if (values.selectedPaths !== undefined) next.selectedPaths = sanitizeSelectedPaths(values.selectedPaths);
+  if (values.idleTimeoutMinutes !== undefined) next.idleTimeoutMinutes = sanitizeIdleTimeoutMinutes(values.idleTimeoutMinutes);
+  if (values.maxResolution !== undefined) next.maxResolution = sanitizeDlnaMaxResolution(values.maxResolution);
+  if (values.maxBitrateMbps !== undefined) next.maxBitrateMbps = sanitizeMaxBitrateMbps(values.maxBitrateMbps);
+  if (values.startAtSeconds !== undefined) next.startAtSeconds = sanitizeStartAtSeconds(values.startAtSeconds);
+  if (values.allowedIps !== undefined) next.allowedIps = sanitizeAllowedDevices(values.allowedIps);
+  if (values.blockedIps !== undefined) next.blockedIps = sanitizeBlockedDevices(values.blockedIps);
+  return next;
 }
 
 function saveDlnaSettings(): void {
@@ -160,32 +144,8 @@ function saveDlnaSettings(): void {
 }
 
 export function loadDlnaSettings(): void {
-  const raw = readJsonFile<Record<string, unknown>>(getDlnaSettingsPath());
+  dlnaSettings = withDlnaSettings(DEFAULT_DLNA_SETTINGS, readJsonFile<unknown>(getDlnaSettingsPath()));
   dlnaSettingsLoaded = true;
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    dlnaSettings = {
-      ...DEFAULT_DLNA_SETTINGS,
-      allowedIps: [],
-      blockedIps: [],
-    };
-    return;
-  }
-  dlnaSettings = {
-    name: sanitizeDlnaName(raw.name),
-    requireApproval: typeof raw.requireApproval === "boolean" ? raw.requireApproval : DEFAULT_DLNA_SETTINGS.requireApproval,
-    cleanedOnly: typeof raw.cleanedOnly === "boolean" ? raw.cleanedOnly : DEFAULT_DLNA_SETTINGS.cleanedOnly,
-    deepCleanedOnly: typeof raw.deepCleanedOnly === "boolean" ? raw.deepCleanedOnly : DEFAULT_DLNA_SETTINGS.deepCleanedOnly,
-    selectedOnly: typeof raw.selectedOnly === "boolean" ? raw.selectedOnly : DEFAULT_DLNA_SETTINGS.selectedOnly,
-    selectedPaths: sanitizeSelectedPaths(raw.selectedPaths),
-    idleTimeoutMinutes: sanitizeIdleTimeoutMinutes(raw.idleTimeoutMinutes),
-    maxBitrateMbps: sanitizeMaxBitrateMbps(raw.maxBitrateMbps),
-    maxResolution: sanitizeDlnaMaxResolution(raw.maxResolution),
-    startAtSeconds: sanitizeStartAtSeconds(raw.startAtSeconds),
-    resumeFromProgress: typeof raw.resumeFromProgress === "boolean" ? raw.resumeFromProgress : DEFAULT_DLNA_SETTINGS.resumeFromProgress,
-    burnImageSubtitles: typeof raw.burnImageSubtitles === "boolean" ? raw.burnImageSubtitles : DEFAULT_DLNA_SETTINGS.burnImageSubtitles,
-    allowedIps: sanitizeAllowedDevices(raw.allowedIps),
-    blockedIps: sanitizeBlockedDevices(raw.blockedIps),
-  };
 }
 
 export function getDlnaSettings(): DlnaSettings {
@@ -200,50 +160,7 @@ export function getDlnaSettings(): DlnaSettings {
 
 export function updateDlnaSettings(patch: Partial<DlnaSettings>): DlnaSettings {
   if (!dlnaSettingsLoaded) loadDlnaSettings();
-  if (patch && typeof patch === "object") {
-    if ("name" in patch && patch.name !== undefined) {
-      dlnaSettings.name = sanitizeDlnaName(patch.name);
-    }
-    if ("requireApproval" in patch && typeof patch.requireApproval === "boolean") {
-      dlnaSettings.requireApproval = patch.requireApproval;
-    }
-    if ("deepCleanedOnly" in patch && typeof patch.deepCleanedOnly === "boolean") {
-      dlnaSettings.deepCleanedOnly = patch.deepCleanedOnly;
-    }
-    if ("cleanedOnly" in patch && typeof patch.cleanedOnly === "boolean") {
-      dlnaSettings.cleanedOnly = patch.cleanedOnly;
-    }
-    if ("selectedOnly" in patch && typeof patch.selectedOnly === "boolean") {
-      dlnaSettings.selectedOnly = patch.selectedOnly;
-    }
-    if ("selectedPaths" in patch && patch.selectedPaths !== undefined) {
-      dlnaSettings.selectedPaths = sanitizeSelectedPaths(patch.selectedPaths);
-    }
-    if ("idleTimeoutMinutes" in patch && patch.idleTimeoutMinutes !== undefined) {
-      dlnaSettings.idleTimeoutMinutes = sanitizeIdleTimeoutMinutes(patch.idleTimeoutMinutes);
-    }
-    if ("maxResolution" in patch && patch.maxResolution !== undefined) {
-      dlnaSettings.maxResolution = sanitizeDlnaMaxResolution(patch.maxResolution);
-    }
-    if ("maxBitrateMbps" in patch && patch.maxBitrateMbps !== undefined) {
-      dlnaSettings.maxBitrateMbps = sanitizeMaxBitrateMbps(patch.maxBitrateMbps);
-    }
-    if ("startAtSeconds" in patch && patch.startAtSeconds !== undefined) {
-      dlnaSettings.startAtSeconds = sanitizeStartAtSeconds(patch.startAtSeconds);
-    }
-    if ("resumeFromProgress" in patch && typeof patch.resumeFromProgress === "boolean") {
-      dlnaSettings.resumeFromProgress = patch.resumeFromProgress;
-    }
-    if ("burnImageSubtitles" in patch && typeof patch.burnImageSubtitles === "boolean") {
-      dlnaSettings.burnImageSubtitles = patch.burnImageSubtitles;
-    }
-    if ("allowedIps" in patch && patch.allowedIps !== undefined) {
-      dlnaSettings.allowedIps = sanitizeAllowedDevices(patch.allowedIps);
-    }
-    if ("blockedIps" in patch && patch.blockedIps !== undefined) {
-      dlnaSettings.blockedIps = sanitizeBlockedDevices(patch.blockedIps);
-    }
-  }
+  dlnaSettings = withDlnaSettings(dlnaSettings, patch);
   saveDlnaSettings();
   return getDlnaSettings();
 }

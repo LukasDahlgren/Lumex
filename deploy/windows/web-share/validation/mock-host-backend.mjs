@@ -1,25 +1,17 @@
 #!/usr/bin/env node
 /**
  * Mock Lumex Desktop playback listener for Phase 2 Windows hosting offline validation.
- * Binds strictly to loopback (default 127.0.0.1:47102) and requires the separate
- * Gateway -> Lumex service key (`X-Lumex-Service-Key`).
+ * Binds strictly to loopback (default 127.0.0.1:47102) and requires the
+ * gateway's signed context on every request, as the app does (gateway/src/proof.mjs).
  */
-import crypto from "node:crypto";
 import http from "node:http";
 import { fileURLToPath } from "node:url";
+import { REVOKE_PATH, verifyContext, verifyRevoke } from "../../../../gateway/src/proof.mjs";
 
 const SAMPLE_MEDIA = Buffer.from(
   "LUMEX-OFFLINE-MEDIA-FIXTURE-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-END",
   "utf8",
 );
-
-function timingSafeEqualStr(a, b) {
-  if (typeof a !== "string" || typeof b !== "string") return false;
-  const bufA = Buffer.from(a, "utf8");
-  const bufB = Buffer.from(b, "utf8");
-  if (bufA.length !== bufB.length) return false;
-  return crypto.timingSafeEqual(bufA, bufB);
-}
 
 function sendJson(res, status, payload, extraHeaders = {}) {
   const body = Buffer.from(JSON.stringify(payload), "utf8");
@@ -65,7 +57,14 @@ export function createMockHostBackend({
   const receivedRequests = [];
   let mediaStreamStarts = 0;
 
-  const server = http.createServer((req, res) => {
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = Buffer.concat(chunks).toString("utf8");
+    if (req.url === REVOKE_PATH) {
+      res.writeHead(verifyRevoke(serviceKey, req.headers, body, { nowMs: Date.now() }) ? 204 : 403);
+      return res.end();
+    }
     const url = new URL(req.url || "/", `http://${host}:${port}`);
     const record = {
       method: req.method,
@@ -80,13 +79,12 @@ export function createMockHostBackend({
       return sendJson(res, 503, { ok: false, error: "unavailable" });
     }
 
-    // 1. Require dedicated Gateway -> Lumex service credential (loopback alone is insufficient).
-    const providedKey = req.headers["x-lumex-service-key"];
-    if (typeof providedKey !== "string" || !timingSafeEqualStr(providedKey, serviceKey)) {
+    // Loopback alone is not enough: the gateway signs who is asking for what.
+    if (!verifyContext(serviceKey, req.headers, { method: req.method, target: req.url, body, nowMs: Date.now() })) {
       return sendJson(res, 403, { ok: false, error: "forbidden" });
     }
 
-    // 2. Reject leaked browser credentials or edge keys (gateway must never forward them).
+    // Reject leaked browser credentials or edge keys (gateway must never forward them).
     for (const forbidden of ["cookie", "authorization", "x-lumex-edge-key", "x-lumex-csrf"]) {
       if (req.headers[forbidden] !== undefined) {
         return sendJson(res, 400, {
@@ -95,15 +93,6 @@ export function createMockHostBackend({
           detail: `forbidden_forwarded_header:${forbidden}`,
         });
       }
-    }
-
-    // 3. Require authenticated viewer session context headers from gateway.
-    const sessionId = req.headers["x-lumex-session-id"];
-    const profileId = req.headers["x-lumex-profile-id"];
-    const role = req.headers["x-lumex-role"];
-    const expiresAt = Number(req.headers["x-lumex-session-expires"]);
-    if (!sessionId || profileId !== "shared" || role !== "viewer" || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
-      return sendJson(res, 401, { ok: false, error: "unauthenticated" });
     }
 
     if (req.method === "GET" && url.pathname === "/") {
@@ -152,20 +141,15 @@ export function createMockHostBackend({
     }
 
     if (req.method === "POST" && (url.pathname === "/api/favorite" || url.pathname === "/api/watchlist")) {
-      const chunks = [];
-      req.on("data", (c) => chunks.push(c));
-      req.on("end", () => {
-        try {
-          const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-          if (typeof parsed.movieId !== "string" || typeof parsed.on !== "boolean") {
-            return sendJson(res, 400, { ok: false, error: "bad_request" });
-          }
-          return sendJson(res, 200, { ok: true, movieId: parsed.movieId, on: parsed.on });
-        } catch {
+      try {
+        const parsed = JSON.parse(body);
+        if (typeof parsed.movieId !== "string" || typeof parsed.on !== "boolean") {
           return sendJson(res, 400, { ok: false, error: "bad_request" });
         }
-      });
-      return;
+        return sendJson(res, 200, { ok: true, movieId: parsed.movieId, on: parsed.on });
+      } catch {
+        return sendJson(res, 400, { ok: false, error: "bad_request" });
+      }
     }
 
     const mediaMatch = /^\/s\/([A-Za-z0-9_-]{16,128})\/(media|file)\/([A-Za-z0-9_-]{1,128})$/.exec(url.pathname);

@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
+const { mediaCache } = require("./helpers/media-cache.cjs");
 const { waitFor } = require("./helpers/wait-for.cjs");
 const { after, test } = require("node:test");
 
@@ -372,11 +373,11 @@ test("matroskaOffsetForTime resolves resume clusters and PlaybackRangeCache pref
   const cache = new PlaybackRangeCache(open, "movie.mkv", undefined, undefined, 64 * 1024);
   t.after(() => cache.dispose());
   const stored = new Map();
-  const shared = {
+  const shared = mediaCache({
     size: seekable.length,
     read: async (kind, offset) => stored.get(kind + offset),
     write: (kind, offset, data) => stored.set(kind + offset, Buffer.from(data)),
-  };
+  });
   const ok = await cache.prefetch({ startSec: 20, windowBytes: 512 * 1024, shared });
   assert.equal(ok, true);
   assert.equal(ranges.length, 3, `expected bounded header, Cues, and resume window requests; got ${JSON.stringify(ranges)}`);
@@ -405,13 +406,13 @@ test("matroskaOffsetForTime resolves resume clusters and PlaybackRangeCache pref
   const next = new PlaybackRangeCache(open, "movie.mkv", undefined, undefined, 64 * 1024);
   t.after(() => next.dispose());
   const resumeGate = Promise.withResolvers();
-  const restoring = next.prefetch({ startSec: 20, windowBytes: 512 * 1024, shared: {
+  const restoring = next.prefetch({ startSec: 20, windowBytes: 512 * 1024, shared: mediaCache({
     ...shared,
     read: async (kind, offset) => {
       if (kind === "resume") await resumeGate.promise;
       return stored.get(kind + offset);
     },
-  } });
+  }) });
   assert.deepEqual(await readHead(t, next, 4096), headBody);
   assert.deepEqual(await readRange(t, next, clusterOffset, clusterOffset + 4095, resumeGate.resolve), resumeBody);
   assert.ok(await restoring);
@@ -498,11 +499,11 @@ test("immediate Play joins shared header and start reads instead of racing them 
   const cachedLength = 4 * head;
   const { open, ranges } = await backend(t, data);
   const objects = new Map();
-  const shared = {
+  const shared = mediaCache({
     size: data.length,
     read: async kind => objects.get(kind),
     write: (kind, _offset, bytes) => objects.set(kind, Buffer.from(bytes)),
-  };
+  });
   const target = { startSec: 0, windowBytes: cachedLength, shared };
   const cold = new PlaybackRangeCache(open, "fixture.mp4", undefined, undefined, head);
   assert.ok(await cold.prefetch(target));
@@ -547,11 +548,10 @@ test("a stalled shared header falls back to one bounded provider fill for Play",
   const cache = new PlaybackRangeCache(open, "fixture.mp4", undefined, undefined, 64 * 1024);
   t.after(() => cache.dispose());
   let pending;
-  const prefetch = cache.prefetch({ startSec: 0, windowBytes: 0, shared: {
+  const prefetch = cache.prefetch({ startSec: 0, windowBytes: 0, shared: mediaCache({
     size: data.length,
     read(_kind, _offset, _max, signal) { pending = signal; return new Promise(() => {}); },
-    write() {},
-  } });
+  }) });
   assert.deepEqual(await readHead(t, cache, 4096), data.subarray(0, 4096));
   assert.ok(pending.aborted);
   assert.ok(await prefetch);
@@ -565,11 +565,11 @@ async function sharedStartFixture(t, head) {
   const { open, ranges } = await backend(t, data);
   const objects = new Map();
   const writes = [];
-  const shared = {
+  const shared = mediaCache({
     size: data.length,
     read: async kind => objects.get(kind),
     write: (kind, _offset, bytes) => { writes.push(kind); objects.set(kind, Buffer.from(bytes)); },
-  };
+  });
   const target = { startSec: 0, windowBytes: cachedLength, shared };
   const cold = new PlaybackRangeCache(open, "fixture.mp4", undefined, undefined, head);
   assert.ok(await cold.prefetch(target));

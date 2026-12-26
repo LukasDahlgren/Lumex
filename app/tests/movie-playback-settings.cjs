@@ -25,13 +25,8 @@ test('movie preferences survive reload, merge changes and stay isolated', () => 
     assert.deepEqual(settings.readMoviePlaybackSettings('movie-b'), { subtitleTrack: '3' });
     assert.deepEqual(settings.readMoviePlaybackSettings('new-movie'), {});
     assert.deepEqual(settings.validMovieSettings({ audioTrack: '2', subScale: Infinity, subBrightness: -1 }), {});
-    settings.saveMoviePlaybackSettings('movie-a', { picture: { brightness: 3, contrast: 0, gamma: 10, saturation: -5 } });
-    assert.deepEqual(settings.readMoviePlaybackSettings('movie-a').picture, { brightness: 3, contrast: 0, gamma: 10, saturation: -5 });
-    // A partial picture fills in neutral values; out-of-range and fractional values are dropped.
-    assert.deepEqual(settings.validMovieSettings({ picture: { gamma: 12, contrast: 101, saturation: 1.5 } }).picture,
-      { brightness: 0, contrast: 0, gamma: 12, saturation: 0 });
-    assert.deepEqual(settings.validMovieSettings({ picture: { gamma: '5' } }), {});
-    assert.deepEqual(settings.validMovieSettings({ picture: [1, 2] }), {});
+    // Settings saved before the picture sliders were removed still load, without them.
+    assert.deepEqual(settings.validMovieSettings({ subScale: 2, picture: { brightness: 3, gamma: 10 } }), { subScale: 2 });
   } finally {
     Module._load = original;
     delete require.cache[file];

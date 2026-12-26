@@ -24,6 +24,9 @@ import path from "node:path";
 import type { AddressInfo } from "node:net";
 import { diagnosticLog } from "./diagnostic-log";
 import { encodeRemotePath, getDataDir } from "./config";
+import { writeJsonAtomicOrThrow } from "./json-file";
+import { parseQuality } from "./web-share-hls-playlist";
+import { MOVIE_ID_RE } from "./web-share-sanitize";
 import type { BrowserLibrary, BrowserMovie, BrowserMovieInfo } from "../shared/web-share-browser";
 import type {
   EpisodeInfo,
@@ -46,7 +49,6 @@ const COOKIE_REMEMBER = "__Host-lumex_remember";
 const COOKIE_PRELOGIN = "__Host-lumex_prelogin";
 const CSRF_HEADER = "x-lumex-csrf";
 const REMOTE_PATH_PREFIX = "remote/";
-const MOVIE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const ART_KIND_RE = /^(?:backdrop(?:-[1-4])?|card-backdrop|logo)$/;
 const RANGE_RE = /^bytes=(?:\d{1,15}-\d{0,15}|-\d{1,15})$/;
 const BYTE_RANGE_PARSE_RE = /^bytes=(\d{1,15})-(\d{0,15})$/;
@@ -55,11 +57,12 @@ const LEASE_HEARTBEAT_MS = 15_000;
 const PROGRESS_MIN_INTERVAL_MS = 5_000;
 const REQUEST_TIMEOUT_MS = 20_000;
 const STREAM_HEADER_TIMEOUT_MS = 25_000;
+/** What the player may see of the host's answer to a media request. */
+const MEDIA_HEADERS = ["content-type", "content-length", "content-range", "accept-ranges", "etag", "last-modified"] as const;
 const HLS_HEADER_TIMEOUT_MS = 60_000;
 const QUALITY_CHECK_MS = 15_000; // the gateway gives up on the host after the same time
 const LEASE_HEAD_CACHE_BYTES = 1024 * 1024; // 1 MiB in-memory head buffer per active lease
 const LEASE_TAIL_CACHE_BYTES = 512 * 1024;  // 512 KiB in-memory tail buffer for MKV Cues / MP4 moov
-const CUSTOM_BITRATE_RE = /^([1-9]\d{0,2})mbps$/;
 const HLS_SUBPATH_RE = /^hls\/([A-Za-z0-9._/-]+)$/;
 const MAX_JSON_BYTES = 8 * 1024 * 1024;
 const MAX_LOGIN_HTML_BYTES = 256 * 1024;
@@ -162,12 +165,7 @@ export interface RemotePlayerStreams {
 
 /** Valid in-player remote stream quality: "original", "1080p", "720p", or "<2..100>mbps". */
 export function isValidRemoteStreamQuality(value: unknown): value is string {
-  if (typeof value !== "string") return false;
-  if (value === "original" || value === "1080p" || value === "720p") return true;
-  const m = CUSTOM_BITRATE_RE.exec(value);
-  if (!m) return false;
-  const mbps = Number(m[1]);
-  return Number.isInteger(mbps) && mbps >= 2 && mbps <= 100;
+  return typeof value === "string" && value !== "" && value !== "auto" && parseQuality(value) !== null;
 }
 
 interface LoopbackStreamEntry {
@@ -703,10 +701,7 @@ export class RemoteHostManager {
       } : {}),
     };
     try {
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), { encoding: "utf8", mode: 0o600 });
-      fs.renameSync(tmp, file);
+      writeJsonAtomicOrThrow(file, payload, { mode: 0o600 });
       this.storedCookie = enc ? this.rememberCookie : "";
       this.storedCookieEnc = this.rememberCookie ? enc : "";
     } catch (err) {
@@ -2450,52 +2445,26 @@ export class RemoteHostManager {
       wakeWaiters(true);
     };
 
-    const fetchHead = (allowRetry: boolean): Promise<void> => new Promise((resolve) => {
-      if (lease.released || !this.origin) {
-        failHead();
+    lease.headWarmPromise = new Promise((resolve) => {
+      const giveUp = () => { failHead(); resolve(); };
+      const onError = () => {
+        if (!head.done && !lease.released) this.noteFailure();
+        if (!head.done) failHead();
         resolve();
-        return;
-      }
-      const sent = this.sentCookies();
-      const upPath = `/s/${lease.remoteToken}/file/${lease.movieId}`;
-      const parsed = new URL(upPath, this.origin);
-      const isHttps = parsed.protocol === "https:";
-      const mod = isHttps ? https : http;
-      const upReq = mod.request(
-        {
-          protocol: parsed.protocol,
-          hostname: parsed.hostname,
-          port: parsed.port || (isHttps ? 443 : 80),
-          method: "GET",
-          path: parsed.pathname,
-          agent: isHttps ? this.httpsAgent : this.httpAgent,
-          headers: {
-            Cookie: sent.header,
-            "Accept-Encoding": "identity",
-            Range: `bytes=0-${LEASE_HEAD_CACHE_BYTES - 1}`,
-          },
-          timeout: STREAM_HEADER_TIMEOUT_MS,
-        },
-        (upRes) => {
-          this.onStreamHeaders(upReq, upRes, sent, lease);
-
-          const status = upRes.statusCode || 502;
-          if ((status === 401 || status === 403) && allowRetry && !lease.released) {
-            upRes.resume();
-            void (async () => {
-              if (status === 401) await this.ensureSession(sent.session);
-              const renewed = await this.renewRemoteStreamToken(lease);
-              if (renewed) await fetchHead(false);
-              else failHead();
-              resolve();
-            })();
-            return;
-          }
-
-          if (lease.released || (status !== 206 && status !== 200)) {
+      };
+      this.requestFromHost(lease, {
+        path: `file/${lease.movieId}`,
+        headers: { Range: `bytes=0-${LEASE_HEAD_CACHE_BYTES - 1}` },
+        what: "head warmup",
+        stopped: () => lease.released,
+        onRequest: (upReq) => this.trackWarmRequest(lease, upReq),
+        onStopped: giveUp,
+        onRefused: giveUp,
+        onError,
+        onResponse: (upRes, status) => {
+          if (status !== 206 && status !== 200) {
             upRes.destroy();
-            failHead();
-            resolve();
+            giveUp();
             return;
           }
 
@@ -2504,8 +2473,7 @@ export class RemoteHostManager {
             const cr = parseContentRange(typeof upRes.headers["content-range"] === "string" ? upRes.headers["content-range"] : undefined);
             if (!cr || cr.start !== 0) {
               upRes.destroy();
-              failHead();
-              resolve();
+              giveUp();
               return;
             }
             totalSize = cr.total;
@@ -2513,8 +2481,7 @@ export class RemoteHostManager {
             const cl = Number(upRes.headers["content-length"]);
             if (!Number.isSafeInteger(cl) || cl <= 0) {
               upRes.destroy();
-              failHead();
-              resolve();
+              giveUp();
               return;
             }
             totalSize = cl;
@@ -2577,26 +2544,16 @@ export class RemoteHostManager {
             }
             resolve();
           });
-          upRes.on("error", () => {
-            if (!head.done && !lease.released) this.noteFailure();
-            if (!head.done) failHead();
-            resolve();
-          });
+          upRes.on("error", onError);
         },
-      );
-
-      lease.warmRequests.add(upReq);
-      upReq.once("close", () => lease.warmRequests.delete(upReq));
-      upReq.on("timeout", () => upReq.destroy(new Error("Remote host head warmup timed out")));
-      upReq.on("error", () => {
-        if (!head.done && !lease.released) this.noteFailure();
-        if (!head.done) failHead();
-        resolve();
       });
-      upReq.end();
     });
+  }
 
-    lease.headWarmPromise = fetchHead(true);
+  /** Lets releasing the lease cancel its warmup requests. */
+  private trackWarmRequest(lease: ActivePlaybackLease, upReq: http.ClientRequest): void {
+    lease.warmRequests.add(upReq);
+    upReq.once("close", () => lease.warmRequests.delete(upReq));
   }
 
   private startTailWarmup(lease: ActivePlaybackLease, totalSize: number): void {
@@ -2604,47 +2561,19 @@ export class RemoteHostManager {
     const tailStart = Math.max(0, totalSize - LEASE_TAIL_CACHE_BYTES);
     const tailEnd = totalSize - 1;
 
-    const fetchTail = (allowRetry: boolean): Promise<void> => new Promise((resolve) => {
-      if (lease.released || !this.origin) {
-        resolve();
-        return;
-      }
-      const sent = this.sentCookies();
-      const upPath = `/s/${lease.remoteToken}/file/${lease.movieId}`;
-      const parsed = new URL(upPath, this.origin);
-      const isHttps = parsed.protocol === "https:";
-      const mod = isHttps ? https : http;
-      const upReq = mod.request(
-        {
-          protocol: parsed.protocol,
-          hostname: parsed.hostname,
-          port: parsed.port || (isHttps ? 443 : 80),
-          method: "GET",
-          path: parsed.pathname,
-          agent: isHttps ? this.httpsAgent : this.httpAgent,
-          headers: {
-            Cookie: sent.header,
-            "Accept-Encoding": "identity",
-            Range: `bytes=${tailStart}-${tailEnd}`,
-          },
-          timeout: STREAM_HEADER_TIMEOUT_MS,
-        },
-        (upRes) => {
-          this.onStreamHeaders(upReq, upRes, sent, lease);
-
-          const status = upRes.statusCode || 502;
-          if ((status === 401 || status === 403) && allowRetry && !lease.released) {
-            upRes.resume();
-            void (async () => {
-              if (status === 401) await this.ensureSession(sent.session);
-              const renewed = await this.renewRemoteStreamToken(lease);
-              if (renewed) await fetchTail(false);
-              resolve();
-            })();
-            return;
-          }
-
-          if (lease.released || status !== 206) {
+    lease.tailWarmPromise = new Promise((resolve) => {
+      const done = () => resolve();
+      this.requestFromHost(lease, {
+        path: `file/${lease.movieId}`,
+        headers: { Range: `bytes=${tailStart}-${tailEnd}` },
+        what: "tail warmup",
+        stopped: () => lease.released,
+        onRequest: (upReq) => this.trackWarmRequest(lease, upReq),
+        onStopped: done,
+        onRefused: done,
+        onError: done,
+        onResponse: (upRes, status) => {
+          if (status !== 206) {
             upRes.destroy();
             resolve();
             return;
@@ -2677,19 +2606,11 @@ export class RemoteHostManager {
             }
             resolve();
           });
-          upRes.on("error", () => resolve());
-          upRes.on("close", () => resolve());
+          upRes.on("error", done);
+          upRes.on("close", done);
         },
-      );
-
-      lease.warmRequests.add(upReq);
-      upReq.once("close", () => lease.warmRequests.delete(upReq));
-      upReq.on("timeout", () => upReq.destroy(new Error("Remote host tail warmup timed out")));
-      upReq.on("error", () => resolve());
-      upReq.end();
+      });
     });
-
-    lease.tailWarmPromise = fetchTail(true);
   }
 
   private waitForHeadBytes(head: LeaseHeadBuffer, needBytes: number): Promise<void> {
@@ -2699,97 +2620,177 @@ export class RemoteHostManager {
     });
   }
 
+  /**
+   * One request for a playing movie, signed in as this device. When the sign-in or the stream token has
+   * expired it is renewed and the request sent once more. Exactly one of the callbacks ends the request.
+   */
+  private requestFromHost(lease: ActivePlaybackLease, options: {
+    /** Below the lease's `/s/:token/`. */
+    path: string;
+    method?: "GET" | "HEAD";
+    headers?: Record<string, string>;
+    timeoutMs?: number;
+    /** Names the request in its timeout error. */
+    what: string;
+    /** True once nobody wants the answer. */
+    stopped: () => boolean;
+    /** Each request as it is sent, the repeated one too. */
+    onRequest?: (upReq: http.ClientRequest) => void;
+    onResponse: (upRes: http.IncomingMessage, status: number, upReq: http.ClientRequest) => void;
+    onStopped: () => void;
+    /** The host refused and could not be asked to renew. */
+    onRefused: (status: number) => void;
+    onError: () => void;
+  }): void {
+    const send = (allowRetry: boolean): void => {
+      if (options.stopped() || !this.origin) {
+        options.onStopped();
+        return;
+      }
+      const sent = this.sentCookies();
+      const url = new URL(`/s/${lease.remoteToken}/${options.path}`, this.origin);
+      const isHttps = url.protocol === "https:";
+      const upReq = (isHttps ? https : http).request(
+        {
+          protocol: url.protocol,
+          hostname: url.hostname,
+          port: url.port || (isHttps ? 443 : 80),
+          method: options.method ?? "GET",
+          path: url.pathname + url.search,
+          agent: isHttps ? this.httpsAgent : this.httpAgent,
+          headers: { Cookie: sent.header, "Accept-Encoding": "identity", ...options.headers },
+          timeout: options.timeoutMs ?? STREAM_HEADER_TIMEOUT_MS,
+        },
+        (upRes) => {
+          this.onStreamHeaders(upReq, upRes, sent, lease);
+          const status = upRes.statusCode || 502;
+          if (options.stopped()) {
+            upRes.destroy();
+            options.onStopped();
+          } else if ((status === 401 || status === 403) && allowRetry) {
+            upRes.resume();
+            void (async () => {
+              if (status === 401) await this.ensureSession(sent.session);
+              if (await this.renewRemoteStreamToken(lease)) send(false);
+              else options.onRefused(status);
+            })();
+          } else {
+            options.onResponse(upRes, status, upReq);
+          }
+        },
+      );
+      options.onRequest?.(upReq);
+      upReq.on("timeout", () => upReq.destroy(new Error(`Remote host ${options.what} timed out`)));
+      upReq.on("error", options.onError);
+      upReq.end();
+    };
+    send(true);
+  }
+
+  /** Ends a request the player gave up on before the host answered. */
+  private abortWithPlayer(upReq: http.ClientRequest, res: http.ServerResponse, done: () => void): void {
+    const abort = () => {
+      if (!upReq.destroyed) upReq.destroy();
+      done();
+    };
+    res.once("close", abort);
+    upReq.once("response", () => res.removeListener("close", abort));
+  }
+
+  /** Sends the host's answer on to the player. Either side closing ends the other. */
+  private pipeToPlayer(upReq: http.ClientRequest, upRes: http.IncomingMessage, res: http.ServerResponse, done: () => void): void {
+    res.once("close", () => {
+      if (!upRes.destroyed) upRes.destroy();
+      if (!upReq.destroyed) upReq.destroy();
+    });
+    upRes.on("error", () => {
+      // Our own aborts follow a closed local response; anything else is the host going away.
+      if (!res.destroyed) this.noteFailure();
+      if (!res.destroyed) res.destroy();
+      done();
+    });
+    res.once("finish", done);
+    res.once("close", done);
+    upRes.pipe(res);
+  }
+
+  /** The rest of a range whose first bytes came from memory. The headers are sent, so any failure ends the response. */
   private pipeUpstreamContinuation(
     entry: LoopbackStreamEntry,
     startByte: number,
     endByte: number,
     res: http.ServerResponse,
   ): Promise<void> {
-    const openCont = (allowRetry: boolean): Promise<void> => new Promise((resolve) => {
-      if (res.destroyed || entry.session.released || !this.origin) {
+    return new Promise((resolve) => {
+      const giveUp = () => {
         if (!res.destroyed) res.destroy();
-        resolve();
-        return;
-      }
-      const sent = this.sentCookies();
-      const upPath = `/s/${entry.session.remoteToken}/file/${entry.movieId}`;
-      const parsed = new URL(upPath, this.origin);
-      const isHttps = parsed.protocol === "https:";
-      const mod = isHttps ? https : http;
-      const upReq = mod.request(
-        {
-          protocol: parsed.protocol,
-          hostname: parsed.hostname,
-          port: parsed.port || (isHttps ? 443 : 80),
-          method: "GET",
-          path: parsed.pathname,
-          agent: isHttps ? this.httpsAgent : this.httpAgent,
-          headers: {
-            Cookie: sent.header,
-            "Accept-Encoding": "identity",
-            Range: `bytes=${startByte}-${endByte}`,
-          },
-          timeout: STREAM_HEADER_TIMEOUT_MS,
-        },
-        (upRes) => {
-          this.onStreamHeaders(upReq, upRes, sent, entry.session);
-
-          const status = upRes.statusCode || 502;
-          if ((status === 401 || status === 403) && allowRetry && !res.destroyed && !entry.session.released) {
-            upRes.resume();
-            void (async () => {
-              if (status === 401) await this.ensureSession(sent.session);
-              const renewed = await this.renewRemoteStreamToken(entry.session);
-              if (renewed) {
-                await openCont(false);
-              } else if (!res.destroyed) {
-                res.destroy();
-              }
-              resolve();
-            })();
-            return;
-          }
-
-          if (res.destroyed || entry.session.released || status !== 206) {
-            upRes.destroy();
-            if (!res.destroyed) res.destroy();
-            resolve();
-            return;
-          }
-
-          const abortUpstream = () => {
-            if (!upRes.destroyed) upRes.destroy();
-            if (!upReq.destroyed) upReq.destroy();
-          };
-          res.once("close", abortUpstream);
-          upRes.on("error", () => {
-            // Our own aborts follow a closed local response; anything else is the host going away.
-            if (!res.destroyed) this.noteFailure();
-            if (!res.destroyed) res.destroy();
-            resolve();
-          });
-          res.once("finish", () => resolve());
-          res.once("close", () => resolve());
-          upRes.pipe(res);
-        },
-      );
-
-      const abortBeforeHeaders = () => {
-        if (!upReq.destroyed) upReq.destroy();
         resolve();
       };
-      res.once("close", abortBeforeHeaders);
-      upReq.once("response", () => res.removeListener("close", abortBeforeHeaders));
-      upReq.on("timeout", () => upReq.destroy(new Error("Remote host media read timed out")));
-      upReq.on("error", () => {
-        if (!res.destroyed) this.noteFailure();
-        if (!res.destroyed) res.destroy();
-        resolve();
+      this.requestFromHost(entry.session, {
+        path: `file/${entry.movieId}`,
+        headers: { Range: `bytes=${startByte}-${endByte}` },
+        what: "media read",
+        stopped: () => res.destroyed || entry.session.released,
+        onRequest: (upReq) => this.abortWithPlayer(upReq, res, resolve),
+        onStopped: giveUp,
+        onRefused: giveUp,
+        onError: () => {
+          if (!res.destroyed) this.noteFailure();
+          giveUp();
+        },
+        onResponse: (upRes, status, upReq) => {
+          if (status !== 206) {
+            upRes.destroy();
+            giveUp();
+            return;
+          }
+          this.pipeToPlayer(upReq, upRes, res, resolve);
+        },
       });
-      upReq.end();
     });
+  }
 
-    return openCont(true);
+  /** Answers the player with the host's own status, headers and body. */
+  private proxyFromHost(
+    entry: LoopbackStreamEntry,
+    method: "GET" | "HEAD",
+    res: http.ServerResponse,
+    request: { path: string; what: string; headers?: Record<string, string>; timeoutMs?: number; passHeaders: readonly string[] },
+  ): Promise<void> {
+    return new Promise((resolve) => {
+      const answer = (status: number, text?: string) => {
+        if (!res.headersSent && !res.destroyed) res.writeHead(status, text ? { "Content-Type": "text/plain" } : undefined).end(text);
+      };
+      this.requestFromHost(entry.session, {
+        ...request,
+        method,
+        stopped: () => res.destroyed || entry.session.released,
+        onRequest: (upReq) => this.abortWithPlayer(upReq, res, resolve),
+        onStopped: () => { answer(404); resolve(); },
+        onRefused: (status) => { answer(status, "Unauthorized"); resolve(); },
+        onError: () => {
+          if (!res.destroyed) this.noteFailure();
+          if (res.headersSent) res.destroy();
+          else answer(502, "Bad Gateway");
+          resolve();
+        },
+        onResponse: (upRes, status, upReq) => {
+          const outHeaders: http.OutgoingHttpHeaders = {};
+          for (const key of request.passHeaders) {
+            const val = upRes.headers[key];
+            if (val !== undefined) outHeaders[key] = val;
+          }
+          res.writeHead(status, outHeaders);
+          if (method === "HEAD") {
+            upRes.resume();
+            res.end();
+            resolve();
+            return;
+          }
+          this.pipeToPlayer(upReq, upRes, res, resolve);
+        },
+      });
+    });
   }
 
   private async tryServeFromLeaseCache(
@@ -2901,109 +2902,12 @@ export class RemoteHostManager {
       return;
     }
 
-    const openUpstream = (allowRetry: boolean): Promise<void> => new Promise((resolve) => {
-      if (res.destroyed || entry.session.released || !this.origin) {
-        if (!res.headersSent && !res.destroyed) res.writeHead(404).end();
-        resolve();
-        return;
-      }
-      const sent = this.sentCookies();
-      const upPath = `/s/${entry.session.remoteToken}/file/${entry.movieId}`;
-      const parsed = new URL(upPath, this.origin);
-      const isHttps = parsed.protocol === "https:";
-      const mod = isHttps ? https : http;
-      const headers: Record<string, string> = {
-        Cookie: sent.header,
-        "Accept-Encoding": "identity",
-      };
-      if (rangeHeader) headers.Range = rangeHeader;
-      if (ifRangeHeader) headers["If-Range"] = ifRangeHeader;
-
-      const upReq = mod.request(
-        {
-          protocol: parsed.protocol,
-          hostname: parsed.hostname,
-          port: parsed.port || (isHttps ? 443 : 80),
-          method,
-          path: parsed.pathname,
-          agent: isHttps ? this.httpsAgent : this.httpAgent,
-          headers,
-          timeout: STREAM_HEADER_TIMEOUT_MS,
-        },
-        (upRes) => {
-          this.onStreamHeaders(upReq, upRes, sent, entry.session);
-
-          const status = upRes.statusCode || 502;
-          if ((status === 401 || status === 403) && allowRetry && !res.destroyed && !entry.session.released) {
-            upRes.resume();
-            void (async () => {
-              if (status === 401) await this.ensureSession(sent.session);
-              const renewed = await this.renewRemoteStreamToken(entry.session);
-              if (renewed) {
-                await openUpstream(false);
-              } else if (!res.headersSent && !res.destroyed) {
-                res.writeHead(status, { "Content-Type": "text/plain" }).end("Unauthorized");
-              }
-              resolve();
-            })();
-            return;
-          }
-
-          if (res.destroyed || entry.session.released) {
-            upRes.destroy();
-            resolve();
-            return;
-          }
-
-          const outHeaders: http.OutgoingHttpHeaders = {};
-          for (const key of ["content-type", "content-length", "content-range", "accept-ranges", "etag", "last-modified"]) {
-            const val = upRes.headers[key];
-            if (val !== undefined) outHeaders[key] = val;
-          }
-          res.writeHead(status, outHeaders);
-          if (method === "HEAD") {
-            upRes.resume();
-            res.end();
-            resolve();
-            return;
-          }
-          const abortUpstream = () => {
-            if (!upRes.destroyed) upRes.destroy();
-            if (!upReq.destroyed) upReq.destroy();
-          };
-          res.once("close", abortUpstream);
-          upRes.on("error", () => {
-            // Our own aborts follow a closed local response; anything else is the host going away.
-            if (!res.destroyed) this.noteFailure();
-            if (!res.destroyed) res.destroy();
-            resolve();
-          });
-          res.once("finish", () => resolve());
-          res.once("close", () => resolve());
-          upRes.pipe(res);
-        },
-      );
-
-      const abortBeforeHeaders = () => {
-        if (!upReq.destroyed) upReq.destroy();
-        resolve();
-      };
-      res.once("close", abortBeforeHeaders);
-      upReq.once("response", () => res.removeListener("close", abortBeforeHeaders));
-      upReq.on("timeout", () => upReq.destroy(new Error("Remote host media read timed out")));
-      upReq.on("error", () => {
-        if (!res.destroyed) this.noteFailure();
-        if (!res.headersSent && !res.destroyed) {
-          res.writeHead(502, { "Content-Type": "text/plain" }).end("Bad Gateway");
-        } else if (!res.destroyed) {
-          res.destroy();
-        }
-        resolve();
-      });
-      upReq.end();
+    await this.proxyFromHost(entry, method, res, {
+      path: `file/${entry.movieId}`,
+      what: "media read",
+      headers: { ...(rangeHeader ? { Range: rangeHeader } : {}), ...(ifRangeHeader ? { "If-Range": ifRangeHeader } : {}) },
+      passHeaders: MEDIA_HEADERS,
     });
-
-    await openUpstream(true);
   }
 
   private async proxyHls(
@@ -3017,107 +2921,12 @@ export class RemoteHostManager {
     res.once("close", () => entry.responses.delete(res));
 
     const method = (req.method || "GET").toUpperCase() === "HEAD" ? "HEAD" : "GET";
-    const openUpstream = (allowRetry: boolean): Promise<void> => new Promise((resolve) => {
-      if (res.destroyed || entry.session.released || !this.origin) {
-        if (!res.headersSent && !res.destroyed) res.writeHead(404).end();
-        resolve();
-        return;
-      }
-      const sent = this.sentCookies();
-      const upPath = `/s/${entry.session.remoteToken}/hls/${entry.movieId}/${subPath}${search}`;
-      const parsed = new URL(upPath, this.origin);
-      const isHttps = parsed.protocol === "https:";
-      const mod = isHttps ? https : http;
-      const headers: Record<string, string> = {
-        Cookie: sent.header,
-        "Accept-Encoding": "identity",
-      };
-
-      const upReq = mod.request(
-        {
-          protocol: parsed.protocol,
-          hostname: parsed.hostname,
-          port: parsed.port || (isHttps ? 443 : 80),
-          method,
-          path: parsed.pathname + parsed.search,
-          agent: isHttps ? this.httpsAgent : this.httpAgent,
-          headers,
-          timeout: HLS_HEADER_TIMEOUT_MS,
-        },
-        (upRes) => {
-          this.onStreamHeaders(upReq, upRes, sent, entry.session);
-
-          const status = upRes.statusCode || 502;
-          if ((status === 401 || status === 403) && allowRetry && !res.destroyed && !entry.session.released) {
-            upRes.resume();
-            void (async () => {
-              if (status === 401) await this.ensureSession(sent.session);
-              const renewed = await this.renewRemoteStreamToken(entry.session);
-              if (renewed) {
-                await openUpstream(false);
-              } else if (!res.headersSent && !res.destroyed) {
-                res.writeHead(status, { "Content-Type": "text/plain" }).end("Unauthorized");
-              }
-              resolve();
-            })();
-            return;
-          }
-
-          if (res.destroyed || entry.session.released) {
-            upRes.destroy();
-            resolve();
-            return;
-          }
-
-          const outHeaders: http.OutgoingHttpHeaders = {};
-          for (const key of ["content-type", "content-length", "content-range", "accept-ranges", "cache-control", "etag", "last-modified"]) {
-            const val = upRes.headers[key];
-            if (val !== undefined) outHeaders[key] = val;
-          }
-          res.writeHead(status, outHeaders);
-          if (method === "HEAD") {
-            upRes.resume();
-            res.end();
-            resolve();
-            return;
-          }
-          const abortUpstream = () => {
-            if (!upRes.destroyed) upRes.destroy();
-            if (!upReq.destroyed) upReq.destroy();
-          };
-          res.once("close", abortUpstream);
-          upRes.on("error", () => {
-            // Our own aborts follow a closed local response; anything else is the host going away.
-            if (!res.destroyed) this.noteFailure();
-            if (!res.destroyed) res.destroy();
-            resolve();
-          });
-          res.once("finish", () => resolve());
-          res.once("close", () => resolve());
-          upRes.pipe(res);
-        },
-      );
-
-      const abortBeforeHeaders = () => {
-        if (!upReq.destroyed) upReq.destroy();
-        resolve();
-      };
-      res.once("close", abortBeforeHeaders);
-      upReq.once("response", () => res.removeListener("close", abortBeforeHeaders));
-      upReq.on("timeout", () => upReq.destroy(new Error("Remote host HLS read timed out")));
-      upReq.on("error", () => {
-        if (!res.destroyed) this.noteFailure();
-        if (!res.headersSent && !res.destroyed) {
-          res.writeHead(502, { "Content-Type": "text/plain" }).end("Bad Gateway");
-        } else if (!res.destroyed) {
-          res.destroy();
-        }
-        resolve();
-      });
-      upReq.end();
+    await this.proxyFromHost(entry, method, res, {
+      path: `hls/${entry.movieId}/${subPath}${search}`,
+      what: "HLS read",
+      timeoutMs: HLS_HEADER_TIMEOUT_MS,
+      passHeaders: [...MEDIA_HEADERS, "cache-control"],
     });
-
-    await openUpstream(true);
   }
 
   close(): void {

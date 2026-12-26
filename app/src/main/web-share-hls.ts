@@ -125,34 +125,6 @@ import {
   waitWithSignal,
 } from "./web-share-hls-workers";
 
-export {
-  BlockSlicer,
-  parseMatroskaCues,
-  readMatroskaLayout,
-} from "./web-share-hls-matroska";
-
-export {
-  buildMasterPlaylist,
-  buildMediaPlaylist,
-  buildSegmentPlan,
-  isValidHlsSubPath,
-  isValidTrackId,
-  parseAudioFormat,
-  parseCustomBitrateMbps,
-  parseHlsPath,
-  parseQuality,
-  parseVideoFormat,
-  streamQuery,
-  targetDuration,
-} from "./web-share-hls-playlist";
-
-export {
-  HLS_TIMESTAMP_OFFSET_SEC,
-  buildSegmentArgs,
-  canDecodeWithVideoToolbox,
-  cappedVideoSize,
-} from "./web-share-hls-ffmpeg-args";
-
 // ---------- Integration types ----------
 
 /** Byte access to one shared movie. `createStream` reads the inclusive range [start, end]. */
@@ -248,7 +220,6 @@ const PREWARM_LIVE_BUFFER_BYTES = 4 * 1024 * 1024;
 const PREWARM_LIVE_TTL_MS = 25_000;
 /** How long a detail-page preload's handed-off pipeline waits for the same viewer's Play. */
 export const HANDOFF_IDLE_MS = 60_000;
-export { HANDOFF_MAX_SEGMENTS };
 /** An unclaimed browser HLS prewarm buffers its start segment plus this many more, then backpressures. */
 const PREWARM_HLS_SEGMENTS = 1;
 /** Prewarmed browser HLS pipelines across all clients (each client also keeps at most one). */

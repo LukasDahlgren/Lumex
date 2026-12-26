@@ -12,10 +12,10 @@ const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
 
 const {
   DlnaProxy,
-  classifyDlnaRequest,
   deriveProxyDeviceUuid,
-  rewriteDidlLiteXml,
 } = require(path.join(dist, "main/dlna-proxy.js"));
+const { classifyDlnaRequest } = require(path.join(dist, "main/dlna-access.js"));
+const { rewriteDidlLiteXml } = require(path.join(dist, "main/dlna-didl.js"));
 const {
   DLNA_MEDIA_FILTER_ARGS,
   buildRcloneDlnaArgs,
@@ -1434,7 +1434,7 @@ test("DLNA proxy applies new bitrate and resolution caps while running", () => {
 });
 
 test("DLNA Browse advertises predicted transcodes as live MPEG-TS with the movie's duration", () => {
-  const { DlnaProxy, rewriteDidlLiteXml } = require(path.join(dist, "main/dlna-proxy.js"));
+  const { DlnaProxy } = require(path.join(dist, "main/dlna-proxy.js"));
   const didl = '<DIDL-Lite><item id="1"><dc:title>x</dc:title>'
     + '<res size="57200000000" protocolInfo="http-get:*:video/x-matroska:*">http://h/r/new%20hope.mkv</res></item></DIDL-Lite>';
   const live = rewriteDidlLiteXml(didl, "http://h", undefined, () => ({ durationSec: 7270.5 }));
@@ -1460,7 +1460,7 @@ test("DLNA Browse advertises predicted transcodes as live MPEG-TS with the movie
 });
 
 test("DLNA bitrate estimate falls back to a 4-hour lower bound without a duration", () => {
-  const { DlnaProxy, estimateDlnaBitrateMbps } = require(path.join(dist, "main/dlna-proxy.js"));
+  const { estimateDlnaBitrateMbps } = require(path.join(dist, "main/dlna-didl.js"));
   assert.equal(Math.round(estimateDlnaBitrateMbps(74_000_000_000, 9326)), 63);
   assert.equal(Math.round(estimateDlnaBitrateMbps(74_000_000_000, 0)), 41);
   assert.equal(estimateDlnaBitrateMbps(0, 9326), 0);

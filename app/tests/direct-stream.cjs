@@ -6,6 +6,8 @@ const path = require("node:path");
 const { spawn, spawnSync } = require("node:child_process");
 const { once } = require("node:events");
 const { test } = require("node:test");
+const { forgetRclone, freshRclone } = require("./helpers/fresh-rclone.cjs");
+const { mediaCache } = require("./helpers/media-cache.cjs");
 
 function runAsync(bin, args, timeoutMs = 20_000) {
   return new Promise((resolve, reject) => {
@@ -72,12 +74,10 @@ test("a provider media denial aborts an in-progress 206 and pauses playback acro
     `], { stdio: ["ignore", "ignore", "pipe", "ipc"], windowsHide: true });
     return child;
   });
-  const modulePath = path.join(dist, "main/rclone.js");
-  delete require.cache[require.resolve(modulePath)];
-  const rclone = require(modulePath);
+  const rclone = freshRclone(path.join(dist, "main"));
   t.after(() => {
     rclone.stopStreamServer();
-    delete require.cache[require.resolve(modulePath)];
+    forgetRclone(path.join(dist, "main"));
     fs.rmSync(tmp, { recursive: true, force: true });
   });
   const start = async path => {
@@ -291,8 +291,7 @@ test("rclone serve http streams encrypted ranges through the scoped playback pro
   process.env.RCLONE_CONFIG = testConf;
 
   // Freshly load rclone module so it uses our environment
-  delete require.cache[require.resolve(path.join(dist, "main/rclone.js"))];
-  const rcloneMod = require(path.join(dist, "main/rclone.js"));
+  const rcloneMod = freshRclone(path.join(dist, "main"));
   const activityPath = path.join(dist, "main/drive-activity.js");
   const activity = require(activityPath);
   const config = require(path.join(dist, "main/config.js"));
@@ -553,13 +552,11 @@ test("the playback proxy serves the file start from memory and prefetches the Ma
     child.on("message", range => opens.push(range));
     return child;
   });
-  const modulePath = path.join(dist, "main/rclone.js");
-  delete require.cache[require.resolve(modulePath)];
-  const rclone = require(modulePath);
+  const rclone = freshRclone(path.join(dist, "main"));
   t.after(() => {
     rclone.stopStreamServer();
     rclone.closePlaybackProxy();
-    delete require.cache[require.resolve(modulePath)];
+    forgetRclone(path.join(dist, "main"));
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 
@@ -697,13 +694,11 @@ function loadRcloneWithFakeBackend(t, prefix, size, modeFor) {
     children.push(child);
     return child;
   });
-  const modulePath = path.join(dist, "main/rclone.js");
-  delete require.cache[require.resolve(modulePath)];
-  const rclone = require(modulePath);
+  const rclone = freshRclone(path.join(dist, "main"));
   t.after(() => {
     rclone.stopStreamServer();
     for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill();
-    delete require.cache[require.resolve(modulePath)];
+    forgetRclone(path.join(dist, "main"));
     fs.rmSync(tmp, { recursive: true, force: true });
   });
   return { rclone, payload, spawnMock };
@@ -953,20 +948,18 @@ test("proactive prefetch caches start window and sidecar subtitle in RAM with bo
     child.on("message", entry => opens.push(entry));
     return child;
   });
-  const modulePath = path.join(dist, "main/rclone.js");
-  delete require.cache[require.resolve(modulePath)];
-  const rclone = require(modulePath);
+  const rclone = freshRclone(path.join(dist, "main"));
   t.after(() => {
     rclone.stopStreamServer();
     rclone.closePlaybackProxy();
-    delete require.cache[require.resolve(modulePath)];
+    forgetRclone(path.join(dist, "main"));
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 
   const shared = require(path.join(dist, "main/shared-cache.js"));
   const files = [{ Path: "Movie.mkv", Size: size }, { Path: "Movie.en.srt", Size: subtitleText.length }];
   const objects = new Map();
-  t.mock.method(shared, "mediaCache", item => item && ({
+  t.mock.method(shared, "mediaCache", item => item && mediaCache({
     size: item.Size,
     read: async (kind, offset) => objects.get(kind + offset),
     write: (kind, offset, data) => objects.set(kind + offset, Buffer.from(data)),

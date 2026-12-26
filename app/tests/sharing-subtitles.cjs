@@ -13,6 +13,8 @@ const { buildMkv, buildSup } = require("./helpers/mkv-subtitles.cjs");
 
 const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
 const proxyMod = require(path.join(dist, "main/dlna-proxy.js"));
+const dlnaAccess = require(path.join(dist, "main/dlna-access.js"));
+const dlnaDidl = require(path.join(dist, "main/dlna-didl.js"));
 const transcode = require(path.join(dist, "main/live-transcode.js"));
 const gpu = require(path.join(dist, "main/gpu-encode.js"));
 const { sidecarSrtPaths } = require(path.join(dist, "main/sidecar-subtitles.js"));
@@ -32,13 +34,13 @@ const movie = () => buildMkv({
 
 describe("TV Sharing subtitle routes and Browse results", () => {
   test("embedded subtitle URLs are classified and confined to video targets", () => {
-    assert.deepEqual(proxyMod.classifyDlnaRequest("/dlna-subs/1.srt?path=Movies%2FM.mkv"), { kind: "subtitle-track", relPath: "Movies/M.mkv", ordinal: 1 });
-    assert.equal(proxyMod.classifyDlnaRequest("/dlna-subs/1.srt?path=Movies%2FM.srt").kind, "invalid");
-    assert.equal(proxyMod.classifyDlnaRequest("/dlna-subs/1.srt?path=..%2Fsecret.mkv").kind, "invalid");
-    assert.equal(proxyMod.classifyDlnaRequest("/dlna-subs/999.srt?path=Movies%2FM.mkv").kind, "invalid");
-    assert.equal(proxyMod.classifyDlnaRequest("/dlna-subs/1.srt").kind, "invalid");
-    assert.equal(proxyMod.dlnaSubtitleTrackUrl("http://192.168.1.2:7879", "Movies/A B.mkv", 2), "http://192.168.1.2:7879/dlna-subs/2.srt?path=Movies%2FA%20B.mkv");
-    assert.equal(proxyMod.dlnaMediaUrlPath("Movies/A B#1.mkv"), "/r/Movies/A%20B%231.mkv");
+    assert.deepEqual(dlnaAccess.classifyDlnaRequest("/dlna-subs/1.srt?path=Movies%2FM.mkv"), { kind: "subtitle-track", relPath: "Movies/M.mkv", ordinal: 1 });
+    assert.equal(dlnaAccess.classifyDlnaRequest("/dlna-subs/1.srt?path=Movies%2FM.srt").kind, "invalid");
+    assert.equal(dlnaAccess.classifyDlnaRequest("/dlna-subs/1.srt?path=..%2Fsecret.mkv").kind, "invalid");
+    assert.equal(dlnaAccess.classifyDlnaRequest("/dlna-subs/999.srt?path=Movies%2FM.mkv").kind, "invalid");
+    assert.equal(dlnaAccess.classifyDlnaRequest("/dlna-subs/1.srt").kind, "invalid");
+    assert.equal(dlnaAccess.dlnaSubtitleTrackUrl("http://192.168.1.2:7879", "Movies/A B.mkv", 2), "http://192.168.1.2:7879/dlna-subs/2.srt?path=Movies%2FA%20B.mkv");
+    assert.equal(dlnaDidl.dlnaMediaUrlPath("Movies/A B#1.mkv"), "/r/Movies/A%20B%231.mkv");
   });
 
   const didl = (base) => `<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/">` +
@@ -48,7 +50,7 @@ describe("TV Sharing subtitle routes and Browse results", () => {
 
   test("sidecar .srt becomes text/srt plus sec:CaptionInfoEx, and live rewriting leaves it alone", () => {
     const base = "http://192.168.1.2:7879";
-    const out = proxyMod.rewriteDidlLiteXml(didl(base), base, undefined, () => ({ durationSec: 60 }), () => null);
+    const out = dlnaDidl.rewriteDidlLiteXml(didl(base), base, undefined, () => ({ durationSec: 60 }), () => null);
     assert.match(out, /^<DIDL-Lite xmlns:sec="http:\/\/www\.sec\.co\.kr\/"/);
     assert.match(out, new RegExp(`<res protocolInfo="http-get:\\*:text/srt:\\*">${base}/r/Movies/M\\.en\\.srt</res>`));
     assert.match(out, /<res protocolInfo="http-get:\*:video\/mpeg:DLNA\.ORG_OP=10[^"]*" duration="0:01:00\.000">[^<]*M\.mkv<\/res>/);
@@ -58,10 +60,10 @@ describe("TV Sharing subtitle routes and Browse results", () => {
 
   test("embedded tracks are added as resources and the chosen one is the caption", () => {
     const base = "http://192.168.1.2:7879";
-    const out = proxyMod.rewriteDidlLiteXml(didl(base), base, undefined, undefined, (relPath, sidecars) => {
+    const out = dlnaDidl.rewriteDidlLiteXml(didl(base), base, undefined, undefined, (relPath, sidecars) => {
       assert.equal(relPath, "Movies/M.mkv");
       assert.deepEqual(sidecars, [`${base}/r/Movies/M.en.srt`]);
-      return { extraUrls: [proxyMod.dlnaSubtitleTrackUrl(base, relPath, 1)], captionUrl: proxyMod.dlnaSubtitleTrackUrl(base, relPath, 1) };
+      return { extraUrls: [dlnaAccess.dlnaSubtitleTrackUrl(base, relPath, 1)], captionUrl: dlnaAccess.dlnaSubtitleTrackUrl(base, relPath, 1) };
     });
     assert.match(out, /<res protocolInfo="http-get:\*:text\/srt:\*">http:\/\/192\.168\.1\.2:7879\/dlna-subs\/1\.srt\?path=Movies%2FM\.mkv<\/res>/);
     assert.match(out, /<sec:CaptionInfoEx sec:type="srt">[^<]*\/dlna-subs\/1\.srt\?path=Movies%2FM\.mkv<\/sec:CaptionInfoEx>/);
@@ -70,11 +72,11 @@ describe("TV Sharing subtitle routes and Browse results", () => {
   test("the TV gets the default text track, then a sidecar, then a full track, never forced first", () => {
     const track = (ordinal, extra) => ({ ordinal, number: ordinal + 2, codecId: "S_TEXT/UTF8", kind: "text", default: false, forced: false, encrypted: false, ...extra });
     const index = (tracks) => ({ segmentData: 0, timestampScale: 1e6, tracks, cues: new Map(tracks.map((t) => [t.number, [{}]])) });
-    assert.deepEqual(proxyMod.chooseDlnaCaption(index([track(0, { forced: true, default: true }), track(1, { default: true })]), ["x.srt"]), { kind: "embedded", ordinal: 1 });
-    assert.deepEqual(proxyMod.chooseDlnaCaption(index([track(0, { forced: true }), track(1)]), ["x.srt"]), { kind: "sidecar", url: "x.srt" });
-    assert.deepEqual(proxyMod.chooseDlnaCaption(index([track(0, { forced: true }), track(1)]), []), { kind: "embedded", ordinal: 1 });
-    assert.deepEqual(proxyMod.chooseDlnaCaption(index([track(0, { forced: true })]), []), { kind: "embedded", ordinal: 0 });
-    assert.equal(proxyMod.chooseDlnaCaption(null, []), null);
+    assert.deepEqual(dlnaDidl.chooseDlnaCaption(index([track(0, { forced: true, default: true }), track(1, { default: true })]), ["x.srt"]), { kind: "embedded", ordinal: 1 });
+    assert.deepEqual(dlnaDidl.chooseDlnaCaption(index([track(0, { forced: true }), track(1)]), ["x.srt"]), { kind: "sidecar", url: "x.srt" });
+    assert.deepEqual(dlnaDidl.chooseDlnaCaption(index([track(0, { forced: true }), track(1)]), []), { kind: "embedded", ordinal: 1 });
+    assert.deepEqual(dlnaDidl.chooseDlnaCaption(index([track(0, { forced: true })]), []), { kind: "embedded", ordinal: 0 });
+    assert.equal(dlnaDidl.chooseDlnaCaption(null, []), null);
   });
 
   test("sidecar .srt files of shared movies join the shared set (any case, same folder only)", () => {

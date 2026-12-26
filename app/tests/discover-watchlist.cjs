@@ -30,6 +30,7 @@ const watchlistStore = require(path.join(distDir, "main", "watchlist-store"));
 const discover = require(path.join(distDir, "main", "discover"));
 const store = require(path.join(distDir, "main", "store"));
 const media = require(path.join(distDir, "main", "media"));
+const tmdbClient = require(path.join(distDir, "main", "tmdb-client"));
 const syncEvents = require(path.join(distDir, "main", "sync-events"));
 const { SyncEngine } = require(path.join(distDir, "main", "sync-engine"));
 
@@ -39,7 +40,7 @@ test.beforeEach(() => {
   fs.mkdirSync(dataDir, { recursive: true });
   syncEvents.setSyncSink(null);
   discoverCache.resetDiscoverCacheMemory();
-  media.clearTmdbResponseCache();
+  tmdbClient.clearTmdbResponseCache();
   store.loadAllCaches();
   watchlistStore.loadWatchlistState();
 });
@@ -357,7 +358,7 @@ test("Discover is opt-in by default and makes zero TMDB requests until enabled; 
 
   // Second call uses persistent disk cache even after clearing in-memory caches
   discoverCache.resetDiscoverCacheMemory();
-  media.clearTmdbResponseCache();
+  tmdbClient.clearTmdbResponseCache();
   const cached = await discover.getDiscoverSuggestions();
   assert.equal(cached.fromCache, true);
   assert.equal(cached.suggestions.length, 1);
@@ -379,7 +380,7 @@ test("Discover is opt-in by default and makes zero TMDB requests until enabled; 
   rawCache.recommendations["10"].fetchedAt = Date.now() - 30 * 24 * 60 * 60 * 1000;
   fs.writeFileSync(cacheFile, JSON.stringify(rawCache));
   discoverCache.resetDiscoverCacheMemory();
-  media.clearTmdbResponseCache();
+  tmdbClient.clearTmdbResponseCache();
 
   t.mock.restoreAll();
   t.mock.method(globalThis, "fetch", async () => { throw new Error("network down"); });
@@ -615,7 +616,7 @@ test("getSimilarMovies makes one TMDB request, caches it on disk, and works with
   assert.deepEqual(requests, ["/3/movie/406?recommendations,similar,credits,keywords"]);
 
   discoverCache.resetDiscoverCacheMemory();
-  media.clearTmdbResponseCache();
+  tmdbClient.clearTmdbResponseCache();
   const cached = await discover.getSimilarMovies(406);
   assert.deepEqual(cached.map((s) => s.tmdbId), [501, 502]);
   assert.equal(requests.length, 1, "second call must hit the on-disk cache");
@@ -655,7 +656,7 @@ test("getSimilarMovies fetches the franchise and page 2 of recommendations, and 
   assert.deepEqual([...requests].sort(), ["/3/collection/9000", "/3/movie/600", "/3/movie/600/recommendations?page=2"]);
 
   discoverCache.resetDiscoverCacheMemory();
-  media.clearTmdbResponseCache();
+  tmdbClient.clearTmdbResponseCache();
   const cached = await discover.getSimilarMovies(600);
   assert.deepEqual(cached.map((s) => s.title), ["Fixture Two", "Unrelated Hit", "Page Two Pick"]);
   assert.equal(requests.length, 3, "second call must hit the on-disk cache");
@@ -698,7 +699,7 @@ test("getSimilarMovies refetches a cached list from before franchise lookups, an
   const offline = await discover.getSimilarMovies(610);
   assert.deepEqual(offline.map((s) => s.title), ["Old Cached Pick"]);
   online = true;
-  media.clearTmdbResponseCache();
+  tmdbClient.clearTmdbResponseCache();
   const refreshed = await discover.getSimilarMovies(610);
   assert.deepEqual(refreshed.map((s) => s.title), ["Its Sequel", "Old Cached Pick"]);
 });
@@ -772,7 +773,7 @@ test("filmographies recover missing movies, combine roles, and preserve ranking 
   assert.equal(first.filter(m => m.tmdbId === 500).length, 1);
   assert.ok(first.some(m => m.tmdbId === 8));
   discoverCache.resetDiscoverCacheMemory();
-  media.clearTmdbResponseCache();
+  tmdbClient.clearTmdbResponseCache();
   assert.deepEqual(await discover.getSimilarMovies(680), first);
   assert.equal(requests.length, 4);
 });

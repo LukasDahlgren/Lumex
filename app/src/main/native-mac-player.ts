@@ -8,7 +8,7 @@ import {
 } from "./mac-worker-limits";
 import { isPlaybackVolume, readPlaybackVolume } from "./playback-volume";
 import { isSubtitlePosition } from "./subtitle-position";
-import { isPictureValue, PICTURE_KEYS, readHighQualityVideo, type PictureSettings } from "./video-picture";
+import { readHighQualityVideo } from "./video-picture";
 import { execFile, execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
@@ -125,10 +125,6 @@ export interface HelperStatus {
   /** Subtitle text color and dark box, from the player's subtitle settings. */
   subYellow?: boolean;
   subBackground?: boolean;
-  brightness?: number;
-  contrast?: number;
-  gamma?: number;
-  saturation?: number;
   buffering?: boolean;
   bufferPercent?: number;
   cacheSeconds?: number;
@@ -291,9 +287,6 @@ function sanitizeStatus(raw: unknown): HelperStatus | null {
   if (isSubtitlePosition(raw.subPos)) status.subPos = raw.subPos;
   if (typeof raw.subYellow === "boolean") status.subYellow = raw.subYellow;
   if (typeof raw.subBackground === "boolean") status.subBackground = raw.subBackground;
-  for (const key of PICTURE_KEYS) {
-    if (isPictureValue(raw[key])) status[key] = raw[key];
-  }
   if (typeof raw.buffering === "boolean") status.buffering = raw.buffering;
   if (typeof raw.cacheSeconds === "number" && Number.isFinite(raw.cacheSeconds)) status.cacheSeconds = raw.cacheSeconds;
   if (typeof raw.cacheEof === "boolean") status.cacheEof = raw.cacheEof;
@@ -1019,11 +1012,6 @@ export class NativePlayerSession extends EventEmitter {
 
   async setSubBrightness(brightness: number, signal?: AbortSignal): Promise<void> {
     await this.callRpc("setSubBrightness", { brightness }, 3000, signal);
-  }
-
-  /** Sets mpv's brightness, contrast, gamma and saturation (-100..100). */
-  async setPicture(picture: PictureSettings, signal?: AbortSignal): Promise<void> {
-    await this.callRpc("setPicture", { ...picture }, 3000, signal);
   }
 
   /** Turns the fixed high-quality rendering options on, or back to mpv's defaults. */

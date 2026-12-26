@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { getDataDir } from "./config";
+import { writeJsonAtomicOrThrow } from "./json-file";
 import { queueSync } from "./sync-events";
 
 export interface SubtitleAppearance {
@@ -57,10 +58,7 @@ export function saveSubtitleAppearance(value: SubtitleAppearance, options: { syn
   if (!clean) return;
   const previous = readSubtitleAppearance();
   const changed = JSON.stringify(previous) !== JSON.stringify(clean);
-  const file = settingsPath();
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file + ".tmp", JSON.stringify(clean));
-  fs.renameSync(file + ".tmp", file);
+  writeJsonAtomicOrThrow(settingsPath(), clean, { indent: 0 });
   if (options.sync !== false && changed) {
     queueSync("/api/playback-settings/subtitle-appearance", { ...clean });
   }

@@ -205,7 +205,7 @@ export function sanitizeLibrary(lib: WebShareLibrary): WebShareLibrary {
   return { movies, continueWatching, watchlist, ...(homeShelves.length ? { homeShelves } : {}) };
 }
 
-function cleanLabel(v: unknown, max: number): string | undefined {
+export function cleanLabel(v: unknown, max: number): string | undefined {
   if (typeof v !== "string") return undefined;
   const t = v.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/gu, " ").trim();
   return t ? t.slice(0, max) : undefined;

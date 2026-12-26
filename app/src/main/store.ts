@@ -45,10 +45,6 @@ export const loadDlnaSettings = dlnaSettings.loadDlnaSettings;
 export const updateDlnaSettings = dlnaSettings.updateDlnaSettings;
 
 export {
-  type SharedStateFeatures,
-} from "./store-shared-state";
-
-export {
   readJsonFile,
   writeJsonAtomic,
 } from "./json-file";

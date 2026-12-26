@@ -14,7 +14,7 @@ npm run dev
 
 Use a small local video for routine player and UI checks. For streaming tests, Drive smoke tests, and playback traces, see [Development playback](playback.md).
 
-On the next source launch from a writable checkout, Lumex moves existing local state, sync configuration, outboxes, and diagnostics into the ignored `.lumex-dev/` directory. **Data folder** opens that directory. If a name already exists there, Lumex uses that copy and leaves the original in the root. Installed builds continue to use their platform app-data directory.
+A source launch from a writable checkout keeps its state, sync configuration, outboxes, and diagnostics in the ignored `.lumex-dev/` directory. **Data folder** opens it. Installed builds continue to use their platform app-data directory.
 
 ### Local development video
 

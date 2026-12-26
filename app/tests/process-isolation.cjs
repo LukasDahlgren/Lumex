@@ -7,6 +7,7 @@ const Module = require("node:module");
 const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
+const { freshRclone } = require("./helpers/fresh-rclone.cjs");
 
 const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
 const appRoot = path.resolve(__dirname, "..");
@@ -1698,8 +1699,7 @@ test("Loopback proxy rejects non-loopback Host headers with 403 (DNS-rebinding d
 
   const prevConf = process.env.RCLONE_CONFIG;
   process.env.RCLONE_CONFIG = testConf;
-  delete require.cache[require.resolve(path.join(dist, "main/rclone.js"))];
-  const rcloneMod = require(path.join(dist, "main/rclone.js"));
+  const rcloneMod = freshRclone(path.join(dist, "main"));
 
   t.after(() => {
     rcloneMod.stopStreamServer();

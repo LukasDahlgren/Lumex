@@ -12,9 +12,8 @@ public:
         if (graphics) Gdiplus::GdiplusShutdown(graphics);
     }
 
-    bool create(HWND parent, HWND transport, HINSTANCE instance) {
+    bool create(HWND parent, HINSTANCE instance) {
         owner = parent;
-        controls = transport;
         Gdiplus::GdiplusStartupInput input;
         if (Gdiplus::GdiplusStartup(&graphics, &input, nullptr) != Gdiplus::Ok) return false;
         WNDCLASSW captionClass{};
@@ -92,7 +91,6 @@ public:
 private:
     HWND owner = nullptr;
     HWND window = nullptr;
-    HWND controls = nullptr;
     ULONG_PTR graphics = 0;
     UINT dpi = 96;
     int width = 0;

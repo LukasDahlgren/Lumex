@@ -61,20 +61,6 @@ import type { TrackChoice } from "./movie-playback-settings";
 import { applyTrackNames, describeWebTrack, resolveWebTrack, type TrackMemory } from "./web-share-track-memory";
 import { MOVIE_ID_RE, parseCommand, parsePlayerState, sanitizeLibrary, sanitizeMovieInfo } from "./web-share-sanitize";
 
-export {
-  isAllowedClient,
-  isAllowedHost,
-  normalizeCustomDomain,
-  parseByteRange,
-  resolveStaticPath,
-} from "./web-share-http";
-
-export {
-  parseCommand,
-  parsePlayerState,
-  sanitizeLibrary,
-} from "./web-share-sanitize";
-
 // ---------- Integration interfaces ----------
 
 /** One playable source. `createStream` reads the inclusive byte range [start, end]. */

@@ -71,7 +71,6 @@ import {
   broadcastWebShareProgress,
   configureWebShareTrust,
   getWebShareState,
-  normalizeCustomDomain,
   startWebShare,
   type WebShareMediaSource,
   type WebSharePoster,
@@ -88,6 +87,7 @@ import {
   warmArtDiskCache,
 } from "./web-share-tmdb";
 import { isRfc1918Ipv4 } from "./lan-network";
+import { normalizeCustomDomain } from "./web-share-http";
 import { startWebShareMdns, type WebShareMdnsHandle } from "./web-share-mdns";
 import type { WebShareTrustData, WebShareTrustStore } from "./web-share-pairing";
 import type { WebShareViewerCatalog, WebShareViewerDownload, WebShareViewerStreaming } from "./web-share-viewer";
@@ -117,18 +117,6 @@ import {
   readCachedPosterFile,
   sniffPosterImageType,
 } from "./web-share-host-posters";
-
-export {
-  findCachedPosterFile,
-  posterFileStem,
-  readCachedPosterFile,
-  sniffPosterImageType,
-} from "./web-share-host-posters";
-
-export {
-  verifyLocalVideoHeader,
-  verifyStreamVideoHeader,
-} from "./web-share-host-media";
 
 const PLAYABLE_TYPES: Record<string, string> = { ".mp4": "video/mp4", ".m4v": "video/x-m4v" };
 /** Containers the TV app's native player opens as they are (served at /s/:token/file/). */

@@ -71,9 +71,9 @@ export interface SharedStream {
 export interface MediaCache {
   size: number;
   read(kind: Exclude<Kind, "tmdb">, offset: number, max: number, signal?: AbortSignal): Promise<Buffer | undefined>;
-  stream?(kind: Exclude<Kind, "tmdb">, offset: number, max: number, signal?: AbortSignal): Promise<SharedStream | undefined>;
+  stream(kind: Exclude<Kind, "tmdb">, offset: number, max: number, signal?: AbortSignal): Promise<SharedStream | undefined>;
   /** A lookup only: true when the object is stored, without downloading it. */
-  has?(kind: Exclude<Kind, "tmdb">, offset: number, signal?: AbortSignal): Promise<boolean>;
+  has(kind: Exclude<Kind, "tmdb">, offset: number, signal?: AbortSignal): Promise<boolean>;
   write(kind: Exclude<Kind, "tmdb">, offset: number, data: Buffer): void;
 }
 

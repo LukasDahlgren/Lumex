@@ -5,7 +5,7 @@ Full reports are in `reports/`. Benchmark scripts are not in the repo; they stay
 Tick items off here as they ship, and delete this folder when nothing is left.
 
 Seven audits ran on commit `c2365f7`. Each is then cross-checked by a second model on `a84e0aa`.
-All audits and cross-checks are done. Steps 1 to 5 were merged on 26 December and Lukas has answered every open question. What is left: the list under "For Lukas", and step 6.
+All audits and cross-checks are done. Steps 1 to 5 were merged on 26 December and Lukas has answered every open question. Step 6 followed the same day. What is left: the list under "For Lukas".
 
 ## Status
 
@@ -28,7 +28,7 @@ Details for each item are further down.
 3. **Speed you can notice.** Title matching, returning to Home and title sorting, adding a local folder, the IMDb freeze, Discover cache and own-edit reloads, Web Share file checks. Bulk edits last (medium risk). Done.
 4. **Sync server.** Reply compression, no access log, lighter shared cache cleanup. Done; the same redeploy turns on the Spotlight fix and track name sync.
 5. **Agent workflow and tests.** Incremental TypeScript, `test:all`, worktree setup, FFmpeg check, flaky tests, sync and server tests in `ship`. Done.
-6. **Later.** About 1,700 more lines of cleanup, listed in `slop-main-review-gemini.md`. It needs a Windows build or a playback check.
+6. **Later.** The rest of the cleanup in `slop-main-review-gemini.md`. Done, but not yet checked in a player window on either platform.
 
 One commit or PR per fix. Lukas looks before anything is pushed or deployed.
 
@@ -103,7 +103,8 @@ One commit or PR per fix. Lukas looks before anything is pushed or deployed.
 **Cleanup of main process, native and scripts: cross-checked** (`slop-main-review-gemini.md`)
 - [x] About 656 lines of app code from the tested patch, plus the release script leftovers
 - [x] Number keys 1 to 8 no longer change the picture on the Mac
-- [ ] About 1,600 more were confirmed by reading only, and need a Windows build or a windowed playback check: Windows leftovers (222), picture adjustments (315), the Mac player's self-test mode (275), `mock-gateway.mjs` (220), and medium-risk merges in groups 25 to 32. Little to gain beyond a smaller codebase
+- [x] The rest that was confirmed by reading: Windows leftovers, picture adjustments on both platforms, the Mac player's self-test mode, `mock-gateway.mjs` (offline validation now runs against the real gateway), the old data folder migration, test-only exports, and the merges in groups 25 to 32
+- Left on purpose: step 2b in `update-gateway.ps1`, and two JSON writers with their own rules (`jobs-clean-recovery.ts`, `sync-engine.ts`)
 - Rejected: `service-layout.json` keys, benchmarks, NVENC fallback, Matroska readers, range-cache loops
 - [x] Transfer administrator, the same dormant feature as group 1 above
 
@@ -128,10 +129,10 @@ One commit or PR per fix. Lukas looks before anything is pushed or deployed.
 - [x] **Rebuild the Mac FFmpeg, then the Mac app.** Done on 26 December; `movie-copies.cjs` passes. Still check the Windows FFmpeg's date.
 - [ ] **GitHub billing.** Native Smoke Tests has failed since 2026-12-09; the latest run says payments failed or the spending limit was reached. The CI and release workflows are also turned off.
 - [x] **Merge the branch, then redeploy the sync server** before the desktop release. Any later server deploy must include this merge.
-- [ ] **After the server:** desktop release, `npm run update:gateway` on the PC (then play a movie in a browser: compression and caching are new there), and a new TV package.
-- [ ] **Run `npm run test:mac-player`** once: the Mac player lost unused code and the picture keys.
-- [ ] **Build the Windows player.** The C++ changes in `a84e0aa` have not been compiled.
-- [ ] **Try renaming a track** in the Mac player (right-click a row), and on Windows as described in `platform-verification.md`.
+- [x] **After the server:** desktop release, `npm run update:gateway` on the PC (then play a movie in a browser: compression and caching are new there), and a new TV package.
+- [ ] **Run `npm run test:mac-player`** again: step 6 removed the picture adjustments and the self-test mode from the Mac player.
+- [ ] **Play a movie on Windows** with a player built after step 6. It compiles, and the track menu and stream plugin checks pass on the PC, but no movie has been played in it.
+- [x] **Try renaming a track** in the Mac player (right-click a row), and on Windows as described in `platform-verification.md`.
 
 ## Done
 

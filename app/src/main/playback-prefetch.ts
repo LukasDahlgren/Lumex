@@ -91,9 +91,7 @@ export function isOnBattery(): boolean {
 
 function seedCachePath(): string | null {
   try {
-    if (typeof getDataDir !== "function") return null;
-    const dir = getDataDir();
-    return dir ? path.join(dir, SEED_CACHE_FILENAME) : null;
+    return path.join(getDataDir(), SEED_CACHE_FILENAME);
   } catch {
     return null;
   }
@@ -240,7 +238,7 @@ function runPrefetch(relPath: string, startSec: number, priority: PrefetchPriori
       (priority === "episode" ? sharingActivity.hasActiveStreams() : hasActivePlayback()))) return false;
   if (priority === "play") {
     hasPendingPlayStart = true;
-    notePlayPrefetchStart?.(relPath, startSec);
+    notePlayPrefetchStart(relPath, startSec);
   }
   let windowBytes = priority === "favorite" ? 0 : prefetchMemoryPlan().windowMiB * 1024 * 1024;
   if (tvEpisode) windowBytes = tvWindowBytes;
@@ -313,7 +311,7 @@ function runPrefetch(relPath: string, startSec: number, priority: PrefetchPriori
   const job: ActiveJob = { relPath, startSec, origin: priority, priority, compact: !windowBytes, abort };
   activeJob = job;
   tracePlayback(`prefetch (${priority}): starting ${relPath} at ${Math.round(startSec)}s (window ${windowBytes / 1024 / 1024} MiB)`);
-  if (historyEntry) takeCacheServed?.(relPath); // Forget what earlier reads left.
+  if (historyEntry) takeCacheServed(relPath); // Forget what earlier reads left.
   const run = priority === "seed"
     ? seedPlaybackTarget(relPath, { windowBytes, signal: abort.signal }).then((result) => {
       tracePlayback(`prefetch (seed): ${result} ${relPath}`);
@@ -332,7 +330,7 @@ function runPrefetch(relPath: string, startSec: number, priority: PrefetchPriori
       if (historyEntry) historyEntry.bytes = Math.min(historyEntry.bytes, 16 * 1024 * 1024);
       return false;
     }
-    const served = historyEntry ? takeCacheServed?.(relPath) : undefined;
+    const served = historyEntry ? takeCacheServed(relPath) : undefined;
     if (historyEntry && served?.bytes) refundCachedReads(historyEntry, served, ok);
     if (activeJob !== job) return false;
     activeJob = null;
@@ -569,7 +567,7 @@ export function cancelAllSpeculativePrefetches(includePlay = false): void {
   if (seedSaveTimer) flushPersistedSeeds();
   if (includePlay && hasPendingPlayStart) {
     hasPendingPlayStart = false;
-    clearPendingPlayStart?.();
+    clearPendingPlayStart();
   }
   if (activeJob && (includePlay || activeJob.priority !== "play")) {
     activeJob.abort.abort();

@@ -22,8 +22,9 @@ const ws = require(path.join(distMain, "web-share.js"));
 const { WebSharePairing, hashDeviceSecret, parseCredential } = pairingMod;
 const {
   startWebShare, stopWebShare, getWebShareState, revokeWebShareDevice, handleWebShareNetworkChange,
-  isAllowedClient, isAllowedHost, parseByteRange, resolveStaticPath, sanitizeLibrary,
 } = ws;
+const { isAllowedClient, isAllowedHost, parseByteRange, resolveStaticPath } = require(path.join(distMain, "web-share-http.js"));
+const { sanitizeLibrary } = require(path.join(distMain, "web-share-sanitize.js"));
 const { normalizeClientIp: lanNormalizeClientIp } = require(path.join(distMain, "lan-network.js"));
 
 const HOST_A = "hostAAAAAAAAAAAAAAAAAAAA";
@@ -1089,7 +1090,6 @@ test("lan-network isRfc1918Ipv4 is the strict shared check (also used by mDNS)",
   for (const bad of ["172.32.0.1", "172.15.0.1", "192.167.1.1", "8.8.8.8", "127.0.0.1", "169.254.1.1", "100.64.0.1", "::1", "fe80::1", "010.0.0.1", "192.168.01.1", "192.168.1.256", "1.2.3", "10.0.0.0.1", "10.0.0.-1", "10.0.0.1x", "abc", "", undefined, null, 42]) {
     assert.equal(lanIsRfc1918Ipv4(bad), false, String(bad));
   }
-  assert.equal(require(path.join(distMain, "web-share-mdns.js")).isRfc1918Ipv4, lanIsRfc1918Ipv4);
   assert.equal(normalizeClientIp("::ffff:192.168.1.5"), "192.168.1.5");
   assert.equal(normalizeClientIp("010.0.0.1"), null);
 });

@@ -20,6 +20,10 @@ const distMain = process.env.LUMEX_DIST_MAIN
   || path.resolve(__dirname, "../dist/main");
 
 const ws = require(path.join(distMain, "web-share.js"));
+const matroska = require(path.join(distMain, "web-share-hls-matroska.js"));
+const ffmpegArgs = require(path.join(distMain, "web-share-hls-ffmpeg-args.js"));
+const playlists = require(path.join(distMain, "web-share-hls-playlist.js"));
+const sanitize = require(path.join(distMain, "web-share-sanitize.js"));
 const { WebSharePairing } = require(path.join(distMain, "web-share-pairing.js"));
 const hls = require(path.join(distMain, "web-share-hls.js"));
 const info = require(path.join(distMain, "web-share-media-info.js"));
@@ -41,7 +45,7 @@ describe("segment plan and playlists", () => {
   const base = { cues, segmentData: 52, videoTracks: new Set([1]), firstCluster: 800, mediaEnd: 3_100_000, durationSec: 60 };
 
   test("boundaries sit on keyframe clusters and cover the whole movie", () => {
-    const segs = hls.buildSegmentPlan(base);
+    const segs = playlists.buildSegmentPlan(base);
     assert.equal(segs[0].start, 0);
     assert.equal(segs[0].byteStart, 800);
     for (let i = 0; i < segs.length; i += 1) {
@@ -61,28 +65,28 @@ describe("segment plan and playlists", () => {
 
   test("short tail is merged and unusable cues are skipped", () => {
     // Boundaries carry the keyframe's CueTime ticks so the slicer can find the block.
-    const withTicks = hls.buildSegmentPlan({ ...base, cues: cues.map((c) => ({ ...c, ticks: c.time * 1000 })) });
+    const withTicks = playlists.buildSegmentPlan({ ...base, cues: cues.map((c) => ({ ...c, ticks: c.time * 1000 })) });
     assert.equal(withTicks[0].startTicks, undefined);
     assert.equal(withTicks[1].startTicks, withTicks[1].start * 1000);
-    const segs = hls.buildSegmentPlan({ ...base, durationSec: 56.5 });
+    const segs = playlists.buildSegmentPlan({ ...base, durationSec: 56.5 });
     const last = segs[segs.length - 1];
     assert.ok(last.duration >= 1, "no tail shorter than 1 s");
     // Audio-track cues are ignored when video cues exist; out-of-order positions are dropped.
     const mixed = [...cues, { time: 5, track: 2, clusterPosition: 100 }, { time: 9, track: 1, clusterPosition: 10 }];
-    const segs3 = hls.buildSegmentPlan({ ...base, cues: mixed });
-    assert.deepEqual(segs3.map((s) => s.start), hls.buildSegmentPlan(base).map((s) => s.start));
+    const segs3 = playlists.buildSegmentPlan({ ...base, cues: mixed });
+    assert.deepEqual(segs3.map((s) => s.start), playlists.buildSegmentPlan(base).map((s) => s.start));
   });
 
   test("long keyframe intervals give one segment per keyframe", () => {
     const sparse = [0, 10, 20, 30].map((t) => ({ time: t, track: 1, clusterPosition: 748 + t * 100_000 }));
-    const segs = hls.buildSegmentPlan({ ...base, cues: sparse, durationSec: 40 });
+    const segs = playlists.buildSegmentPlan({ ...base, cues: sparse, durationSec: 40 });
     assert.deepEqual(segs.map((s) => s.start), [0, 10, 20, 30]);
-    assert.equal(hls.targetDuration(segs), 10);
+    assert.equal(playlists.targetDuration(segs), 10);
   });
 
   test("media playlist: target duration, map, durations and end list", () => {
-    const segs = hls.buildSegmentPlan(base);
-    const text = hls.buildMediaPlaylist(segs);
+    const segs = playlists.buildSegmentPlan(base);
+    const text = playlists.buildMediaPlaylist(segs);
     const lines = text.trim().split("\n");
     assert.equal(lines[0], "#EXTM3U");
     assert.ok(lines.includes("#EXT-X-PLAYLIST-TYPE:VOD"));
@@ -95,11 +99,11 @@ describe("segment plan and playlists", () => {
     assert.ok(Math.abs(durations.reduce((a, b) => a + b, 0) - 60) < 0.01);
     const uris = lines.filter((l) => !l.startsWith("#"));
     assert.deepEqual(uris, segs.map((s) => `${s.index}.m4s`));
-    for (const u of uris) assert.ok(hls.isValidHlsSubPath(`a0-copy/${u}`));
+    for (const u of uris) assert.ok(playlists.isValidHlsSubPath(`a0-copy/${u}`));
   });
 
   test("master playlist names only host paths with codecs and video range", () => {
-    const text = hls.buildMasterPlaylist([
+    const text = playlists.buildMasterPlaylist([
       { path: "a1-copy/index.m3u8", codecs: "hvc1.2.4.L153.B0,ec-3", bandwidth: 3e7, averageBandwidth: 2e7, width: 3840, height: 2160, frameRate: 23.976, videoRange: "PQ" },
       { path: "a1-aac/index.m3u8", codecs: "hvc1.2.4.L153.B0,mp4a.40.2", bandwidth: 3e7 },
     ]);
@@ -116,21 +120,21 @@ describe("segment plan and playlists", () => {
     const point = (t, track, pos, rel) => el(0xbb, Buffer.concat([el(0xb3, u(t)), el(0xb7, Buffer.concat([el(0xf7, Buffer.from([track])), el(0xf1, u(pos)), el(0xf0, Buffer.from([rel]))]))]));
     const body = Buffer.concat([point(0, 1, 100, 3), point(2000, 1, 900, 3)]);
     const cuesBuf = Buffer.concat([Buffer.from([0x1c, 0x53, 0xbb, 0x6b, 0x80 | body.length]), body]);
-    assert.deepEqual(hls.parseMatroskaCues(cuesBuf, 1_000_000), [
+    assert.deepEqual(matroska.parseMatroskaCues(cuesBuf, 1_000_000), [
       { time: 0, ticks: 0, track: 1, clusterPosition: 100, relativePosition: 3 },
       { time: 2, ticks: 2000, track: 1, clusterPosition: 900, relativePosition: 3 },
     ]);
   });
 
   test("HLS path grammar accepts only host-generated names", () => {
-    assert.deepEqual(hls.parseHlsPath("master.m3u8"), { kind: "master" });
-    assert.deepEqual(hls.parseHlsPath("a2-aac/index.m3u8"), { kind: "playlist", variant: { audioOrdinal: 2, mode: "aac" } });
-    assert.deepEqual(hls.parseHlsPath("noaudio/init.mp4"), { kind: "init", variant: { audioOrdinal: null, mode: "none" } });
-    assert.deepEqual(hls.parseHlsPath("a0-copy/17.m4s"), { kind: "segment", variant: { audioOrdinal: 0, mode: "copy" }, index: 17 });
-    assert.deepEqual(hls.parseHlsPath("a1-flac/3.m4s"), { kind: "segment", variant: { audioOrdinal: 1, mode: "flac" }, index: 3 });
+    assert.deepEqual(playlists.parseHlsPath("master.m3u8"), { kind: "master" });
+    assert.deepEqual(playlists.parseHlsPath("a2-aac/index.m3u8"), { kind: "playlist", variant: { audioOrdinal: 2, mode: "aac" } });
+    assert.deepEqual(playlists.parseHlsPath("noaudio/init.mp4"), { kind: "init", variant: { audioOrdinal: null, mode: "none" } });
+    assert.deepEqual(playlists.parseHlsPath("a0-copy/17.m4s"), { kind: "segment", variant: { audioOrdinal: 0, mode: "copy" }, index: 17 });
+    assert.deepEqual(playlists.parseHlsPath("a1-flac/3.m4s"), { kind: "segment", variant: { audioOrdinal: 1, mode: "flac" }, index: 3 });
     for (const bad of ["../master.m3u8", "a0-copy/../init.mp4", "a0-opus/1.m4s", "a0-FLAC/1.m4s", "a0-copy/1.ts", "a0-copy/-1.m4s",
       "a999-copy/1.m4s", "a0-copy/1.m4s?x", "a0-copy//1.m4s", "A0-copy/1.m4s", "a0-copy/1234567.m4s", "x/master.m3u8"]) {
-      assert.equal(hls.parseHlsPath(bad), null, bad);
+      assert.equal(playlists.parseHlsPath(bad), null, bad);
     }
   });
 });
@@ -323,28 +327,28 @@ describe("sidecar subtitles and quality query", () => {
       await assert.rejects(host.subtitle("drv", "sc1"), (err) => !/private/.test(err.message));
       await assert.rejects(host.subtitle("drv", "sc2"), /Could not read subtitles/);
       assert.ok(opens >= 1);
-      assert.ok(hls.isValidTrackId("sc0") && hls.isValidTrackId("sc12") && !hls.isValidTrackId("sc123") && !hls.isValidTrackId("sx1"));
+      assert.ok(playlists.isValidTrackId("sc0") && playlists.isValidTrackId("sc12") && !playlists.isValidTrackId("sc123") && !playlists.isValidTrackId("sx1"));
     } finally {
       host.close();
     }
   });
 
   test("?quality= parsing and propagation into media playlist URIs", () => {
-    assert.equal(hls.parseQuality(null), "auto");
-    assert.equal(hls.parseQuality(""), "auto");
-    for (const q of ["auto", "original", "1080p", "720p", "2mbps", "40mbps", "100mbps"]) assert.equal(hls.parseQuality(q), q);
-    for (const bad of ["4k", "0mbps", "1mbps", "101mbps", "04mbps", "40.5mbps", "40m"]) assert.equal(hls.parseQuality(bad), null, bad);
-    assert.equal(hls.parseCustomBitrateMbps("40mbps"), 40);
-    assert.equal(hls.parseCustomBitrateMbps("1080p"), null);
+    assert.equal(playlists.parseQuality(null), "auto");
+    assert.equal(playlists.parseQuality(""), "auto");
+    for (const q of ["auto", "original", "1080p", "720p", "2mbps", "40mbps", "100mbps"]) assert.equal(playlists.parseQuality(q), q);
+    for (const bad of ["4k", "0mbps", "1mbps", "101mbps", "04mbps", "40.5mbps", "40m"]) assert.equal(playlists.parseQuality(bad), null, bad);
+    assert.equal(playlists.parseCustomBitrateMbps("40mbps"), 40);
+    assert.equal(playlists.parseCustomBitrateMbps("1080p"), null);
     const segs = [{ index: 0, duration: 5 }, { index: 1, duration: 4 }];
-    const plain = hls.buildMediaPlaylist(segs);
+    const plain = playlists.buildMediaPlaylist(segs);
     assert.match(plain, /URI="init\.mp4"/);
     assert.match(plain, /^0\.m4s$/m);
-    const capped = hls.buildMediaPlaylist(segs, "?quality=720p");
+    const capped = playlists.buildMediaPlaylist(segs, "?quality=720p");
     assert.match(capped, /URI="init\.mp4\?quality=720p"/);
     assert.match(capped, /^0\.m4s\?quality=720p$/m);
     assert.match(capped, /^1\.m4s\?quality=720p$/m);
-    const custom = hls.buildMediaPlaylist(segs, hls.streamQuery({ quality: "40mbps", video: "auto" }));
+    const custom = playlists.buildMediaPlaylist(segs, playlists.streamQuery({ quality: "40mbps", video: "auto" }));
     assert.match(custom, /URI="init\.mp4\?quality=40mbps"/);
     assert.match(custom, /^0\.m4s\?quality=40mbps$/m);
 
@@ -399,16 +403,16 @@ describe("lossless audio (?sound=flac)", () => {
   });
 
   test("?sound= parsing", () => {
-    assert.equal(hls.parseAudioFormat(null), "auto");
-    assert.equal(hls.parseAudioFormat(""), "auto");
-    assert.equal(hls.parseAudioFormat("auto"), "auto");
-    assert.equal(hls.parseAudioFormat("flac"), "flac");
-    assert.equal(hls.parseAudioFormat("FLAC"), null);
-    assert.equal(hls.parseAudioFormat("alac"), null);
+    assert.equal(playlists.parseAudioFormat(null), "auto");
+    assert.equal(playlists.parseAudioFormat(""), "auto");
+    assert.equal(playlists.parseAudioFormat("auto"), "auto");
+    assert.equal(playlists.parseAudioFormat("flac"), "flac");
+    assert.equal(playlists.parseAudioFormat("FLAC"), null);
+    assert.equal(playlists.parseAudioFormat("alac"), null);
   });
 
   test("FLAC keeps every channel (at most 8) and the source bit depth; codec string fLaC", () => {
-    const args = (channels) => hls.buildSegmentArgs({ videoCodec: "hevc", audio: { ordinal: 0, mode: "flac", aacChannels: 6, channels } });
+    const args = (channels) => ffmpegArgs.buildSegmentArgs({ videoCodec: "hevc", audio: { ordinal: 0, mode: "flac", aacChannels: 6, channels } });
     const eight = args(8);
     assert.equal(valueOf(eight, "-c:a"), "flac");
     assert.ok(!eight.includes("-ac"), "no downmix");
@@ -446,23 +450,23 @@ describe("H.264 fallback (?video=h264)", () => {
   };
 
   test("?video= parsing and propagation next to ?quality=", () => {
-    assert.equal(hls.parseVideoFormat(null), "auto");
-    assert.equal(hls.parseVideoFormat(""), "auto");
-    assert.equal(hls.parseVideoFormat("auto"), "auto");
-    assert.equal(hls.parseVideoFormat("h264"), "h264");
-    assert.equal(hls.parseVideoFormat("hevc"), null);
-    assert.equal(hls.parseVideoFormat("H264"), null);
-    assert.equal(hls.streamQuery({ quality: "auto", video: "auto" }), "");
-    assert.equal(hls.streamQuery({ quality: "720p", video: "auto" }), "?quality=720p");
-    assert.equal(hls.streamQuery({ quality: "auto", video: "h264" }), "?video=h264");
-    assert.equal(hls.streamQuery({ quality: "720p", video: "h264" }), "?quality=720p&video=h264");
-    const playlist = hls.buildMediaPlaylist([{ index: 0, duration: 5 }], hls.streamQuery({ quality: "1080p", video: "h264" }));
+    assert.equal(playlists.parseVideoFormat(null), "auto");
+    assert.equal(playlists.parseVideoFormat(""), "auto");
+    assert.equal(playlists.parseVideoFormat("auto"), "auto");
+    assert.equal(playlists.parseVideoFormat("h264"), "h264");
+    assert.equal(playlists.parseVideoFormat("hevc"), null);
+    assert.equal(playlists.parseVideoFormat("H264"), null);
+    assert.equal(playlists.streamQuery({ quality: "auto", video: "auto" }), "");
+    assert.equal(playlists.streamQuery({ quality: "720p", video: "auto" }), "?quality=720p");
+    assert.equal(playlists.streamQuery({ quality: "auto", video: "h264" }), "?video=h264");
+    assert.equal(playlists.streamQuery({ quality: "720p", video: "h264" }), "?quality=720p&video=h264");
+    const playlist = playlists.buildMediaPlaylist([{ index: 0, duration: 5 }], playlists.streamQuery({ quality: "1080p", video: "h264" }));
     assert.match(playlist, /URI="init\.mp4\?quality=1080p&video=h264"/);
     assert.match(playlist, /^0\.m4s\?quality=1080p&video=h264$/m);
   });
 
   test("libx264 with PQ tone mapping: software only, 8-bit BT.709, avc1", () => {
-    const args = hls.buildSegmentArgs({ videoCodec: "hevc", audio: { ordinal: 0, mode: "aac", aacChannels: 2 }, transcode: { ...hdr, encoder: "libx264", toneMap: "PQ" } });
+    const args = ffmpegArgs.buildSegmentArgs({ videoCodec: "hevc", audio: { ordinal: 0, mode: "aac", aacChannels: 2 }, transcode: { ...hdr, encoder: "libx264", toneMap: "PQ" } });
     assert.equal(valueOf(args, "-c:v"), "libx264");
     assert.equal(valueOf(args, "-profile:v"), "high");
     assert.equal(valueOf(args, "-pix_fmt"), "yuv420p");
@@ -480,17 +484,17 @@ describe("H.264 fallback (?video=h264)", () => {
   });
 
   test("libx264 without tone mapping keeps source color tags and the plain scaler", () => {
-    const args = hls.buildSegmentArgs({ videoCodec: "hevc", transcode: { ...hdr, encoder: "libx264" } });
+    const args = ffmpegArgs.buildSegmentArgs({ videoCodec: "hevc", transcode: { ...hdr, encoder: "libx264" } });
     assert.equal(valueOf(args, "-tag:v"), "avc1");
     assert.doesNotMatch(valueOf(args, "-vf"), /lutrgb/);
     assert.equal(valueOf(args, "-color_trc"), "smpte2084");
-    const sdr = hls.buildSegmentArgs({ videoCodec: "hevc", transcode: { ...hdr, encoder: "libx264", scale: false, colorTransfer: "bt709", colorPrimaries: "bt709", colorSpace: "bt709" } });
+    const sdr = ffmpegArgs.buildSegmentArgs({ videoCodec: "hevc", transcode: { ...hdr, encoder: "libx264", scale: false, colorTransfer: "bt709", colorPrimaries: "bt709", colorSpace: "bt709" } });
     assert.equal(sdr.includes("-vf"), false);
     assert.equal(valueOf(sdr, "-pix_fmt"), "yuv420p", "10-bit SDR sources drop to 8 bits for browsers");
   });
 
   test("HEVC transcodes keep hvc1", () => {
-    const args = hls.buildSegmentArgs({ videoCodec: "hevc", transcode: { ...hdr, encoder: "libx265" } });
+    const args = ffmpegArgs.buildSegmentArgs({ videoCodec: "hevc", transcode: { ...hdr, encoder: "libx265" } });
     assert.equal(valueOf(args, "-tag:v"), "hvc1");
   });
 
@@ -532,28 +536,28 @@ describe("H.264 fallback (?video=h264)", () => {
 describe("pass 2 commands and state", () => {
   const screenId = "screenAAAAAAAAAAAAAAAA";
   test("audio and subtitle commands", () => {
-    assert.deepEqual(ws.parseCommand({ type: "audio", screenId, trackId: "a1" }), { type: "audio", screenId, trackId: "a1" });
-    assert.deepEqual(ws.parseCommand({ type: "subtitle", screenId, trackId: null }), { type: "subtitle", screenId, trackId: null });
-    assert.deepEqual(ws.parseCommand({ type: "subtitle", screenId, trackId: "s0" }), { type: "subtitle", screenId, trackId: "s0" });
+    assert.deepEqual(sanitize.parseCommand({ type: "audio", screenId, trackId: "a1" }), { type: "audio", screenId, trackId: "a1" });
+    assert.deepEqual(sanitize.parseCommand({ type: "subtitle", screenId, trackId: null }), { type: "subtitle", screenId, trackId: null });
+    assert.deepEqual(sanitize.parseCommand({ type: "subtitle", screenId, trackId: "s0" }), { type: "subtitle", screenId, trackId: "s0" });
     for (const bad of [
       { type: "audio", screenId }, { type: "audio", screenId, trackId: "../a" }, { type: "audio", screenId, trackId: 1 },
       { type: "subtitle", screenId }, { type: "subtitle", screenId, trackId: "s 1" },
       { type: "audio", screenId: "x", trackId: "a1" },
-    ]) assert.equal(ws.parseCommand(bad), null, JSON.stringify(bad));
+    ]) assert.equal(sanitize.parseCommand(bad), null, JSON.stringify(bad));
   });
 
   test("player state carries track ids", () => {
     const base = { sessionSeq: 1, status: "playing", positionSec: 5, volume: 1, muted: false };
-    const st = ws.parsePlayerState({ ...base, audioTrackId: "a2", subtitleTrackId: null }, screenId);
+    const st = sanitize.parsePlayerState({ ...base, audioTrackId: "a2", subtitleTrackId: null }, screenId);
     assert.equal(st.audioTrackId, "a2");
     assert.equal(st.subtitleTrackId, null);
-    assert.equal(ws.parsePlayerState({ ...base, subtitleTrackId: "s1" }, screenId).subtitleTrackId, "s1");
-    assert.equal(ws.parsePlayerState({ ...base, audioTrackId: "<x>" }, screenId), null);
-    assert.equal(ws.parsePlayerState({ ...base, subtitleTrackId: 3 }, screenId), null);
+    assert.equal(sanitize.parsePlayerState({ ...base, subtitleTrackId: "s1" }, screenId).subtitleTrackId, "s1");
+    assert.equal(sanitize.parsePlayerState({ ...base, audioTrackId: "<x>" }, screenId), null);
+    assert.equal(sanitize.parsePlayerState({ ...base, subtitleTrackId: 3 }, screenId), null);
   });
 
   test("library sanitizer passes pass 2 fields and drops junk", () => {
-    const lib = ws.sanitizeLibrary({
+    const lib = sanitize.sanitizeLibrary({
       movies: [
         { id: "m1", title: "A", playable: true, delivery: "hls", badges: ["4K", "HDR10", 5, "x".repeat(50)], overview: "Story", drivePath: "secret" },
         { id: "m2", title: "B", playable: false, delivery: "hls", unplayableReason: "Unsupported video codec (VC-1)" },
@@ -756,30 +760,30 @@ describe("VideoToolbox decode for capped transcodes", () => {
     colorPrimaries: "bt2020", colorTransfer: "smpte2084", colorSpace: "bt2020nc", colorRange: "tv",
     width: 3840, height: 2160, hardwareDecode: true,
   };
-  const segmentArgs = (transcode) => hls.buildSegmentArgs({ videoCodec: "hevc", audio: { ordinal: 0, mode: "aac", aacChannels: 6 }, transcode });
+  const segmentArgs = (transcode) => ffmpegArgs.buildSegmentArgs({ videoCodec: "hevc", audio: { ordinal: 0, mode: "aac", aacChannels: 6 }, transcode });
   const valueOf = (args, flag) => args[args.indexOf(flag) + 1];
 
   test("plan carries the pixel format the gate needs", () => {
     const plan = info.buildMoviePlan({ streams: [hdr10Hevc], format: { duration: "60" } }, { name: "Movie.mkv", size: 1e9, local: true });
     assert.equal(plan.video.pixelFormat, "yuv420p10le");
-    assert.equal(hls.canDecodeWithVideoToolbox(plan.video), true);
+    assert.equal(ffmpegArgs.canDecodeWithVideoToolbox(plan.video), true);
   });
 
   test("gate: HEVC 8/10-bit and 8-bit H.264 4:2:0 with known even sizes only", () => {
     const ok = { codec: "hevc", pixelFormat: "yuv420p10le", width: 3840, height: 2160 };
-    assert.equal(hls.canDecodeWithVideoToolbox(ok), true);
-    assert.equal(hls.canDecodeWithVideoToolbox({ ...ok, pixelFormat: "yuv420p" }), true);
-    assert.equal(hls.canDecodeWithVideoToolbox({ ...ok, codec: "h264", pixelFormat: "yuv420p", width: 1920, height: 1080 }), true);
-    assert.equal(hls.canDecodeWithVideoToolbox({ ...ok, codec: "h264" }), false, "10-bit H.264 has no VideoToolbox decoder");
-    assert.equal(hls.canDecodeWithVideoToolbox({ ...ok, pixelFormat: "yuv422p10le" }), false);
-    assert.equal(hls.canDecodeWithVideoToolbox({ ...ok, codec: "av1" }), false);
-    assert.equal(hls.canDecodeWithVideoToolbox({ ...ok, pixelFormat: undefined }), false);
-    assert.equal(hls.canDecodeWithVideoToolbox({ ...ok, width: undefined }), false);
-    assert.equal(hls.canDecodeWithVideoToolbox({ ...ok, width: 3839 }), false);
-    assert.equal(hls.canDecodeWithVideoToolbox({ ...ok, width: 7680, height: 4320 }), false);
-    assert.equal(hls.canDecodeWithVideoToolbox({ ...ok, colorRange: "pc" }), false, "full range keeps the software scaler");
-    assert.equal(hls.canDecodeWithVideoToolbox({ ...ok, colorRange: "tv" }), true);
-    assert.equal(hls.canDecodeWithVideoToolbox(undefined), false);
+    assert.equal(ffmpegArgs.canDecodeWithVideoToolbox(ok), true);
+    assert.equal(ffmpegArgs.canDecodeWithVideoToolbox({ ...ok, pixelFormat: "yuv420p" }), true);
+    assert.equal(ffmpegArgs.canDecodeWithVideoToolbox({ ...ok, codec: "h264", pixelFormat: "yuv420p", width: 1920, height: 1080 }), true);
+    assert.equal(ffmpegArgs.canDecodeWithVideoToolbox({ ...ok, codec: "h264" }), false, "10-bit H.264 has no VideoToolbox decoder");
+    assert.equal(ffmpegArgs.canDecodeWithVideoToolbox({ ...ok, pixelFormat: "yuv422p10le" }), false);
+    assert.equal(ffmpegArgs.canDecodeWithVideoToolbox({ ...ok, codec: "av1" }), false);
+    assert.equal(ffmpegArgs.canDecodeWithVideoToolbox({ ...ok, pixelFormat: undefined }), false);
+    assert.equal(ffmpegArgs.canDecodeWithVideoToolbox({ ...ok, width: undefined }), false);
+    assert.equal(ffmpegArgs.canDecodeWithVideoToolbox({ ...ok, width: 3839 }), false);
+    assert.equal(ffmpegArgs.canDecodeWithVideoToolbox({ ...ok, width: 7680, height: 4320 }), false);
+    assert.equal(ffmpegArgs.canDecodeWithVideoToolbox({ ...ok, colorRange: "pc" }), false, "full range keeps the software scaler");
+    assert.equal(ffmpegArgs.canDecodeWithVideoToolbox({ ...ok, colorRange: "tv" }), true);
+    assert.equal(ffmpegArgs.canDecodeWithVideoToolbox(undefined), false);
   });
 
   test("hevc_videotoolbox decodes on the media engine before -i and keeps HDR10 Main10 tags", () => {
@@ -803,14 +807,14 @@ describe("VideoToolbox decode for capped transcodes", () => {
   test("a resolution cap scales on the media engine to the same size the software filter picks", () => {
     const args = segmentArgs({ ...hdrTranscode, encoder: "hevc_videotoolbox", maxResolution: 1080, scale: true, width: 3840, height: 1600 });
     assert.equal(valueOf(args, "-vf"), "scale_vt=1920:800");
-    assert.deepEqual(hls.cappedVideoSize(3840, 2160, 1080), { width: 1920, height: 1080 });
-    assert.deepEqual(hls.cappedVideoSize(3840, 2160, 720), { width: 1280, height: 720 });
+    assert.deepEqual(ffmpegArgs.cappedVideoSize(3840, 2160, 1080), { width: 1920, height: 1080 });
+    assert.deepEqual(ffmpegArgs.cappedVideoSize(3840, 2160, 720), { width: 1280, height: 720 });
     // Values checked against FFmpeg 9.1 scale=...:force_original_aspect_ratio=decrease:force_divisible_by=2.
-    assert.deepEqual(hls.cappedVideoSize(3840, 1600, 720), { width: 1280, height: 534 });
-    assert.deepEqual(hls.cappedVideoSize(4096, 2160, 1080), { width: 1920, height: 1012 });
-    assert.deepEqual(hls.cappedVideoSize(3840, 1614, 1080), { width: 1920, height: 808 });
-    assert.deepEqual(hls.cappedVideoSize(1920, 1088, 1080), { width: 1906, height: 1080 });
-    assert.deepEqual(hls.cappedVideoSize(3000, 1700, 720), { width: 1270, height: 720 });
+    assert.deepEqual(ffmpegArgs.cappedVideoSize(3840, 1600, 720), { width: 1280, height: 534 });
+    assert.deepEqual(ffmpegArgs.cappedVideoSize(4096, 2160, 1080), { width: 1920, height: 1012 });
+    assert.deepEqual(ffmpegArgs.cappedVideoSize(3840, 1614, 1080), { width: 1920, height: 808 });
+    assert.deepEqual(ffmpegArgs.cappedVideoSize(1920, 1088, 1080), { width: 1906, height: 1080 });
+    assert.deepEqual(ffmpegArgs.cappedVideoSize(3000, 1700, 720), { width: 1270, height: 720 });
   });
 
   test("the macOS sandbox grants the VideoToolbox decoder for exactly these args", { skip: process.platform !== "darwin" && "Seatbelt profile is macOS-only" }, () => {
@@ -840,14 +844,14 @@ describe("VideoToolbox decode for capped transcodes", () => {
     const noSize = segmentArgs({ ...hdrTranscode, encoder: "hevc_videotoolbox", width: undefined });
     assert.equal(noSize.some((a) => a.startsWith("-hwaccel")), false, "scale_vt needs the source size");
 
-    const copy = hls.buildSegmentArgs({ videoCodec: "hevc" });
+    const copy = ffmpegArgs.buildSegmentArgs({ videoCodec: "hevc" });
     assert.equal(copy.some((a) => a.startsWith("-hwaccel")), false);
     assert.equal(valueOf(copy, "-c:v"), "copy");
   });
 });
 
 describe("NVDEC decode for Windows hevc_nvenc transcodes", () => {
-  const segmentArgs = (transcode) => hls.buildSegmentArgs({
+  const segmentArgs = (transcode) => ffmpegArgs.buildSegmentArgs({
     videoCodec: "hevc",
     audio: { ordinal: 0, mode: "aac", aacChannels: 6 },
     transcode,
@@ -1030,7 +1034,7 @@ async function roundTrip(t, file, opts) {
       assert.equal(video.length, opts.frames, "no lost or duplicated frames");
       let boundary = 0;
       for (let i = 0; i < segs.length; i += 1) {
-        const startPts = hls.HLS_TIMESTAMP_OFFSET_SEC + boundary;
+        const startPts = ffmpegArgs.HLS_TIMESTAMP_OFFSET_SEC + boundary;
         const first = video.find((p) => Math.abs(Number(p.pts_time) - startPts) < 0.002);
         assert.ok(first && first.flags.startsWith("K"), `segment ${i} begins with a keyframe at ${startPts}`);
         boundary += durations[i];
@@ -1045,7 +1049,7 @@ async function roundTrip(t, file, opts) {
       if (variant.endsWith("-copy")) assert.ok(maxGap < 0.001, `copied audio is contiguous (${maxGap})`);
       else assert.ok(maxGap < (opts.maxAacGap ?? 0.05), `converted audio boundary error stays below 50 ms (${maxGap})`);
       const lastVideo = video[video.length - 1];
-      assert.ok(Math.abs(Number(lastVideo.pts_time) - hls.HLS_TIMESTAMP_OFFSET_SEC - opts.duration) < 0.5, "duration matches the source");
+      assert.ok(Math.abs(Number(lastVideo.pts_time) - ffmpegArgs.HLS_TIMESTAMP_OFFSET_SEC - opts.duration) < 0.5, "duration matches the source");
     }
     t.diagnostic(JSON.stringify(out));
     // Out-of-range segment and unknown audio track are rejected.
@@ -1621,7 +1625,7 @@ describe("FFmpeg integration", { skip: canIntegrate ? false : "ffmpeg/ffprobe or
   });
 
   test("TV Sharing cap produces continuous MPEG-TS and HEVC HLS with the selected audio", async (t) => {
-    const args = hls.buildSegmentArgs({
+    const args = ffmpegArgs.buildSegmentArgs({
       videoCodec: "hevc",
       audio: { ordinal: 0, mode: "copy", aacChannels: 2 },
       transcode: {
@@ -2362,7 +2366,7 @@ describe("FFmpeg integration", { skip: canIntegrate ? false : "ffmpeg/ffprobe or
 
     const { launchRemuxTool } = require(path.join(distMain, "remux-input.js"));
     const baseSrc = localSource(mkv);
-    const layout = await hls.readMatroskaLayout(baseSrc, 60);
+    const layout = await matroska.readMatroskaLayout(baseSrc, 60);
     assert.ok(layout.segments.length >= 2, "fixture must have at least 2 segments");
     const seg1 = layout.segments[1];
     assert.ok(seg1.start > 0 && seg1.duration > 2, `unexpected seg1: ${JSON.stringify(seg1)}`);
@@ -2465,7 +2469,7 @@ describe("FFmpeg integration", { skip: canIntegrate ? false : "ffmpeg/ffprobe or
     const r = spawnSync(ffmpeg, ["-v", "error", "-y", "-i", fixture, "-c", "copy", mkv]);
     assert.equal(r.status, 0, String(r.stderr));
     const baseSrc = localSource(mkv);
-    const layout = await hls.readMatroskaLayout(baseSrc, 60);
+    const layout = await matroska.readMatroskaLayout(baseSrc, 60);
     assert.ok(layout.segments.length >= 8, "fixture must have at least 8 segments");
     const lastSeg = layout.segments[layout.segments.length - 1];
     const sessionEnd = Math.min(layout.size, lastSeg.byteEnd) - 1;
@@ -2786,7 +2790,7 @@ test("BlockSlicer switches to zero-copy cluster passthrough after the first clus
   const streamBytes = Buffer.concat([c0, c1, c2, trailingVoid]);
 
   let ended = false;
-  const slicer = new hls.BlockSlicer({
+  const slicer = new matroska.BlockSlicer({
     videoTracks: new Set([1]),
     startTicks: 2000,
     onEnd: () => { ended = true; },
@@ -3062,12 +3066,12 @@ describe("subtitle range read keep-alive, priority, concurrency cap, and seriali
 test("high bitrate plans use the same short video cues for every variant", () => {
   const cues = Array.from({length: 10800}, (_, time) => ({time, ticks: time * 1000, clusterPosition: time * 1e6, track: 1}));
   const input = {cues, segmentData: 0, firstCluster: 0, mediaEnd: 10800 * 9e6, durationSec: 10800};
-  const plan = hls.buildSegmentPlan(input);
+  const plan = playlists.buildSegmentPlan(input);
   assert.equal(plan.length, 5400);
-  assert.deepEqual(plan, hls.buildSegmentPlan({...input, cues: [...cues].reverse()}));
+  assert.deepEqual(plan, playlists.buildSegmentPlan({...input, cues: [...cues].reverse()}));
   assert.ok(plan.every((s, i) => s.start === 2 * i && s.byteStart === cues[2 * i].clusterPosition));
-  assert.equal(hls.buildSegmentPlan({...input, mediaEnd: 10800 * 2e6}).length, 2700);
-  assert.equal(hls.buildSegmentPlan({...input, cues: [cues[0], cues[25]]})[0].duration, 25);
+  assert.equal(playlists.buildSegmentPlan({...input, mediaEnd: 10800 * 2e6}).length, 2700);
+  assert.equal(playlists.buildSegmentPlan({...input, cues: [cues[0], cues[25]]})[0].duration, 25);
 });
 
 test("continuous init observation captures split ftyp/moov once before fragments and bounds incomplete prefixes", () => {

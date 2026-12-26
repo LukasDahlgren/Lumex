@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import path from "node:path";
+import { writeJsonAtomic } from "./json-file";
 import { getDescriptionCachePath } from "./config";
 import type { MovieDescription, MovieEditorialDetails } from "../shared/types";
 
@@ -126,12 +126,6 @@ export function writeCachedDescription(key: string, description: MovieDescriptio
   map.delete(key);
   map.set(key, { savedAt: Date.now(), description });
   while (map.size > MAX_ENTRIES) map.delete(map.keys().next().value as string);
-  const file = getDescriptionCachePath();
-  const tmp = `${file}.${process.pid}.tmp`;
-  try {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries(map)), { encoding: "utf8", mode: 0o600 });
-    fs.renameSync(tmp, file);
-  } catch { /* The in-memory copy still serves this session. */ }
-  finally { try { fs.unlinkSync(tmp); } catch { /* Already renamed. */ } }
+  // The in-memory copy serves this session even if the write fails.
+  writeJsonAtomic(getDescriptionCachePath(), Object.fromEntries(map), { mode: 0o600, indent: 0 });
 }

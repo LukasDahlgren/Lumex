@@ -5,6 +5,7 @@ const { appSource, loadAppModules } = require("./helpers/renderer-app.cjs");
 const Module = require("node:module");
 const vm = require("node:vm");
 const { test } = require("node:test");
+const { idleIpcModules } = require("./helpers/idle-ipc-modules.cjs");
 const ts = require("typescript");
 
 const appRoot = path.resolve(__dirname, "..");
@@ -70,6 +71,7 @@ function createIpcFixture({ getMainWindow } = {}) {
   const win = {
     isDestroyed: () => false,
     isFullScreen: () => false,
+    getNativeWindowHandle: () => Buffer.alloc(8),
     close: () => calls.push(["close"]),
     minimize: () => calls.push(["minimize"]),
     setFullScreen: (flag) => calls.push(["fullscreen", flag]),
@@ -80,6 +82,7 @@ function createIpcFixture({ getMainWindow } = {}) {
   const storage = { stats: {}, folderFiles: {}, jobs: {}, playing: [], deepQueue: [], swapPaths: [], swapUnreadable: false };
   const filePayload = { path: item.Path, name: item.Name, size: item.Size, modTime: item.ModTime, isVideo: true, cacheKey: "k", meta: { hdr: "SDR" }, override: null, archived: false, probing: false, posterKey: "pk", poster: null, posterPending: false };
 
+  const idle = idleIpcModules();
   const mocks = {
     electron: {
       app: { getVersion: () => "1.0.0", getPath: () => appRoot, isPackaged: false },
@@ -144,7 +147,11 @@ function createIpcFixture({ getMainWindow } = {}) {
       removeFromWatchlist: (id) => { calls.push(["removeFromWatchlist", id]); return true; },
       reorderWatchlist: (ids) => { calls.push(["reorderWatchlist", ids]); return []; },
     },
+    "./remote-host": idle["./remote-host"],
+    "./windows-hdr": idle["./windows-hdr"],
+    "./mac-hdr": idle["./mac-hdr"],
     "./playback-prefetch": {
+      ...idle["./playback-prefetch"],
       requestMoviePrefetch: (p, priority) => calls.push(["requestMoviePrefetch", p, priority]),
       cancelSpeculativeMoviePrefetch: (p) => calls.push(["cancelSpeculativeMoviePrefetch", p]),
       cancelAllSpeculativePrefetches: (includePlay) => calls.push(["cancelAllSpeculativePrefetches", includePlay]),
@@ -207,7 +214,7 @@ function createIpcFixture({ getMainWindow } = {}) {
     "./hdr-prompt": { showHdrPrompt: async () => 0 },
     "./resume-position": { getResumePoint: () => 0, getResumeStart: () => 0 },
     "./sidecar-subtitles": { findSidecarSubtitles: () => [] },
-    "./hdr": { prepareHdrPlayback: async () => true },
+    "./hdr": idle["./hdr"],
     "./native-mac-player": { usesNativeMacPlayer: () => false },
     "./skip-markers": loadPlainTsModule("src/main/skip-markers.ts"),
     "./player": {

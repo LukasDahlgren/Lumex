@@ -1,28 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { getDataDir } from "./config";
-
-/** Per-movie picture adjustments, mpv's equalizer properties (0 = unchanged). */
-export const PICTURE_KEYS = ["brightness", "contrast", "gamma", "saturation"] as const;
-export type PictureKey = typeof PICTURE_KEYS[number];
-export type PictureSettings = Record<PictureKey, number>;
-export const NEUTRAL_PICTURE: Readonly<PictureSettings> = Object.freeze({ brightness: 0, contrast: 0, gamma: 0, saturation: 0 });
-
-/** mpv accepts -100..100. The player sliders stay within a gentler range of this. */
-export function isPictureValue(value: unknown): value is number {
-  return typeof value === "number" && Number.isInteger(value) && value >= -100 && value <= 100;
-}
-
-export function validPicture(raw: unknown): PictureSettings | undefined {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
-  const value = raw as Record<string, unknown>;
-  const out = { ...NEUTRAL_PICTURE };
-  let any = false;
-  for (const key of PICTURE_KEYS) {
-    if (isPictureValue(value[key])) { out[key] = value[key]; any = true; }
-  }
-  return any ? out : undefined;
-}
+import { writeJsonAtomic } from "./json-file";
 
 /**
  * Rendering options for the "High quality video" preference: mpv's built-in high-quality profile
@@ -53,9 +32,6 @@ export function readHighQualityVideo(): boolean {
 
 export function saveHighQualityVideo(high: boolean): void {
   savedQuality = high;
-  try {
-    const file = path.join(getDataDir(), "video-quality.json");
-    fs.writeFileSync(file + ".tmp", JSON.stringify({ high }));
-    fs.renameSync(file + ".tmp", file);
-  } catch { /* Keep the preference in memory if the disk write fails. */ }
+  // The preference stays in memory if the disk write fails.
+  writeJsonAtomic(path.join(getDataDir(), "video-quality.json"), { high }, { indent: 0 });
 }

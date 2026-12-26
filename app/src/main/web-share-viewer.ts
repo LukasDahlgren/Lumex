@@ -21,7 +21,7 @@ import {
 } from "../shared/web-share-browser";
 import type { MovieCopy, MovieCopyKind } from "../shared/types";
 import type { WebShareLibrary, WebShareMovieInfo, WebShareSourceVideo } from "../shared/web-share-protocol";
-import { MOVIE_ID_RE, sanitizeLibrary, sanitizeMovieInfo } from "./web-share-sanitize";
+import { cleanLabel, MOVIE_ID_RE, sanitizeLibrary, sanitizeMovieInfo } from "./web-share-sanitize";
 import { parseViewerListBody, parseViewerPrefetchBody, parseViewerTrackBody, roleCan } from "./web-share-viewer-policy";
 import { applyTrackNames, describeWebTrack, resolveWebTrack, type TrackMemory } from "./web-share-track-memory";
 
@@ -96,12 +96,6 @@ export const WEB_SHARE_VIEWER_CATALOG_KEYS = Object.freeze([
 
 // ---------- Projections ----------
 
-const TEXT_SAFE = (v: unknown, max: number): string | undefined => {
-  if (typeof v !== "string") return undefined;
-  const t = v.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/gu, " ").trim();
-  return t ? t.slice(0, max) : undefined;
-};
-
 /** Build the browser catalog from allowed fields only, using the synced library lists. */
 export function projectBrowserLibrary(lib: WebShareLibrary): BrowserLibrary {
   const clean = sanitizeLibrary(lib);
@@ -163,7 +157,7 @@ export function projectBrowserLibrary(lib: WebShareLibrary): BrowserLibrary {
 function projectSourceVideo(raw: unknown): WebShareSourceVideo | undefined {
   if (!raw || typeof raw !== "object") return undefined;
   const s = raw as Record<string, unknown>;
-  const codec = TEXT_SAFE(s.codec, 30);
+  const codec = cleanLabel(s.codec, 30);
   if (!codec || !/^[a-z0-9_]+$/i.test(codec)) return undefined;
   const out: WebShareSourceVideo = { codec };
   const dim = (v: unknown) => typeof v === "number" && Number.isSafeInteger(v) && v > 0 && v <= 16384;

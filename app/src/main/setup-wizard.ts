@@ -4,10 +4,11 @@
  * remotes, never runs `rclone config show` (which prints obscured keys), and never
  * logs rclone output.
  */
-import { spawn } from "node:child_process";
 import * as fs from "fs";
 import * as path from "path";
-import { createRcloneEnv, getDataDir, getResolvedBins, REMOTE_NAME } from "./config";
+import { getDataDir, getResolvedBins, REMOTE_NAME } from "./config";
+import { writeJsonAtomicOrThrow } from "./json-file";
+import { runProcess } from "./rclone/process";
 import type {
   SetupRcloneInfo,
   SetupRcloneSource,
@@ -36,40 +37,14 @@ export interface SetupDeps {
 const STATE_FILE = "setup-state.json";
 const ERROR_EXCERPT_MAX = 600;
 
+/** A program that cannot start is a result here, not an exception. */
 function runRclone(bin: string, args: string[], timeoutMs: number): Promise<SetupExecResult> {
-  return new Promise((resolve) => {
-    let settled = false;
-    const out: Buffer[] = [];
-    const err: Buffer[] = [];
-    let timedOut = false;
-    const done = (res: SetupExecResult) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve(res);
-    };
-    let proc: ReturnType<typeof spawn>;
-    try {
-      proc = spawn(bin, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true, env: createRcloneEnv() });
-    } catch (e) {
-      resolve({ code: null, stdout: "", stderr: e instanceof Error ? e.message : String(e), timedOut: false });
-      return;
-    }
-    const timer = setTimeout(() => {
-      timedOut = true;
-      try { proc.kill(); } catch { /* Already gone. */ }
-    }, timeoutMs);
-    timer.unref();
-    proc.stdout?.on("data", (chunk: Buffer) => out.push(chunk));
-    proc.stderr?.on("data", (chunk: Buffer) => err.push(chunk));
-    proc.once("error", (e) => done({ code: null, stdout: "", stderr: e.message, timedOut }));
-    proc.once("close", (code) => done({
-      code,
-      stdout: Buffer.concat(out).toString("utf8"),
-      stderr: Buffer.concat(err).toString("utf8"),
-      timedOut,
-    }));
-  });
+  return runProcess(bin, args, timeoutMs).catch((err) => ({
+    code: null,
+    stdout: "",
+    stderr: err instanceof Error ? err.message : String(err),
+    timedOut: false,
+  }));
 }
 
 export function defaultSetupDeps(): SetupDeps {
@@ -117,11 +92,7 @@ export function markSetupDone(outcome: unknown, overrides?: Partial<SetupDeps>):
     completedAt: new Date().toISOString(),
     outcome: typeof outcome === "string" && OUTCOMES.has(outcome) ? outcome : "skipped",
   };
-  const file = statePath(deps);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(state), { encoding: "utf8", mode: 0o600 });
-  fs.renameSync(tmp, file);
+  writeJsonAtomicOrThrow(statePath(deps), state, { mode: 0o600, indent: 0 });
   return state;
 }
 

@@ -30,7 +30,7 @@ import { createResumeAnchor, getResumePoint, getResumeStart } from "./resume-pos
 import { readSubtitleAppearance, saveSubtitleAppearance, SUBTITLE_STYLE_ARGS, type SubtitleAppearance } from "./subtitle-appearance";
 import { SUBTITLE_POSITION_MAX } from "./subtitle-position";
 import { readPlaybackVolume, savePlaybackVolume } from "./playback-volume";
-import { HIGH_QUALITY_OPTIONS, NEUTRAL_PICTURE, PICTURE_KEYS, readHighQualityVideo, saveHighQualityVideo, type PictureSettings } from "./video-picture";
+import { HIGH_QUALITY_OPTIONS, readHighQualityVideo, saveHighQualityVideo } from "./video-picture";
 import { debugLaunchArgs, readDebugOptions } from "./video-debug-options";
 import { observePlayback, parseMpvTrackList } from "./playback-ipc";
 import { holdDownloadsForPlayback } from "./playback-bandwidth";
@@ -97,8 +97,6 @@ interface Player {
   ended?: boolean;
   /** The high-quality rendering preference this player last applied. */
   highQuality?: boolean;
-  /** The picture adjustments the player has, as far as Lumex knows. */
-  picture?: PictureSettings;
   /** Diagnostic rendering overrides this player has (see video-debug-options.ts). */
   debugOptions?: Map<string, string>;
   /** Set when other settings may have replaced the overrides, so they are all sent again. */
@@ -330,11 +328,8 @@ async function syncWindowsDolbyVision(player: Player): Promise<void> {
 
 /** Sets everything about how the next movie is drawn, before it loads. Failures are cosmetic. */
 async function prepareRendering(player: Player, relPath: string | undefined): Promise<void> {
-  // Picture adjustments were removed from the players: saved ones are no longer applied,
-  // so a movie adjusted earlier is not stuck with settings nobody can reset.
   await Promise.all([
     syncVideoQuality(player).catch(() => {}),
-    applyPicture(player, { ...NEUTRAL_PICTURE }).catch(() => {}),
     syncDebugOptions(player).catch(() => {}),
   ]);
   // Windows: when the cached header already names the Dolby Vision profile, set the filter before
@@ -356,27 +351,6 @@ async function prepareRendering(player: Player, relPath: string | undefined): Pr
 
 async function setSettingsPending(player: Player, pending: boolean): Promise<void> {
   await sendPlayerCommand(player, ["set_property", "user-data/lumex-settings-pending", pending]).catch(() => {});
-}
-
-/**
- * Sets the picture adjustments that differ from what the player has. Setting one, even to its
- * current value, makes mpv rebuild its renderer, so unchanged values are never sent.
- */
-async function applyPicture(player: Player, picture: PictureSettings): Promise<void> {
-  const current = player.picture;
-  const changed = PICTURE_KEYS.filter((key) => current?.[key] !== picture[key]);
-  if (!changed.length) return;
-  player.picture = { ...picture };
-  try {
-    if (player.proc instanceof NativePlayerSession) {
-      await player.proc.setPicture(picture, player.abort.signal);
-      return;
-    }
-    for (const key of changed) await sendPlayerCommand(player, ["set_property", key, picture[key]]);
-  } catch (error) {
-    player.picture = undefined; // Unknown again; the next apply sends every value.
-    throw error;
-  }
 }
 
 function createPlayer(
@@ -415,7 +389,6 @@ function createPlayer(
     bin, proc, windows, sandboxScope, abort: new AbortController(), disposed: false,
     // The macOS helper reads the preference from its environment before its first load.
     highQuality: proc instanceof NativePlayerSession ? proc.highQuality : undefined,
-    picture: { ...NEUTRAL_PICTURE }, // mpv starts with a neutral picture.
     spawned: new Promise<boolean>((resolve) => {
       proc.once("spawn", () => resolve(true));
       proc.once("error", () => resolve(false));
@@ -664,8 +637,6 @@ function trackPlayback(
     holdDownloadsForPlayback(bandwidthOwner,
       observing && playbackActive && (buffering || (!cacheEof && lowBuffer)));
   };
-  // Always neutral: the players no longer offer picture adjustments.
-  let picture: PictureSettings = { ...NEUTRAL_PICTURE };
   // The latest track list, and waiters for a list that satisfies them.
   let tracks: OverlayTrack[] = [];
   const trackWaiters = new Set<() => void>();
@@ -789,7 +760,6 @@ function trackPlayback(
         // Independent pre-track RPCs run concurrently to avoid serial round trips during the startup hold.
         await Promise.all([
           syncVideoQuality(player).catch(() => {}),
-          applyPicture(player, picture).catch(() => {}),
           syncDebugOptions(player).catch(() => {}),
           macHelper.setSubtitleAppearance(style.yellow, style.background, signal).catch(() => {}),
           macHelper.setSubScale(style.scale, signal),
@@ -801,7 +771,6 @@ function trackPlayback(
       } else {
         await syncVideoQuality(player).catch(() => {});
         if (!observing) return;
-        await applyPicture(player, picture).catch(() => {});
         await syncDebugOptions(player).catch(() => {});
         if (!observing) return;
         // The Windows player turns these into mpv's subtitle colors (see applySubtitleStyle).
@@ -906,11 +875,6 @@ function trackPlayback(
       seenTrack[type] = id;
       changed.push([type, id]);
     }
-    // Track what the player shows even before restore finishes, so a later apply diffs correctly.
-    for (const key of PICTURE_KEYS) {
-      const value = status[key];
-      if (value !== undefined) player.picture = { ...NEUTRAL_PICTURE, ...player.picture, [key]: value };
-    }
     const target = settingsPath();
     if (!settingsReady || !observing || player.ended) return;
     rememberSubtitleStyle(status);
@@ -918,15 +882,6 @@ function trackPlayback(
     const patch: Parameters<typeof saveMoviePlaybackSettings>[1] = {};
     if (status.subPos !== undefined) patch.subPos = status.subPos;
     if (status.subBrightness !== undefined) patch.subBrightness = status.subBrightness;
-    const nextPicture = { ...picture };
-    for (const key of PICTURE_KEYS) {
-      const value = status[key];
-      if (value !== undefined) nextPicture[key] = value;
-    }
-    if (PICTURE_KEYS.some((key) => nextPicture[key] !== picture[key])) {
-      picture = nextPicture;
-      patch.picture = picture;
-    }
     for (const [type, id] of Date.now() < trackMemoryFrom ? [] : changed) {
       const choice = describeTrack(knownTracks(), type, id);
       if (choice && version && !choice.external && !choice.off) choice.version = version;

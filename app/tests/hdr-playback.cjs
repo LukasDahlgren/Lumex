@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const Module = require("node:module");
 const vm = require("node:vm");
 const { test } = require("node:test");
+const { idleIpcModules } = require("./helpers/idle-ipc-modules.cjs");
 
 const distRoot = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
 const queries = [];
@@ -147,6 +148,7 @@ test("Drive playback checks HDR before opening a movie stream or player and resp
   const playbackWindow = { ...window, isDestroyed: () => destroyed, minimize: () => events.push("minimize") };
   const item = { Path: "Film.mkv", Name: "Film.mkv", Size: 100, ModTime: "v1" };
   const file = { path: item.Path, name: item.Name, meta: { hdr: "HDR10" }, isVideo: true };
+  const idle = idleIpcModules();
   const mocks = {
     "./native-mac-player": { usesNativeMacPlayer: () => false },
     // The Windows broker checks the header on the bytes mpv reads; windows-media-broker.cjs covers it.
@@ -160,7 +162,10 @@ test("Drive playback checks HDR before opening a movie stream or player and resp
     "./playback-trace": { tracePlayback: () => {}, markPlaybackRequested: () => {} },
     "./drive-request-trace": { traceDrivePlayConfirmed: () => {} },
     "./cloud-sync": { getProgress: () => progress },
-    "./playback-prefetch": { requestMoviePrefetch: (_path, _priority, start) => prefetchStarts.push(start) },
+    "./remote-host": idle["./remote-host"],
+    "./windows-hdr": idle["./windows-hdr"],
+    "./mac-hdr": idle["./mac-hdr"],
+    "./playback-prefetch": { ...idle["./playback-prefetch"], requestMoviePrefetch: (_path, _priority, start) => prefetchStarts.push(start) },
     "./resume-position": require(path.join(distRoot, "main/resume-position.js")),
     "./hdr-prompt": { showHdrPrompt: async (_window, options) => {
       events.push("resume");
@@ -199,7 +204,7 @@ test("Drive playback checks HDR before opening a movie stream or player and resp
         return { title: "Film" };
       },
     },
-    "./hdr": { prepareHdrPlayback: async (name, meta) => {
+    "./hdr": { ...idle["./hdr"], prepareHdrPlayback: async (name, meta) => {
       events.push("hdr"); assert.equal(name, item.Name); assert.equal(meta.hdr, "HDR10"); return allowPlayback;
     } },
     "./web-share": { setWebShareStateListener() {} },

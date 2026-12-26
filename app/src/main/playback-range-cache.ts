@@ -130,13 +130,6 @@ export interface PrefetchOptions {
   signal?: AbortSignal;
 }
 
-/** Adapts a whole-object read (older test doubles) to the streaming shape. */
-async function wholeObject(read: Promise<Buffer | undefined>): Promise<SharedStream | undefined> {
-  const data = await read;
-  if (!data) return;
-  return { length: data.length, records: (async function* () { yield data; })() };
-}
-
 function destroyHeld(held: HeldStream | undefined): void {
   if (!held) return;
   clearTimeout(held.timer);
@@ -1255,15 +1248,13 @@ export class PlaybackRangeCache {
         if (startSec > 0 || windowBytes <= 0 || earlyStart >= shared.size) return;
         const max = Math.min(shared.size - earlyStart, 80 * 1024 ** 2);
         const both = signal ? AbortSignal.any([signal, earlyAbort.signal]) : earlyAbort.signal;
-        const opened = shared.stream ? shared.stream("start", earlyStart, max, both)
-          : wholeObject(shared.read("start", earlyStart, max, both));
-        early = { start: earlyStart, max, opened: opened.catch(() => undefined) };
+        early = { start: earlyStart, max, opened: shared.stream("start", earlyStart, max, both).catch(() => undefined) };
       };
       // This device's own disk answers sooner than the shared cache. What it held is still
       // published there when missing, for the other devices.
       const onDisk = (start: number, bytes: number) => diskCoveredTo !== undefined && diskCoveredTo(start) - start >= bytes;
       const publish = async (kind: "index" | "start" | "resume", offset: number, write: () => void) => {
-        const stored = await shared?.has?.(kind, offset, signal).catch(() => true);
+        const stored = await shared?.has(kind, offset, signal).catch(() => true);
         if (stored === false && !this.disposed && !signal?.aborted && generation === this.generation) write();
       };
       let diskIndex = false;
@@ -1356,8 +1347,7 @@ export class PlaybackRangeCache {
             abort.signal.addEventListener("abort", stop, { once: true });
             return pending.opened;
           }
-          const both = AbortSignal.any([combined, abort.signal]);
-          return shared.stream ? shared.stream(winKind, winStart, max, both) : wholeObject(shared.read(winKind, winStart, max, both));
+          return shared.stream(winKind, winStart, max, AbortSignal.any([combined, abort.signal]));
         });
         const usable = opened && opened.length >= Math.floor(needed * 0.75);
         if (!usable || this.disposed || signal?.aborted || generation !== this.generation ||

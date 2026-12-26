@@ -113,19 +113,19 @@ async function playMovieCore(
     }
     const bins = getResolvedBins();
 
-    const remoteMovieId = parseRemoteMovieId?.(cleanPath);
+    const remoteMovieId = parseRemoteMovieId(cleanPath);
     if (remoteMovieId) {
-      let cached = getCachedRemoteMovie?.(remoteMovieId) ?? null;
+      let cached = getCachedRemoteMovie(remoteMovieId);
       if (!cached) {
-        await getRemoteLibraryFiles?.(true);
-        cached = getCachedRemoteMovie?.(remoteMovieId) ?? null;
+        await getRemoteLibraryFiles(true);
+        cached = getCachedRemoteMovie(remoteMovieId);
       }
       if (!cached) {
         return { ok: false, error: "Movie is no longer available on the remote host.", path: cleanPath };
       }
       // Start /api/movie/:id in the background (deduplicated if page prefetch already started it)
       // so resume prompts, HDR prep, and /api/stream/:id don't serialize behind host inspection.
-      const infoPromise = fetchRemoteMovieInfo?.(remoteMovieId).catch(() => null) ?? Promise.resolve(null);
+      const infoPromise = fetchRemoteMovieInfo(remoteMovieId).catch(() => null);
       const title = cached.title;
       const year = cached.year !== undefined ? String(cached.year) : "";
       const remoteProgress: MovieProgress | null = (cached.resumeSec && cached.resumeSec > 0) || cached.watched
@@ -149,7 +149,7 @@ async function playMovieCore(
         if (!ready) return { ok: false, cancelled: true };
       }
 
-      cancelAllSpeculativePrefetches?.(true);
+      cancelAllSpeculativePrefetches(true);
       notifyOpening?.(cleanPath);
       const [audioLanguage, remoteStreamsRes] = await Promise.all([
         getPlaybackAudioLanguage(cleanPath, title, year, undefined),
@@ -248,7 +248,7 @@ async function playMovieCore(
         timing("HDR preparation (including any user prompt)");
         if (!ready) return { ok: false, cancelled: true };
       }
-      cancelAllSpeculativePrefetches?.(true);
+      cancelAllSpeculativePrefetches(true);
       notifyOpening?.(cleanPath);
       const audioLanguage = await getPlaybackAudioLanguage(cleanPath, title, year, file.poster || undefined);
       const launched = await launchPlayer(current.localPath, cleanPath, title, undefined, start, audioLanguage, [], undefined, undefined,
@@ -284,10 +284,10 @@ async function playMovieCore(
     // or HDR prompt runs. No movie URL is registered or given to a player until playback is confirmed.
     void ensureStreamServer("", 60);
     const predictedStart = getResumeStart(getProgress(cleanPath));
-    requestMoviePrefetch?.(cleanPath, "play", predictedStart);
+    requestMoviePrefetch(cleanPath, "play", predictedStart);
     const start = await choosePlaybackStart(getMainWindow(), cleanPath, title, resumeDirectly || skipPrompts);
     if (start === null) return { ok: false, cancelled: true };
-    if (start !== predictedStart) requestMoviePrefetch?.(cleanPath, "play", start);
+    if (start !== predictedStart) requestMoviePrefetch(cleanPath, "play", start);
     timing("resume choice (including any prompt)");
     if (!skipPrompts) {
       const ready = await prepareHdrPlayback(updatedItem.Name, file.meta, getMainWindow(), "hdr-capable");
@@ -298,7 +298,7 @@ async function playMovieCore(
     const confirmedAt = performance.now();
     tracePlayback("final playback confirmation accepted");
     traceDrivePlayConfirmed();
-    cancelAllSpeculativePrefetches?.();
+    cancelAllSpeculativePrefetches();
     notifyOpening?.(cleanPath);
     const audioLanguage = getPlaybackAudioLanguage(cleanPath, title, year, file.poster || undefined);
     const serve = await ensureStreamServer("", 60);
@@ -343,7 +343,7 @@ async function playMovieCore(
       };
     }
 
-    noteMoviePlayed?.(cleanPath);
+    noteMoviePlayed(cleanPath);
     let probing = false;
     if (file.isVideo && file.meta === null && bins.ffprobe) {
       scheduleProbe(file.cacheKey, cleanPath);
@@ -380,8 +380,8 @@ export async function playMovieFromUpNext(
     },
   });
   if (!result.ok) {
-    cancelAllSpeculativePrefetches?.(true);
-    scheduleContinueWatchingPrefetch?.();
+    cancelAllSpeculativePrefetches(true);
+    scheduleContinueWatchingPrefetch();
   }
   return result;
 }
@@ -405,8 +405,8 @@ export function registerPlaybackIpcHandlers(ctx: IpcContext): void {
     });
     if (!result.ok) {
       discardPrestartedPlayer();
-      cancelAllSpeculativePrefetches?.(true);
-      scheduleContinueWatchingPrefetch?.();
+      cancelAllSpeculativePrefetches(true);
+      scheduleContinueWatchingPrefetch();
     }
     return result;
   });
@@ -426,69 +426,69 @@ export function registerPlaybackIpcHandlers(ctx: IpcContext): void {
     const cleanPath = sanitizeRelPath(relPath);
     if (!cleanPath || getLocalLibraryEntry(cleanPath)) return;
     const priority = reason === "page" || reason === "peek" ? reason : "hover";
-    const remoteMovieId = parseRemoteMovieId?.(cleanPath);
+    const remoteMovieId = parseRemoteMovieId(cleanPath);
     if (remoteMovieId) {
-      void prefetchRemoteMovie?.(remoteMovieId, priority === "page" ? "page" : "hover");
+      void prefetchRemoteMovie(remoteMovieId, priority === "page" ? "page" : "hover");
       const win = getMainWindow();
-      const cached = getCachedRemoteMovie?.(remoteMovieId);
+      const cached = getCachedRemoteMovie(remoteMovieId);
       if (win && !win.isDestroyed() && cached) {
         const hasHdr = Boolean(cached.badges?.some((b) => /^(Dolby Vision|HDR10\+|HDR10|HLG)$/i.test(b)));
         if (hasHdr) {
-          prewarmWindowsHdr?.(win.getNativeWindowHandle());
-          prewarmMacHdr?.(win);
+          prewarmWindowsHdr(win.getNativeWindowHandle());
+          prewarmMacHdr(win);
         } else {
-          prewarmWindowsHdr?.(win.getNativeWindowHandle());
+          prewarmWindowsHdr(win.getNativeWindowHandle());
         }
       }
       return;
     }
     const item = getLibrarySnapshot().files.find((entry) => entry.Path === cleanPath);
     if (!item) return;
-    requestMoviePrefetch?.(cleanPath, priority);
+    requestMoviePrefetch(cleanPath, priority);
     const win = getMainWindow();
     if (win && !win.isDestroyed()) {
       const { file } = buildLibraryFilePayload(item);
-      if (movieHdr?.(item.Name, file.meta)) {
-        prewarmWindowsHdr?.(win.getNativeWindowHandle());
-        prewarmMacHdr?.(win);
+      if (movieHdr(item.Name, file.meta)) {
+        prewarmWindowsHdr(win.getNativeWindowHandle());
+        prewarmMacHdr(win);
       } else if (file.meta?.hdr === "SDR") {
-        prewarmWindowsHdr?.(win.getNativeWindowHandle());
+        prewarmWindowsHdr(win.getNativeWindowHandle());
       }
     }
   });
 
   handleTrusted("lumex:cancelMoviePrefetch", async (_event, relPath?: string): Promise<void> => {
     if (relPath === undefined || relPath === null) {
-      cancelSpeculativeMoviePrefetch?.();
-      void cancelRemoteMoviePrefetch?.();
+      cancelSpeculativeMoviePrefetch();
+      void cancelRemoteMoviePrefetch();
       return;
     }
     const cleanPath = sanitizeRelPath(relPath);
     if (!cleanPath) return;
-    const remoteMovieId = parseRemoteMovieId?.(cleanPath);
+    const remoteMovieId = parseRemoteMovieId(cleanPath);
     if (remoteMovieId) {
-      void cancelRemoteMoviePrefetch?.(remoteMovieId);
+      void cancelRemoteMoviePrefetch(remoteMovieId);
       return;
     }
-    cancelSpeculativeMoviePrefetch?.(cleanPath);
+    cancelSpeculativeMoviePrefetch(cleanPath);
   });
 
   // Passive single-stream Drive speed from recent prefetch fills; null until one has been measured.
   handleTrusted("lumex:getDriveThroughput", async () => getDriveThroughputEstimate());
 
   handleTrusted("lumex:prefetchContinueWatching", async (): Promise<void> => {
-    scheduleContinueWatchingPrefetch?.();
+    scheduleContinueWatchingPrefetch();
     const win = getMainWindow();
     if (win && !win.isDestroyed()) {
-      prewarmWindowsHdr?.(win.getNativeWindowHandle());
+      prewarmWindowsHdr(win.getNativeWindowHandle());
       const files = getLibrarySnapshot().files;
       const hasContinueHdr = files.some((item) => {
         if (getLocalLibraryEntry(item.Path) || getResumeStart(getProgress(item.Path)) <= 0) return false;
         const { file } = buildLibraryFilePayload(item);
-        return Boolean(movieHdr?.(item.Name, file.meta));
+        return Boolean(movieHdr(item.Name, file.meta));
       });
       if (hasContinueHdr) {
-        prewarmMacHdr?.(win);
+        prewarmMacHdr(win);
       }
     }
   });

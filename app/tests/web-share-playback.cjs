@@ -693,7 +693,8 @@ describe("HLS cleanup hook", () => {
   });
 
   test("handOffClient parks a preload-sized session for its owner and drops longer ones", () => {
-    const { WebShareHls, HANDOFF_IDLE_MS, HANDOFF_MAX_SEGMENTS } = require(path.join(distMain, "web-share-hls.js"));
+    const { WebShareHls, HANDOFF_IDLE_MS } = require(path.join(distMain, "web-share-hls.js"));
+    const { HANDOFF_MAX_SEGMENTS } = require(path.join(distMain, "web-share-hls-session.js"));
     const hls = new WebShareHls({ openSource: async () => null, ffmpegPath: null, ffprobePath: null, detectEncoder: async () => "libx264" });
     const events = [];
     const fakeSession = (client, requestedSegments, isPrewarm = false) => ({

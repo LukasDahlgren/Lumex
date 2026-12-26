@@ -4,6 +4,7 @@ const os = require("node:os");
 const path = require("node:path");
 const Module = require("node:module");
 const { test } = require("node:test");
+const { idleIpcModules } = require("./helpers/idle-ipc-modules.cjs");
 
 const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
 
@@ -46,6 +47,7 @@ function playback({ mac = true, launched = { ok: true } } = {}) {
     "../native-mac-player": { usesNativeMacPlayer: () => mac },
     "../stream-quality": { getStreamQuality: () => "720p", setStreamQuality: (quality) => log.push(["saved", quality]) },
     "../playback-trace": { markPlaybackRequested: noop, tracePlayback: noop },
+    "../playback-prefetch": idleIpcModules()["./playback-prefetch"],
     "../remote-host": {
       parseRemoteMovieId,
       getCachedRemoteMovie: () => ({ title: "Dune" }),

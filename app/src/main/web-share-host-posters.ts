@@ -1,4 +1,4 @@
-// The on-disk poster cache for Web Sharing: file names, image type sniffing and safe reads.
+// The on-disk image caches for Web Sharing (posters, and the TMDB art in web-share-tmdb.ts): file names, image type sniffing and safe reads.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -75,7 +75,7 @@ export async function readCachedPosterFile(
     if (!preRel || preRel.startsWith("..") || path.isAbsolute(preRel)) return null;
     targetReal = await fs.promises.realpath(candidate);
     const rel = path.relative(cacheRoot, targetReal);
-    if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return null;
+    if (!rel || rel.startsWith("..") || path.isAbsolute(rel) || rel.includes(path.sep)) return null;
     stat = await fs.promises.stat(targetReal);
   } catch {
     return null;

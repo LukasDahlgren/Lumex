@@ -510,8 +510,6 @@ int wmain(int argc, wchar_t** argv) {
     if (!CopyFileW(argv[first + 2], executable.c_str(), TRUE)) return failure(L"stage executable");
     if (!protectPath(executable, identity, container, false)) return failure(L"protect executable");
     const std::wstring plugin = workspace + L"\\LumexMpvStream.dll";
-    const std::wstring controls = workspace + L"\\lumex-controls.lua";
-    const bool hasControls = player && !nativePlayer && *argv[3];
     if (player) {
         if (!CopyFileW(argv[2], plugin.c_str(), TRUE) || !protectPath(plugin, identity, container, false))
             return failure(L"stage mpv stream plugin");
@@ -520,9 +518,6 @@ int wmain(int argc, wchar_t** argv) {
             if (!CopyFileW(argv[3], libmpv.c_str(), TRUE) || !protectPath(libmpv, identity, container, false))
                 return failure(L"stage libmpv runtime");
         }
-        if (hasControls &&
-            (!CopyFileW(argv[3], controls.c_str(), TRUE) || !protectPath(controls, identity, container, false)))
-            return failure(L"stage mpv controls");
         const std::wstring icon = workspace + L"\\lumex.ico";
         if (GetFileAttributesW(icon.c_str()) != INVALID_FILE_ATTRIBUTES &&
             !protectPath(icon, identity, container, false))
@@ -704,7 +699,6 @@ int wmain(int argc, wchar_t** argv) {
         if (!SetEnvironmentVariableW(L"LUMEX_MEDIA_PIPE_HANDLE", endpoint.c_str()))
             return failure(L"publish media handle");
         commandLine += L" " + quote((nativePlayer ? L"--scripts=" : L"--script=") + plugin);
-        if (hasControls) commandLine += L" " + quote(L"--script=" + controls);
     }
     for (int i = first + 3; i < argc; ++i) commandLine += L" " + quote(argv[i]);
     PROCESS_INFORMATION process{};

@@ -1,7 +1,4 @@
-import "./rclone/reset";
-
 export {
-  EnsureStreamResult,
   getLiveStreamPort,
   getStreamPid,
   getStreamPort,
@@ -14,8 +11,6 @@ export {
 } from "./rclone/state";
 
 export {
-  PrefetchTargetOptions,
-  SeedResult,
   allowPlaybackPrefetch,
   clearPendingPlayStart,
   getPrefetchCacheMemoryBytes,
@@ -28,8 +23,6 @@ export {
 } from "./rclone/prefetch";
 
 export {
-  OpenPlaybackRangeOptions,
-  countOpenProxySockets,
   createPlayerStreams,
   isPermittedPlaybackStreamUrl,
   openPlaybackRangeStream,
@@ -38,7 +31,6 @@ export {
 export {
   closePlaybackProxy,
   ensureStreamServer,
-  hasActiveStreamConnections,
   markStreamDirty,
   startStreamIdleWatchdog,
   stopStreamIdleWatchdog,
@@ -51,11 +43,6 @@ export {
 } from "./rclone/rc-stats";
 
 export {
-  DeleteRemoteFolderResult,
-  DeleteRemoteMovieResult,
-  RemoteEntryStat,
-  RenameRemoteMovieResult,
-  VerifyRemoteFileResult,
   deleteRemoteFolder,
   deleteRemoteMovie,
   fetchDriveSpace,

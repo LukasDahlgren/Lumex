@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import path from "node:path";
+import { writeJsonAtomic } from "./json-file";
 import { getDiscoverCachePath } from "./config";
 import { readSharedTmdb, writeSharedTmdb } from "./shared-cache";
 import type { TmdbRecommendationCandidate } from "./recommendations";
@@ -164,16 +164,8 @@ export function flushDiscoverCache(): void {
   trimRecord(data.recommendations, MAX_REC_ENTRIES);
   trimRecord(data.similar, MAX_REC_ENTRIES);
   trimRecord(data.tmdbIds, MAX_ID_ENTRIES);
-  const file = getDiscoverCachePath();
-  const tmp = `${file}.${process.pid}.tmp`;
-  try {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(tmp, JSON.stringify(data), { encoding: "utf8", mode: 0o600 });
-    fs.renameSync(tmp, file);
-  } catch { /* In-memory copy still serves this session. */ }
-  finally {
-    try { fs.unlinkSync(tmp); } catch { /* Already renamed. */ }
-  }
+  // The in-memory copy serves this session even if the write fails.
+  writeJsonAtomic(getDiscoverCachePath(), data, { mode: 0o600, indent: 0 });
 }
 
 /** Drops the memory copy, so the next read comes from disk. */

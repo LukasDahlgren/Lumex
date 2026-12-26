@@ -824,19 +824,20 @@ test("web-share-tmdb serves only contained, magic-checked JPEG/PNG/WebP art", { 
   process.env.NODE_PATH = [path.resolve(__dirname, "../node_modules"), process.env.NODE_PATH].filter(Boolean).join(path.delimiter);
   Module._initPaths();
   const tmdb = require(tmdbPath);
+  const posters = require(path.join(distMain, "web-share-host-posters.js"));
   const os = require("node:os");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-art-"));
   const outside = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-art-out-"));
   try {
     const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(32)]);
     const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>');
-    assert.equal(tmdb.sniffArtImageType(jpeg).contentType, "image/jpeg");
-    assert.equal(tmdb.sniffArtImageType(svg), null, "SVG is never art");
+    assert.equal(posters.sniffPosterImageType(jpeg).contentType, "image/jpeg");
+    assert.equal(posters.sniffPosterImageType(svg), null, "SVG is never art");
 
     const url = "https://image.tmdb.org/t/p/w1280/abc.jpg";
-    const stem = tmdb.artFileStem(url);
+    const stem = posters.posterFileStem(url);
     fs.writeFileSync(path.join(dir, `${stem}.jpg`), jpeg);
-    assert.equal(tmdb.findCachedArtFile(dir, url), `${stem}.jpg`);
+    assert.equal(posters.findCachedPosterFile(dir, url), `${stem}.jpg`);
     assert.equal((await tmdb.readCachedArtFile(dir, `${stem}.jpg`)).contentType, "image/jpeg");
     assert.equal(await tmdb.readCachedArtFile(dir, `${stem}.jpg`, 8), null, "size cap");
     assert.equal(await tmdb.readCachedArtFile(dir, "../x.jpg"), null);

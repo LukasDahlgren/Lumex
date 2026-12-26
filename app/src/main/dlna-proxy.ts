@@ -84,24 +84,6 @@ import {
 } from "./dlna-didl";
 import { DlnaSsdpResponder } from "./dlna-ssdp";
 
-export {
-  type DlnaAccessPolicy,
-  classifyDlnaRequest,
-  dlnaSubtitleTrackUrl,
-  isAllowedDlnaMediaPath,
-} from "./dlna-access";
-
-export {
-  type DlnaCaptionChoice,
-  type DlnaItemCaptions,
-  type DlnaLiveStreamInfo,
-  type DlnaMediaDisplay,
-  chooseDlnaCaption,
-  dlnaMediaUrlPath,
-  estimateDlnaBitrateMbps,
-  rewriteDidlLiteXml,
-} from "./dlna-didl";
-
 const MAX_PENDING_DEVICES = 20;
 
 const MAX_POSTER_CACHE_ENTRIES = 256;

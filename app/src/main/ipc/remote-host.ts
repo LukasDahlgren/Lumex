@@ -78,12 +78,12 @@ export function stopRemoteHostPicker(): void {
 export function registerRemoteHostIpcHandlers(ctx: IpcContext): void {
   const { handleTrusted, getMainWindow } = ctx;
 
-  onRemoteHostStateChange?.((state) => {
+  onRemoteHostStateChange((state) => {
     picker?.noteState(state);
     const win = getMainWindow();
     if (win && !win.isDestroyed()) win.webContents.send("lumex:remoteHostState", getRemoteHostState());
   });
-  powerMonitor?.on?.("resume", () => handleRemoteHostWake?.());
+  powerMonitor?.on?.("resume", () => handleRemoteHostWake());
 
   handleTrusted("lumex:setRemoteHostAuto", (_event, change: unknown): RemoteHostState => {
     picker?.set(change && typeof change === "object" ? change : {});

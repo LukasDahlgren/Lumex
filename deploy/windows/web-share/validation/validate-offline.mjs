@@ -21,7 +21,10 @@ import test from "node:test";
 import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 
-import { createMockGateway } from "./mock-gateway.mjs";
+import { buildConfig } from "../../../../gateway/src/config.mjs";
+import { MANAGEMENT_KEY_HEADER } from "../../../../gateway/src/management.mjs";
+import { signContext } from "../../../../gateway/src/proof.mjs";
+import { startGateway } from "../../../../gateway/src/server.mjs";
 import { createMockHostBackend } from "./mock-host-backend.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -37,6 +40,40 @@ function commandExists(cmd) {
   } catch {
     return false;
   }
+}
+
+const GATEWAY_PASSWORD = "staging-only-passphrase-20plus-chars";
+
+/** The gateway from gateway/src on free loopback ports. `receivedRequests` holds every request Caddy let through. */
+async function startValidationGateway({ hostname, edgeKey, serviceKey, backendPort, stateDir }) {
+  const managementKey = crypto.randomBytes(32).toString("hex");
+  const running = await startGateway(buildConfig({
+    hosts: [hostname],
+    edgeKey,
+    serviceKey,
+    managementKey,
+    stateDir,
+    listenPort: 0,
+    managementPort: 0,
+    backendPort,
+    argon2: { memory: 8192, passes: 1 }, // The password hash is not what this suite tests.
+  }));
+  const receivedRequests = [];
+  running.publicServer.prependListener("request", (req) => receivedRequests.push({ headers: { ...req.headers } }));
+  await running.gateway.setPassword(GATEWAY_PASSWORD);
+  const { port: managementPort } = running.managementServer.address();
+  let stopped = false;
+  return {
+    port: running.publicServer.address().port,
+    receivedRequests,
+    manage: (method, reqPath, key = managementKey) =>
+      httpRequest({ port: managementPort, method, reqPath, headers: { [MANAGEMENT_KEY_HEADER]: key } }),
+    async stop() {
+      if (stopped) return;
+      stopped = true;
+      await running.close();
+    },
+  };
 }
 
 function getFreeLoopbackPort() {
@@ -82,7 +119,8 @@ function httpsRequest({
   ca = null,
 }) {
   const hasHost = Object.keys(headers).some((k) => k.toLowerCase() === "host");
-  const effectiveHeaders = hasHost ? headers : { Host: `${servername}:${port}`, ...headers };
+  // As on the real port 443, where a browser leaves the port out.
+  const effectiveHeaders = hasHost ? headers : { Host: servername, ...headers };
   return new Promise((resolve, reject) => {
     const req = https.request(
       {
@@ -361,7 +399,6 @@ test("live offline loopback stack enforces TLS SNI, header stripping, X-Lumex-Ed
   const backendServiceKey = crypto.randomBytes(32).toString("hex");
 
   const backendPort = await getFreeLoopbackPort();
-  const gatewayPort = await getFreeLoopbackPort();
   const httpsPort = await getFreeLoopbackPort();
 
   const backend = createMockHostBackend({
@@ -371,21 +408,20 @@ test("live offline loopback stack enforces TLS SNI, header stripping, X-Lumex-Ed
   });
   await backend.start();
 
-  const gateway = createMockGateway({
-    host: "127.0.0.1",
-    port: gatewayPort,
+  const gateway = await startValidationGateway({
+    hostname: stagingHost,
     edgeKey,
-    backendUrl: `http://127.0.0.1:${backendPort}`,
-    backendServiceKey,
+    serviceKey: backendServiceKey,
+    backendPort,
+    stateDir: path.join(tmpDir, "gateway-state"),
   });
-  await gateway.start();
 
   fs.writeFileSync(
     envFilePath,
     [
       `LUMEX_WEB_SHARE_HOST=${stagingHost}`,
       `LUMEX_EDGE_KEY=${edgeKey}`,
-      `LUMEX_GATEWAY_UPSTREAM=127.0.0.1:${gatewayPort}`,
+      `LUMEX_GATEWAY_UPSTREAM=127.0.0.1:${gateway.port}`,
       `LUMEX_LOG_DIR=${logDir}`,
       `LUMEX_ENABLE_HSTS=false`,
       `LUMEX_BIND_ADDRESS=127.0.0.1`,
@@ -455,31 +491,36 @@ test("live offline loopback stack enforces TLS SNI, header stripping, X-Lumex-Ed
   });
   assert.equal(ipHost.status, 421, `Raw IP Host header must return 421, got ${ipHost.status}`);
 
-  // 3. Direct gateway access without/wrong X-Lumex-Edge-Key is rejected (403); loopback /healthz succeeds.
-  const healthDirect = await httpRequest({ port: gatewayPort, reqPath: "/healthz" });
-  assert.equal(healthDirect.status, 200);
-  const gwNoKey = await httpRequest({ port: gatewayPort, reqPath: "/login" });
+  // 3. Direct gateway access without/wrong X-Lumex-Edge-Key is rejected (403); the management port needs its own key.
+  assert.equal((await gateway.manage("GET", "/health")).status, 200);
+  assert.equal((await gateway.manage("GET", "/health", edgeKey)).status, 403, "Caddy edge key must NOT open the management port");
+  const gwNoKey = await httpRequest({ port: gateway.port, reqPath: "/login" });
   assert.equal(gwNoKey.status, 403);
   const gwWrongKey = await httpRequest({
-    port: gatewayPort,
+    port: gateway.port,
     reqPath: "/login",
     headers: { "X-Lumex-Edge-Key": "wrong-key", "X-Forwarded-For": "127.0.0.1" },
   });
   assert.equal(gwWrongKey.status, 403);
 
-  // 4. External access to /healthz or /_internal/revoke-all through Caddy is blocked (404).
-  const healthViaCaddy = await httpsRequest({ port: httpsPort, servername: stagingHost, reqPath: "/healthz", ca: caCert });
+  // 4. The management routes are not reachable through Caddy (404).
+  const healthViaCaddy = await httpsRequest({ port: httpsPort, servername: stagingHost, reqPath: "/health", ca: caCert });
   assert.equal(healthViaCaddy.status, 404);
-  const internalViaCaddy = await httpsRequest({ port: httpsPort, servername: stagingHost, method: "POST", reqPath: "/_internal/revoke-all", ca: caCert });
-  assert.equal(internalViaCaddy.status, 404);
+  const revokeViaCaddy = await httpsRequest({ port: httpsPort, servername: stagingHost, method: "POST", reqPath: "/revoke-all", ca: caCert });
+  assert.equal(revokeViaCaddy.status, 404);
 
-  // 5. Direct Lumex backend access without/wrong X-Lumex-Service-Key is rejected (403).
-  const beNoKey = await httpRequest({ port: backendPort, reqPath: "/api/library" });
-  assert.equal(beNoKey.status, 403);
+  // 5. Direct Lumex backend access without the gateway's proof, or with one signed by the wrong key, is rejected (403).
+  const beNoProof = await httpRequest({ port: backendPort, reqPath: "/api/library" });
+  assert.equal(beNoProof.status, 403);
   const beEdgeKey = await httpRequest({
     port: backendPort,
     reqPath: "/api/library",
-    headers: { "X-Lumex-Service-Key": edgeKey },
+    headers: signContext(edgeKey, {
+      method: "GET",
+      target: "/api/library",
+      session: { sessionId: "0".repeat(32), profileId: "shared", role: "viewer" },
+      expiresAtMs: Date.now() + 60_000,
+    }, Date.now()),
   });
   assert.equal(beEdgeKey.status, 403, "Caddy edge key must NOT authenticate to Lumex backend");
 
@@ -488,7 +529,7 @@ test("live offline loopback stack enforces TLS SNI, header stripping, X-Lumex-Ed
   const loginPageRes = await httpsRequest({
     port: httpsPort,
     servername: stagingHost,
-    reqPath: "/login?secretQuery=shouldNotLog",
+    reqPath: "/login",
     headers: {
       Authorization: "Bearer spoofed-tv-token",
       "Proxy-Authorization": "Basic c3Bvb2Y=",
@@ -650,6 +691,32 @@ test("live offline loopback stack enforces TLS SNI, header stripping, X-Lumex-Ed
   assert.equal(anonLib.status, 401);
   assert.equal(backend.receivedRequests.length, backendCallsBeforeAnon, "Unauthenticated requests must never reach Lumex");
 
+  // The page and cookie a browser needs before it may sign in, then the sign-in itself.
+  const origin = `https://${stagingHost}`;
+  const secrets = [];
+  const openLogin = async () => {
+    const page = await httpsRequest({ port: httpsPort, servername: stagingHost, reqPath: "/login", ca: caCert });
+    assert.equal(page.status, 200);
+    const csrf = /name="csrfToken" value="([^"]+)"/.exec(page.text)[1];
+    const cookie = page.headers["set-cookie"][0].split(";")[0];
+    secrets.push(csrf, cookie.split("=")[1]);
+    return { Origin: origin, Cookie: cookie, "X-Lumex-Csrf": csrf };
+  };
+  const signIn = async () => {
+    const body = JSON.stringify({ password: GATEWAY_PASSWORD, rememberDevice: false });
+    const res = await httpsRequest({
+      port: httpsPort,
+      servername: stagingHost,
+      method: "POST",
+      reqPath: "/login",
+      headers: { ...await openLogin(), "Content-Type": "application/json", "Content-Length": String(Buffer.byteLength(body)) },
+      body,
+      ca: caCert,
+    });
+    assert.equal(res.status, 200);
+    return res;
+  };
+
   // 9. Oversized POST body (>64KB) rejected at Caddy edge (413).
   const bigBody = JSON.stringify({ password: "x".repeat(70 * 1024), rememberDevice: false });
   const oversizeRes = await httpsRequest({
@@ -657,35 +724,17 @@ test("live offline loopback stack enforces TLS SNI, header stripping, X-Lumex-Ed
     servername: stagingHost,
     method: "POST",
     reqPath: "/login",
-    headers: {
-      "Content-Type": "application/json",
-      "Content-Length": String(Buffer.byteLength(bigBody)),
-      "X-Lumex-Csrf": gateway.preloginCsrf,
-    },
+    headers: { ...await openLogin(), "Content-Type": "application/json", "Content-Length": String(Buffer.byteLength(bigBody)) },
     body: bigBody,
     ca: caCert,
   });
   assert.equal(oversizeRes.status, 413, "POST bodies >64KB must be rejected with 413");
 
   // 10. Full authenticated flow: login -> library -> embedded /player -> favorite -> media Range/416/HEAD -> HLS/subs.
-  const loginBody = JSON.stringify({ password: gateway.stagingPassword, rememberDevice: false });
-  const loginRes = await httpsRequest({
-    port: httpsPort,
-    servername: stagingHost,
-    method: "POST",
-    reqPath: "/login",
-    headers: {
-      "Content-Type": "application/json",
-      "Content-Length": String(Buffer.byteLength(loginBody)),
-      "X-Lumex-Csrf": gateway.preloginCsrf,
-    },
-    body: loginBody,
-    ca: caCert,
-  });
-  assert.equal(loginRes.status, 200);
+  const loginRes = await signIn();
   const loginJson = JSON.parse(loginRes.text);
   const setCookie = loginRes.headers["set-cookie"]?.[0] || "";
-  assert.match(setCookie, /^__Host-lumex_session=([^;]+);.*HttpOnly;.*Secure;.*SameSite=Strict/);
+  assert.match(setCookie, /^__Host-lumex_session=[^;]+; Path=\/; Secure; HttpOnly; SameSite=Strict$/);
   const sessionCookiePair = setCookie.split(";")[0];
   const sessionCookieVal = sessionCookiePair.split("=")[1];
   const csrfToken = loginJson.session.csrfToken;
@@ -716,7 +765,7 @@ test("live offline loopback stack enforces TLS SNI, header stripping, X-Lumex-Ed
   const library = await compressed("/api/library");
   assert.equal(library.headers["content-encoding"], "gzip");
   assert.deepEqual(JSON.parse(zlib.gunzipSync(library.body)), JSON.parse(libRes.text));
-  for (const plain of ["/", "/login", "/api/session", "/s/0123456789abcdef0123456789abcdef/media/fixture-movie-1"]) {
+  for (const plain of ["/", "/api/session", "/s/0123456789abcdef0123456789abcdef/media/fixture-movie-1"]) {
     const reply = await compressed(plain);
     assert.equal(reply.status, 200, plain);
     assert.equal(reply.headers["content-encoding"], undefined, plain);
@@ -724,11 +773,10 @@ test("live offline loopback stack enforces TLS SNI, header stripping, X-Lumex-Ed
 
   // Verify gateway did NOT leak Cookie or Edge Key to Lumex backend.
   const lastBackendReq = backend.receivedRequests.at(-1);
-  assert.equal(lastBackendReq.headers["x-lumex-service-key"], backendServiceKey);
-  assert.equal(lastBackendReq.headers["cookie"], undefined);
-  assert.equal(lastBackendReq.headers["x-lumex-edge-key"], undefined);
-  assert.equal(lastBackendReq.headers["x-lumex-role"], "viewer");
-  assert.equal(lastBackendReq.headers["x-lumex-profile-id"], "shared");
+  assert.ok(!JSON.stringify(lastBackendReq.headers).includes(backendServiceKey), "the service key only signs; it is never sent");
+  for (const name of ["cookie", "x-lumex-edge-key", "x-lumex-csrf"]) assert.equal(lastBackendReq.headers[name], undefined, name);
+  assert.equal(lastBackendReq.headers["x-lumex-gateway-role"], "viewer");
+  assert.equal(lastBackendReq.headers["x-lumex-gateway-profile"], "shared");
 
   // Verify /player keeps SAMEORIGIN framing header while /api/library gets DENY.
   const playerRes = await httpsRequest({
@@ -750,6 +798,7 @@ test("live offline loopback stack enforces TLS SNI, header stripping, X-Lumex-Ed
     reqPath: "/api/favorite",
     headers: {
       Cookie: sessionCookiePair,
+      Origin: origin,
       "X-Lumex-Csrf": csrfToken,
       "Content-Type": "application/json",
       "Content-Length": String(Buffer.byteLength(favBody)),
@@ -761,7 +810,7 @@ test("live offline loopback stack enforces TLS SNI, header stripping, X-Lumex-Ed
   assert.deepEqual(JSON.parse(favRes.text), { ok: true, movieId: "fixture-movie-1", on: true });
 
   // Verify tokenized media Range (206), unsatisfiable Range (416), HEAD (200, no stream start), HLS & VTT.
-  const streamToken = "tokSecret0123456789abcdef01234567";
+  const streamToken = "tokSecret0123456789abcdef0123456";
   const mediaPath = `/s/${streamToken}/media/fixture-movie-1`;
 
   const streamStarts = backend.getMediaStreamStarts();
@@ -843,13 +892,13 @@ test("live offline loopback stack enforces TLS SNI, header stripping, X-Lumex-Ed
   assert.match(offlinePage.text, /Browser access is unavailable/);
   backend.setOffline(false);
 
-  // 11b. Logout clears session cookie and invalidates session; loopback emergency revoke revokes new sessions.
+  // 11b. Logout clears session cookie and invalidates session; the management port's revoke-all ends new sessions.
   const logoutRes = await httpsRequest({
     port: httpsPort,
     servername: stagingHost,
     method: "POST",
     reqPath: "/logout",
-    headers: { Cookie: sessionCookiePair, "X-Lumex-Csrf": csrfToken },
+    headers: { Cookie: sessionCookiePair, Origin: origin, "X-Lumex-Csrf": csrfToken },
     ca: caCert,
   });
   assert.equal(logoutRes.status, 200);
@@ -863,23 +912,9 @@ test("live offline loopback stack enforces TLS SNI, header stripping, X-Lumex-Ed
   });
   assert.equal(afterLogout.status, 401);
 
-  const reLogin = await httpsRequest({
-    port: httpsPort,
-    servername: stagingHost,
-    method: "POST",
-    reqPath: "/login",
-    headers: {
-      "Content-Type": "application/json",
-      "Content-Length": String(Buffer.byteLength(loginBody)),
-      "X-Lumex-Csrf": gateway.preloginCsrf,
-    },
-    body: loginBody,
-    ca: caCert,
-  });
-  assert.equal(reLogin.status, 200);
+  const reLogin = await signIn();
   const secondCookie = (reLogin.headers["set-cookie"]?.[0] || "").split(";")[0];
-  const revokeDirect = await httpRequest({ port: gatewayPort, method: "POST", reqPath: "/_internal/revoke-all" });
-  assert.equal(revokeDirect.status, 200);
+  assert.equal((await gateway.manage("POST", "/revoke-all")).status, 200);
   const afterRevoke = await httpsRequest({
     port: httpsPort,
     servername: stagingHost,
@@ -887,7 +922,11 @@ test("live offline loopback stack enforces TLS SNI, header stripping, X-Lumex-Ed
     headers: { Cookie: secondCookie },
     ca: caCert,
   });
-  assert.equal(afterRevoke.status, 401, "Session revoked via loopback emergency endpoint must fail immediately");
+  assert.equal(afterRevoke.status, 401, "A revoked session must fail immediately");
+
+  // Query strings stay out of the access log (checked in step 13); the login page takes none.
+  const loginQuery = await httpsRequest({ port: httpsPort, servername: stagingHost, reqPath: "/login?secretQuery=shouldNotLog", ca: caCert });
+  assert.equal(loginQuery.status, 400);
 
   // 12. Fail closed when gateway is stopped (Caddy returns generic 503 unavailable).
   await gateway.stop();
@@ -925,7 +964,8 @@ test("live offline loopback stack enforces TLS SNI, header stripping, X-Lumex-Ed
     edgeKey,
     sessionCookieVal,
     csrfToken,
-    gateway.preloginCsrf,
+    ...secrets,
+    GATEWAY_PASSWORD,
     streamToken,
     "spoofed-tv-token",
     "spoofed-cred",
@@ -960,23 +1000,25 @@ test("opt-in HSTS emits Strict-Transport-Security only when LUMEX_ENABLE_HSTS=tr
 
   const edgeKey = crypto.randomBytes(32).toString("hex");
   const backendServiceKey = crypto.randomBytes(32).toString("hex");
-  const gatewayPort = await getFreeLoopbackPort();
   const httpsPort = await getFreeLoopbackPort();
-  const gateway = createMockGateway({
-    host: "127.0.0.1",
-    port: gatewayPort,
+  // The gateway only shows its login page while the app is listening.
+  const backendPort = await getFreeLoopbackPort();
+  const backend = createMockHostBackend({ port: backendPort, serviceKey: backendServiceKey });
+  await backend.start();
+  const gateway = await startValidationGateway({
+    hostname: stagingHost,
     edgeKey,
-    backendUrl: "http://127.0.0.1:47102",
-    backendServiceKey,
+    serviceKey: backendServiceKey,
+    backendPort,
+    stateDir: path.join(tmpDir, "gateway-state"),
   });
-  await gateway.start();
 
   fs.writeFileSync(
     envFilePath,
     [
       `LUMEX_WEB_SHARE_HOST=${stagingHost}`,
       `LUMEX_EDGE_KEY=${edgeKey}`,
-      `LUMEX_GATEWAY_UPSTREAM=127.0.0.1:${gatewayPort}`,
+      `LUMEX_GATEWAY_UPSTREAM=127.0.0.1:${gateway.port}`,
       `LUMEX_LOG_DIR=${logDir}`,
       `LUMEX_ENABLE_HSTS=true`,
       `LUMEX_BIND_ADDRESS=127.0.0.1`,
@@ -1002,6 +1044,7 @@ test("opt-in HSTS emits Strict-Transport-Security only when LUMEX_ENABLE_HSTS=tr
       await new Promise((resolve) => caddyProc.once("exit", resolve));
     }
     await gateway.stop().catch(() => {});
+    await backend.stop().catch(() => {});
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 

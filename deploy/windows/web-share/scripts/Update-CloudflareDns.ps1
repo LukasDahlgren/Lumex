@@ -12,8 +12,7 @@
       - NEVER modifies the apex domain or any other record (main website stays untouched).
       - NEVER creates or modifies AAAA records (v1 is IPv4-only; warns if an AAAA exists).
       - ALWAYS enforces proxied = false (DNS-only; keeps video off Cloudflare proxy/tunnel).
-      - Refuses non-public IPv4 addresses (RFC1918, CGNAT 100.64.0.0/10, loopback, IPv6)
-        unless -AllowNonPublicIp is explicitly set for offline mock testing.
+      - Refuses non-public IPv4 addresses (RFC1918, CGNAT 100.64.0.0/10, loopback, IPv6).
       - Never prints the Cloudflare API token.
 
 .EXAMPLE
@@ -51,12 +50,6 @@ param(
 
     [Parameter()]
     [switch]$DryRun,
-
-    [Parameter()]
-    [switch]$AllowNonPublicIp,
-
-    [Parameter()]
-    [string]$ApiBaseUrl = 'https://api.cloudflare.com/client/v4',
 
     [Parameter()]
     [string]$ExternalIpCheckUrl = 'https://api.ipify.org?format=json'
@@ -104,12 +97,7 @@ if ([string]::IsNullOrWhiteSpace($apiToken) -or $apiToken -like 'REPLACE_WITH_*'
     throw "Cloudflare API token file is empty or contains a placeholder."
 }
 
-$base = $ApiBaseUrl.TrimEnd('/')
-$isMock = $base -match '^http://127\.0\.0\.1:[0-9]{1,5}$'
-if ($base -cne 'https://api.cloudflare.com/client/v4' -and -not $isMock) {
-    throw 'Only the Cloudflare API or a loopback mock is allowed.'
-}
-if ($AllowNonPublicIp -and -not $isMock) { throw 'Test addresses require a loopback mock.' }
+$base = 'https://api.cloudflare.com/client/v4'
 $headers = @{
     Authorization  = "Bearer $apiToken"
     'Content-Type' = 'application/json'
@@ -208,15 +196,8 @@ if ([string]::IsNullOrWhiteSpace($IpAddress)) {
     $IpAddress = [string]$ipResp.ip
 }
 
-if (-not $AllowNonPublicIp) {
-    if (-not (Test-LumexPublicIpv4 -IpAddress $IpAddress)) {
-        throw "Refusing DNS update: detected address is not a public unicast IPv4 address (possible RFC1918, IPv6, or CGNAT). Recheck WAN IPv4 before publishing."
-    }
-} else {
-    $parsed = $null
-    if (-not [System.Net.IPAddress]::TryParse($IpAddress, [ref]$parsed) -or $parsed.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetwork) {
-        throw "Refusing DNS update: address must be IPv4 (no AAAA/IPv6 in v1)."
-    }
+if (-not (Test-LumexPublicIpv4 -IpAddress $IpAddress)) {
+    throw "Refusing DNS update: detected address is not a public unicast IPv4 address (possible RFC1918, IPv6, or CGNAT). Recheck WAN IPv4 before publishing."
 }
 
 $payload = @{

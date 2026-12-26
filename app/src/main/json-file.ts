@@ -2,22 +2,37 @@
 import * as fs from "fs";
 import * as path from "path";
 
-export function writeJsonAtomic(filePath: string, data: unknown): void {
+export interface JsonWriteOptions {
+  /** File mode on macOS; private files use 0o600. */
+  mode?: number;
+  /** Spaces per level; 0 writes a single line. Default 2. */
+  indent?: number;
+}
+
+/** Writes through a temporary file, so a crash leaves the old file. Throws when the write fails. */
+export function writeJsonAtomicOrThrow(filePath: string, data: unknown, { mode, indent = 2 }: JsonWriteOptions = {}): void {
   const dir = path.dirname(filePath);
   const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
   try {
     fs.mkdirSync(dir, { recursive: true });
-    const serialized = JSON.stringify(data, null, 2);
-    fs.writeFileSync(tmpPath, serialized, { encoding: "utf-8" });
+    fs.writeFileSync(tmpPath, JSON.stringify(data, null, indent), { encoding: "utf-8", mode });
     fs.renameSync(tmpPath, filePath);
-  } catch {
+  } catch (err) {
     try {
-      if (fs.existsSync(tmpPath)) {
-        fs.unlinkSync(tmpPath);
-      }
+      fs.rmSync(tmpPath, { force: true });
     } catch {
       // Ignore cleanup error
     }
+    throw err;
+  }
+}
+
+/** Best-effort write: a failure leaves the old file and is not reported. */
+export function writeJsonAtomic(filePath: string, data: unknown, options?: JsonWriteOptions): void {
+  try {
+    writeJsonAtomicOrThrow(filePath, data, options);
+  } catch {
+    // The caller keeps its in-memory copy.
   }
 }
 

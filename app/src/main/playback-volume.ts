@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { getDataDir } from "./config";
+import { writeJsonAtomic } from "./json-file";
 
 let savedVolume: number | undefined;
 
@@ -20,10 +21,6 @@ export function readPlaybackVolume(): number | undefined {
 export function savePlaybackVolume(value: number): void {
   if (value === savedVolume) return;
   savedVolume = value;
-  try {
-    const file = path.join(getDataDir(), "playback-volume.json");
-    const temporary = file + ".tmp";
-    fs.writeFileSync(temporary, JSON.stringify(value));
-    fs.renameSync(temporary, file);
-  } catch { /* Keep the preference in memory if the disk write fails. */ }
+  // The preference stays in memory if the disk write fails.
+  writeJsonAtomic(path.join(getDataDir(), "playback-volume.json"), value, { indent: 0 });
 }

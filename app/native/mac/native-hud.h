@@ -222,8 +222,6 @@
 @property (weak) NSStackView *trackChoices;   // the rows of the open track list
 @property (weak) TrackRowButton *renamingRow; // the row under renameField
 @property NSTextField *renameField;           // set only while a track is being renamed
-@property NSArray<NSSlider *> *pictureSliders;
-@property NSArray<NSTextField *> *pictureLabels;
 @property NSTextField *subtitlePositionLabel;
 @property BOOL showAllAudioTracks;
 @property BOOL showAllSubtitleTracks;
@@ -1403,83 +1401,6 @@
     self.subtitlePositionLabel.stringValue = [self subtitlePositionText];
     [self.player command:@[@"set", @"sub-pos", [NSString stringWithFormat:@"%.0f", position]]];
 }
-- (void)showPicturePopover:(NSButton *)sender {
-    [self wake];
-    BOOL closeOnly = self.activeTrackButton == sender;
-    [self.popover close];
-    if (self.activeTrackButton) [self selectTrackButton:nil];
-    if (closeOnly) return;
-    NSViewController *vc = [NSViewController new];
-    NSStackView *stack = [NSStackView new]; stack.orientation = NSUserInterfaceLayoutOrientationVertical; stack.alignment = NSLayoutAttributeLeading; stack.spacing = 10;
-    CinemaMaterialPanel *container = [CinemaMaterialPanel new];
-    container.cornerRadius = 16; container.appearance = self.appearance; vc.view = container;
-    stack.translatesAutoresizingMaskIntoConstraints = NO;
-    [container.content addSubview:stack];
-    [NSLayoutConstraint activateConstraints:@[
-        [stack.leadingAnchor constraintEqualToAnchor:container.content.leadingAnchor constant:12],
-        [stack.trailingAnchor constraintEqualToAnchor:container.content.trailingAnchor constant:-12],
-        [stack.topAnchor constraintEqualToAnchor:container.content.topAnchor constant:12],
-        [stack.bottomAnchor constraintEqualToAnchor:container.content.bottomAnchor constant:-12]
-    ]];
-    NSStackView *header = [NSStackView new]; header.orientation = NSUserInterfaceLayoutOrientationHorizontal;
-    NSTextField *heading = [NSTextField labelWithString:@"Picture"];
-    heading.font = [NSFont systemFontOfSize:14 weight:NSFontWeightSemibold];
-    [heading setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
-    NSButton *reset = [NSButton buttonWithTitle:@"Reset" target:self action:@selector(resetPicture:)];
-    reset.bordered = NO; reset.font = [NSFont systemFontOfSize:13];
-    [reset setAccessibilityLabel:@"Reset picture"];
-    [header addArrangedSubview:heading]; [header addArrangedSubview:reset];
-    [header.widthAnchor constraintEqualToConstant:256].active = YES;
-    [stack addArrangedSubview:header];
-    NSMutableArray *sliders = [NSMutableArray array], *labels = [NSMutableArray array];
-    for (NSInteger i = 0; i < PictureCount; i++) {
-        NSTextField *label = [NSTextField labelWithString:@""];
-        [stack addArrangedSubview:label]; [labels addObject:label];
-        NSInteger value = [self.player pictureValue:PictureProperties[i]];
-        CinemaMaterialPanel *panel = [self subtitleSliderPanel:MAX(-PictureSliderLimit, MIN(PictureSliderLimit, value))
-            min:-PictureSliderLimit max:PictureSliderLimit label:PictureLabels[i] action:@selector(pictureSlider:)];
-        NSSlider *slider = (NSSlider *)panel.content.subviews.firstObject;
-        slider.tag = i;
-        [stack addArrangedSubview:panel]; [sliders addObject:slider];
-    }
-    self.pictureSliders = sliders; self.pictureLabels = labels;
-    [self updatePictureLabels];
-    self.popover = [NSPopover new];
-    self.popover.behavior = NSPopoverBehaviorTransient;
-    self.popover.delegate = self;
-    self.popover.contentViewController = vc;
-    self.popover.contentSize = NSMakeSize(280, MAX(100, stack.fittingSize.height + 24));
-    [self selectTrackButton:sender];
-    [self.popover showRelativeToRect:sender.bounds ofView:sender preferredEdge:NSMaxYEdge];
-}
-- (void)updatePictureLabels {
-    for (NSInteger i = 0; i < (NSInteger)self.pictureLabels.count; i++) {
-        NSInteger value = [self.player pictureValue:PictureProperties[i]];
-        self.pictureLabels[i].stringValue = value ? [NSString stringWithFormat:@"%@  %+ld", PictureLabels[i], (long)value] : PictureLabels[i];
-    }
-}
-- (void)pictureSlider:(NSSlider *)s {
-    [self wake];
-    NSInteger value = lround(s.doubleValue);
-    if (labs(value) <= 1) value = 0; // Snap to neutral near the middle.
-    if (s.tag < 0 || s.tag >= PictureCount) return;
-    [self.player setPicture:PictureProperties[s.tag] value:value];
-    [self updatePictureLabels];
-    // Double-clicking a slider returns it to neutral.
-    if (NSApp.currentEvent.type == NSEventTypeLeftMouseDown && NSApp.currentEvent.clickCount == 2) {
-        s.doubleValue = 0;
-        [self.player setPicture:PictureProperties[s.tag] value:0];
-        [self updatePictureLabels];
-    }
-}
-- (void)resetPicture:(id)sender {
-    [self wake];
-    for (NSSlider *slider in self.pictureSliders) {
-        slider.doubleValue = 0;
-        if (slider.tag >= 0 && slider.tag < PictureCount) [self.player setPicture:PictureProperties[slider.tag] value:0];
-    }
-    [self updatePictureLabels];
-}
 // "sid:3" -> "sub:3", the key used in Prototype.trackNames. nil for Off, which has no name.
 static NSString *TrackNameKey(NSButton *row) {
     NSArray<NSString *> *value = [row.identifier componentsSeparatedByString:@":"];
@@ -1822,7 +1743,7 @@ static NSString *TrackNameKey(NSButton *row) {
     self.showingSubtitleSettings = NO;
     [self rebuildTrackMenu:sender];
 }
-// A popover heading with a borderless text button on the right (like Picture's Reset).
+// A popover heading with a borderless text button on the right.
 - (NSStackView *)popoverHeader:(NSTextField *)heading button:(NSString *)title accessibility:(NSString *)label action:(SEL)action {
     NSStackView *header = [NSStackView new]; header.orientation = NSUserInterfaceLayoutOrientationHorizontal;
     [heading setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];

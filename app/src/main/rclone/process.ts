@@ -10,28 +10,6 @@ export interface ExecResult {
   timedOut: boolean;
 }
 
-export function safeRcloneEnv(extra?: Record<string, string>): NodeJS.ProcessEnv {
-  if (typeof createRcloneEnv === "function") {
-    return createRcloneEnv(extra);
-  }
-  const env: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(process.env)) {
-    if (value === undefined) continue;
-    const upper = key.toUpperCase();
-    if (
-      upper === "LUMEX_SYNC_TOKEN" ||
-      upper === "LUMEX_GH_TOKEN" ||
-      upper === "GH_TOKEN" ||
-      upper === "TMDB_API_KEY" ||
-      upper.startsWith("LUMEX_")
-    ) {
-      continue;
-    }
-    env[key] = value;
-  }
-  return extra ? { ...env, ...extra } : env;
-}
-
 export function runProcess(
   bin: string,
   args: string[],
@@ -46,7 +24,7 @@ export function runProcess(
       proc = spawn(bin, args, {
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
-        env: safeRcloneEnv(),
+        env: createRcloneEnv(),
       });
     } catch (err) {
       reject(err);

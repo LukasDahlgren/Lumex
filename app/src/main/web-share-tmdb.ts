@@ -8,7 +8,6 @@
  * `/api/art/:id/:kind` reads strictly from that directory (realpath containment, size cap, JPEG/PNG/WebP
  * magic bytes; SVG logos are never fetched or served).
  */
-import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { MovieDescription } from "../shared/types";
@@ -25,6 +24,9 @@ import {
 } from "./media";
 import { getOverride, getPosterEntry } from "./store";
 import { fetchPublicHttpsBuffer } from "./url-pipe";
+import type { WebSharePoster } from "./web-share";
+import { findCachedPosterFile, posterFileStem, readCachedPosterFile, sniffPosterImageType } from "./web-share-host-posters";
+import { MOVIE_ID_RE } from "./web-share-sanitize";
 
 export type WebShareArtKind =
   | "backdrop"
@@ -52,8 +54,6 @@ const MAX_CAST = 5;
 const MAX_ROLES = 12;
 const MAX_CREDITS = 4;
 const MAX_NAME_CHARS = 80;
-const ART_CACHE_EXTS = ["jpg", "png", "webp"] as const;
-const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 /** Only TMDB's image CDN, in the exact sizes the description cache stores. Logos: PNG only (no SVG). */
 const REMOTE_ART_RE: Record<"backdrop" | "card-backdrop" | "logo" | "cast", RegExp> = {
@@ -70,11 +70,6 @@ export interface WebShareTmdbEntry {
   modTime?: string;
   localPath?: string;
   addedAt?: string;
-}
-
-export interface WebShareArtImage {
-  contentType: "image/jpeg" | "image/png" | "image/webp";
-  data: Buffer;
 }
 
 export interface WebShareRemoteArtUrls {
@@ -119,20 +114,6 @@ export function isWebShareArtKind(value: unknown): value is WebShareArtKind {
     typeof value === "string" &&
     ((WEB_SHARE_ART_KINDS as readonly string[]).includes(value) || BACKDROP_INDEX_KIND_RE.test(value) || CAST_KIND_RE.test(value))
   );
-}
-
-export function artFileStem(remoteUrl: string): string {
-  return crypto.createHash("sha256").update(remoteUrl.trim()).digest("hex");
-}
-
-export function sniffArtImageType(data: Buffer): { contentType: WebShareArtImage["contentType"]; ext: "jpg" | "png" | "webp" } | null {
-  if (!Buffer.isBuffer(data) || data.length < 3) return null;
-  if (data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff) return { contentType: "image/jpeg", ext: "jpg" };
-  if (data.length >= 8 && data.subarray(0, 8).equals(PNG_MAGIC)) return { contentType: "image/png", ext: "png" };
-  if (data.length >= 12 && data.toString("ascii", 0, 4) === "RIFF" && data.toString("ascii", 8, 12) === "WEBP") {
-    return { contentType: "image/webp", ext: "webp" };
-  }
-  return null;
 }
 
 function remoteArt(kind: keyof typeof REMOTE_ART_RE, value: unknown): string | null {
@@ -206,23 +187,6 @@ export function remoteArtUrlsFor(entry: WebShareTmdbEntry): WebShareRemoteArtUrl
   return remoteArtUrlsFrom(cachedDescriptionFor(entry));
 }
 
-/** Name of an already-cached art file for `remoteUrl` in `cacheDir`, or null. Never fetches. `files` is an optional listing of `cacheDir`. */
-export function findCachedArtFile(
-  cacheDir: string,
-  remoteUrl: string | null | undefined,
-  files?: ReadonlySet<string>,
-): string | null {
-  if (!remoteUrl || typeof remoteUrl !== "string") return null;
-  const stem = artFileStem(remoteUrl);
-  for (const ext of ART_CACHE_EXTS) {
-    const fileName = `${stem}.${ext}`;
-    try {
-      if (files ? files.has(fileName) : fs.existsSync(path.join(cacheDir, fileName))) return fileName;
-    } catch { /* unreadable directory: treat as not cached */ }
-  }
-  return null;
-}
-
 /**
  * Rich metadata for one shared entry from Lumex's caches only. Art URLs (`/api/art/:movieId/:kind`) are
  * included only when `movieId` is given and the image is already in the disk cache, like posterUrl. Cast
@@ -237,14 +201,14 @@ export function resolveRichMovieMeta(
 ): RichMovieMeta {
   const desc = cachedDescriptionFor(entry);
   const remoteArtUrls = remoteArtUrlsFrom(desc);
-  const safeId = typeof movieId === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(movieId) ? movieId : "";
+  const safeId = typeof movieId === "string" && MOVIE_ID_RE.test(movieId) ? movieId : "";
   const artUrl = (kind: "backdrop" | "card-backdrop" | "logo") =>
-    safeId && findCachedArtFile(cacheDir, remoteArtUrls[kind], files) ? `/api/art/${safeId}/${kind}` : undefined;
+    safeId && findCachedPosterFile(cacheDir, remoteArtUrls[kind], files) ? `/api/art/${safeId}/${kind}` : undefined;
 
   const backdropUrls: string[] = [];
   if (safeId) {
     for (let i = 0; i < remoteArtUrls.backdrops.length; i += 1) {
-      if (findCachedArtFile(cacheDir, remoteArtUrls.backdrops[i], files)) {
+      if (findCachedPosterFile(cacheDir, remoteArtUrls.backdrops[i], files)) {
         backdropUrls.push(i === 0 ? `/api/art/${safeId}/backdrop` : `/api/art/${safeId}/backdrop-${i}`);
       }
     }
@@ -331,7 +295,7 @@ export function warmArtDiskCache(
       const url = urls[kind];
       if (!url || attemptedArtUrls.has(url) || queue.length >= ART_WARM_MAX_PER_SESSION) continue;
       attemptedArtUrls.add(url);
-      if (!findCachedArtFile(cacheDir, url)) queue.push(url);
+      if (!findCachedPosterFile(cacheDir, url)) queue.push(url);
     }
     for (let i = 1; i < urls.backdrops.length; i += 1) {
       const url = urls.backdrops[i];
@@ -346,7 +310,7 @@ export function warmArtDiskCache(
     if (queue.length >= ART_WARM_MAX_PER_SESSION) break;
     if (attemptedArtUrls.has(url)) continue;
     attemptedArtUrls.add(url);
-    if (!findCachedArtFile(cacheDir, url)) queue.push(url);
+    if (!findCachedPosterFile(cacheDir, url)) queue.push(url);
   }
   // Every movie's leads come before anyone's twelfth-billed, so a capped run still fills the visible row.
   let castQueued = 0;
@@ -354,7 +318,7 @@ export function warmArtDiskCache(
     if (castQueued >= CAST_WARM_MAX_PER_SESSION) break;
     if (attemptedArtUrls.has(url)) continue;
     attemptedArtUrls.add(url);
-    if (findCachedArtFile(cacheDir, url)) continue;
+    if (findCachedPosterFile(cacheDir, url)) continue;
     queue.push(url);
     castQueued += 1;
   }
@@ -379,9 +343,9 @@ export function warmArtDiskCache(
           });
           if (!isAlive()) return;
           if (!res.ok || res.data.length === 0 || res.data.length > MAX_ART_BYTES) continue;
-          const detected = sniffArtImageType(res.data);
+          const detected = sniffPosterImageType(res.data);
           if (!detected) continue;
-          const target = path.join(cacheDir, `${artFileStem(url)}.${detected.ext}`);
+          const target = path.join(cacheDir, `${posterFileStem(url)}.${detected.ext}`);
           const tmp = `${target}.${process.pid}.${Date.now()}.tmp`;
           try {
             await fs.promises.writeFile(tmp, res.data, { mode: 0o600 });
@@ -402,35 +366,13 @@ function isSafeArtFileName(fileName: string): boolean {
   return /^[0-9a-f]{64}\.(?:jpg|png|webp)$/.test(fileName);
 }
 
-/** Reads one cached art file strictly inside `cacheDir` (realpath containment, size cap, magic bytes). */
+/** Reads one cached art file strictly inside `cacheDir`. Art file names are always a hash. */
 export async function readCachedArtFile(
   cacheDir: string,
   fileName: string,
   maxBytes = MAX_ART_BYTES,
-): Promise<WebShareArtImage | null> {
-  if (!isSafeArtFileName(fileName)) return null;
-  const cap = Math.max(1, maxBytes);
-  let targetReal: string;
-  let stat: fs.Stats;
-  try {
-    const cacheRoot = await fs.promises.realpath(cacheDir);
-    targetReal = await fs.promises.realpath(path.join(cacheRoot, fileName));
-    const rel = path.relative(cacheRoot, targetReal);
-    if (!rel || rel.startsWith("..") || path.isAbsolute(rel) || rel.includes(path.sep)) return null;
-    stat = await fs.promises.stat(targetReal);
-  } catch {
-    return null;
-  }
-  if (!stat.isFile() || stat.size <= 0 || stat.size > cap) return null;
-  let data: Buffer;
-  try {
-    data = await fs.promises.readFile(targetReal);
-  } catch {
-    return null;
-  }
-  if (data.length <= 0 || data.length > cap) return null;
-  const detected = sniffArtImageType(data);
-  return detected ? { contentType: detected.contentType, data } : null;
+): Promise<WebSharePoster | null> {
+  return isSafeArtFileName(fileName) ? readCachedPosterFile(cacheDir, fileName, maxBytes) : null;
 }
 
 /**
@@ -442,8 +384,8 @@ export async function openCachedArt(
   kind: WebShareArtKind,
   entry: WebShareTmdbEntry | null | undefined,
   cacheDir: string = getWebShareArtCacheDir(),
-): Promise<WebShareArtImage | null> {
-  if (!entry || typeof movieId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(movieId) || !isWebShareArtKind(kind)) return null;
+): Promise<WebSharePoster | null> {
+  if (!entry || typeof movieId !== "string" || !MOVIE_ID_RE.test(movieId) || !isWebShareArtKind(kind)) return null;
   let url: string | null;
   try {
     const urls = remoteArtUrlsFor(entry);
@@ -455,6 +397,6 @@ export async function openCachedArt(
   } catch {
     return null;
   }
-  const fileName = findCachedArtFile(cacheDir, url);
+  const fileName = findCachedPosterFile(cacheDir, url);
   return fileName ? readCachedArtFile(cacheDir, fileName) : null;
 }

@@ -1,12 +1,14 @@
 const assert = require("node:assert/strict");
 const http = require("node:http");
 const path = require("node:path");
+const { forgetRclone, freshRclone } = require("./helpers/fresh-rclone.cjs");
 const { waitFor } = require("./helpers/wait-for.cjs");
 const { Duplex, PassThrough } = require("node:stream");
 const { test } = require("node:test");
 
 const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
-const { WindowsMediaBroker, matroskaCuesOffset } = require(path.join(dist, "main/windows-media-broker.js"));
+const { WindowsMediaBroker } = require(path.join(dist, "main/windows-media-broker.js"));
+const { matroskaCuesOffset } = require(path.join(dist, "main/matroska.js"));
 
 function createPipePair() {
   const toBroker = new PassThrough();
@@ -498,11 +500,9 @@ test("WindowsMediaBroker integrates with live rclone proxy state while preservin
     return child;
   };
 
-  const rclonePath = path.join(dist, "main/rclone.js");
   const brokerPath = path.join(dist, "main/windows-media-broker.js");
-  delete require.cache[require.resolve(rclonePath)];
   delete require.cache[require.resolve(brokerPath)];
-  const rclone = require(rclonePath);
+  const rclone = freshRclone(path.join(dist, "main"));
   const { WindowsMediaBroker: LiveBroker } = require(brokerPath);
 
   const { brokerSide, request } = createPipePair();
@@ -516,7 +516,7 @@ test("WindowsMediaBroker integrates with live rclone proxy state while preservin
     childProcess.spawn = origSpawn;
     if (prevRclone === undefined) delete process.env.LUMEX_RCLONE_BIN; else process.env.LUMEX_RCLONE_BIN = prevRclone;
     if (prevDataDir === undefined) delete process.env.LUMEX_DATA_DIR; else process.env.LUMEX_DATA_DIR = prevDataDir;
-    delete require.cache[require.resolve(rclonePath)];
+    forgetRclone(path.join(dist, "main"));
     delete require.cache[require.resolve(brokerPath)];
     backend.closeAllConnections();
     await new Promise((resolve) => backend.close(resolve));

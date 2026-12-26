@@ -132,29 +132,6 @@ function isDirWritable(dir: string): boolean {
 
 let cachedDataDir: string | null = null;
 
-function migrateDevelopmentData(): void {
-  const files = new Set([
-    ".gwatch-sync.json", ".lumex-sync.json", "github-token",
-    "dlna-settings.json", "drive-activity.json", "drive-activity-outbox-local.json", "library-cache.json",
-    "local-library.json", "media-cache.json", "media-overrides.json",
-    "movie-folders.json", "movie-playback-settings.json",
-    "playback-volume.json", "poster-cache.json", "preferences.json", "subtitle-appearance.json",
-    "watch-history.json", "window-state.json",
-  ]);
-  const directories = new Set([".lumex-clean-recovery", "diagnostics"]);
-  const outbox = /^(?:sync|drive-activity|playback)-outbox-[a-f0-9]{16}\.json$/;
-
-  fs.mkdirSync(DEV_DATA_DIR, { recursive: true, mode: 0o700 });
-  const existing = new Set(fs.readdirSync(DEV_DATA_DIR));
-  for (const entry of fs.readdirSync(REPO_ROOT, { withFileTypes: true })) {
-    const shouldMove = entry.isFile()
-      ? files.has(entry.name) || outbox.test(entry.name)
-      : entry.isDirectory() && directories.has(entry.name);
-    if (!shouldMove || existing.has(entry.name)) continue;
-    fs.renameSync(path.join(REPO_ROOT, entry.name), path.join(DEV_DATA_DIR, entry.name));
-  }
-}
-
 export function getDataDir(): string {
   if (cachedDataDir) {
     return cachedDataDir;
@@ -171,7 +148,6 @@ export function getDataDir(): string {
     process.once("exit", () => fs.rmSync(testDir, { recursive: true, force: true }));
     dir = testDir;
   } else if (isDirWritable(REPO_ROOT)) {
-    if (electronApp) migrateDevelopmentData();
     dir = electronApp ? DEV_DATA_DIR : REPO_ROOT;
   } else if (electronApp?.getPath) {
     dir = electronApp.getPath("userData");
@@ -180,7 +156,7 @@ export function getDataDir(): string {
   }
 
   try {
-    fs.mkdirSync(dir, { recursive: true });
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   } catch {
     // Best-effort; individual write helpers handle errors gracefully
   }

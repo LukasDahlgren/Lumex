@@ -98,7 +98,7 @@ import {
 export function registerLibraryIpcHandlers(ctx: IpcContext): void {
   const { handleTrusted, getMainWindow } = ctx;
 
-  const librarySource = () => (isRemoteHostEnabled?.() ? getRemoteHostState?.().url : "");
+  const librarySource = () => (isRemoteHostEnabled() ? getRemoteHostState().url : "");
 
   const readLibrary = async (forceRefresh = false): Promise<LibraryResponse> => {
     const source = librarySource();
@@ -108,7 +108,7 @@ export function registerLibraryIpcHandlers(ctx: IpcContext): void {
   };
 
   const readLibraryOnce = async (forceRefresh = false): Promise<LibraryResponse> => {
-    const remoteEnabled = Boolean(isRemoteHostEnabled?.());
+    const remoteEnabled = isRemoteHostEnabled();
     const snapshot = remoteEnabled
       ? getLibrarySnapshot()
       : (forceRefresh ? await syncLibraryFromDrive() : getLibrarySnapshot());
@@ -171,7 +171,7 @@ export function registerLibraryIpcHandlers(ctx: IpcContext): void {
       if (file.source !== "remote") file.progress = getProgress(file.path);
     }
 
-    const remoteHost = getRemoteHostState?.();
+    const remoteHost = getRemoteHostState();
     return {
       remote: remoteEnabled && remoteHost?.hostLabel ? remoteHost.hostLabel : REMOTE,
       streamBase: port ? `http://127.0.0.1:${port}` : "",
@@ -244,16 +244,16 @@ export function registerLibraryIpcHandlers(ctx: IpcContext): void {
     const releaseYear = typeof year === "string" && /^\d{4}$/.test(year) ? year : "";
     const posterUrl = typeof poster === "string" && poster.length <= 2048 ? poster : undefined;
     const cleanMoviePath = typeof moviePath === "string" && moviePath.length <= 512 ? moviePath : undefined;
-    if (isRemoteHostEnabled?.() && (browseOnly !== true || isRemoteMoviePath?.(cleanMoviePath))) {
-      const remoteDesc = getRemoteMovieDescription?.(title.trim(), releaseYear, posterUrl, cleanMoviePath);
+    if (isRemoteHostEnabled() && (browseOnly !== true || isRemoteMoviePath(cleanMoviePath))) {
+      const remoteDesc = getRemoteMovieDescription(title.trim(), releaseYear, posterUrl, cleanMoviePath);
       if (remoteDesc) return remoteDesc;
     }
     return getMovieDescription(title.trim(), releaseYear, posterUrl, browseOnly !== true);
   });
   handleTrusted("lumex:getShowDescription", async (_event, show: unknown, year: unknown, browseOnly: unknown) => {
     if (typeof show !== "string" || !show.trim() || show.length > 240) return null;
-    if (isRemoteHostEnabled?.()) {
-      const remoteDesc = getRemoteShowDescription?.(show.trim());
+    if (isRemoteHostEnabled()) {
+      const remoteDesc = getRemoteShowDescription(show.trim());
       if (remoteDesc) return remoteDesc;
     }
     return getShowDescription(show.trim(), typeof year === "string" && /^\d{4}$/.test(year) ? year : "", browseOnly !== true);
@@ -428,7 +428,7 @@ export function registerLibraryIpcHandlers(ctx: IpcContext): void {
           return { ok: false, error: "Invalid path" };
         }
         const flag = Boolean(favorite);
-        if (isRemoteMoviePath?.(cleanPath)) {
+        if (isRemoteMoviePath(cleanPath)) {
           const remoteRes = await setRemoteMovieFavorite(cleanPath, flag);
           if (!remoteRes.ok) return { ok: false, error: remoteRes.error || "Could not update favorite on remote host" };
           return {
@@ -439,7 +439,7 @@ export function registerLibraryIpcHandlers(ctx: IpcContext): void {
           };
         }
         const override = setMovieFavorite(cleanPath, flag);
-        scheduleContinueWatchingPrefetch?.();
+        scheduleContinueWatchingPrefetch();
         return {
           ok: true,
           path: cleanPath,

@@ -76,7 +76,7 @@ test("concurrent explicit scans share one operation and a later request can retr
       });
       return proc;
     } },
-    "./config": { getResolvedBins: () => ({ rclone: "mock" }), utcNowIso: () => "fixture" },
+    "./config": { createRcloneEnv: () => ({}), getResolvedBins: () => ({ rclone: "mock" }), utcNowIso: () => "fixture" },
     "./sync-events": {},
     "./drive-trace": { traceDrive() {} },
     "./diagnostic-log": { diagnosticLog() {} },
@@ -109,7 +109,7 @@ test("a library scan runs the listing and the usage query concurrently and toler
       });
       return proc;
     } },
-    "./config": { getResolvedBins: () => ({ rclone: "mock" }), utcNowIso: () => "fixture" },
+    "./config": { createRcloneEnv: () => ({}), getResolvedBins: () => ({ rclone: "mock" }), utcNowIso: () => "fixture" },
     "./sync-events": {},
     "./drive-trace": { traceDrive() {} },
     "./diagnostic-log": { diagnosticLog() {} },

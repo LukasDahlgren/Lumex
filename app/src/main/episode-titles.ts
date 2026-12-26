@@ -1,6 +1,6 @@
 // Episode titles learned from TMDB, kept on disk so files named only "S01E06" show their real title everywhere.
 import fs from "node:fs";
-import path from "node:path";
+import { writeJsonAtomic } from "./json-file";
 import type { ShowEpisodeGuide } from "../shared/types";
 import type { EpisodeInfo } from "../shared/episodes";
 import { getEpisodeTitlesPath } from "./config";
@@ -40,14 +40,8 @@ export function rememberEpisodeTitles(showKey: string, guide: ShowEpisodeGuide):
   map.delete(showKey);
   map.set(showKey, titles);
   while (map.size > MAX_SHOWS) map.delete(map.keys().next().value as string);
-  const file = getEpisodeTitlesPath();
-  const tmp = `${file}.${process.pid}.tmp`;
-  try {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries(map)), { encoding: "utf8", mode: 0o600 });
-    fs.renameSync(tmp, file);
-  } catch { /* The in-memory copy still serves this session. */ }
-  finally { try { fs.unlinkSync(tmp); } catch { /* Already renamed. */ } }
+  // The in-memory copy serves this session even if the write fails.
+  writeJsonAtomic(getEpisodeTitlesPath(), Object.fromEntries(map), { mode: 0o600, indent: 0 });
 }
 
 /** Fills in a missing or placeholder title. A real title from the file name or the user always wins. */

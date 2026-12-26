@@ -2,10 +2,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { getDataDir } from "./config";
+import { writeJsonAtomicOrThrow } from "./json-file";
 import { isSharedPath, queueSync, TRACK_NAMES_ENDPOINT } from "./sync-events";
 import type { OverlayTrack } from "../shared/types";
 import { SUBTITLE_POSITION_MAX, SUBTITLE_POSITION_MIN } from "./subtitle-position";
-import { validPicture, type PictureSettings } from "./video-picture";
 
 /** A track from mpv's list; a sidecar subtitle also carries the name of the file it came from. */
 export type KnownTrack = OverlayTrack & { externalName?: string };
@@ -60,8 +60,6 @@ export interface MoviePlaybackSettings {
   subPos?: number;
   audio?: TrackChoice;
   subtitle?: TrackChoice;
-  /** Brightness, contrast, gamma and saturation adjustments for this movie. */
-  picture?: PictureSettings;
   trackNames?: TrackName[];
 }
 
@@ -130,8 +128,6 @@ export function validMovieSettings(raw: unknown): MoviePlaybackSettings {
   if (audio) out.audio = audio;
   const subtitle = validTrackChoice(value.subtitle);
   if (subtitle) out.subtitle = subtitle;
-  const picture = validPicture(value.picture);
-  if (picture) out.picture = picture;
   const trackNames = validTrackNames(value.trackNames);
   if (trackNames.length) out.trackNames = trackNames;
   return out;
@@ -281,10 +277,7 @@ function readAll(): Record<string, MoviePlaybackSettings> {
   } catch { return {}; }
 }
 function writeAll(all: Record<string, MoviePlaybackSettings>): void {
-  const file = settingsFilePath();
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file + ".tmp", JSON.stringify(all));
-  fs.renameSync(file + ".tmp", file);
+  writeJsonAtomicOrThrow(settingsFilePath(), all, { indent: 0 });
 }
 export function readMoviePlaybackSettings(movie: string): MoviePlaybackSettings {
   const all = readAll();
