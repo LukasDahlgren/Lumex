@@ -42,6 +42,7 @@ The Sharing page on your other computers uses the same setting. When a service i
 - Use **New folder** and **Add / remove movies** to organize cloud titles. A movie can appear in several folders. Folder edits change library organization while keeping the files in their existing cloud locations. After sync is configured, edits made offline retry on reconnect.
 - The player saves position during playback and when paused or closed. Finishing a movie marks it watched.
 - Position updates queue for sync within about a second of being saved when connected. Bringing the library into focus refreshes cloud state if it has been more than a second since the last exchange. A device left open polls about every 15 seconds. For an immediate handoff, click the sync status in the footer on the sending device, then on the receiving device.
+- Once a day the server deletes rows older than a year: records of applied edits, plays beyond the newest 200, and media details of movies gone from the library for a year or of files since replaced. Resume positions, watched marks, play counts and preferences are never deleted this way. A computer that was offline for over a year with unsent edits could apply one twice.
 - Cloud media details are cached by path, size, and modification time. Lumex checks your sync server for cached details before probing an uncached video. Replacing the file can require a new probe.
 
 ## Optional 10 GB Railway cache

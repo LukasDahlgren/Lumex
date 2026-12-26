@@ -455,7 +455,7 @@ class SyncTests(unittest.TestCase):
 
     def setUp(self):
         with backend.db_connection() as conn:
-            conn.execute("TRUNCATE shared_cache, library_files, overrides, media_meta, posters, movie_progress, watch_history, kv_state, sync_receipts, movie_folder_members, movie_folders, playback_diagnostics, watchlist_items, discover_feedback, movie_track_names")
+            conn.execute("TRUNCATE shared_cache, library_files, overrides, media_meta, posters, movie_progress, watch_history, kv_state, sync_receipts, movie_folder_members, movie_folders, playback_diagnostics, watchlist_items, discover_feedback, movie_track_names, removed_media")
 
     def op(self, endpoint, payload):
         return {"id": str(uuid.uuid4()), "endpoint": endpoint, "payload": payload}
@@ -535,6 +535,47 @@ class SyncTests(unittest.TestCase):
                 self.assertTrue(cache.prune(conn, 600))
                 self.assertEqual(deleted()[4:], [cache.key(index), cache.key(subtitle), cache.key(tmdb)])
                 self.assertFalse(cache.prune(conn, 601))
+
+    def test_rows_older_than_a_year_are_deleted_but_never_resume_points(self):
+        def rows(query):
+            with backend.db_connection() as conn:
+                return sorted(next(iter(r.values())) for r in conn.execute(query))
+
+        def run(statement, params=()):
+            with backend.db_connection() as conn:
+                conn.execute(statement, params)
+
+        for age in ("13 months", "13 months", "13 months", "11 months"):
+            run("INSERT INTO sync_receipts VALUES (gen_random_uuid(), NOW() - %s::interval)", (age,))
+        # 150 recent plays and 100 old ones: the 200 newest stay, because the apps show them.
+        run("INSERT INTO watch_history (path, title, played_at) SELECT 'a.mkv', 'new', NOW() - n * interval '1 minute' FROM generate_series(1, 150) n")
+        run("INSERT INTO watch_history (path, title, played_at) SELECT 'a.mkv', 'old', NOW() - interval '2 years' - n * interval '1 minute' FROM generate_series(1, 100) n")
+        run("INSERT INTO library_files (path, name, size, mod_time) VALUES ('a.mkv', 'a.mkv', 5, 't2'), ('back.mkv', 'back.mkv', 1, 't1')")
+        run("INSERT INTO movie_progress (path, position_sec, updated_at, event_at) VALUES ('gone.mkv', 42, NOW() - interval '3 years', NOW() - interval '3 years')")
+        for key, age in (("a.mkv|4|t1", "2 years"), ("a.mkv|5|t2", "2 years"), ("a.mkv|6|t3", "1 month"),
+                         ("back.mkv|1|t1", "2 years"), ("gone.mkv|1|t1", "2 years")):
+            run("INSERT INTO media_meta VALUES (%s, %s, '{}', NOW() - %s::interval)", (key, key.split("|")[0], age))
+
+        with patch.object(backend, "CLEANUP_BATCH", 2):
+            backend.delete_old_rows()
+        self.assertEqual(len(rows("SELECT mutation_id FROM sync_receipts")), 1)
+        self.assertEqual(rows("SELECT title FROM watch_history"), ["new"] * 150 + ["old"] * 50)
+        self.assertEqual(rows("SELECT cache_key FROM media_meta"),
+                         ["a.mkv|5|t2", "a.mkv|6|t3", "back.mkv|1|t1", "gone.mkv|1|t1"],
+                         "only the replaced file: the year starts when the movie is seen missing")
+        self.assertEqual(rows("SELECT path FROM removed_media"), ["gone.mkv"])
+
+        # A movie that comes back in time keeps its details; one gone for a year does not.
+        run("INSERT INTO media_meta VALUES ('late.mkv|1|t1', 'late.mkv', '{}', NOW() - interval '2 years')")
+        run("INSERT INTO removed_media VALUES ('back.mkv', NOW() - interval '2 years'), ('late.mkv', NOW() - interval '11 months')")
+        run("UPDATE removed_media SET since = NOW() - interval '13 months' WHERE path = 'gone.mkv'")
+        backend.delete_old_rows()
+        self.assertEqual(rows("SELECT cache_key FROM media_meta"), ["a.mkv|5|t2", "a.mkv|6|t3", "back.mkv|1|t1", "late.mkv|1|t1"])
+        self.assertEqual(rows("SELECT position_sec FROM movie_progress"), [42])
+
+        before = rows("SELECT revision FROM sync_revisions")
+        backend.delete_old_rows()
+        self.assertEqual(rows("SELECT revision FROM sync_revisions"), before, "an idle cleanup makes no device refetch")
 
     def test_shared_cache_reservation_leaves_expired_rows_to_the_batched_sweep(self):
         cache = backend.shared_cache

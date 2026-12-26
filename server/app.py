@@ -13,6 +13,7 @@ import remote_control
 import shared_cache
 import hmac
 import json
+import logging
 import os
 import re
 import uuid
@@ -153,6 +154,11 @@ CREATE TABLE IF NOT EXISTS media_meta (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_media_meta_path ON media_meta(path);
+-- When the cleanup first saw metadata whose movie is gone from the library.
+CREATE TABLE IF NOT EXISTS removed_media (
+    path TEXT PRIMARY KEY,
+    since TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
 
 CREATE TABLE IF NOT EXISTS movie_descriptions (
     description_key TEXT PRIMARY KEY,
@@ -284,6 +290,51 @@ def _init_db():
                             f"FOR EACH STATEMENT EXECUTE FUNCTION lumex_bump_revision('{domain}')")
 
 
+CLEANUP_BATCH = 1000
+OLD_ROWS = (
+    # Stops a queued edit from being applied twice, so this must outlast any computer's time offline.
+    """DELETE FROM sync_receipts WHERE mutation_id IN (
+        SELECT mutation_id FROM sync_receipts WHERE applied_at < NOW() - INTERVAL '1 year' LIMIT %s)""",
+    # The apps show the newest 200 plays, however old. Resume points and play counts live in movie_progress.
+    """DELETE FROM watch_history WHERE id IN (
+        SELECT id FROM (SELECT id, played_at FROM watch_history ORDER BY played_at DESC OFFSET 200) older
+        WHERE played_at < NOW() - INTERVAL '1 year' LIMIT %s)""",
+    # Movies gone from the library for a year.
+    """DELETE FROM media_meta WHERE cache_key IN (
+        SELECT m.cache_key FROM media_meta m JOIN removed_media r ON r.path = m.path
+        WHERE GREATEST(r.since, m.updated_at) < NOW() - INTERVAL '1 year' LIMIT %s)""",
+    # Earlier versions of a file that was replaced.
+    """DELETE FROM media_meta WHERE cache_key IN (
+        SELECT m.cache_key FROM media_meta m JOIN library_files f ON f.path = m.path
+        WHERE m.updated_at < NOW() - INTERVAL '1 year'
+          AND m.cache_key <> f.path || '|' || f.size || '|' || f.mod_time
+          AND EXISTS (SELECT 1 FROM media_meta n WHERE n.path = m.path AND n.updated_at > m.updated_at) LIMIT %s)""",
+)
+
+
+def delete_old_rows():
+    """Drops year-old bookkeeping. Small batches, so a waiting sync gets its turn in between."""
+    with db_connection() as conn:
+        conn.execute("DELETE FROM removed_media r WHERE EXISTS (SELECT 1 FROM library_files f WHERE f.path = r.path)"
+                     " OR NOT EXISTS (SELECT 1 FROM media_meta m WHERE m.path = r.path)")
+        conn.execute("""INSERT INTO removed_media (path) SELECT DISTINCT path FROM media_meta m
+            WHERE NOT EXISTS (SELECT 1 FROM library_files f WHERE f.path = m.path) ON CONFLICT DO NOTHING""")
+    for statement in OLD_ROWS:
+        while True:
+            with db_connection() as conn:
+                if conn.execute(statement, (CLEANUP_BATCH,)).rowcount < CLEANUP_BATCH:
+                    break
+
+
+async def daily_cleanup():
+    while True:
+        try:
+            await asyncio.to_thread(delete_old_rows)
+        except Exception:
+            logging.exception("Deleting old rows failed, retrying in a day")
+        await asyncio.sleep(24 * 3600)
+
+
 def cache_connection():
     """No exchange lock: for the shared cache, remote control and single-statement reads."""
     assert pool is not None
@@ -302,13 +353,15 @@ async def lifespan(_app: FastAPI):
         kwargs={"row_factory": dict_row},
     )
     _init_db()
-    cleanup = asyncio.create_task(shared_cache.cleanup(cache_connection)) if shared_cache.BUCKET else None
+    cleanups = [asyncio.create_task(daily_cleanup())]
+    if shared_cache.BUCKET:
+        cleanups.append(asyncio.create_task(shared_cache.cleanup(cache_connection)))
     try:
         yield
     finally:
-        if cleanup:
+        for cleanup in cleanups:
             cleanup.cancel()
-            await asyncio.gather(cleanup, return_exceptions=True)
+        await asyncio.gather(*cleanups, return_exceptions=True)
         if pool is not None:
             pool.close()
             pool = None
