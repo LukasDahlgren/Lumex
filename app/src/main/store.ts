@@ -726,47 +726,65 @@ export function getLocalLibraryItemsWithStatus(): LocalLibraryItemWithStatus[] {
   return out;
 }
 
-export function upsertLocalLibraryItem(
-  diskPath: string
-): { item: LocalLibraryItem; created: boolean } | null {
-  const resolved = path.resolve(String(diskPath || "").trim());
-  let st: fs.Stats;
-  try {
-    st = fs.statSync(resolved);
-    if (!st.isFile()) return null;
-  } catch {
-    return null;
+export interface LocalLibraryUpsert {
+  item: LocalLibraryItem;
+  created: boolean;
+}
+
+export function upsertLocalLibraryItem(diskPath: string): LocalLibraryUpsert | null {
+  return upsertLocalLibraryItems([diskPath])[0] ?? null;
+}
+
+/** Adds or refreshes local files with one save for the whole batch. Paths that are not files are skipped. */
+export function upsertLocalLibraryItems(diskPaths: string[]): LocalLibraryUpsert[] {
+  const byKey = new Map<string, LocalLibraryItem>();
+  for (const file of localLibrary.files) {
+    const key = canonicalDiskKey(file.localPath);
+    if (!byKey.has(key)) byKey.set(key, file);
   }
+  const results: LocalLibraryUpsert[] = [];
+  for (const diskPath of diskPaths) {
+    const resolved = path.resolve(String(diskPath || "").trim());
+    let st: fs.Stats;
+    try {
+      st = fs.statSync(resolved);
+      if (!st.isFile()) continue;
+    } catch {
+      continue;
+    }
 
-  const name = path.basename(resolved);
-  const size = Math.max(0, Math.trunc(st.size));
-  const modTime = st.mtime.toISOString().replace(/\.\d{3}Z$/, "Z");
-  const mimeType = inferVideoMime(resolved);
-  const targetKey = canonicalDiskKey(resolved);
+    const name = path.basename(resolved);
+    const size = Math.max(0, Math.trunc(st.size));
+    const modTime = st.mtime.toISOString().replace(/\.\d{3}Z$/, "Z");
+    const mimeType = inferVideoMime(resolved);
+    const key = canonicalDiskKey(resolved);
 
-  const existing = localLibrary.files.find((f) => canonicalDiskKey(f.localPath) === targetKey);
-  if (existing) {
-    existing.localPath = resolved;
-    existing.name = name;
-    existing.size = size;
-    existing.modTime = modTime;
-    existing.mimeType = mimeType || existing.mimeType;
-    saveLocalLibrary();
-    return { item: { ...existing }, created: false };
+    const existing = byKey.get(key);
+    if (existing) {
+      existing.localPath = resolved;
+      existing.name = name;
+      existing.size = size;
+      existing.modTime = modTime;
+      existing.mimeType = mimeType || existing.mimeType;
+      results.push({ item: { ...existing }, created: false });
+      continue;
+    }
+
+    const entry: LocalLibraryItem = {
+      path: makeLocalVirtualPath(resolved),
+      localPath: resolved,
+      name,
+      size,
+      modTime,
+      mimeType,
+      addedAt: utcNowIso(),
+    };
+    localLibrary.files.push(entry);
+    byKey.set(key, entry);
+    results.push({ item: { ...entry }, created: true });
   }
-
-  const entry: LocalLibraryItem = {
-    path: makeLocalVirtualPath(resolved),
-    localPath: resolved,
-    name,
-    size,
-    modTime,
-    mimeType,
-    addedAt: utcNowIso(),
-  };
-  localLibrary.files.push(entry);
-  saveLocalLibrary();
-  return { item: { ...entry }, created: true };
+  if (results.length > 0) saveLocalLibrary();
+  return results;
 }
 
 export function removeLocalLibraryItem(virtualPath: string): boolean {

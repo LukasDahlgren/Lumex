@@ -112,6 +112,37 @@ test("local library lifecycle never uses Drive or upload jobs", async (t) => {
       assert.equal(library.hasRclone, false);
     });
 
+    await t.test("adds a folder with one save, in order, without duplicates", () => {
+      const batchDir = path.join(root, "batch");
+      fs.mkdirSync(batchDir);
+      const files = ["b.mkv", "a.mkv", "c.mp4"].map((name) => path.join(batchDir, name));
+      for (const file of files) fs.writeFileSync(file, file);
+      const listPath = config.getLocalLibraryPath();
+      const saved = () => JSON.parse(fs.readFileSync(listPath, "utf8")).files.map((file) => file.localPath);
+      const before = saved();
+      const rename = t.mock.method(fs, "renameSync");
+      const write = t.mock.method(fs, "writeFileSync");
+      const listWrites = () => [...rename.mock.calls.filter((c) => c.arguments[1] === listPath),
+        ...write.mock.calls.filter((c) => c.arguments[0] === listPath)].length;
+      try {
+        const results = store.upsertLocalLibraryItems([...files, files[0], path.join(batchDir, "gone.mkv"), batchDir]);
+        assert.deepEqual(results.map((r) => [r.item.localPath, r.created]),
+          [...files.map((file) => [file, true]), [files[0], false]]);
+        assert.equal(listWrites(), 1);
+        assert.deepEqual(store.upsertLocalLibraryItems([batchDir]), []);
+        assert.equal(listWrites(), 1, "nothing to add means nothing to save");
+      } finally {
+        rename.mock.restore();
+        write.mock.restore();
+      }
+      assert.deepEqual(saved(), [...before, ...files]);
+      const paths = new Set(files);
+      for (const file of store.getLocalLibraryItemsWithStatus()) {
+        if (paths.has(file.localPath)) store.removeLocalLibraryItem(file.path);
+      }
+      assert.deepEqual(saved(), before);
+    });
+
     await t.test("plays the original local path and rejects Drive stream creation", async () => {
       allowPlayback = false;
       const cancelled = await invoke("playMovie", movie.path);

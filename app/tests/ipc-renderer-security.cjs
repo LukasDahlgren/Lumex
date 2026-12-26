@@ -299,6 +299,7 @@ function createIpcFixture({ getMainWindow } = {}) {
       getOverride: () => ({ markers: { introEnd: 90, junk: true } }),
       updateOverride: (_p, fn) => fn({}),
       upsertLocalLibraryItem: () => null,
+      upsertLocalLibraryItems: () => [],
     },
   };
 
