@@ -5,7 +5,9 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
-import { parseByteRange, resolveStaticPath, sendJson, setSecurityHeaders, WEB_SHARE_CSP } from "./web-share-http";
+import {
+  ASSET_CACHE_CONTROL, IMAGE_CACHE_CONTROL, parseByteRange, resolveStaticPath, sendCacheable, sendJson, setSecurityHeaders, WEB_SHARE_CSP,
+} from "./web-share-http";
 import { WebShareViewerService, ViewerApiError, type WebShareViewerDownload, type WebShareViewerServiceOptions } from "./web-share-viewer";
 import { checkViewerRequestShape, matchViewerRoute, roleCan, validateViewerSession } from "./web-share-viewer-policy";
 import { WebSharePlaybackAdmission, type PlaybackRange } from "./web-share-playback-admission";
@@ -254,7 +256,9 @@ export async function listenViewer(opts: Options) {
           res.setHeader("X-Frame-Options", "SAMEORIGIN");
           res.setHeader("Content-Security-Policy", WEB_SHARE_CSP.replace("frame-ancestors 'none'", "frame-ancestors 'self'"));
         }
-        return bytes(types[path.extname(file)], await fs.readFile(file));
+        const data = await fs.readFile(file);
+        const type = types[path.extname(file)];
+        return r.kind === "asset" ? sendCacheable(req, res, type, data, ASSET_CACHE_CONTROL) : bytes(type, data);
       }
       case "session": return deny(); // Gateway owns the browser cookie and CSRF challenge.
       case "library": return json(await service.library(session));
@@ -276,7 +280,7 @@ export async function listenViewer(opts: Options) {
       case "poster":
       case "art": {
         const image = await (r.kind === "poster" ? catalog.openPoster(id) : catalog.openArt(id, r.artKind!));
-        return image ? bytes(image.contentType, image.data) : missing();
+        return image ? sendCacheable(req, res, image.contentType, image.data, IMAGE_CACHE_CONTROL) : missing();
       }
       case "download": {
         const source = await catalog.openCopy(id, r.copy!);

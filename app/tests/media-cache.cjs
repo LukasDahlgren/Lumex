@@ -39,6 +39,8 @@ test("metadata reuses Railway and persists exact-version results without cloud m
   let streams = 0;
   let probes = 0;
   let probeSucceeds = true;
+  let devPlayback = false;
+  config.isDevPlayback = () => devPlayback;
   const originalLoad = Module._load;
   Module._load = function (request, parent, isMain) {
     if (parent?.filename === path.join(dist, "main/media-probe.js")) {

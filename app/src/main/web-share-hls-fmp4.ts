@@ -1,5 +1,5 @@
 // Fragmented MP4 parsing for Web Sharing HLS: init segments, codec strings and moof/mdat fragments.
-import { Transform, Writable, type TransformCallback } from "node:stream";
+import { Writable } from "node:stream";
 
 /** Maximum single top-level MP4 box size buffered by the continuous fMP4 fragment parser. */
 const MAX_MP4_BOX_BYTES = 128 * 1024 * 1024;
@@ -85,57 +85,6 @@ export function extractInitSegment(buf: Buffer): Buffer | undefined {
     if (box.type === "moov") { sawMoov = true; break; }
   }
   return sawMoov ? Buffer.from(buf.subarray(0, end)) : undefined;
-}
-
-/**
- * Streams a fragmented MP4 through, dropping everything except media fragments (moof/mdat), so
- * each HLS segment is just fragments and the separate init segment carries ftyp/moov.
- */
-export class FragmentFilter extends Transform {
-  private header: Buffer = Buffer.alloc(0);
-  private remaining = 0;
-  private passing = false;
-
-  _transform(chunk: Buffer, _enc: BufferEncoding, cb: TransformCallback): void {
-    let data = chunk;
-    try {
-      while (data.length) {
-        if (this.remaining > 0) {
-          const n = Math.min(this.remaining, data.length);
-          if (this.passing) this.push(data.subarray(0, n));
-          this.remaining -= n;
-          data = data.subarray(n);
-          continue;
-        }
-        this.header = this.header.length ? Buffer.concat([this.header, data]) : data;
-        data = Buffer.alloc(0);
-        if (this.header.length < 8) break;
-        let size = this.header.readUInt32BE(0);
-        let hdr = 8;
-        if (size === 1) {
-          if (this.header.length < 16) break;
-          const big = this.header.readBigUInt64BE(8);
-          if (big > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error("MP4 box too large");
-          size = Number(big);
-          hdr = 16;
-        }
-        if (size < hdr) throw new Error("Invalid MP4 box");
-        const type = this.header.toString("latin1", 4, 8);
-        this.passing = type === "moof" || type === "mdat" || type === "styp" || type === "prft";
-        if (this.passing) this.push(Buffer.from(this.header.subarray(0, hdr)));
-        this.remaining = size - hdr;
-        data = this.header.subarray(hdr);
-        this.header = Buffer.alloc(0);
-      }
-      cb();
-    } catch (err) {
-      cb(err as Error);
-    }
-  }
-
-  _flush(cb: TransformCallback): void {
-    cb(this.remaining > 0 || this.header.length ? new Error("Truncated MP4 output") : null);
-  }
 }
 
 interface VideoTrackMeta {

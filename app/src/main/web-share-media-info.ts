@@ -244,8 +244,6 @@ export type AudioMode = "copy" | "aac" | "flac";
 export interface SubtitlePlan extends WebShareSubtitleTrack {
   ordinal: number;
   codec: string;
-  /** Why `available` is false. Host-side only (no contract field yet). */
-  unavailableReason?: string;
 }
 
 function audioCodecLabel(s: ProbeStream): string {
@@ -301,7 +299,7 @@ export function buildAudioTracks(streams: ProbeStream[]): AudioPlan[] {
   return out;
 }
 
-export function buildSubtitleTracks(streams: ProbeStream[], opts: { textAvailable: boolean; unavailableReason?: string }): SubtitlePlan[] {
+export function buildSubtitleTracks(streams: ProbeStream[], opts: { textAvailable: boolean }): SubtitlePlan[] {
   const out: SubtitlePlan[] = [];
   let ordinal = 0;
   for (const s of streams) {
@@ -326,11 +324,6 @@ export function buildSubtitleTracks(streams: ProbeStream[], opts: { textAvailabl
       ordinal: index,
       codec,
     };
-    if (!available) {
-      track.unavailableReason = !text
-        ? (kind === "ASS" ? "Styled (ASS) subtitles are not supported in the browser yet" : "Image subtitles (PGS/VobSub) cannot be shown in the browser yet")
-        : opts.unavailableReason ?? "Unavailable";
-    }
     if (lang && /^[a-z]{2,3}$/.test(lang) && lang !== "und") track.language = lang;
     if (forced) track.forced = true;
     if (s.disposition?.default === 1) track.default = true;
@@ -553,10 +546,7 @@ export function buildMoviePlan(
   const audio = buildAudioTracks(streams);
   // FFmpeg extraction reads the whole file, so only local files get it. Cloud Matroska text tracks
   // whose blocks the seek index lists are read line by line instead (web-share-hls.ts).
-  const subtitles = buildSubtitleTracks(streams, {
-    textAvailable: source.local,
-    unavailableReason: "Cloud movie whose seek index does not list its subtitle lines",
-  });
+  const subtitles = buildSubtitleTracks(streams, { textAvailable: source.local });
   const def = audio.find((a) => a.default) ?? audio[0];
   classification.badges = badgesFor({
     width: video?.width,

@@ -56,12 +56,6 @@ function isLumexRunning() {
   return res.status === 0 && /"Lumex\.exe"/i.test(res.stdout || "");
 }
 
-/**
- * True when a running Lumex has Browser access on: its viewer listener (127.0.0.1:47102, see
- * web-share-viewer-server.ts) is up, or it was started with --browser-share. The command line alone
- * is not enough: Windows hides it for a Lumex the logon auto-host task started, and Browser access
- * can be turned on from the tray.
- */
 function cleanPowerShellEnv(extra = {}) {
   // Clean PSModulePath so Windows PowerShell 5.1 loads its own modules when started from PowerShell 7.
   const env = { ...process.env, ...extra };
@@ -87,6 +81,12 @@ function isAutoHostTaskEnabled() {
   return res.status === 0 && (res.stdout || "").trim() === "enabled";
 }
 
+/**
+ * True when a running Lumex has Browser access on: its viewer listener (127.0.0.1:47102, see
+ * web-share-viewer-server.ts) is up, or it was started with --browser-share. The command line alone
+ * is not enough: Windows hides it for a Lumex the logon auto-host task started, and Browser access
+ * can be turned on from the tray.
+ */
 function isBrowserShareRunning() {
   const res = spawnSync(
     "powershell.exe",

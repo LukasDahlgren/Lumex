@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const http = require("node:http");
 const path = require("node:path");
+const { waitFor } = require("./helpers/wait-for.cjs");
 const { Duplex, PassThrough } = require("node:stream");
 const { test } = require("node:test");
 
@@ -170,7 +171,7 @@ test("WindowsMediaBroker requests the Matroska index while the header is still b
   assert.equal((await request(1, 0, 0)).result, payload.length);
   const head = await request(1, 65536, 0);
   assert.ok(head.data.equals(payload.subarray(0, head.result)));
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  await waitFor(() => ranges.length > 1, "the index request");
   assert.deepEqual(ranges, [0, cues], "the index range is requested before mpv asks for it");
   const index = await request(1, 4096, cues);
   assert.ok(index.data.equals(payload.subarray(cues, cues + index.result)));

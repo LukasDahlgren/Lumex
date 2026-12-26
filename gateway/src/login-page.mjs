@@ -1,5 +1,6 @@
 // Login page. With LUMEX_GATEWAY_LOGIN_DIR set, the gateway serves the frontend's built login.html template
 // and its four anonymous assets; otherwise it serves this minimal built-in fallback at the same URLs.
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -112,16 +113,17 @@ function escapeTokenForTemplate(token) {
 }
 
 /**
- * Load the login page and its anonymous assets once at startup. Returns { html(token), assets: Map(url -> {type, body}) }.
+ * Load the login page and its anonymous assets once at startup. Returns { html(token), assets: Map(url -> {type, body, etag}) }.
  * A configured directory that is incomplete, or a template without exactly one placeholder, throws (fail closed).
  */
 export function loadLoginBundle(loginDir) {
+  const asset = (type, body) => ({ type, body, etag: `"${crypto.createHash("sha256").update(body).digest("base64url").slice(0, 27)}"` });
   if (!loginDir) {
     return {
       html: loginHtml,
       assets: new Map([
-        ["/assets/login.js", { type: "text/javascript; charset=utf-8", body: Buffer.from(LOGIN_JS) }],
-        ["/assets/login.css", { type: "text/css; charset=utf-8", body: Buffer.from(LOGIN_CSS) }],
+        ["/assets/login.js", asset("text/javascript; charset=utf-8", Buffer.from(LOGIN_JS))],
+        ["/assets/login.css", asset("text/css; charset=utf-8", Buffer.from(LOGIN_CSS))],
       ]),
     };
   }
@@ -130,7 +132,7 @@ export function loadLoginBundle(loginDir) {
   if (parts.length !== 2) throw new Error("login.html must contain the CSRF placeholder exactly once");
   const assets = new Map();
   for (const [url, [file, type]] of Object.entries(TEMPLATE_ASSETS)) {
-    assets.set(url, { type, body: fs.readFileSync(path.join(loginDir, file)) });
+    assets.set(url, asset(type, fs.readFileSync(path.join(loginDir, file))));
   }
   return { html: (token) => parts[0] + escapeTokenForTemplate(token) + parts[1], assets };
 }

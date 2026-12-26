@@ -107,8 +107,6 @@ static void check(int result, const char *operation) {
     }
 }
 
-// Lua-only options (scripts, ytdl, OSC). The pinned libmpv is built without Lua or
-// JavaScript, so these options do not exist there and the feature is already gone.
 // Lumex sizes the in-memory playback buffers from installed RAM (playback-memory.ts) and passes
 // them in the environment. Missing or out-of-range values keep the smallest (default) sizes.
 static long bufferSetting(BOOL hosted, const char *name, long minValue, long maxValue) {
@@ -726,16 +724,13 @@ static void mpvWakeup(void *ctx);
     BOOL visible = win ? (win.isVisible && !win.isMiniaturized) : NO;
     BOOL miniaturized = win ? win.isMiniaturized : NO;
     BOOL focused = win ? (win.isKeyWindow || NSApp.isActive) : NO;
-    NSButton *closeBtn = win ? [win standardWindowButton:NSWindowCloseButton] : nil;
     return @{
-        @"nativeWindowButtons": (closeBtn && !closeBtn.hidden && !closeBtn.superview.hidden) ? @YES : @NO,
         @"nativeHUD": (self.hud.window == win) ? @YES : @NO,
         @"keyWindow": @(win.isKeyWindow),
         @"applicationActive": @(NSApp.isActive),
         @"hudHidden": @(self.hud.bottom.hidden),
         @"cursorHiddenByHUD": @(self.hud.ownsHiddenCursor),
         @"nativeHUDMatchesContent": (self.hud && NSEqualRects(self.hud.frame, win.contentView.bounds)) ? @YES : @NO,
-        @"nativeToolbar": win.toolbar ? @YES : @NO,
         @"fullscreenToolbarAutoHides": (fullscreen || (NSApp.currentSystemPresentationOptions & NSApplicationPresentationAutoHideToolbar)) ? @YES : @NO,
         @"contentTopInset": win ? @(NSMaxY(win.contentView.frame) - NSMaxY(win.contentLayoutRect)) : @0,
         @"fullscreen": fullscreen ? @YES : @NO,
@@ -746,11 +741,7 @@ static void mpvWakeup(void *ctx);
         @"focused": focused ? @YES : @NO,
         @"moving": self.windowMoving ? @YES : @NO,
         @"boundsX": @(boundsX), @"boundsY": @(boundsY),
-        @"boundsWidth": @(round(frame.size.width)), @"boundsHeight": @(round(frame.size.height)),
-        @"x": @(frame.origin.x), @"y": @(frame.origin.y),
-        @"width": @(frame.size.width), @"height": @(frame.size.height),
-        @"screenX": @(available.origin.x), @"screenY": @(available.origin.y),
-        @"screenWidth": @(available.size.width), @"screenHeight": @(available.size.height)
+        @"boundsWidth": @(round(frame.size.width)), @"boundsHeight": @(round(frame.size.height))
     };
 }
 
@@ -1477,64 +1468,6 @@ static void mpvWakeup(void *ctx);
         return;
     }
 
-    if ([method isEqualToString:@"setVolume"]) {
-        if (![params[@"volume"] isKindOfClass:NSNumber.class]) {
-            [self sendRpcError:requestId code:-32602 message:@"Invalid volume"];
-            return;
-        }
-        double v = [params[@"volume"] doubleValue];
-        if (!isfinite(v) || v < 0 || v > 150) {
-            [self sendRpcError:requestId code:-32602 message:@"Invalid volume"];
-            return;
-        }
-        int res = mpv_set_property_async(self.mpv, 0, "volume", MPV_FORMAT_DOUBLE, &v);
-        if (res < 0) [self sendRpcError:requestId code:-32000 message:[NSString stringWithUTF8String:mpv_error_string(res)]];
-        else [self sendRpcResult:requestId result:@{ @"ok": @YES }];
-        return;
-    }
-
-    if ([method isEqualToString:@"setMute"]) {
-        if (![params[@"mute"] isKindOfClass:NSNumber.class]) {
-            [self sendRpcError:requestId code:-32602 message:@"Invalid mute"];
-            return;
-        }
-        int flag = [params[@"mute"] boolValue] ? 1 : 0;
-        int res = mpv_set_property_async(self.mpv, 0, "mute", MPV_FORMAT_FLAG, &flag);
-        if (res < 0) [self sendRpcError:requestId code:-32000 message:[NSString stringWithUTF8String:mpv_error_string(res)]];
-        else [self sendRpcResult:requestId result:@{ @"ok": @YES }];
-        return;
-    }
-
-    if ([method isEqualToString:@"toggleMute"]) {
-        const char *args[] = { "cycle", "mute", NULL };
-        int res = mpv_command_async(self.mpv, 0, args);
-        if (res < 0) [self sendRpcError:requestId code:-32000 message:[NSString stringWithUTF8String:mpv_error_string(res)]];
-        else [self sendRpcResult:requestId result:@{ @"ok": @YES }];
-        return;
-    }
-
-    if ([method isEqualToString:@"seekRelative"]) {
-        if (![params[@"deltaSec"] isKindOfClass:NSNumber.class]) {
-            [self sendRpcError:requestId code:-32602 message:@"Invalid deltaSec"];
-            return;
-        }
-        double delta = [params[@"deltaSec"] doubleValue];
-        if (!isfinite(delta) || fabs(delta) > 86400) {
-            [self sendRpcError:requestId code:-32602 message:@"Invalid deltaSec"];
-            return;
-        }
-        if ([self joinSkip:delta]) {
-            [self sendRpcResult:requestId result:@{ @"ok": @YES }];
-            return;
-        }
-        NSString *deltaStr = [NSString stringWithFormat:@"%g", delta];
-        const char *args[] = { "seek", deltaStr.UTF8String, "relative", NULL };
-        int res = mpv_command_async(self.mpv, 0, args);
-        if (res < 0) [self sendRpcError:requestId code:-32000 message:[NSString stringWithUTF8String:mpv_error_string(res)]];
-        else [self sendRpcResult:requestId result:@{ @"ok": @YES }];
-        return;
-    }
-
     if ([method isEqualToString:@"setPicture"]) {
         // All four values are required, as integers in mpv's -100..100 range.
         for (NSInteger i = 0; i < PictureCount; i++) {
@@ -1625,12 +1558,10 @@ static void mpvWakeup(void *ctx);
         }
         self.subBrightness = brightness;
         NSString *valStr = [NSString stringWithFormat:@"%.0f", brightness];
-        {
-            [self command:@[@"set", @"sub-hdr-peak", valStr]];
-            [self command:@[@"set", @"image-subs-hdr-peak", valStr]];
-        }
-        const char *args[] = { "set", "sub-hdr-peak", valStr.UTF8String, NULL };
-        int res = mpv_command_async(self.mpv, 0, args);
+        const char *textArgs[] = { "set", "sub-hdr-peak", valStr.UTF8String, NULL };
+        const char *imgArgs[] = { "set", "image-subs-hdr-peak", valStr.UTF8String, NULL };
+        int res = mpv_command_async(self.mpv, 0, textArgs);
+        if (res >= 0) res = mpv_command_async(self.mpv, 0, imgArgs);
         if (res < 0) [self sendRpcError:requestId code:-32000 message:[NSString stringWithUTF8String:mpv_error_string(res)]];
         else [self sendRpcResult:requestId result:@{ @"ok": @YES }];
         return;
@@ -1643,44 +1574,6 @@ static void mpvWakeup(void *ctx);
         }
         self.statsRequestId = requestId;
         [self requestStats];
-        return;
-    }
-
-    if ([method isEqualToString:@"setCursorHidden"]) {
-        BOOL hidden = [params[@"hidden"] isKindOfClass:NSNumber.class] && [params[@"hidden"] boolValue];
-        NSWindow *win = [self activeWindow];
-        NSView *content = win.contentView;
-        NSPoint point = content ? [content convertPoint:win.mouseLocationOutsideOfEventStream fromView:nil] : NSZeroPoint;
-        BOOL shouldHide = hidden && win && win.isVisible && !win.isMiniaturized
-            && content && NSPointInRect(point, content.bounds);
-        [NSCursor setHiddenUntilMouseMoves:shouldHide];
-        [self sendRpcResult:requestId result:@{ @"ok": @YES }];
-        return;
-    }
-
-    if ([method isEqualToString:@"minimize"]) {
-        [[self activeWindow] miniaturize:nil];
-        [self sendWindowStateForce:YES];
-        [self sendRpcResult:requestId result:@{ @"ok": @YES }];
-        return;
-    }
-
-    if ([method isEqualToString:@"moveWindow"]) {
-        NSWindow *win = [self activeWindow];
-        if (win && ![self isWindowFullscreen:win] &&
-            [params[@"dx"] isKindOfClass:NSNumber.class] &&
-            [params[@"dy"] isKindOfClass:NSNumber.class]) {
-            double dx = [params[@"dx"] doubleValue];
-            double dy = [params[@"dy"] doubleValue];
-            if (isfinite(dx) && isfinite(dy) && fabs(dx) <= 4000 && fabs(dy) <= 4000) {
-                NSRect frame = win.frame;
-                frame.origin.x += dx;
-                frame.origin.y -= dy;
-                [win setFrameOrigin:frame.origin];
-                [self sendWindowStateForce:NO];
-            }
-        }
-        [self sendRpcResult:requestId result:@{ @"ok": @YES }];
         return;
     }
 
@@ -1919,14 +1812,14 @@ static void mpvWakeup(void *ctx);
     self.picture[property] = @(value); // The observer confirms it; this keeps the HUD labels current.
     [self command:@[@"set", property, [NSString stringWithFormat:@"%ld", (long)value]]];
 }
-// Restored by Lumex, or chosen in the Subtitles popover's settings; status reports it so Lumex saves it.
-// Same values as applySubtitleStyle in lumex-player.cpp. sub-back-color is also sub-shadow-color:
-// the soft shadow without the box, the box itself with it.
 - (void)selectRemoteQuality:(NSString *)quality {
     if (!quality.length) return;
     [self sendNotification:@"event" params:@{ @"type": @"select-quality", @"quality": quality }];
 }
 
+// Restored by Lumex, or chosen in the Subtitles popover's settings; status reports it so Lumex saves it.
+// Same values as applySubtitleStyle in lumex-player.cpp. sub-back-color is also sub-shadow-color:
+// the soft shadow without the box, the box itself with it.
 - (void)setSubtitleYellow:(BOOL)yellow background:(BOOL)background {
     self.subYellow = yellow;
     self.subBackground = background;
@@ -2193,6 +2086,8 @@ static SEL editingShortcut(NSEvent *event) {
             // mpv's own bindings skip 5 s for a key press; joined ones must match.
             if ([weakKeySelf joinSkip:[key isEqualToString:@"LEFT"] ? -5 : 5]) return nil;
         }
+        // mpv binds 1-8 to contrast, brightness, gamma and saturation, which Lumex has no control to undo.
+        if (key.length == 1 && [key characterAtIndex:0] >= '1' && [key characterAtIndex:0] <= '8') return nil;
         if (key.length) {
             [weakKeySelf command:@[@"keypress", key]];
             return nil;

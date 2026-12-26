@@ -121,13 +121,13 @@ test("the Home TV Shows shelf leads with shows that have a next episode, then un
   assert.deepEqual(keys, ["partway", "older", "another new", "brand new", "finished"]);
 });
 
-test("movie lists leave episodes to TV Shows except in folders, search, history and archived", () => {
+test("movie lists leave episodes to TV Shows except in folders, search and archived", () => {
   const { shows } = load([]);
   assert.equal(shows.listsEpisode("all", null, false), false);
   assert.equal(shows.listsEpisode("favorites", null, false), false);
   assert.equal(shows.listsEpisode("all", "folder-1", false), true);
   assert.equal(shows.listsEpisode("all", null, true), true);
-  for (const filter of ["archived", "history", "continue"]) assert.equal(shows.listsEpisode(filter, null, false), true);
+  for (const filter of ["archived", "continue"]) assert.equal(shows.listsEpisode(filter, null, false), true);
   assert.equal(shows.isShowView("shows"), true);
   assert.equal(shows.isShowView("show:lost"), true);
   assert.equal(shows.isShowView("all"), false);

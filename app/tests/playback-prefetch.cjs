@@ -226,6 +226,26 @@ test("after Continue Watching and Favorites, other movies are seeded into the sh
   assert.equal(f.calls.length, count, "stored or present movies are not seeded twice in a session");
 });
 
+test("a full shared cache ends seeding until the queue is rebuilt", async (t) => {
+  const f = fixture(t);
+  f.state.shared = true;
+  f.scheduleContinueWatchingPrefetch();
+  f.advance(1500);
+  for (let i = 0; i < 3; i++) {
+    f.calls.at(-1).finish();
+    await tick();
+    f.advance(900);
+  }
+  assert.equal(f.calls.at(-1).seed, true);
+  f.calls.at(-1).finish("full");
+  await tick();
+  f.advance(10_000);
+  assert.equal(f.calls.filter((c) => c.seed).length, 1, "the other movies are not looked up");
+  f.scheduleContinueWatchingPrefetch();
+  f.advance(1500);
+  assert.equal(f.calls.filter((c) => c.seed).length, 2, "a rebuilt queue checks again");
+});
+
 test("no seeding without a shared cache", async (t) => {
   const f = fixture(t);
   f.scheduleContinueWatchingPrefetch();

@@ -23,7 +23,6 @@ let playbackPollTimer = null;
 let selectedPlaybackId = null;
 let playbackControlInFlight = false;
 let playbackPollInFlight = false;
-let playbackSeeking = false;
 
 // Start the stream server when a Drive play looks likely, so Play skips rclone's ~1 s start-up.
 const STREAM_PREWARM_INTERVAL_MS = 15_000;
@@ -153,14 +152,14 @@ function updatePlaybackIndicators() {
   if (!live && !playbackIndicatorsLive) return;
   playbackIndicatorsLive = live;
   const movies = window._renderedMovies || [];
-  $("movieList").querySelectorAll(".movie-card[data-idx], .movie-row[data-idx]").forEach((el) => {
+  $("movieList").querySelectorAll(".movie-card[data-idx]").forEach((el) => {
     const movie = movies[Number(el.dataset.idx)];
     const item = activePlayback.slice().reverse().find((session) => session.path === movie?.path);
     const launching = launchingMoviePath === movie?.path || item?.status === "opening";
     // A card launch spins only that card, not the same movie in other rows.
     const opening = launching && (launchScope?.path !== movie?.path || movieItemScope(el) === launchScope.scope);
     el.classList.toggle("is-launching", opening);
-    for (const button of el.querySelectorAll(".card-play-btn, .btn-play")) {
+    for (const button of el.querySelectorAll(".card-play-btn")) {
       button.classList.toggle("launching", opening);
       button.disabled = opening;
       button.setAttribute("aria-busy", String(opening));

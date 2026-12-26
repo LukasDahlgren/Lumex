@@ -95,7 +95,6 @@ async function confirmDeleteMovie() {
 
     host.allMovies = host.allMovies.filter((m) => m.path !== target.path);
     host.totalBytes = host.allMovies.reduce((acc, m) => acc + (m.size || 0), 0);
-    if (host.expandedPath === target.path) host.expandedPath = null;
     closeDeleteModal(true);
     validateLibrarySelection();
     renderMovies();

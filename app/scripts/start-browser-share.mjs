@@ -22,7 +22,6 @@ function findInstalledExecutable() {
     const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
     const programFiles = process.env.ProgramFiles || "C:\\Program Files";
     const candidates = [
-      path.join(localAppData, "Programs", "lumex", "Lumex.exe"),
       path.join(localAppData, "Programs", "Lumex", "Lumex.exe"),
       path.join(programFiles, "Lumex", "Lumex.exe"),
     ];

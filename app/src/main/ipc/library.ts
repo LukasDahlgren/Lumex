@@ -77,7 +77,7 @@ import {
   removeOverridePath,
   renameLocalLibraryItem,
   renameOverridePath,
-  setMediaClassification,
+  setMediaClassifications,
   setMovieArchived,
   setMovieFavorite,
   setMovieMarkers,
@@ -273,8 +273,7 @@ export function registerLibraryIpcHandlers(ctx: IpcContext): void {
         if (!media) return { ok: false, error: "Enter a show name, season and episode number." };
         valid.push({ path: cleanPath, media });
       }
-      // Validate everything first so a bad entry never leaves a half-applied bulk edit.
-      for (const { path: relPath, media } of valid) setMediaClassification(relPath, media);
+      setMediaClassifications(valid);
       const wanted = new Set(valid.map((entry) => entry.path));
       const files: LibraryFilePayload[] = [];
       for (const item of getLibrarySnapshot().files) {

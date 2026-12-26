@@ -13,6 +13,7 @@ import remote_control
 import shared_cache
 import hmac
 import json
+import logging
 import os
 import re
 import uuid
@@ -20,6 +21,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
@@ -152,6 +154,11 @@ CREATE TABLE IF NOT EXISTS media_meta (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_media_meta_path ON media_meta(path);
+-- When the cleanup first saw metadata whose movie is gone from the library.
+CREATE TABLE IF NOT EXISTS removed_media (
+    path TEXT PRIMARY KEY,
+    since TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
 
 CREATE TABLE IF NOT EXISTS movie_descriptions (
     description_key TEXT PRIMARY KEY,
@@ -283,7 +290,53 @@ def _init_db():
                             f"FOR EACH STATEMENT EXECUTE FUNCTION lumex_bump_revision('{domain}')")
 
 
+CLEANUP_BATCH = 1000
+OLD_ROWS = (
+    # Stops a queued edit from being applied twice, so this must outlast any computer's time offline.
+    """DELETE FROM sync_receipts WHERE mutation_id IN (
+        SELECT mutation_id FROM sync_receipts WHERE applied_at < NOW() - INTERVAL '1 year' LIMIT %s)""",
+    # The apps show the newest 200 plays, however old. Resume points and play counts live in movie_progress.
+    """DELETE FROM watch_history WHERE id IN (
+        SELECT id FROM (SELECT id, played_at FROM watch_history ORDER BY played_at DESC OFFSET 200) older
+        WHERE played_at < NOW() - INTERVAL '1 year' LIMIT %s)""",
+    # Movies gone from the library for a year.
+    """DELETE FROM media_meta WHERE cache_key IN (
+        SELECT m.cache_key FROM media_meta m JOIN removed_media r ON r.path = m.path
+        WHERE GREATEST(r.since, m.updated_at) < NOW() - INTERVAL '1 year' LIMIT %s)""",
+    # Earlier versions of a file that was replaced.
+    """DELETE FROM media_meta WHERE cache_key IN (
+        SELECT m.cache_key FROM media_meta m JOIN library_files f ON f.path = m.path
+        WHERE m.updated_at < NOW() - INTERVAL '1 year'
+          AND m.cache_key <> f.path || '|' || f.size || '|' || f.mod_time
+          AND EXISTS (SELECT 1 FROM media_meta n WHERE n.path = m.path AND n.updated_at > m.updated_at) LIMIT %s)""",
+)
+
+
+def delete_old_rows():
+    """Drops year-old bookkeeping. Small batches, so a waiting sync gets its turn in between."""
+    with db_connection() as conn:
+        conn.execute("DELETE FROM removed_media r WHERE EXISTS (SELECT 1 FROM library_files f WHERE f.path = r.path)"
+                     " OR NOT EXISTS (SELECT 1 FROM media_meta m WHERE m.path = r.path)")
+        conn.execute("""INSERT INTO removed_media (path) SELECT DISTINCT path FROM media_meta m
+            WHERE NOT EXISTS (SELECT 1 FROM library_files f WHERE f.path = m.path) ON CONFLICT DO NOTHING""")
+    for statement in OLD_ROWS:
+        while True:
+            with db_connection() as conn:
+                if conn.execute(statement, (CLEANUP_BATCH,)).rowcount < CLEANUP_BATCH:
+                    break
+
+
+async def daily_cleanup():
+    while True:
+        try:
+            await asyncio.to_thread(delete_old_rows)
+        except Exception:
+            logging.exception("Deleting old rows failed, retrying in a day")
+        await asyncio.sleep(24 * 3600)
+
+
 def cache_connection():
+    """No exchange lock: for the shared cache, remote control and single-statement reads."""
     assert pool is not None
     return pool.connection()
 
@@ -300,13 +353,15 @@ async def lifespan(_app: FastAPI):
         kwargs={"row_factory": dict_row},
     )
     _init_db()
-    cleanup = asyncio.create_task(shared_cache.cleanup(cache_connection)) if shared_cache.BUCKET else None
+    cleanups = [asyncio.create_task(daily_cleanup())]
+    if shared_cache.BUCKET:
+        cleanups.append(asyncio.create_task(shared_cache.cleanup(cache_connection)))
     try:
         yield
     finally:
-        if cleanup:
+        for cleanup in cleanups:
             cleanup.cancel()
-            await asyncio.gather(cleanup, return_exceptions=True)
+        await asyncio.gather(*cleanups, return_exceptions=True)
         if pool is not None:
             pool.close()
             pool = None
@@ -320,6 +375,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+# Library and history replies shrink about tenfold. The default level 9 costs more CPU for 3% less.
+app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=6)
 
 
 def require_auth(authorization: str | None = Header(default=None)):
@@ -443,20 +500,6 @@ def sync_drive_activity(payload: DriveActivitySyncRequest):
         conn.execute("DELETE FROM drive_activity_receipts WHERE received_at < NOW() - INTERVAL '48 hours'")
         buckets = _read_drive_activity_buckets(conn, cutoff_ms, max_minute_ms)
     return {"acknowledged": acknowledged, "buckets": buckets}
-
-
-@app.get("/api/drive-activity", dependencies=[Depends(require_auth)])
-def get_drive_activity():
-    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
-    cutoff_ms = now_ms - DRIVE_ACTIVITY_DAY_MS
-    max_minute_ms = now_ms + DRIVE_ACTIVITY_FUTURE_TOLERANCE_MS
-    with db_connection() as conn:
-        buckets = _read_drive_activity_buckets(conn, cutoff_ms, max_minute_ms)
-    return {
-        "buckets": buckets,
-        "read24h": sum(b["read"] for b in buckets),
-        "upload24h": sum(b["upload"] for b in buckets),
-    }
 
 
 ACTIVE_TRANSFER_TTL_SEC = 30
@@ -739,14 +782,12 @@ def _iso(dt) -> str | None:
 @app.get("/health")
 def health():
     assert pool is not None
-    with db_connection() as conn:
-        with conn.cursor() as cur:
-            cur.execute("SELECT 1 AS ok")
-            cur.fetchone()
+    with cache_connection() as conn:
+        conn.execute("SELECT 1")
     return {"ok": True, "db": "ok"}
 
 
-def _read_state(domains: set[str], history_limit: int = 200) -> dict:
+def _read_state(domains: set[str]) -> dict:
     """Read only requested domains; each returned domain replaces its cached value."""
     assert pool is not None
     state = {}
@@ -890,7 +931,7 @@ def _read_state(domains: set[str], history_limit: int = 200) -> dict:
 
             if "history" in domains:
                 cur.execute("SELECT id, session_id, path, title, device, duration_sec, position_sec, played_at "
-                            "FROM watch_history ORDER BY played_at DESC LIMIT %s", (history_limit,))
+                            "FROM watch_history ORDER BY played_at DESC LIMIT 200")
                 state["history"] = [
                     {"id": r["session_id"] or int(r["id"]), "path": r["path"],
                      "title": r.get("title") or "", "device": r.get("device") or "",
@@ -908,7 +949,7 @@ def lookup_meta(cacheKey: str = Query(min_length=1)):
     if len(parts) != 3:
         raise HTTPException(400, "Invalid cacheKey")
     _clean_path(parts[0])
-    with db_connection() as conn:
+    with cache_connection() as conn:
         row = conn.execute("SELECT meta FROM media_meta WHERE cache_key = %s", (cacheKey,)).fetchone()
     return {"meta": row["meta"] if row else None}
 
@@ -969,7 +1010,7 @@ def _clean_description(value: Any) -> dict[str, Any]:
 
 @app.get("/api/descriptions/lookup", dependencies=[Depends(require_auth)])
 def lookup_description(key: str = Query(min_length=1, max_length=1024)):
-    with db_connection() as conn:
+    with cache_connection() as conn:
         row = conn.execute(
             "SELECT description FROM movie_descriptions WHERE description_key = %s", (key,)
         ).fetchone()
@@ -1128,7 +1169,6 @@ def upsert_library_file(payload: dict[str, Any]):
                 """,
                 (rel, name, size, mod_time, mime, str(payload.get("ID") or "")),
             )
-    return {"ok": True, "path": rel}
 
 
 def remove_library_file(payload: dict[str, Any]):
@@ -1138,7 +1178,6 @@ def remove_library_file(payload: dict[str, Any]):
         with conn.cursor() as cur:
             cur.execute("DELETE FROM library_files WHERE path = %s", (rel,))
             cur.execute("DELETE FROM movie_folder_members WHERE path = %s", (rel,))
-    return {"ok": True, "path": rel}
 
 
 def patch_override(payload: dict[str, Any]):
@@ -1207,7 +1246,6 @@ def patch_override(payload: dict[str, Any]):
                 )
             else:
                 cur.execute("DELETE FROM overrides WHERE path = %s", (rel,))
-    return {"ok": True, "path": rel, "override": final_ov}
 
 
 def rename_movie(payload: dict[str, Any]):
@@ -1326,8 +1364,6 @@ def rename_movie(payload: dict[str, Any]):
                                ON CONFLICT DO NOTHING""", (new_path, old_path))
                 cur.execute("DELETE FROM movie_folder_members WHERE path = %s", (old_path,))
 
-    return {"ok": True, "oldPath": old_path, "newPath": new_path}
-
 
 def delete_movie(payload: dict[str, Any]):
     assert pool is not None
@@ -1341,7 +1377,6 @@ def delete_movie(payload: dict[str, Any]):
             cur.execute("DELETE FROM movie_playback_settings WHERE path = %s", (rel,))
             cur.execute("DELETE FROM movie_track_names WHERE path = %s", (rel,))
             cur.execute("DELETE FROM movie_folder_members WHERE path = %s", (rel,))
-    return {"ok": True, "path": rel}
 
 
 def upsert_meta(payload: dict[str, Any]):
@@ -1364,7 +1399,6 @@ def upsert_meta(payload: dict[str, Any]):
                 """,
                 (cache_key, rel, Jsonb(meta)),
             )
-    return {"ok": True, "cacheKey": cache_key}
 
 
 def upsert_poster(payload: dict[str, Any]):
@@ -1396,7 +1430,6 @@ def upsert_poster(payload: dict[str, Any]):
                     int(entry.get("ts") or 0),
                 ),
             )
-    return {"ok": True, "posterKey": pkey}
 
 
 _HOME_SHELF_IDS = ("because", "tonight", "spotlight", "recent", "rated", "rewatch", "forgotten", "random")
@@ -1449,15 +1482,6 @@ def _preferences(payload, seed=False):
                 f"INSERT INTO kv_state (key, value) VALUES (%s, %s) ON CONFLICT (key) {conflict}",
                 (f"preference:{key}", Jsonb(value)),
             )
-    return {"ok": True}
-
-
-def patch_preferences(payload: dict[str, Any]):
-    return _preferences(payload)
-
-
-def seed_preferences(payload: dict[str, Any]):
-    return _preferences(payload, seed=True)
 
 
 def _event_time(raw):
@@ -1558,7 +1582,7 @@ def _migrate_desktop(payload):
         # Existing cloud rows win. Only the first desktop migration may fill absent rows;
         # otherwise old caches on a second device could resurrect deletions.
         _seed_catalogue(payload)
-        seed_preferences(payload.get("preferences") or {})
+        _preferences(payload.get("preferences") or {}, seed=True)
         for rel, prog in (payload.get("progress") or {}).items():
             if rel.startswith("@local/") or not isinstance(prog, dict):
                 continue
@@ -1592,7 +1616,8 @@ def _migrate_desktop(payload):
 def _sync_space(payload):
     with db_connection() as conn:
         conn.execute("""INSERT INTO kv_state (key, value) VALUES ('space', %s)
-                        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()""", (Jsonb(payload.get("space")),))
+                        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
+                        WHERE kv_state.value IS DISTINCT FROM EXCLUDED.value""", (Jsonb(payload.get("space")),))
 
 
 def _reconcile_library(payload):
@@ -1628,7 +1653,6 @@ def create_folder(payload: dict[str, Any]):
     with db_connection() as conn:
         # Tombstones keep delayed/offline creates from reviving deleted folders.
         conn.execute("INSERT INTO movie_folders (id, name) VALUES (%s, %s) ON CONFLICT DO NOTHING", (folder_id, name))
-    return {"ok": True, "id": folder_id}
 
 
 def rename_folder(payload: dict[str, Any]):
@@ -1636,7 +1660,6 @@ def rename_folder(payload: dict[str, Any]):
     with db_connection() as conn:
         conn.execute("UPDATE movie_folders SET name = %s WHERE id = %s AND NOT deleted AND name IS DISTINCT FROM %s",
                      (name, folder_id, name))
-    return {"ok": True}
 
 
 def delete_folder(payload: dict[str, Any]):
@@ -1645,7 +1668,6 @@ def delete_folder(payload: dict[str, Any]):
         conn.execute("""INSERT INTO movie_folders (id, name, deleted) VALUES (%s, '', TRUE)
                         ON CONFLICT (id) DO UPDATE SET deleted = TRUE WHERE NOT movie_folders.deleted""", (folder_id,))
         conn.execute("DELETE FROM movie_folder_members WHERE folder_id = %s", (folder_id,))
-    return {"ok": True}
 
 
 def folder_member(payload: dict[str, Any]):
@@ -1660,7 +1682,6 @@ def folder_member(payload: dict[str, Any]):
                             ON CONFLICT DO NOTHING""", (movie_path, folder_id, movie_path))
         else:
             conn.execute("DELETE FROM movie_folder_members WHERE folder_id = %s AND path = %s", (folder_id, movie_path))
-    return {"ok": True}
 
 
 WATCHLIST_ID_RE = re.compile(r"^(?:tmdb:[1-9]\d{0,9}|lib:[0-9a-f]{16})$")
@@ -1764,7 +1785,6 @@ def upsert_watchlist_item(payload: dict[str, Any]):
             """,
             (item_id, tmdb_id, title, original_title, year, poster_url, rating, note, added_at, sort_order, event_at),
         )
-    return {"ok": True, "id": item_id}
 
 
 def remove_watchlist_item(payload: dict[str, Any]):
@@ -1783,7 +1803,6 @@ def remove_watchlist_item(payload: dict[str, Any]):
             """,
             (item_id, event_at),
         )
-    return {"ok": True, "id": item_id}
 
 
 def reorder_watchlist(payload: dict[str, Any]):
@@ -1810,7 +1829,6 @@ def reorder_watchlist(payload: dict[str, Any]):
                 """,
                 pairs,
             )
-    return {"ok": True}
 
 
 def upsert_discover_feedback(payload: dict[str, Any]):
@@ -1842,7 +1860,6 @@ def upsert_discover_feedback(payload: dict[str, Any]):
             """,
             (tmdb_id, kind, liked, title, year, poster_url, deleted, event_at),
         )
-    return {"ok": True, "tmdbId": tmdb_id}
 
 
 def _migrate_watchlist(payload: dict[str, Any]):
@@ -1932,7 +1949,6 @@ def _sync_playback_tracks(payload: dict[str, Any]):
             """,
             (rel, Jsonb(audio) if audio is not None else None, Jsonb(subtitle) if subtitle is not None else None, event),
         )
-    return {"ok": True, "path": rel}
 
 
 def _sync_track_name(payload: dict[str, Any]):
@@ -1955,7 +1971,6 @@ def _sync_track_name(payload: dict[str, Any]):
             """,
             (rel, key, kind, Jsonb(track), _media_text(name, 80), event),
         )
-    return {"ok": True, "path": rel}
 
 
 def _sync_subtitle_appearance(payload: dict[str, Any]):
@@ -1971,7 +1986,6 @@ def _sync_subtitle_appearance(payload: dict[str, Any]):
             """,
             (Jsonb(cleaned),),
         )
-    return {"ok": True}
 
 
 def _migrate_playback_settings(payload: dict[str, Any]):
@@ -2040,7 +2054,8 @@ def exchange(payload: dict[str, Any]):
         "/api/playback-settings/tracks": _sync_playback_tracks,
         "/api/playback-settings/track-names": _sync_track_name,
         "/api/playback-settings/subtitle-appearance": _sync_subtitle_appearance,
-        "/api/preferences": patch_preferences, "/api/preferences/seed": seed_preferences,
+        "/api/preferences": _preferences,
+        "/api/preferences/seed": lambda payload: _preferences(payload, seed=True),
         "/api/library/upsert": upsert_library_file,
         "/api/library/reconcile": _reconcile_library,
         "/api/library/remove": remove_library_file, "/api/library/space": _sync_space,

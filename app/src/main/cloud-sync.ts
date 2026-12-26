@@ -63,9 +63,9 @@ function saveHistory(): void { writeAtomic(dataFile("watch-history.json"), { pro
 
 export function getPreferences(): Preferences { return { ...preferences }; }
 export function getProgress(relPath: string): MovieProgress | null { return progress[relPath] ? { ...progress[relPath] } : null; }
-/** Playback saves update one movie's progress; they must not make the renderer reload the library. */
 /** Tell the desktop window that shared state changed outside its own IPC (e.g. a Web Sharing toggle). */
 export function notifyCloudChange(change: CloudChange): void { notify?.(change); }
+/** Playback saves update one movie's progress; they must not make the renderer reload the library. */
 function notifyProgress(relPath: string): void { notify?.({ reload: false, progress: { [relPath]: getProgress(relPath) } }); }
 export function getHistory(): WatchHistoryItem[] { return history.map((item) => ({ ...item })); }
 export function getSyncStatus(): SyncStatus {
@@ -379,7 +379,7 @@ export function startCloudSync(changed: (change?: CloudChange) => void): void {
     startDriveActivitySync({ url, token, filename: dataFile(`drive-activity-outbox-${scope}.json`) });
     startTransferSync({ url, token });
     startRemoteControl({ url, token, ...getTransferSyncDeviceInfo() });
-    setSyncSink((endpoint, payload, immediate) => engine!.enqueue(endpoint, payload, immediate));
+    setSyncSink((endpoint, payload, immediate) => engine!.enqueue(endpoint, payload, immediate), (edits) => engine!.enqueueMany(edits));
     engine.start();
   } catch (err) {
     disabledError = err instanceof Error ? err.message : "Could not initialize cloud sync";

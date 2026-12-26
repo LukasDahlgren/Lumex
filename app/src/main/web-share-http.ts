@@ -1,4 +1,5 @@
 // HTTP helpers for the Web Sharing server: host and client checks, ranges, cookies, static paths and responses.
+import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
@@ -157,6 +158,24 @@ export function sendJson(res: http.ServerResponse, status: number, body: unknown
   res.setHeader("Cache-Control", "no-store");
   res.setHeader("Content-Length", data.length);
   res.end(data);
+}
+
+/** Player files: browsers keep them but ask on every use, so an app update never mixes old and new scripts. */
+export const ASSET_CACHE_CONTROL = "private, no-cache";
+/** Posters and backdrops. Shared caches must not keep them: they need a signed-in viewer. */
+export const IMAGE_CACHE_CONTROL = "private, max-age=3600";
+
+/** Sends a complete file with an ETag, or 304 when the browser already has this version. */
+export function sendCacheable(
+  req: http.IncomingMessage, res: http.ServerResponse, contentType: string, data: Buffer, cacheControl: string,
+): void {
+  const etag = `"${crypto.createHash("sha256").update(data).digest("base64url").slice(0, 27)}"`;
+  res.setHeader("Cache-Control", cacheControl);
+  res.setHeader("ETag", etag);
+  const known = String(req.headers["if-none-match"] || "").split(",").map((tag) => tag.trim().replace(/^W\//, ""));
+  if (known.includes(etag)) return void res.writeHead(304).end();
+  res.writeHead(200, { "Content-Type": contentType, "Content-Length": data.length });
+  res.end(req.method === "HEAD" ? undefined : data);
 }
 
 export function redirect(res: http.ServerResponse, location: string): void {

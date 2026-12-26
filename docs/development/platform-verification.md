@@ -13,7 +13,7 @@ What belongs here, and when to delete it: [AGENTS.md](../../AGENTS.md#windows-an
 
 ## On the Mac
 
-- [ ] **FFmpeg and smaller movie copies.** Run `npm run build:mac-ffmpeg`: the build from 16 December lacks `mov_text`, so `tests/movie-copies.cjs` fails. Then make a 1080p copy of a movie with subtitles and one from a local MP4 with "delete after upload". The local file goes only after the copy finishes, and an iPhone plays the download from Files with picture, sound, subtitles and seeking.
+- [ ] **FFmpeg and smaller movie copies.** Make a 1080p copy of a movie with subtitles and one from a local MP4 with "delete after upload". The local file goes only after the copy finishes, and an iPhone plays the download from Files with picture, sound, subtitles and seeking.
 - [ ] **Player.** Run `npm run test:mac-player`. In a Drive movie, press back 10 s four times quickly: the clock counts every press and the picture lands about 40 s back after one load. A single skip is still instant. In an HDR movie, drag the subtitle position, size and HDR brightness while it plays. Play `Chapters Test.mkv` to the credits and check Up Next.
 - [ ] **Look.** Card menu, sort dropdown, Delete dialog and Undo toast. On a movie page with several backdrops, rotation pauses when another app has focus. After closing a movie, its Continue Watching card moves to the front without the page flashing.
 - [ ] **Remote host.** Connect to the Windows host's HTTPS address, play one of its local movies, change quality, and restart Lumex to confirm it stays signed in. Quit and restart Lumex on the host: this computer shows the lost connection, then reconnects by itself without the password. Disconnect, then Connect under Saved hosts: no password. Forget removes the device on the host.

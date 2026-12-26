@@ -23,7 +23,7 @@ import dgram from "node:dgram";
 import { diagnosticLog } from "./diagnostic-log";
 import { isRfc1918Ipv4, parseIpv4Octets } from "./lan-network";
 
-export { isRfc1918Ipv4, parseIpv4Octets };
+export { isRfc1918Ipv4 };
 
 export const MDNS_MULTICAST_ADDR = "224.0.0.251";
 export const MDNS_PORT = 5353;

@@ -99,7 +99,7 @@ function resolveDarwinMetalCacheDir(): string | undefined {
   );
 }
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-const ALLOWED_EVENT_TYPES = new Set(["start-file", "file-loaded", "end-file", "quit-requested", "toggle-stats", "trace",
+const ALLOWED_EVENT_TYPES = new Set(["start-file", "file-loaded", "end-file", "quit-requested", "trace",
   "skip", "mark", "up-next-select", "up-next-dismiss", "up-next-close", "select-quality", "rename-track"]);
 const ALLOWED_SKIP_KINDS = new Set(["intro", "credits", "up-next"]);
 const ALLOWED_MARK_KINDS = new Set(["intro-end", "credits-start"]);
@@ -157,7 +157,7 @@ export interface HelperWindowState {
 export type ValidatedHelperMessage =
   | { kind: "response"; id: number; result?: Record<string, unknown>; error?: { code: number; message: string } }
   | { kind: "ready"; pid: number }
-  | { kind: "event"; type: "start-file" | "file-loaded" | "end-file" | "quit-requested" | "toggle-stats"; reason?: string; error?: string }
+  | { kind: "event"; type: "start-file" | "file-loaded" | "end-file" | "quit-requested"; reason?: string; error?: string }
   /** A line for --trace-playback: the player's hold timings and dropped frames. */
   | { kind: "event"; type: "trace"; detail: string }
   /** The viewer pressed Skip Intro / Skip Credits / Up Next (button or key). */
@@ -424,7 +424,7 @@ export function validateHelperMessage(rawLine: string): ValidatedHelperMessage |
       if ((track !== "audio" && track !== "sub") || typeof id !== "string" || !/^[0-9]{1,6}$/.test(id) || typeof name !== "string") return null;
       return { kind: "event", type: "rename-track", track, id, name: name.slice(0, MAX_STRING_BYTES) };
     }
-    return { kind: "event", type: type as "start-file" | "file-loaded" | "quit-requested" | "toggle-stats" };
+    return { kind: "event", type: type as "start-file" | "file-loaded" | "quit-requested" };
   }
 
   if (method === "status") {
@@ -524,8 +524,6 @@ export class NativePlayerSession extends EventEmitter {
   private starting = false;
   private position: number | null = null;
   private duration: number | null = null;
-  /** The helper only resends tracks when they change; status updates without them keep this list. */
-  private tracks: OverlayTrack[] = [];
   private lastSave = 0;
   private observer: NativeObserveCallbacks | null = null;
 
@@ -758,8 +756,6 @@ export class NativePlayerSession extends EventEmitter {
       tracePlayback(`helper ${msg.type}${"reason" in msg && msg.reason ? ` (${msg.reason})` : ""}`);
       if (msg.type === "quit-requested") {
         this.emit("quit-requested");
-      } else if (msg.type === "toggle-stats") {
-        this.emit("toggle-stats");
       } else if (msg.type === "skip") {
         try { this.observer?.skip?.(msg.skip); } catch { /* UI must not interrupt playback. */ }
       } else if (msg.type === "mark") {
@@ -812,7 +808,6 @@ export class NativePlayerSession extends EventEmitter {
     if (msg.kind === "status") {
       if (this.awaitingStartFile) return;
       const s = msg.status;
-      if (s.tracks) this.tracks = s.tracks;
       if (s.chapters) {
         try { this.observer?.chapters?.(s.chapters); } catch { /* UI must not interrupt playback. */ }
       }
@@ -1010,22 +1005,6 @@ export class NativePlayerSession extends EventEmitter {
     await this.callRpc("seek", { positionSec }, 3000, signal);
   }
 
-  async seekRelative(deltaSec: number, signal?: AbortSignal): Promise<void> {
-    await this.callRpc("seekRelative", { deltaSec }, 3000, signal);
-  }
-
-  async setVolume(volume: number, signal?: AbortSignal): Promise<void> {
-    await this.callRpc("setVolume", { volume }, 3000, signal);
-  }
-
-  async setMute(mute: boolean, signal?: AbortSignal): Promise<void> {
-    await this.callRpc("setMute", { mute }, 3000, signal);
-  }
-
-  async toggleMute(signal?: AbortSignal): Promise<void> {
-    await this.callRpc("toggleMute", {}, 3000, signal);
-  }
-
   async setSubtitleAppearance(yellow: boolean, background: boolean, signal?: AbortSignal): Promise<void> {
     await this.callRpc("setSubtitleAppearance", { yellow, background }, 3000, signal);
   }
@@ -1052,21 +1031,9 @@ export class NativePlayerSession extends EventEmitter {
     await this.callRpc("setVideoQuality", { high }, 3000, signal);
   }
 
-  async setCursorHidden(hidden: boolean, signal?: AbortSignal): Promise<void> {
-    await this.callRpc("setCursorHidden", { hidden }, 1500, signal);
-  }
-
   async getStats(signal?: AbortSignal): Promise<OverlayStats | null> {
     const res = await this.callRpc("getStats", {}, 3000, signal);
     return res as OverlayStats;
-  }
-
-  async minimize(signal?: AbortSignal): Promise<void> {
-    await this.callRpc("minimize", {}, 3000, signal);
-  }
-
-  async moveWindow(dx: number, dy: number, signal?: AbortSignal): Promise<void> {
-    await this.callRpc("moveWindow", { dx, dy }, 1000, signal);
   }
 
   async setAudioTrack(trackId: number | "no" | "auto", signal?: AbortSignal): Promise<void> {
@@ -1161,13 +1128,8 @@ export class NativePlayerSession extends EventEmitter {
   async getStatus(signal?: AbortSignal): Promise<HelperStatus> {
     const res = await this.callRpc("getStatus", {}, 3000, signal);
     // A reply always carries the full current list (absent means none), unlike notifications.
-    const status = sanitizeStatus(res) || {};
-    this.tracks = status.tracks ?? [];
-    return status;
+    return sanitizeStatus(res) || {};
   }
-
-  /** The last track list the helper reported. */
-  get knownTracks(): OverlayTrack[] { return this.tracks.map((track) => ({ ...track })); }
 
   async getWindowState(signal?: AbortSignal): Promise<Record<string, unknown> | null> {
     return await this.callRpc("getWindowState", {}, 3000, signal);

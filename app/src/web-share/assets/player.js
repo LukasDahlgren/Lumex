@@ -606,26 +606,12 @@ function isPhysicallyLandscape() {
   return window.innerWidth > window.innerHeight;
 }
 
-const FILL_EXPAND_PATH = "M9.5 12H6m0 0 2-2m-2 2 2 2M14.5 12H18m0 0-2-2m2 2-2 2";
-const FILL_FIT_PATH = "M6 12h3.5m0 0-2-2m2 2-2 2M18 12h-3.5m0 0 2-2m-2 2 2 2";
-
 function isEffectiveLandscape() {
   return isPhysicallyLandscape() || state.forceLandscape;
 }
 
 function syncVideoFill() {
-  const landscape = isEffectiveLandscape();
-  const active = Boolean(state.videoFill) && landscape;
-  stage.classList.toggle("video-fill", active);
-  const fillBtn = $("videoFillBtn");
-  if (fillBtn) {
-    fillBtn.hidden = !landscape;
-    fillBtn.setAttribute("aria-pressed", state.videoFill ? "true" : "false");
-    fillBtn.setAttribute("aria-label", state.videoFill ? "Fit to screen" : "Fill screen");
-    fillBtn.title = state.videoFill ? "Fit to screen" : "Fill screen";
-  }
-  const fillPath = $("videoFillPath");
-  if (fillPath) fillPath.setAttribute("d", state.videoFill ? FILL_FIT_PATH : FILL_EXPAND_PATH);
+  stage.classList.toggle("video-fill", state.videoFill && isEffectiveLandscape());
 }
 
 function setVideoFill(on) {
@@ -685,14 +671,8 @@ function syncRotateButton() {
  */
 function setupIosPresentationControls() {
   if (!nativeFullscreenOnly) return;
-  stage.classList.add("ios-controls");
   // Safari on iPhone has no page fullscreen: the player always fills the screen while a movie is open.
   $("fullscreenBtn").hidden = true;
-  $("videoFillBtn")?.addEventListener("click", () => {
-    closeMenus();
-    setVideoFill(!state.videoFill);
-    bumpHud();
-  });
 
   // Two-finger pinch on the picture toggles Fill screen / Fit to screen in landscape.
   let pinchStartDist = 0;
@@ -2100,9 +2080,6 @@ async function handleCommand(cmd) {
     case "subtitle":
       selectSubtitle(typeof cmd.trackId === "string" ? cmd.trackId : null);
       break;
-    case "subtitleStyle":
-      applySubtitleStyle({ size: cmd.size, brightness: cmd.brightness }, true);
-      break;
     default:
       break;
   }
@@ -2692,26 +2669,6 @@ function renderCue(nodes) {
   }
   text.replaceChildren(...nodes);
   text.hidden = false;
-}
-
-function renderActiveCues(textTrack) {
-  const cues = textTrack && textTrack.activeCues ? Array.from(textTrack.activeCues) : [];
-  if (cues.length === 0) {
-    renderCue(null);
-    return;
-  }
-  const lines = cues.map((cue) => {
-    const line = document.createElement("div");
-    line.className = "sub-line";
-    if (typeof cue.getCueAsHTML === "function") {
-      // DocumentFragment of text nodes plus <i>/<b>/<u>/<span>; no innerHTML involved.
-      line.appendChild(cue.getCueAsHTML());
-    } else {
-      line.textContent = cue.text || "";
-    }
-    return line;
-  });
-  renderCue(lines);
 }
 
 function clearPgsCanvas() {
@@ -3799,7 +3756,6 @@ async function init() {
       unlockInlinePlayback();
       beginPlayback(session, movieId, Number(startSec) || 0);
     };
-    notifyHost("lumex-player-standby");
     return;
   }
 
@@ -3842,7 +3798,7 @@ async function beginPlayback(session, initialMovieId, initialStartSec) {
       }
     } catch (err) {
       if (err && err.status === 401) {
-        if (typeof redirectToPairing === "function") redirectToPairing(err);
+        redirectToPairing(err);
         return;
       }
     }

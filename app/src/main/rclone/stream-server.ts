@@ -285,11 +285,11 @@ async function launchBackend(
   readyTimeoutMs: number,
   startupMs: () => number = () => 0,
 ): Promise<StreamBackend> {
-  const backendPort = await findFreePort(0);
+  const backendPort = await findFreePort();
   const backendAddr = `127.0.0.1:${backendPort}`;
   let rcdPort: number;
   do {
-    rcdPort = await findFreePort(0);
+    rcdPort = await findFreePort();
   } while (rcdPort === backendPort);
   signal.throwIfAborted();
   const rcdAddr = `127.0.0.1:${rcdPort}`;

@@ -54,18 +54,6 @@ export function parseCommand(body: unknown): WebShareCommand | null {
     case "subtitle":
       if (b.trackId !== null && (typeof b.trackId !== "string" || !TRACK_ID_RE.test(b.trackId))) return null;
       return { type: "subtitle", screenId, trackId: b.trackId as string | null };
-    case "subtitleStyle": {
-      const inRange = (v: unknown, lo: number, hi: number) => typeof v === "number" && Number.isFinite(v) && v >= lo && v <= hi;
-      if (b.size === undefined && b.brightness === undefined) return null;
-      if (b.size !== undefined && !inRange(b.size, 0.5, 2)) return null;
-      if (b.brightness !== undefined && !inRange(b.brightness, 0.2, 1)) return null;
-      return {
-        type: "subtitleStyle",
-        screenId,
-        ...(b.size !== undefined ? { size: b.size as number } : {}),
-        ...(b.brightness !== undefined ? { brightness: b.brightness as number } : {}),
-      };
-    }
     default:
       return null;
   }

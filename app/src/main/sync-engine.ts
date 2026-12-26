@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { SyncStatus } from "../shared/types";
-import { TRACK_NAMES_ENDPOINT } from "./sync-events";
+import { TRACK_NAMES_ENDPOINT, type QueuedEdit } from "./sync-events";
 export type { SyncStatus } from "../shared/types";
 
 export interface SyncOperation {
@@ -163,9 +163,15 @@ export class SyncEngine {
   }
 
   enqueue(endpoint: string, payload: Record<string, unknown>, immediate = false): void {
-    const op = { id: randomUUID(), endpoint, payload: structuredClone(payload) };
-    this.pending.push(op);
-    try { this.persist(); } catch (err) { this.pending.pop(); throw err; }
+    this.enqueueMany([{ endpoint, payload }], immediate);
+  }
+
+  /** Queues every operation in order with one durable write, or none of them if that write fails. */
+  enqueueMany(ops: QueuedEdit[], immediate = false): void {
+    if (!ops.length) return;
+    const queued = this.pending.length;
+    this.pending.push(...ops.map(({ endpoint, payload }) => ({ id: randomUUID(), endpoint, payload: structuredClone(payload) })));
+    try { this.persist(); } catch (err) { this.pending.length = queued; throw err; }
     this.options.changed?.();
     // Keep an offline retry's backoff, but send new edits ahead of an idle poll.
     this.immediatePending ||= immediate;

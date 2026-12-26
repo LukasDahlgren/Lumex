@@ -4,7 +4,8 @@ const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
-const { test } = require("node:test");
+const { waitFor } = require("./helpers/wait-for.cjs");
+const { after, test } = require("node:test");
 
 const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
 const { MatroskaStreamIndexer, appendMatroskaIndex, reserveMatroskaIndex } = require(path.join(dist, "main/matroska-index.js"));
@@ -102,10 +103,17 @@ test("reuses the Cues index across lookups with equivalent headers", () => {
   assert.ok(reads > 0);
 });
 
-/** Remuxes a short generated clip to a seekable file and, as uploads do, to a pipe. */
-function remuxedFixture(t) {
+let remuxed;
+
+/** A short generated clip remuxed to a seekable file and, as uploads do, to a pipe. Encoded once for the whole file. */
+function remuxedFixture() {
+  remuxed ??= remuxFixture();
+  return { seekable: Buffer.from(remuxed.seekable), piped: Buffer.from(remuxed.piped) };
+}
+
+function remuxFixture() {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-mkv-index-"));
-  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  after(() => fs.rmSync(tmp, { recursive: true, force: true }));
   const source = path.join(tmp, "source.mkv");
   const file = path.join(tmp, "file.mkv");
   const run = (args, options = {}) => {
@@ -136,7 +144,7 @@ function indexed(piped, chunkSize = 65_521) {
 }
 
 test("streamed Matroska gets the same Cues FFmpeg writes to a seekable file", ffmpegOnly, (t) => {
-  const { seekable, piped } = remuxedFixture(t);
+  const { seekable, piped } = remuxedFixture();
   assert.equal(matroskaIndexLayout(piped.subarray(0, 64 * 1024), false) !== null, true, "the pipe output has no index");
   const withIndex = indexed(piped);
   const layout = matroskaIndexLayout(withIndex.subarray(0, 64 * 1024), false);
@@ -151,7 +159,7 @@ test("streamed Matroska gets the same Cues FFmpeg writes to a seekable file", ff
 });
 
 test("the patched header names the appended Cues without moving any other byte", ffmpegOnly, (t) => {
-  const { seekable, piped } = remuxedFixture(t);
+  const { seekable, piped } = remuxedFixture();
   const withIndex = indexed(piped);
   const head = Buffer.from(withIndex.subarray(0, 64 * 1024));
   const layout = matroskaIndexLayout(head, false);
@@ -168,7 +176,7 @@ test("the patched header names the appended Cues without moving any other byte",
 });
 
 test("files that are already indexed, or are not Matroska, pass through unchanged", ffmpegOnly, async (t) => {
-  const { seekable } = remuxedFixture(t);
+  const { seekable } = remuxedFixture();
   const pass = async (data) => {
     const chunks = [];
     const body = new ReadableStream({ start(controller) { controller.enqueue(data); controller.close(); } });
@@ -195,7 +203,7 @@ async function reserve(data, cuesAt, chunkSize = 65_521) {
 }
 
 test("a streamed upload names its Cues from the header at a reserved position, behind a Void", ffmpegOnly, async (t) => {
-  const { seekable, piped } = remuxedFixture(t);
+  const { seekable, piped } = remuxedFixture();
   for (const gap of [0, 2, 9, 3 * 1024 * 1024 + 5]) {
     const cuesAt = piped.length + gap;
     const { output, outcome, largest } = await reserve(piped, cuesAt, gap === 9 ? 4093 : 65_521);
@@ -219,7 +227,7 @@ test("a streamed upload names its Cues from the header at a reserved position, b
 });
 
 test("a movie that outgrows its reserved position appends its Cues and still plays", ffmpegOnly, async (t) => {
-  const { seekable, piped } = remuxedFixture(t);
+  const { seekable, piped } = remuxedFixture();
   for (const cuesAt of [piped.length + 1, piped.length - 4096]) {
     const { output, outcome } = await reserve(piped, cuesAt);
     assert.deepEqual(outcome, { result: "appended", filler: 0 });
@@ -233,7 +241,7 @@ test("a movie that outgrows its reserved position appends its Cues and still pla
 });
 
 test("indexed files and non-Matroska data pass through the reservation unchanged", ffmpegOnly, async (t) => {
-  const { seekable } = remuxedFixture(t);
+  const { seekable } = remuxedFixture();
   const garbage = Buffer.concat([Buffer.from("1a45dfa38b4282886d6174726f736b61", "hex"), Buffer.alloc(4096)]);
   for (const data of [seekable, garbage, Buffer.from("not a video")]) {
     const { output, outcome } = await reserve(data, data.length + 1024 * 1024, 1000);
@@ -243,7 +251,7 @@ test("indexed files and non-Matroska data pass through the reservation unchanged
 });
 
 test("the reserved position covers a real remux with a margin", ffmpegOnly, (t) => {
-  const { piped } = remuxedFixture(t);
+  const { piped } = remuxedFixture();
   const streams = { duration: 30, video: [{ ordinal: 0, is10Bit: false, frameRate: 24 }], audio: [{ ordinal: 0, codec: "aac" }], subtitles: [] };
   // The fixture's source is about as big as its remux.
   const cuesAt = reservedCuesOffset(streams, piped.length);
@@ -297,7 +305,7 @@ function readHead(t, cache, length) {
 }
 
 test("the playback proxy points a streamed upload's header at its appended Cues", ffmpegOnly, async (t) => {
-  const { seekable, piped } = remuxedFixture(t);
+  const { seekable, piped } = remuxedFixture();
   const withIndex = indexed(piped);
   const { open, ranges } = await backend(t, withIndex);
   let unindexed = false;
@@ -312,7 +320,7 @@ test("the playback proxy points a streamed upload's header at its appended Cues"
 });
 
 test("the playback proxy reports a streamed file that has no index and serves it unchanged", ffmpegOnly, async (t) => {
-  const { piped } = remuxedFixture(t);
+  const { piped } = remuxedFixture();
   const { open } = await backend(t, piped);
   let reports = 0;
   const cache = new PlaybackRangeCache(open, "movie.mkv", () => { reports += 1; });
@@ -326,7 +334,7 @@ test("the playback proxy reports a streamed file that has no index and serves it
 });
 
 test("an indexed file is served without reading its end first", ffmpegOnly, async (t) => {
-  const { seekable } = remuxedFixture(t);
+  const { seekable } = remuxedFixture();
   const { open, ranges } = await backend(t, seekable);
   const cache = new PlaybackRangeCache(open, "movie.mkv", () => assert.fail("indexed files are not reported"));
   t.after(() => cache.dispose());
@@ -337,7 +345,7 @@ test("an indexed file is served without reading its end first", ffmpegOnly, asyn
 });
 
 test("the playback proxy serves a reserved index without reading the end of the file", ffmpegOnly, async (t) => {
-  const { piped } = remuxedFixture(t);
+  const { piped } = remuxedFixture();
   const reserved = (await reserve(piped, piped.length + 4096)).output;
   const { open, ranges } = await backend(t, reserved);
   const cache = new PlaybackRangeCache(open, "movie.mkv", () => assert.fail("a reserved index is not reported"));
@@ -349,7 +357,7 @@ test("the playback proxy serves a reserved index without reading the end of the 
 });
 
 test("matroskaOffsetForTime resolves resume clusters and PlaybackRangeCache prefetches them into RAM", ffmpegOnly, async (t) => {
-  const { seekable } = remuxedFixture(t);
+  const { seekable } = remuxedFixture();
   const cuesOffset = matroskaCuesOffset(seekable.subarray(0, 64 * 1024));
   assert.ok(cuesOffset, "fixture has Cues");
   const cuesSize = matroskaElementTotalSize(seekable.subarray(cuesOffset), 0x1c53bb6b);
@@ -467,7 +475,7 @@ test("after navigation and backend idle, a partial page window resumes at its fi
 });
 
 test("compact Favorite prefetch bounds appended Cues and survives idle media eviction", ffmpegOnly, async (t) => {
-  const { piped } = remuxedFixture(t);
+  const { piped } = remuxedFixture();
   const { open, ranges } = await backend(t, indexed(piped));
   const cache = new PlaybackRangeCache(open, "movie.mkv", undefined, undefined, 64 * 1024);
   t.after(() => cache.dispose());
@@ -711,7 +719,7 @@ test("a startup seek back to the cached start reuses the continuation the closed
 });
 
 test("prepareContinuation opens the resume continuation before the player seeks and reuses it without double-requesting", ffmpegOnly, async (t) => {
-  const { seekable } = remuxedFixture(t);
+  const { seekable } = remuxedFixture();
   const cuesOffset = matroskaCuesOffset(seekable.subarray(0, 64 * 1024));
   const cuesSize = matroskaElementTotalSize(seekable.subarray(cuesOffset), 0x1c53bb6b);
   const startSec = 20;
@@ -730,7 +738,7 @@ test("prepareContinuation opens the resume continuation before the player seeks 
   const continuationOffset = clusterOffset + windowBytes;
   assert.equal(cache.prepareContinuation(startSec), true);
   assert.equal(cache.prepareContinuation(startSec), false, "second prepareContinuation must not double-request");
-  await new Promise(resolve => setTimeout(resolve, 50));
+  await waitFor(() => ranges.length, "the continuation request");
   assert.deepEqual(ranges, [`bytes=${continuationOffset}-`], "continuation started before the player read the resume window");
 
   // mpv reads the resume window open-ended and streams straight into the held continuation.

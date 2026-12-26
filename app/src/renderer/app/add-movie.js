@@ -12,7 +12,7 @@ function initAddMovie(host) {
 const {
   $, lumex, ICONS, VIDEO_EXT_RE, customSelect, folderPickers,
   basenameFromPath, escapeHtml, humanSize, showToast,
-  acceptFolderResult, closeCustomSelect, closeMoviePage, loadLibrary, pollJobs, syncSelectDropdown, wireCustomSelect,
+  acceptFolderResult, closeCustomSelect, closeMoviePage, loadLibrary, pollJobs, wireCustomSelect,
   APP_FOLDER_INPUT, ALL_FOLDER_PICKER_IDS, renderDestPickers, selectedAddFolderId, setNewFolderMode, wireDestPicker,
 } = host;
 

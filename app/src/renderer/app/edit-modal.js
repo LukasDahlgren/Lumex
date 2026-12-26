@@ -255,7 +255,6 @@ async function saveEditModal() {
     editingMovie.posterPending = Boolean(data.posterPending);
     editingMovie.originalTitle = data.originalTitle;
     editingMovie._parsed = resolveDisplay(editingMovie);
-    if (host.expandedPath === oldPath) host.expandedPath = editingMovie.path;
 
     saveBtn.disabled = false;
     closeEditModal();

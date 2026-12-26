@@ -44,6 +44,8 @@ def storage():
 class Lookup(BaseModel):
     slot: str = Field(pattern=r"^[a-f0-9]{64}$")
     version: str = Field(pattern=r"^[a-f0-9]{64}$")
+    # False for an existence check, which must not count as use in the eviction order.
+    touch: bool = True
 
 
 class Reservation(Lookup):
@@ -55,7 +57,8 @@ def key(object_id):
     return f"preload/v1/{object_id}"
 
 
-def prune(conn, incoming=0):
+def evict(conn, incoming, batch=None):
+    """Makes room for `incoming` bytes, or with none also clears expired rows. Returns (fits, rows deleted)."""
     # Independent lock: object deletion must never block normal library sync.
     conn.execute("SELECT pg_advisory_xact_lock(17687102)")
     # Apply shortened lifetimes to rows stored under older limits. A completed row expires at most
@@ -68,15 +71,33 @@ def prune(conn, incoming=0):
     # Expired rows first, then resume windows, openings, and the small kinds last; least recently used first.
     rows = conn.execute("""SELECT object_id, bytes, expires <= now() AS expired FROM shared_cache
         WHERE created < now() - interval '5 minutes' AND (expires <= now() OR %s)
-        ORDER BY expired DESC, CASE kind WHEN 'resume' THEN 0 WHEN 'start' THEN 1 ELSE 2 END, touched ASC""",
-        (total > LIMIT,)).fetchall()
+        ORDER BY expired DESC, CASE kind WHEN 'resume' THEN 0 WHEN 'start' THEN 1 ELSE 2 END, touched ASC
+        LIMIT %s""", (total > LIMIT, batch)).fetchall()
+    deleted = 0
     for row in rows:
-        if not row["expired"] and total <= LIMIT:
+        # An upload waits on this, so it deletes only what it needs. The sweep clears the rest.
+        if total <= LIMIT and (incoming or not row["expired"]):
             break
         storage().delete_object(Bucket=BUCKET, Key=key(row["object_id"]))
         conn.execute("DELETE FROM shared_cache WHERE object_id = %s", (row["object_id"],))
         total -= row["bytes"]
-    return total <= LIMIT
+        deleted += 1
+    return total <= LIMIT, deleted
+
+
+def prune(conn, incoming=0):
+    return evict(conn, incoming)[0]
+
+
+SWEEP_BATCH = 25
+
+
+def sweep(connection):
+    # Commit between batches: reservations wait for the same lock.
+    while True:
+        with connection() as conn:
+            if evict(conn, 0, SWEEP_BATCH)[1] < SWEEP_BATCH:
+                return
 
 
 def routes(connection):
@@ -86,9 +107,9 @@ def routes(connection):
     def lookup(item: Lookup):
         client = storage()
         with connection() as conn:
-            row = conn.execute("""UPDATE shared_cache SET touched = now()
+            row = conn.execute("""UPDATE shared_cache SET touched = CASE WHEN %s THEN now() ELSE touched END
                 WHERE slot = %s AND version = %s AND ready AND expires > now()
-                RETURNING object_id, bytes""", (item.slot, item.version)).fetchone()
+                RETURNING object_id, bytes""", (item.touch, item.slot, item.version)).fetchone()
         if not row:
             return {}
         return {"bytes": row["bytes"], "url": client.generate_presigned_url(
@@ -131,12 +152,9 @@ def routes(connection):
 
 
 async def cleanup(connection):
-    def sweep():
-        with connection() as conn:
-            prune(conn)
     while True:
         try:
-            await asyncio.to_thread(sweep)
+            await asyncio.to_thread(sweep, connection)
         except Exception:
             logging.warning("Shared cache cleanup failed, retrying in one hour")
         await asyncio.sleep(3600)

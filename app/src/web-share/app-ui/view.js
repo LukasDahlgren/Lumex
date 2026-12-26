@@ -38,7 +38,6 @@ const ICON_PATHS = Object.freeze({
   restart: { sw: 2, d: ["M3 12a9 9 0 1 0 3-6.7L3 8", "M3 3v5h5"] },
   close: { sw: 2, d: ["M18 6 6 18", "M6 6l12 12"] },
   phone: { sw: 1.8, d: ["M9.5 2h5A2.5 2.5 0 0 1 17 4.5v15a2.5 2.5 0 0 1-2.5 2.5h-5A2.5 2.5 0 0 1 7 19.5v-15A2.5 2.5 0 0 1 9.5 2Z", "M11 18h2"] },
-  plus: { sw: 1.8, d: ["M12 5v14", "M5 12h14"] },
   captions: { sw: 1.8, d: ["M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z", "M7 15h4", "M14 15h3", "M7 11h2", "M12 11h5"] },
   signOut: { sw: 1.9, d: ["M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4", "m16 17 5-5-5-5", "M21 12H9"] },
 });
@@ -135,14 +134,6 @@ export const RECENT_MOVIE_DAYS = 5;
 export function isRecentMovie(item, now = Date.now()) {
   const at = Date.parse(item?.addedAt || "");
   return Number.isFinite(at) && at >= now - RECENT_MOVIE_DAYS * 24 * 60 * 60 * 1000 && at <= now;
-}
-
-/** Newest first by the date the movie joined the library; undated movies are left out. */
-export function recentlyAdded(items, limit = 20) {
-  return items
-    .filter((item) => item.addedAt)
-    .sort((a, b) => String(b.addedAt).localeCompare(String(a.addedAt)))
-    .slice(0, limit);
 }
 
 /** Search over title, original title, year, overview, genres and credits. */
@@ -316,9 +307,9 @@ function meGroup(doc, title, rows, extraClass = "") {
 /**
  * The Me page: who this is, the Library lists, then this device's settings and sign-out.
  * `lists` rows carry { id, label, iconName, count }; `settings` rows { action | href, label, iconName,
- * detail?, online? }; `transfers` is { summary, nodes } or null; `signOut` the last row's label.
+ * detail?, online? }; `signOut` the last row's label.
  */
-export function buildMePage(doc, { account = {}, lists = [], settings = [], transfers = null, signOut = "" } = {}) {
+export function buildMePage(doc, { account = {}, lists = [], settings = [], signOut = "" } = {}) {
   const page = el(doc, "div", "me-page");
 
   const head = el(doc, "div", "me-account");
@@ -342,19 +333,6 @@ export function buildMePage(doc, { account = {}, lists = [], settings = [], tran
       row.dataset.meView = list.id;
       return row;
     })));
-  }
-
-  if (transfers) {
-    const section = el(doc, "section", "me-section");
-    const titleRow = el(doc, "div", "me-section-head");
-    titleRow.append(el(doc, "h3", "me-section-title", "Transfers"));
-    if (transfers.summary) titleRow.append(el(doc, "span", "me-section-note", transfers.summary));
-    const group = el(doc, "div", "me-group me-transfers");
-    const list = el(doc, "div", "transfers-list");
-    list.append(...transfers.nodes);
-    group.append(list);
-    section.append(titleRow, group);
-    page.append(section);
   }
 
   const rows = settings.map((setting) => {
@@ -831,7 +809,7 @@ export function buildMoviePage(doc, item, ctx = {}) {
   return overview;
 }
 
-// ---------- Dialogs and transfers ----------
+// ---------- Dialogs ----------
 
 const DOWNLOAD_LABELS = Object.freeze({ "1080p": ["1080p", "Best for a phone"], "4k": ["4K", "Lower bitrate than the original"] });
 
@@ -866,16 +844,7 @@ export function buildScreenChoice(doc, screen, selected) {
   return label;
 }
 
-
 const BYTE_UNITS = ["B", "KB", "MB", "GB", "TB"];
-const TRANSFER_STATUS_LABELS = Object.freeze({
-  queued: "Queued",
-  running: "Uploading",
-  paused: "Paused",
-  done: "Done",
-  error: "Failed",
-  cancelled: "Stopped",
-});
 
 export function formatBytes(bytes) {
   const n = Number(bytes);
@@ -887,98 +856,4 @@ export function formatBytes(bytes) {
     unit += 1;
   }
   return `${value >= 100 || unit === 0 ? Math.round(value) : value.toFixed(1)} ${BYTE_UNITS[unit]}`;
-}
-
-export function formatSpeed(bytesPerSec) {
-  const formatted = formatBytes(bytesPerSec);
-  return formatted ? `${formatted}/s` : "";
-}
-
-export function formatEta(seconds) {
-  const n = Number(seconds);
-  if (!Number.isFinite(n) || n < 0) return "";
-  const total = Math.round(n);
-  if (total < 60) return `${total}s left`;
-  const h = Math.floor(total / 3600);
-  const m = Math.floor((total % 3600) / 60);
-  const s = total % 60;
-  if (h > 0) return `${h}h ${m}m left`;
-  return s > 0 ? `${m}m ${String(s).padStart(2, "0")}s left` : `${m}m left`;
-}
-
-export function transferMetaText(transfer) {
-  const parts = [];
-  const active = transfer.status === "queued" || transfer.status === "running" || transfer.status === "paused";
-  if (typeof transfer.pct === "number" && Number.isFinite(transfer.pct) && active) {
-    parts.push(`${Math.round(transfer.pct)}%`);
-  }
-  if (typeof transfer.bytes === "number" && transfer.bytes > 0) {
-    const done = formatBytes(transfer.bytes);
-    const total = typeof transfer.totalBytes === "number" && transfer.totalBytes > 0 ? formatBytes(transfer.totalBytes) : "";
-    parts.push(total ? `${done} / ${total}` : done);
-  }
-  if (active && typeof transfer.speed === "number" && transfer.speed > 0) {
-    parts.push(formatSpeed(transfer.speed));
-  }
-  if (active && typeof transfer.eta === "number" && transfer.eta >= 0) {
-    const eta = formatEta(transfer.eta);
-    if (eta) parts.push(transfer.exact === false ? `~${eta}` : eta);
-  }
-  if (parts.length) return parts.join(" · ");
-  if (transfer.log) return transfer.log;
-  if (transfer.stage) return transfer.stage;
-  return TRANSFER_STATUS_LABELS[transfer.status] || transfer.status;
-}
-
-/** One row inside the Web Share Transfers popover. */
-export function buildTransferRow(doc, transfer) {
-  const row = el(doc, "div", "transfer-row");
-  row.dataset.status = transfer.status;
-
-  const head = el(doc, "div", "transfer-row-head");
-  const titleWrap = el(doc, "div", "transfer-row-title-wrap");
-  const title = el(doc, "strong", "transfer-row-title", transfer.title || transfer.filename || "Transfer");
-  title.title = transfer.filename || transfer.title || "";
-  titleWrap.append(title);
-  if (transfer.remote) {
-    titleWrap.append(el(doc, "span", "transfer-device-pill", transfer.deviceName || "Other desktop"));
-  }
-  head.append(titleWrap);
-
-  const statusText = TRANSFER_STATUS_LABELS[transfer.status] || transfer.status;
-  const statusEl = el(doc, "span", "transfer-row-status", statusText);
-  statusEl.dataset.status = transfer.status;
-  head.append(statusEl);
-
-  if (transfer.canCancel) {
-    const stop = button(doc, "btn btn-ghost transfer-stop-btn", `Stop ${transfer.title || "transfer"}`);
-    stop.dataset.cancelJob = transfer.id;
-    stop.textContent = "Stop";
-    head.append(stop);
-  }
-
-  row.append(head);
-
-  const active = transfer.status === "queued" || transfer.status === "running" || transfer.status === "paused";
-  const hasPct = typeof transfer.pct === "number" && Number.isFinite(transfer.pct);
-  if (active || transfer.status === "done") {
-    const bar = el(doc, "div", "transfer-bar");
-    bar.setAttribute("role", "progressbar");
-    bar.setAttribute("aria-label", transfer.title || "Transfer progress");
-    bar.setAttribute("aria-valuemin", "0");
-    bar.setAttribute("aria-valuemax", "100");
-    const pct = transfer.status === "done" ? 100 : hasPct ? Math.max(0, Math.min(100, transfer.pct)) : 0;
-    bar.setAttribute("aria-valuenow", String(Math.round(pct)));
-    const fill = el(doc, "span", active && !hasPct ? "transfer-bar-fill is-indeterminate" : "transfer-bar-fill");
-    if (transfer.status === "done" || hasPct) fill.style.width = `${pct.toFixed(1)}%`;
-    bar.append(fill);
-    row.append(bar);
-  }
-
-  row.append(el(doc, "div", "transfer-row-meta", transferMetaText(transfer)));
-  return row;
-}
-
-export function buildTransfersEmpty(doc) {
-  return el(doc, "p", "transfers-empty", "No active or recent transfers.");
 }

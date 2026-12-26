@@ -194,7 +194,7 @@ test("compareMediaVersions handles semver, date tags, -dev filtering, and non-v3
   // Up to date (ignoring n9.2-dev)
   const upToDate = compareMediaVersions({
     pinned,
-    latestFfmpeg: [{ name: "n9.2-dev" }, { name: "n9.1" }, { name: "n9.0.3" }],
+    latestFfmpeg: selectLatestFfmpegTag([{ name: "n9.2-dev" }, { name: "n9.1" }, { name: "n9.0.3" }]),
     latestLibmpv: { tag: "20261111" },
   });
   assert.equal(upToDate.hasUpdates, false);
@@ -204,8 +204,8 @@ test("compareMediaVersions handles semver, date tags, -dev filtering, and non-v3
   // FFmpeg outdated (9.1 -> 9.1.1 and 9.1 -> 10.0)
   const ffmpegPatchOutdated = compareMediaVersions({
     pinned,
-    latestFfmpeg: "9.1.1",
-    latestLibmpv: "20261111",
+    latestFfmpeg: { version: "9.1.1" },
+    latestLibmpv: { tag: "20261111" },
   });
   assert.equal(ffmpegPatchOutdated.hasUpdates, true);
   assert.equal(ffmpegPatchOutdated.ffmpeg.outdated, true);
@@ -213,8 +213,8 @@ test("compareMediaVersions handles semver, date tags, -dev filtering, and non-v3
 
   const ffmpegMajorOutdated = compareMediaVersions({
     pinned,
-    latestFfmpeg: "10.0",
-    latestLibmpv: "20261111",
+    latestFfmpeg: { version: "10.0" },
+    latestLibmpv: { tag: "20261111" },
   });
   assert.equal(ffmpegMajorOutdated.hasUpdates, true);
   assert.equal(ffmpegMajorOutdated.ffmpeg.outdated, true);
@@ -222,7 +222,7 @@ test("compareMediaVersions handles semver, date tags, -dev filtering, and non-v3
   // libmpv outdated
   const libmpvOutdated = compareMediaVersions({
     pinned,
-    latestFfmpeg: "9.1",
+    latestFfmpeg: { version: "9.1" },
     latestLibmpv: selectedLibmpv,
   });
   assert.equal(libmpvOutdated.hasUpdates, true);

@@ -27,8 +27,6 @@ import {
   type WebShareScreen,
   type WebShareSession,
   type WebShareState,
-  type WebShareTransfer,
-  type WebShareUploadUrlRequest,
 } from "../shared/web-share-protocol";
 import { normalizeClientIp, selectPrivateLanAddress } from "./lan-network";
 import { qrSvgFor } from "./qr-code";
@@ -41,6 +39,7 @@ import {
   type WebShareTrustStore,
 } from "./web-share-pairing";
 import {
+  ASSET_CACHE_CONTROL,
   HttpError,
   WEB_SHARE_CSP,
   buildCookie,
@@ -53,6 +52,7 @@ import {
   redirect,
   resolveStaticPath,
   safeRealpath,
+  sendCacheable,
   sendJson,
   setSecurityHeaders,
   writeEvent,
@@ -60,12 +60,8 @@ import {
 import type { TrackChoice } from "./movie-playback-settings";
 import { applyTrackNames, describeWebTrack, resolveWebTrack, type TrackMemory } from "./web-share-track-memory";
 import { MOVIE_ID_RE, parseCommand, parsePlayerState, sanitizeLibrary, sanitizeMovieInfo } from "./web-share-sanitize";
-import { DEFAULT_TRANSFERS_POLL_MS, TRANSFER_PERMISSIONS, WebShareTransferAdmin, type TransferAdminResult } from "./web-share-transfer-admin";
-import { roleCan, webShareRoleFor } from "./web-share-viewer-policy";
 
 export {
-  type ByteRange,
-  WEB_SHARE_CSP,
   isAllowedClient,
   isAllowedHost,
   normalizeCustomDomain,
@@ -77,10 +73,7 @@ export {
   parseCommand,
   parsePlayerState,
   sanitizeLibrary,
-  sanitizeMovieInfo,
 } from "./web-share-sanitize";
-
-export { parseUploadUrlRequest, sanitizeTransfers } from "./web-share-transfer-admin";
 
 // ---------- Integration interfaces ----------
 
@@ -156,15 +149,6 @@ export interface WebShareDependencies {
   ): void | boolean | Promise<boolean>;
   /** Optional: POST /api/prefetch { cancel: true }. Cancels speculative prefetch. */
   cancelPrefetch?(movieId?: string, client?: string, reason?: "episode"): void;
-  /**
-   * Retained administrator transfer implementation (web-share-transfer-admin.ts). Unreachable in v1:
-   * GET /api/transfers, POST /api/transfers/url and /cancel, and SSE "transfers" events need a role
-   * holding the transfer permissions, and no paired device or session has one. Legacy canUpload
-   * grants are ignored. These callbacks are never invoked for a denied request.
-   */
-  listTransfers?(): Promise<WebShareTransfer[]>;
-  uploadUrl?(req: WebShareUploadUrlRequest): string | Promise<string>;
-  cancelTransfer?(jobId: string): Promise<{ ok: boolean; error?: string }>;
 }
 
 /** One generated HLS/WebVTT response. web-share.ts only accepts the content types below. */
@@ -241,8 +225,6 @@ export interface WebShareStartOptions extends WebShareDependencies {
   onState?(state: WebShareState): void;
   now?: () => number;
   heartbeatMs?: number;
-  /** Admin transfer SSE poll interval while jobs are active and authorized clients are connected (default 1500ms). */
-  transfersPollMs?: number;
   /** Poll interval for LAN address changes; false disables. Default 5 s when bindAddress is not injected. */
   watchNetworkMs?: number | false;
   /** Extra pairing options (limits, clock, host id) when the pairing manager is first created. */
@@ -341,8 +323,6 @@ const PAGES: Record<string, { file: string; role?: WebShareRole; sameOriginFrame
   "/remote": { file: "remote.html", role: "remote" },
 };
 
-// ---------- Pure helpers (exported for tests) ----------
-
 // ---------- Server ----------
 
 export interface WebShareDeviceActivity {
@@ -433,8 +413,6 @@ class WebShareServer {
   private readonly imageTokens = new Map<string, string>();
   private readonly imageTokenDevices = new Map<string, string>();
   private heartbeat: NodeJS.Timeout | null = null;
-  /** Administrator-only transfer feed; every entry point is denied to v1 roles. */
-  private readonly transfers: WebShareTransferAdmin;
   private readonly unsubscribe: Array<() => void> = [];
   private closed = false;
 
@@ -446,7 +424,6 @@ class WebShareServer {
   ) {
     this.pagesRoot = safeRealpath(path.resolve(opts.pagesDir));
     this.server = this.createHttpServer();
-    this.transfers = new WebShareTransferAdmin(opts, opts.transfersPollMs ?? DEFAULT_TRANSFERS_POLL_MS);
     this.unsubscribe.push(pairing.onRevoke((id) => this.onDeviceRevoked(id)));
   }
 
@@ -477,7 +454,6 @@ class WebShareServer {
     this.closed = true;
     if (this.heartbeat) clearInterval(this.heartbeat);
     this.heartbeat = null;
-    this.transfers.close();
     for (const u of this.unsubscribe.splice(0)) u();
     for (const set of this.sse.values()) for (const c of set) endQuietly(c.res);
     this.sse.clear();
@@ -660,10 +636,10 @@ class WebShareServer {
         // Remotes have their own page; a Player stays here and opens /player only for a movie.
         if (ctx.device.role === "remote" && ctx.search.get("role") === "remote") return redirect(res, "/remote");
       }
-      return this.serveStatic(res, page.file, head, true);
+      return this.serveStatic(ctx.req, res, page.file, true);
     }
     if (pathname.startsWith("/assets/")) {
-      return this.serveStatic(res, `assets/${pathname.slice("/assets/".length)}`, head, false);
+      return this.serveStatic(ctx.req, res, `assets/${pathname.slice("/assets/".length)}`, false);
     }
     if (pathname.startsWith("/media/")) {
       return this.serveMedia(ctx, pathname.slice("/media/".length), head);
@@ -702,8 +678,6 @@ class WebShareServer {
       case "/api/screens":
         this.requireDevice(ctx);
         return sendJson(res, 200, this.screens());
-      case "/api/transfers":
-        return this.handleGetTransfers(ctx);
       case "/api/events":
         return this.openEvents(ctx);
       default:
@@ -721,22 +695,6 @@ class WebShareServer {
     return ctx.device;
   }
 
-  /**
-   * Transfer routes need a role holding the permission. No paired device has one in v1 (cookie,
-   * bearer, guest or a legacy canUpload grant alike), so this throws 403 before any job is read,
-   * any request body is parsed or any transfer callback runs.
-   */
-  private requireTransferPermission(device: AuthenticatedDevice, permission: (typeof TRANSFER_PERMISSIONS)[keyof typeof TRANSFER_PERMISSIONS]): "viewer" {
-    const role = webShareRoleFor(device);
-    if (!roleCan(role, permission)) throw new HttpError(403, { error: "forbidden" });
-    return role;
-  }
-
-  private sendTransferResult(ctx: RequestContext, result: TransferAdminResult): void {
-    if (result.status === 200) ctx.res.setHeader("Cache-Control", "no-store");
-    sendJson(ctx.res, result.status, result.body);
-  }
-
   private sendSession(ctx: RequestContext): void {
     const hostName = this.opts.hostName || "Lumex";
     let session: WebShareSession;
@@ -749,7 +707,6 @@ class WebShareServer {
         csrfToken: this.pairing.csrfTokenFor(ctx.credential) ?? undefined,
         hostName,
         ...(ctx.device.guest ? { guest: true } : {}),
-        canUpload: false,
         ...this.imageTokenField(ctx.device.deviceId),
       };
     } else {
@@ -759,7 +716,7 @@ class WebShareServer {
     sendJson(ctx.res, 200, this.opts.browserGatewayEnabled?.() && !ctx.bearer ? { ...session, remoteOnly: true } : session);
   }
 
-  private async serveStatic(res: http.ServerResponse, subPath: string, head: boolean, isPage: boolean): Promise<void> {
+  private async serveStatic(req: http.IncomingMessage, res: http.ServerResponse, subPath: string, isPage: boolean): Promise<void> {
     const full = resolveStaticPath(this.pagesRoot, subPath);
     const type = full ? STATIC_TYPES[path.extname(full).toLowerCase()] : undefined;
     if (!full || !type) return sendJson(res, 404, { error: "not_found" });
@@ -774,11 +731,12 @@ class WebShareServer {
       return sendJson(res, 404, { error: "not_found" });
     }
     if (!stat.isFile() || stat.size > MAX_STATIC_FILE_BYTES) return sendJson(res, 404, { error: "not_found" });
+    if (!isPage) return sendCacheable(req, res, type, await fs.promises.readFile(real), ASSET_CACHE_CONTROL);
     res.statusCode = 200;
     res.setHeader("Content-Type", type);
     res.setHeader("Content-Length", stat.size);
-    res.setHeader("Cache-Control", isPage ? "no-store" : "no-cache");
-    if (head) return void res.end();
+    res.setHeader("Cache-Control", "no-store");
+    if (req.method === "HEAD") return void res.end();
     const stream = fs.createReadStream(real);
     res.on("close", () => stream.destroy());
     await pipeline(stream, res).catch(() => undefined);
@@ -833,7 +791,6 @@ class WebShareServer {
         name: entry.name,
         role: entry.role,
         guest: entry.guest,
-        canUpload: false,
       },
     };
     if (m[2] === "poster") return this.servePoster(imageCtx, m[3], IMAGE_TOKEN_CACHE_CONTROL);
@@ -1061,7 +1018,7 @@ class WebShareServer {
     if (entry.role !== "player") throw new HttpError(403, { error: "forbidden" });
     // The app's own <video> loads it from the app's origin; the secret token in the URL is the guard.
     ctx.res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
-    return { deviceId: entry.deviceId, name: entry.name, role: entry.role, guest: entry.guest, canUpload: false };
+    return { deviceId: entry.deviceId, name: entry.name, role: entry.role, guest: entry.guest };
   }
 
   /** Throws 403 unless the request carries a live stream token issued to this device for this movie. */
@@ -1274,20 +1231,6 @@ class WebShareServer {
     if (client.role === "remote") {
       for (const st of this.latestState.values()) writeEvent(res, "state", st);
     }
-    // Transfer events (and their initial snapshot) go only to a role holding viewTransfers: none in v1.
-    const role = webShareRoleFor(device);
-    if (roleCan(role, TRANSFER_PERMISSIONS.list)) {
-      const unsubscribe = this.transfers.subscribe(role, {
-        write: (event, data) => writeEvent(res, event, data),
-        get ended() { return res.writableEnded || res.destroyed; },
-      });
-      if (unsubscribe) res.on("close", unsubscribe);
-    }
-  }
-
-  /** Push a transfer snapshot to administrator subscribers. Reads no jobs while there are none (always in v1). */
-  broadcastTransfers(): Promise<void> {
-    return this.transfers.broadcast();
   }
 
   broadcastLibrary(): void {
@@ -1380,15 +1323,10 @@ class WebShareServer {
       "/api/invite",
       "/api/tracks",
       "/api/prefetch",
-      "/api/transfers/url",
-      "/api/transfers/cancel",
     ].includes(pathname)) {
       return sendJson(res, 404, { error: "not_found" });
     }
     const device = this.requireDevice(ctx);
-    // Deny transfer writes on role before CSRF, body parsing or any callback.
-    if (pathname === "/api/transfers/url") this.requireTransferPermission(device, TRANSFER_PERMISSIONS.upload);
-    if (pathname === "/api/transfers/cancel") this.requireTransferPermission(device, TRANSFER_PERMISSIONS.cancel);
     if (!ctx.bearer && !this.pairing.verifyCsrf(ctx.credential, csrf)) return sendJson(res, 403, { error: "forbidden" });
     const body = await readJsonBody(req);
     switch (pathname) {
@@ -1407,18 +1345,9 @@ class WebShareServer {
         return this.handleTracks(ctx, device, body);
       case "/api/prefetch":
         return this.handlePrefetch(ctx, device, body);
-      case "/api/transfers/url":
-        return this.sendTransferResult(ctx, await this.transfers.upload(this.requireTransferPermission(device, TRANSFER_PERMISSIONS.upload), body));
-      case "/api/transfers/cancel":
-        return this.sendTransferResult(ctx, await this.transfers.cancel(this.requireTransferPermission(device, TRANSFER_PERMISSIONS.cancel), body));
       default:
         return this.handleState(ctx, device, body);
     }
-  }
-
-  private async handleGetTransfers(ctx: RequestContext): Promise<void> {
-    const role = this.requireTransferPermission(this.requireDevice(ctx), TRANSFER_PERMISSIONS.list);
-    return this.sendTransferResult(ctx, await this.transfers.list(role));
   }
 
   /** Favorites and Watchlist belong to the host's owner (Railway-synced), so guests can only read them. */
@@ -1501,7 +1430,6 @@ class WebShareServer {
         csrfToken: this.pairing.csrfTokenFor(result.credential) ?? undefined,
         hostName: this.opts.hostName || "Lumex",
         ...(result.device.guest ? { guest: true } : {}),
-        canUpload: false,
         ...this.imageTokenField(result.device.deviceId),
       },
     };
@@ -1575,7 +1503,6 @@ class WebShareServer {
         csrfToken: this.pairing.csrfTokenFor(credential) ?? undefined,
         hostName: this.opts.hostName || "Lumex",
         ...(result.device.guest ? { guest: true } : {}),
-        canUpload: false,
       },
     };
     sendJson(ctx.res, 200, out);
@@ -1713,8 +1640,6 @@ class WebShareServer {
     }
   }
 }
-
-// ---------- HTTP helpers ----------
 
 // ---------- Module singleton (main process) ----------
 
@@ -1873,19 +1798,6 @@ export function newWebSharePairingCode(): WebShareState {
 export function revokeWebShareDevice(deviceId: string): WebShareState {
   pairing?.revoke(deviceId);
   return buildState();
-}
-
-/**
- * Retired: the desktop upload grant. Transfer access needs a future administrator role, so no grant
- * is stored or honoured and this only returns the current state. Kept for the existing IPC handler.
- */
-export function setWebShareDeviceUpload(_deviceId: string, _canUpload: boolean): WebShareState {
-  return buildState();
-}
-
-/** Push updated transfer snapshots to administrator SSE subscribers (none in v1). No-op while stopped. */
-export function notifyWebShareTransfersChanged(): void {
-  void active?.broadcastTransfers();
 }
 
 /** Notify connected Web Sharing browsers that the library changed (e.g. a new movie finished uploading). */

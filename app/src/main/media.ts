@@ -25,12 +25,8 @@ import { episodeForPath, makePosterKey, resolveDisplay } from "./media-title";
 import { lookupBestPoster } from "./poster-search";
 
 export {
-  type ParsedTitle,
-  type ResolvedDisplay,
-  episodeDisplayTitle,
   episodeForPath,
   makePosterKey,
-  parseTitle,
   resolveDisplay,
 } from "./media-title";
 
@@ -38,12 +34,10 @@ export {
   bestMovieTitleMatches,
   clearTmdbResponseCache,
   getTmdbJson,
-  normalizeMovieTitle,
 } from "./tmdb-client";
 
 export {
   getTmdbImdbId,
-  lookupBestPoster,
   searchPosters,
   searchTmdbMovies,
   searchTmdbShows,
@@ -62,7 +56,6 @@ export {
 export {
   getPendingProbeCount,
   getPendingProbeKeys,
-  isProbeInflight,
   parseFfprobeData,
   runFfprobe,
   scheduleLocalProbe,

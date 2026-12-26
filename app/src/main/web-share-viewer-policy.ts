@@ -5,12 +5,10 @@
  * - Route allowlist: exact method + path + query keys, matching gateway/README.md
  *   ("Browser routes"). Everything else is denied before any handler runs.
  * - Session context: the gateway-to-host BrowserSessionContext, validated and failing closed.
- * - Capabilities: WEB_SHARE_PERMISSIONS by role. Every session resolves to "viewer" in v1; no
- *   network, paired device or legacy canUpload grant can produce the admin role.
+ * - Capabilities: WEB_SHARE_PERMISSIONS by role. "viewer" is the only role.
  */
 import { MOVIE_COPY_KINDS, type MovieCopyKind } from "../shared/types";
 import {
-  WEB_SHARE_BROWSER_DEFAULTS,
   WEB_SHARE_PERMISSIONS,
   WEB_SHARE_PROFILE_ID,
   type BrowserPermission,
@@ -26,21 +24,6 @@ export function roleCan(role: BrowserRole, permission: BrowserPermission): boole
     ? (WEB_SHARE_PERMISSIONS[role] as readonly BrowserPermission[])
     : [];
   return granted.includes(permission);
-}
-
-/**
- * The browser role of any Web Share principal in v1: a browser session, a paired device (cookie or
- * bearer) or a stream/image token holder. Always "viewer". Administrator access needs explicit
- * administrator authentication, which does not exist yet (WEB_SHARE_BROWSER_DEFAULTS.adminEnabled).
- * The argument is deliberately ignored: no field of it (network, guest, canUpload) can raise the role.
- */
-export function webShareRoleFor(_principal: unknown): "viewer" {
-  return "viewer";
-}
-
-/** Administrator access is unavailable in v1, whatever the configuration says. */
-export function isWebShareAdminAvailable(): false {
-  return WEB_SHARE_BROWSER_DEFAULTS.adminEnabled;
 }
 
 // ---------- Session context ----------
@@ -365,7 +348,6 @@ export function checkViewerRequestShape(route: ViewerRoute, headers: HeaderBag):
   return { ok: true };
 }
 
-/** `{movieId, on}` exactly, with a well-formed id and a boolean. Anything else is null. */
 const TRACK_ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
 
 /** Exactly {movieId, audioTrackId} or {movieId, subtitleTrackId} (null = subtitles off). */
@@ -393,6 +375,7 @@ export function parseViewerPrefetchBody(body: unknown): { movieId: string; reaso
   return b.reason === "page" || b.reason === "hover" ? { movieId: b.movieId, reason: b.reason } : null;
 }
 
+/** `{movieId, on}` exactly, with a well-formed id and a boolean. Anything else is null. */
 export function parseViewerListBody(body: unknown): { movieId: string; on: boolean } | null {
   if (!body || typeof body !== "object" || Array.isArray(body)) return null;
   const keys = Object.keys(body);

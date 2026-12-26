@@ -42,12 +42,6 @@ export function isWebShareProfiling(): boolean {
   return enabled;
 }
 
-/** Tests only. */
-export function setWebShareProfilingForTest(on: boolean): void {
-  enabled = on;
-  if (!on) stopTicker();
-}
-
 export function allocateProfileSessionId(): number {
   return nextSessionId++;
 }
@@ -94,13 +88,6 @@ function ensureTicker(): void {
   sourceBytes = 0;
   ticker = setInterval(tick, WEB_SHARE_PROFILE_INTERVAL_MS);
   ticker.unref();
-}
-
-function stopTicker(): void {
-  if (ticker) clearInterval(ticker);
-  ticker = null;
-  loopDelay?.disable();
-  loopDelay = null;
 }
 
 function tick(): void {

@@ -6,6 +6,7 @@ const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
+const { waitFor } = require("./helpers/wait-for.cjs");
 const { Readable } = require("node:stream");
 const { test, describe } = require("node:test");
 const { buildMkv, buildSup } = require("./helpers/mkv-subtitles.cjs");
@@ -86,6 +87,60 @@ describe("TV Sharing subtitle routes and Browse results", () => {
   });
 });
 
+test("subtitle reads stop when the TV leaves, and a TV that asks again continues from there", async (t) => {
+  // Blocks far apart, so each line is its own upstream read.
+  const lines = Array.from({ length: 24 }, (_, i) => [
+    { track: 2, time: i * 1000 + 100, duration: 500, payload: Buffer.from(`Line ${i}`) },
+    { track: 3, time: i * 1000 + 200, duration: 500, payload: Buffer.alloc(300 * 1024, 65) },
+  ]).flat();
+  const mkv = buildMkv({ tracks: [{ number: 2, codec: "S_TEXT/UTF8", default: true }, { number: 3, codec: "S_HDMV/PGS" }], lines });
+  const held = [];
+  let hold = false;
+  let blockReads = 0;
+  const upstream = http.createServer((req, res) => {
+    const [, a, b] = /bytes=(\d+)-(\d+)/.exec(req.headers.range);
+    const send = () => {
+      const part = mkv.subarray(Number(a), Number(b) + 1);
+      res.writeHead(206, { "Content-Range": `bytes ${a}-${Number(a) + part.length - 1}/${mkv.length}`, "Content-Length": part.length });
+      res.end(part);
+    };
+    // Not the file's size, header or index.
+    if (Number(a) > 0 && Number(b) !== mkv.length - 1) blockReads += 1;
+    if (hold && blockReads > 8) held.push(res);
+    else send();
+  });
+  await new Promise((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+  t.after(() => { upstream.closeAllConnections(); upstream.close(); });
+  const proxy = new proxyMod.DlnaProxy({
+    bindHost: "127.0.0.1", preferredPort: 0, upstreamPort: upstream.address().port, disableSsdp: true,
+    policy: { isRequireApproval: () => false, isAllowedIp: () => true, isBlockedIp: () => false, onPendingDevice: () => {} },
+  });
+  const port = await proxy.start();
+  t.after(() => proxy.stop());
+  const url = `http://127.0.0.1:${port}/dlna-subs/0.srt?path=Movies%2FM.mkv`;
+
+  hold = true;
+  const first = new AbortController();
+  const second = new AbortController();
+  const gone = [fetch(url, { signal: first.signal }), fetch(url, { signal: second.signal })].map((p) => assert.rejects(p));
+  await waitFor(() => held.length === 4, "four reads to be waiting");
+  first.abort();
+  await gone[0];
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.ok(held.every((res) => !res.destroyed), "another TV still waits for them");
+  second.abort();
+  await gone[1];
+  await waitFor(() => held.every((res) => res.destroyed), "the reads to stop");
+  assert.equal(blockReads, 12, "no new reads after the TV left");
+
+  hold = false;
+  const body = await (await fetch(url)).text();
+  for (let i = 0; i < 24; i += 1) assert.match(body, new RegExp(`Line ${i}\\n`));
+  assert.equal(blockReads, 12 + 16, "the eight lines already read are not read again");
+  await (await fetch(url)).text();
+  assert.equal(blockReads, 28, "a finished document is kept");
+});
+
 describe("TV Sharing image subtitle burn-in", () => {
   const probe = {
     durationSec: 100, bitrateMbps: 80, videoCodec: "hevc", pixelFormat: "yuv420p10le", is10Bit: true, width: 3840, height: 2160,
@@ -153,12 +208,6 @@ describe("TV Sharing image subtitle burn-in", () => {
     assert.ok(!nv.includes("-filter_complex"), "the NVDEC worker never sees subtitles");
     const plain = gpu.rawDecodeArgs({ formats: "matroska", geometry, filter: "", nvdec: false, videoOrdinal: 3 });
     assert.deepEqual(plain.slice(plain.indexOf("-map"), plain.indexOf("-map") + 2), ["-map", "0:v:3"]);
-  });
-
-  test("burn-in capability is read from the FFmpeg build", { skip: spawnSync("ffmpeg", ["-version"]).status !== 0 && "ffmpeg is not installed" }, async () => {
-    if (process.platform === "darwin" || process.platform === "win32") return; // capability runs in the media sandbox there
-    const codecs = await transcode.liveBurnInCodecs("ffmpeg");
-    assert.ok(codecs instanceof Set);
   });
 });
 
@@ -237,7 +286,7 @@ test("Web Sharing offers a cloud movie's indexed text tracks and serves them as 
   // FFmpeg writing a seekable file cues every subtitle block, like mkvmerge.
   const made = spawnSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-t", "4", "-i", "testsrc=size=160x90:rate=25", "-i", forced, "-i", full,
     "-map", "0", "-map", "1", "-map", "2", "-c:v", "mpeg4", "-g", "25", "-c:s", "srt", "-disposition:s:0", "forced", "-disposition:s:1", "default", file], { windowsHide: true });
-  if (made.status !== 0) { fs.rmSync(dir, { recursive: true, force: true }); return; }
+  assert.equal(made.status, 0, String(made.stderr));
   const mkv = fs.readFileSync(file);
   fs.rmSync(dir, { recursive: true, force: true });
   const reads = [];
@@ -259,8 +308,12 @@ test("Web Sharing offers a cloud movie's indexed text tracks and serves them as 
     assert.equal(reads.length, before, "no media reads for an empty page");
     assert.match((await host.subtitle("drv", "s1", { subtitlePage: 0 })).body.toString(), /Full/);
     // Pages after a requested one are warmed in the background, so they are cached when asked for.
-    await new Promise((r) => setTimeout(r, 50));
-    const warmed = reads.length;
+    let warmed = -1;
+    let quietSince = 0;
+    await waitFor(() => {
+      if (reads.length !== warmed) { warmed = reads.length; quietSince = Date.now(); }
+      return Date.now() - quietSince > 100;
+    }, "background warming to finish");
     assert.equal((await host.subtitle("drv", "s1", { subtitlePage: 1 })).body.toString(), "WEBVTT\n");
     assert.equal(reads.length, warmed, "lookahead page served from cache");
     const res = await host.subtitle("drv", "s1");
@@ -274,14 +327,16 @@ test("Web Sharing offers a cloud movie's indexed text tracks and serves them as 
   }
 });
 
-// Real FFmpeg through the proxy. On macOS and Windows the media workers need the native sandbox
-// launchers, which the platform suites build; this runs where FFmpeg is launched directly (Linux CI).
+// Real FFmpeg through the proxy. macOS runs the bundled FFmpeg in the media sandbox, as the app does.
+// Windows needs its native sandbox launcher, which the platform suites build.
 // LUMEX_TEST_FFMPEG can name another FFmpeg (or a wrapper) for the proxy's transcode.
-const proxyFfmpeg = process.env.LUMEX_TEST_FFMPEG || "ffmpeg";
+const bundledTool = (name) => process.platform === "darwin" ? path.resolve(__dirname, "../resources-bin", name) : name;
+const proxyFfmpeg = process.env.LUMEX_TEST_FFMPEG || bundledTool("ffmpeg");
 const burnSkip = !hasFfmpeg ? "ffmpeg is not installed"
-  : process.platform !== "linux" ? "needs the native media sandbox (covered by the hand checks)"
+  : process.platform === "win32" ? "needs the native media sandbox (covered by the hand checks)"
+  : process.platform === "darwin" && !fs.existsSync(proxyFfmpeg) ? "the bundled FFmpeg is not built"
   : !/pgssub/.test(spawnSync(proxyFfmpeg, ["-hide_banner", "-decoders"], { encoding: "utf8" }).stdout) ? "this FFmpeg has no PGS decoder"
-  : !process.env.LUMEX_TEST_FFMPEG && !/dolbyvision/.test(spawnSync("ffmpeg", ["-hide_banner", "-h", "encoder=libx265"], { encoding: "utf8" }).stdout)
+  : process.platform === "linux" && !process.env.LUMEX_TEST_FFMPEG && !/dolbyvision/.test(spawnSync("ffmpeg", ["-hide_banner", "-h", "encoder=libx265"], { encoding: "utf8" }).stdout)
     ? "this FFmpeg's libx265 predates -dolbyvision (set LUMEX_TEST_FFMPEG)" : false;
 
 test("TV Sharing transcodes just to burn in a default PGS track, and the setting turns it off", { skip: burnSkip, timeout: 180_000 }, async (t) => {
@@ -299,7 +354,7 @@ test("TV Sharing transcodes just to burn in a default PGS track, and the setting
   let burnOn = true;
   const proxy = new proxyMod.DlnaProxy({
     bindHost: "127.0.0.1", preferredPort: 0, upstreamHost: "127.0.0.1", upstreamPort: upstream.port, disableSsdp: true,
-    ffmpegBin: proxyFfmpeg, ffprobeBin: "ffprobe", shouldBurnImageSubtitles: () => burnOn,
+    ffmpegBin: proxyFfmpeg, ffprobeBin: bundledTool("ffprobe"), shouldBurnImageSubtitles: () => burnOn,
     policy: { isRequireApproval: () => false, isAllowedIp: () => true, isBlockedIp: () => false, onPendingDevice: () => {} },
   });
   const port = await proxy.start();

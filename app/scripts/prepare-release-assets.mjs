@@ -82,35 +82,6 @@ export function parseUpdateManifest(text) {
   return manifest;
 }
 
-function formatYamlScalar(key, value) {
-  if (typeof value === "number") return String(value);
-  const str = String(value);
-  if (key === "releaseDate") return `'${str.replace(/'/g, "''")}'`;
-  return str;
-}
-
-/**
- * Serialize an electron-builder update manifest back to YAML.
- */
-export function formatUpdateManifest(manifest) {
-  const lines = [`version: ${manifest.version}`, "files:"];
-  for (const file of manifest.files) {
-    const entries = Object.entries(file);
-    if (entries.length === 0) continue;
-    const [firstKey, firstValue] = entries[0];
-    lines.push(`  - ${firstKey}: ${formatYamlScalar(firstKey, firstValue)}`);
-    for (const [key, value] of entries.slice(1)) {
-      lines.push(`    ${key}: ${formatYamlScalar(key, value)}`);
-    }
-  }
-  for (const key of ["path", "sha512", "releaseDate"]) {
-    if (manifest[key] !== undefined) {
-      lines.push(`${key}: ${formatYamlScalar(key, manifest[key])}`);
-    }
-  }
-  return `${lines.join("\n")}\n`;
-}
-
 function sha512Base64(filePath) {
   const hash = crypto.createHash("sha512");
   hash.update(fs.readFileSync(filePath));
@@ -163,7 +134,7 @@ function copyNonEmpty(srcDir, fileNames, outDir) {
 }
 
 /**
- * Verify all platform artifacts, preserve latest-mac.yml, and stage the final release files.
+ * Verify all platform artifacts and stage the final release files.
  */
 export function prepareReleaseAssets({ version, winDir, macArm64Dir, outDir }) {
   fs.mkdirSync(outDir, { recursive: true });
@@ -179,21 +150,17 @@ export function prepareReleaseAssets({ version, winDir, macArm64Dir, outDir }) {
     `Lumex-${version}-mac-arm64.dmg.blockmap`,
     `Lumex-${version}-mac-arm64.zip`,
     `Lumex-${version}-mac-arm64.zip.blockmap`,
+    "latest-mac.yml",
   ];
 
   const winManifest = parseUpdateManifest(fs.readFileSync(path.join(winDir, "latest.yml"), "utf8"));
   const arm64Manifest = parseUpdateManifest(fs.readFileSync(path.join(macArm64Dir, "latest-mac.yml"), "utf8"));
 
   verifyManifestAgainstDir(winManifest, winDir, version, "latest.yml");
-  verifyManifestAgainstDir(arm64Manifest, macArm64Dir, version, "arm64 latest-mac.yml");
+  verifyManifestAgainstDir(arm64Manifest, macArm64Dir, version, "latest-mac.yml");
 
   copyNonEmpty(winDir, winAssets, outDir);
   copyNonEmpty(macArm64Dir, macArm64Assets, outDir);
-
-  const mergedMac = arm64Manifest;
-  const mergedPath = path.join(outDir, "latest-mac.yml");
-  fs.writeFileSync(mergedPath, formatUpdateManifest(mergedMac), "utf8");
-  verifyManifestAgainstDir(mergedMac, outDir, version, "merged latest-mac.yml");
 
   const expected = expectedReleaseAssets(version);
   for (const name of expected) {

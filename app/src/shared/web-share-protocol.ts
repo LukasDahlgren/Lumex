@@ -42,13 +42,9 @@ export type WebShareRole = "player" | "remote";
 //        event: "state"   data: WebSharePlayerState   (to remotes; latest per screen)
 //        event: "command" data: WebShareCommand       (to the targeted player only)
 //        event: "screens" data: WebShareScreen[]
-//        event: "transfers" data: WebShareTransfer[]  (reserved for future administrators)
 //        event: "library" data: {}                    (library changed, e.g. upload finished)
 //        event: "revoked" data: {}                    (then the stream closes)
 //        event: "phoneConnected" data: { name: string } (to the player whose invite was just used)
-// GET  /api/transfers              -> { transfers: WebShareTransfer[] } (future administrator only)
-// POST /api/transfers/url          WebShareUploadUrlRequest -> WebShareUploadUrlResponse (future administrator + CSRF)
-// POST /api/transfers/cancel       { jobId: string } -> { ok: boolean; error?: string } (future administrator + CSRF, host jobs only)
 // GET  /api/stream/:movieId        -> WebShareStreamToken (player role). The token is bound to this device
 //        and movie and to the current sharing session. It expires after 10 idle minutes unless the
 //        player's event stream stays connected, and after 12 hours at most.
@@ -100,8 +96,6 @@ export interface WebShareSession {
   hostName: string;
   /** Guest sessions can browse and play but not change Favorites or the Watchlist. */
   guest?: boolean;
-  /** Legacy field. Paired devices cannot obtain transfer permissions. */
-  canUpload?: boolean;
   /**
    * Present when paired: an opaque token for /i/:imageToken/poster/... and /i/:imageToken/art/... image
    * URLs that work without a credential. Stable for the device for the whole sharing session; dies when
@@ -380,8 +374,7 @@ export type WebShareCommand =
   | { type: "stop"; screenId: string }
   // Pass 2: the player reloads the HLS master with ?audio=<id> at the current position.
   | { type: "audio"; screenId: string; trackId: string }
-  | { type: "subtitle"; screenId: string; trackId: string | null }
-  | { type: "subtitleStyle"; screenId: string; size?: number; brightness?: number }; // size 0.5..2, brightness 0.2..1
+  | { type: "subtitle"; screenId: string; trackId: string | null };
 
 export type WebSharePlaybackStatus = "idle" | "ready" | "loading" | "playing" | "paused" | "buffering" | "ended" | "error";
 
@@ -403,38 +396,6 @@ export interface WebSharePlayerState {
   subtitleTrackId?: string | null;
 }
 
-/** Sanitized transfer snapshot shared over Web Sharing (never contains raw URLs, cookies, or local paths). */
-export type WebShareTransferStatus = "queued" | "running" | "paused" | "done" | "error" | "cancelled";
-
-export interface WebShareTransfer {
-  id: string;
-  title: string;
-  filename: string;
-  kind: string;
-  status: WebShareTransferStatus;
-  pct?: number;
-  bytes?: number;
-  totalBytes?: number;
-  speed?: number;
-  eta?: number | null;
-  exact?: boolean;
-  stage?: string;
-  log?: string;
-  remote?: boolean;
-  deviceName?: string;
-  canCancel: boolean;
-}
-
-export interface WebShareUploadUrlRequest {
-  url: string;
-  filename?: string;
-  deepClean?: boolean;
-}
-
-export type WebShareUploadUrlResponse =
-  | { ok: true; jobId: string }
-  | { ok: false; error: string };
-
 // ---------- Desktop (host) side: settings + status for the Electron renderer ----------
 
 export interface WebShareTrustedDevice {
@@ -442,7 +403,6 @@ export interface WebShareTrustedDevice {
   name: string;
   role: WebShareRole;
   guest: boolean;
-  canUpload?: boolean;
   pairedAt: string; // ISO
   lastSeenAt?: string;
 }

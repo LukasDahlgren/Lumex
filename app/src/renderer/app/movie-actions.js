@@ -173,16 +173,8 @@ async function toggleMovieWatched(movie, btn) {
     const result = await lumex.setMovieWatched(movie.path, watched);
     if (!result.ok) throw new Error(result.error || "Could not save watched status");
     movie.progress = result.progress;
-    const inContextMenu = Boolean(btn && movieContextMenu?.contains(btn));
-    if (inContextMenu) {
-      const label = watched ? "Mark as not watched" : "Mark as watched";
-      btn.classList.toggle("is-watched", watched);
-      btn.setAttribute("aria-pressed", watched ? "true" : "false");
-      btn.title = label;
-      btn.setAttribute("aria-label", label);
-    }
     validateLibrarySelection();
-    renderMovies({ keepContextMenu: inContextMenu });
+    renderMovies();
     const path = movie.path;
     showUndoToast(watched ? "Marked as watched" : "Marked as not watched", () => undoMovieWatched(path, watched));
   } catch (err) { showToast(err.message || "Could not save watched status", "err"); }
@@ -254,7 +246,7 @@ async function toggleMovieFavorite(movie) {
 /** Optimistically set the favorite flag, then save it. Resolves false (and reverts) on failure. */
 async function setMovieFavoriteState(movie, nextFavorite) {
   const prevFavorite = Boolean(movie.favorite);
-  const keyboardFocus = document.activeElement?.matches(".movie-card, .movie-row");
+  const keyboardFocus = document.activeElement?.matches(".movie-card");
   movie.favorite = nextFavorite;
   renderMovies();
   if (nextFavorite && host.moviePage?.path === movie.path) {
@@ -263,7 +255,7 @@ async function setMovieFavoriteState(movie, nextFavorite) {
   if (keyboardFocus) {
     const index = window._renderedMovies.findIndex((entry) => entry.path === movie.path);
     const focusTarget = index >= 0
-      ? $("movieList").querySelector(`:is(.movie-card, .movie-row)[data-idx="${index}"]`)
+      ? $("movieList").querySelector(`.movie-card[data-idx="${index}"]`)
       : $("folderNav").querySelector('[data-sidebar-filter="favorites"]');
     focusTarget?.focus({ preventScroll: true });
   }
@@ -287,7 +279,6 @@ function runMovieAction(action, movie, btn = null) {
     if (!host.focusLivePlayback(movie)) host.playMovie(movie, btn, action === "resume" ? { resume: true } : undefined);
   }
   else if (action === "share-tv") host.shareMovieToTv(movie, btn);
-  else if (action === "toggle-tv-pick") host.toggleTvPickMovie(movie);
   else if (action === "clean") openCleanConfirmModal(movie);
   else if (action === "copy") host.copyUrl(movie, btn);
   else if (action === "download") host.downloadMovie(movie);
@@ -346,7 +337,7 @@ function openMovieContextMenu(item, x, y) {
   // Not-owned Watchlist cards have no file to play, mark, or move.
   if (!movie || movie.discover) return;
   host.selectedIdx = idx;
-  $("movieList").querySelectorAll(".movie-card, .movie-row").forEach((el) => {
+  $("movieList").querySelectorAll(".movie-card").forEach((el) => {
     el.classList.toggle("selected", el === item);
   });
   movieContextTarget = item;
@@ -487,7 +478,7 @@ for (const type of ["pointermove", "focusin"]) {
       host.scheduleHoverPrefetch(movie, reason);
       return;
     }
-    const item = e.target.closest?.(".movie-card[data-idx], .movie-row[data-idx]");
+    const item = e.target.closest?.(".movie-card[data-idx]");
     if (item && (isContinueWatchingItem(item) || item.matches(".episode-card"))) {
       const movie = window._renderedMovies?.[Number(item.dataset.idx)];
       host.prewarmStreamFor(movie);
@@ -497,7 +488,7 @@ for (const type of ["pointermove", "focusin"]) {
 }
 for (const type of ["pointerout", "focusout"]) {
   $("movieList").addEventListener(type, (e) => {
-    const target = e.target.closest?.('button:is([data-action="play"], [data-action="resume"])[data-idx], .movie-card[data-idx], .movie-row[data-idx]');
+    const target = e.target.closest?.('button:is([data-action="play"], [data-action="resume"])[data-idx], .movie-card[data-idx]');
     if (!target) return;
     if (e.relatedTarget && target.contains(e.relatedTarget)) return;
     host.cancelHoverPrefetch();
@@ -505,7 +496,7 @@ for (const type of ["pointerout", "focusout"]) {
 }
 
 $("movieList").addEventListener("contextmenu", (e) => {
-  const item = e.target.closest(".movie-card[data-idx], .movie-row[data-idx]");
+  const item = e.target.closest(".movie-card[data-idx]");
   if (!item) return;
   e.preventDefault();
   const rect = item.getBoundingClientRect();
@@ -534,7 +525,7 @@ document.addEventListener("scroll", (e) => {
 document.addEventListener("keydown", (e) => {
   if (!movieContextMenu) {
     if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
-      const item = e.target.closest(".movie-card[data-idx], .movie-row[data-idx]");
+      const item = e.target.closest(".movie-card[data-idx]");
       if (item) {
         e.preventDefault();
         e.stopImmediatePropagation();

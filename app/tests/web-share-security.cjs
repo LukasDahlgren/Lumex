@@ -350,6 +350,20 @@ test("pairing again from the same browser replaces its old entry instead of addi
   assert.equal(reloaded.getDevice(renamed.device.deviceId), null);
 });
 
+test("an upload grant stored by an earlier release is dropped on load, and the device stays trusted", () => {
+  const deviceId = "legacyDeviceAAAAAAAAAA";
+  const secret = "s".repeat(43);
+  const device = {
+    deviceId, name: "Old MacBook", role: "player", canUpload: true,
+    tokenHash: hashDeviceSecret(HOST_A, deviceId, secret), pairedAt: "2026-01-01T00:00:00.000Z",
+  };
+  const store = memoryStore({ version: 1, hostId: HOST_A, devices: [device] });
+  const pairing = new WebSharePairing({ now: makeClock().now, hostId: HOST_A, store });
+  assert.equal(JSON.stringify(store.data).includes("canUpload"), false);
+  assert.equal(store.data.devices[0].deviceId, deviceId);
+  assert.equal("canUpload" in pairing.authenticate(`v1.${deviceId}.${secret}`), false);
+});
+
 test("a different host id cannot use a stored credential", () => {
   const store = memoryStore();
   const a = new WebSharePairing({ hostId: HOST_A, store });
@@ -888,6 +902,23 @@ test("list toggles 404 when the host doesn't provide them", async (t) => {
   assert.equal(res.status, 404);
 });
 
+test("transfers are not reachable for any paired device, and a library change still reaches it", async (t) => {
+  const { port } = await startTestServer();
+  t.after(() => stopWebShare({ silent: true }));
+  const player = await pairDevice(port, "player");
+  const app = await pairApp(port);
+  for (const headers of [authed(player), app.headers]) {
+    assert.equal((await request(port, { reqPath: "/api/transfers", headers })).status, 404);
+    for (const reqPath of ["/api/transfers/url", "/api/transfers/cancel"]) {
+      assert.equal((await request(port, { method: "POST", reqPath, headers, body: {} })).status, 404);
+    }
+  }
+  const sse = await openSse(port, player);
+  ws.broadcastWebShareLibraryChanged();
+  await sse.waitFor("library");
+  sse.close();
+});
+
 test("revocation closes SSE streams and invalidates the cookie", async (t) => {
   const { port } = await startTestServer();
   t.after(() => stopWebShare({ silent: true }));
@@ -1055,7 +1086,7 @@ test("lan-network isRfc1918Ipv4 is the strict shared check (also used by mDNS)",
   for (const ok of ["10.0.0.1", "10.255.255.254", "172.16.0.1", "172.31.255.254", "192.168.0.1", "::ffff:192.168.1.5", "::FFFF:10.1.2.3"]) {
     assert.equal(lanIsRfc1918Ipv4(ok), true, ok);
   }
-  for (const bad of ["172.32.0.1", "172.15.0.1", "8.8.8.8", "127.0.0.1", "010.0.0.1", "192.168.01.1", "192.168.1.256", "1.2.3", "10.0.0.0.1", "10.0.0.-1", "10.0.0.1x", "abc", "", undefined, null, 42]) {
+  for (const bad of ["172.32.0.1", "172.15.0.1", "192.167.1.1", "8.8.8.8", "127.0.0.1", "169.254.1.1", "100.64.0.1", "::1", "fe80::1", "010.0.0.1", "192.168.01.1", "192.168.1.256", "1.2.3", "10.0.0.0.1", "10.0.0.-1", "10.0.0.1x", "abc", "", undefined, null, 42]) {
     assert.equal(lanIsRfc1918Ipv4(bad), false, String(bad));
   }
   assert.equal(require(path.join(distMain, "web-share-mdns.js")).isRfc1918Ipv4, lanIsRfc1918Ipv4);

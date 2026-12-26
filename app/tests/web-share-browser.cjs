@@ -11,10 +11,8 @@ const {
   WEB_SHARE_PROFILE_ID,
 } = require(path.join(dist, "shared/web-share-browser.js"));
 
-test("Web Share reserves transfer permissions for a disabled future admin", () => {
-  assert.deepEqual(permissions.viewer, ["browse", "play", "editFavorites", "editWatchlist"]);
-  assert.deepEqual(permissions.admin, [...permissions.viewer, "viewTransfers", "upload", "cancelTransfer"]);
-  assert.equal(defaults.adminEnabled, false);
+test("a viewer can browse, play and edit lists, and there is no other role", () => {
+  assert.deepEqual({ ...permissions }, { viewer: ["browse", "play", "editFavorites", "editWatchlist"] });
   assert.ok(Object.isFrozen(permissions) && Object.values(permissions).every(Object.isFrozen));
 });
 

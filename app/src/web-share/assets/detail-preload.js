@@ -743,7 +743,6 @@ export function createDetailPreloader({
   async function readBoundedArrayBuffer(res, remainingBytes, abortController, stateObj) {
     const contentLength = Number(res.headers && typeof res.headers.get === "function" ? res.headers.get("content-length") : 0);
     if (Number.isFinite(contentLength) && contentLength > 0) {
-      stateObj.reservedBytes = Math.max(stateObj.reservedBytes, contentLength);
       if (contentLength > remainingBytes) {
         try { abortController.abort(); } catch { /* ignore */ }
         return { kind: "over-budget" };
@@ -762,7 +761,6 @@ export function createDetailPreloader({
         if (!value || value.byteLength === 0) continue;
         const u8 = value instanceof Uint8Array ? value : new Uint8Array(value);
         received += u8.byteLength;
-        stateObj.reservedBytes = Math.max(stateObj.reservedBytes, received);
         if (received > remainingBytes) {
           try { await reader.cancel(); } catch { /* ignore */ }
           try { abortController.abort(); } catch { /* ignore */ }
@@ -802,7 +800,6 @@ export function createDetailPreloader({
       abortController: segAbort,
       abortReason: null,
       claimed: false,
-      reservedBytes: 0,
       promise: null,
     };
 
