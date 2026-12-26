@@ -87,6 +87,60 @@ describe("TV Sharing subtitle routes and Browse results", () => {
   });
 });
 
+test("subtitle reads stop when the TV leaves, and a TV that asks again continues from there", async (t) => {
+  // Blocks far apart, so each line is its own upstream read.
+  const lines = Array.from({ length: 24 }, (_, i) => [
+    { track: 2, time: i * 1000 + 100, duration: 500, payload: Buffer.from(`Line ${i}`) },
+    { track: 3, time: i * 1000 + 200, duration: 500, payload: Buffer.alloc(300 * 1024, 65) },
+  ]).flat();
+  const mkv = buildMkv({ tracks: [{ number: 2, codec: "S_TEXT/UTF8", default: true }, { number: 3, codec: "S_HDMV/PGS" }], lines });
+  const held = [];
+  let hold = false;
+  let blockReads = 0;
+  const upstream = http.createServer((req, res) => {
+    const [, a, b] = /bytes=(\d+)-(\d+)/.exec(req.headers.range);
+    const send = () => {
+      const part = mkv.subarray(Number(a), Number(b) + 1);
+      res.writeHead(206, { "Content-Range": `bytes ${a}-${Number(a) + part.length - 1}/${mkv.length}`, "Content-Length": part.length });
+      res.end(part);
+    };
+    // Not the file's size, header or index.
+    if (Number(a) > 0 && Number(b) !== mkv.length - 1) blockReads += 1;
+    if (hold && blockReads > 8) held.push(res);
+    else send();
+  });
+  await new Promise((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+  t.after(() => { upstream.closeAllConnections(); upstream.close(); });
+  const proxy = new proxyMod.DlnaProxy({
+    bindHost: "127.0.0.1", preferredPort: 0, upstreamPort: upstream.address().port, disableSsdp: true,
+    policy: { isRequireApproval: () => false, isAllowedIp: () => true, isBlockedIp: () => false, onPendingDevice: () => {} },
+  });
+  const port = await proxy.start();
+  t.after(() => proxy.stop());
+  const url = `http://127.0.0.1:${port}/dlna-subs/0.srt?path=Movies%2FM.mkv`;
+
+  hold = true;
+  const first = new AbortController();
+  const second = new AbortController();
+  const gone = [fetch(url, { signal: first.signal }), fetch(url, { signal: second.signal })].map((p) => assert.rejects(p));
+  await waitFor(() => held.length === 4, "four reads to be waiting");
+  first.abort();
+  await gone[0];
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.ok(held.every((res) => !res.destroyed), "another TV still waits for them");
+  second.abort();
+  await gone[1];
+  await waitFor(() => held.every((res) => res.destroyed), "the reads to stop");
+  assert.equal(blockReads, 12, "no new reads after the TV left");
+
+  hold = false;
+  const body = await (await fetch(url)).text();
+  for (let i = 0; i < 24; i += 1) assert.match(body, new RegExp(`Line ${i}\\n`));
+  assert.equal(blockReads, 12 + 16, "the eight lines already read are not read again");
+  await (await fetch(url)).text();
+  assert.equal(blockReads, 28, "a finished document is kept");
+});
+
 describe("TV Sharing image subtitle burn-in", () => {
   const probe = {
     durationSec: 100, bitrateMbps: 80, videoCodec: "hevc", pixelFormat: "yuv420p10le", is10Bit: true, width: 3840, height: 2160,

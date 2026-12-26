@@ -53,6 +53,8 @@ import { isLoopbackHttpUrl } from "./sandbox";
 import {
   extractMatroskaSubtitle,
   indexedTextOrdinals,
+  MatroskaSubtitleBlockCache,
+  MAX_SUBTITLE_CUES,
   readMatroskaSubtitleIndex,
   type MatroskaSubtitleIndex,
   type RangeReader,
@@ -147,6 +149,13 @@ export interface DlnaProxyOptions {
   shouldBurnImageSubtitles?: () => boolean;
 }
 
+/** One track's SRT. `reading` is also the finished document; `blocks` holds the lines of an unfinished one. */
+interface SubtitleDocument {
+  blocks: MatroskaSubtitleBlockCache;
+  waiting: number;
+  reading?: { srt: Promise<string>; abort: AbortController; done: boolean };
+}
+
 export class DlnaProxy {
   private readonly bindHost: string;
   private readonly preferredPort: number;
@@ -193,8 +202,8 @@ export class DlnaProxy {
   /** Matroska subtitle tracks and indexed blocks per movie (null: none, or not Matroska). */
   private readonly subtitleIndexes = new Map<string, Promise<MatroskaSubtitleIndex | null>>();
   private readonly subtitleIndexReady = new Map<string, MatroskaSubtitleIndex | null>();
-  /** Finished SRT documents, keyed by movie and track. */
-  private readonly subtitleSrt = new Map<string, Promise<string>>();
+  /** SRT documents, keyed by movie and track. */
+  private readonly subtitleSrt = new Map<string, SubtitleDocument>();
   /** Sidecar subtitle URLs rclone listed for each movie in Browse results. */
   private readonly sidecarUrls = new Map<string, string[]>();
 
@@ -821,23 +830,20 @@ export class DlnaProxy {
       return;
     }
     const key = `${relPath}\u0000${ordinal}`;
-    let job = this.subtitleSrt.get(key);
-    if (!job) {
-      const rawUrl = dlnaMediaUrlPath(relPath);
-      job = extractMatroskaSubtitle(async (start, end) => {
-        const got = await this.fetchUpstreamRange(rawUrl, start, end);
-        if (!got) throw new Error("Upstream read failed");
-        return got.data;
-      }, index, ordinal);
-      this.subtitleSrt.set(key, job);
-      job.catch(() => { if (this.subtitleSrt.get(key) === job) this.subtitleSrt.delete(key); });
+    if (res.destroyed) return;
+    let doc = this.subtitleSrt.get(key);
+    if (!doc) {
+      doc = { blocks: new MatroskaSubtitleBlockCache(MAX_SUBTITLE_CUES), waiting: 0 };
+      this.subtitleSrt.set(key, doc);
       while (this.subtitleSrt.size > MAX_SUBTITLE_DOCUMENTS) this.subtitleSrt.delete(this.subtitleSrt.keys().next().value!);
     }
+    const job = this.joinSubtitleDocument(doc, res, relPath, index, ordinal);
     let body: Buffer;
     try {
       // A BOM helps TVs that otherwise read SRT as Latin-1.
       body = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(await job, "utf8")]);
     } catch (err) {
+      if (res.destroyed) return;
       diagnosticLog("app", `[DLNA] Subtitle extraction failed for ${relPath}: ${(err as Error).message}`);
       if (!res.headersSent) {
         res.writeHead(502, { "Content-Type": "text/plain" });
@@ -853,6 +859,37 @@ export class DlnaProxy {
       "transferMode.dlna.org": "Interactive",
     });
     res.end((req.method || "GET").toUpperCase() === "HEAD" ? undefined : body);
+  }
+
+  /**
+   * The document's SRT, started when nobody else is reading it. Reading stops once every TV that
+   * waits has gone; the lines read so far are kept, so a TV that asks again continues from there.
+   */
+  private joinSubtitleDocument(doc: SubtitleDocument, res: http.ServerResponse, relPath: string, index: MatroskaSubtitleIndex, ordinal: number): Promise<string> {
+    if (!doc.reading) {
+      const abort = new AbortController();
+      const rawUrl = dlnaMediaUrlPath(relPath);
+      const srt = extractMatroskaSubtitle(async (start, end, signal) => {
+        const got = await this.fetchUpstreamRange(rawUrl, start, end, signal);
+        if (!got) throw new Error("Upstream read failed");
+        return got.data;
+      }, index, ordinal, abort.signal, undefined, doc.blocks);
+      const reading = { srt, abort, done: false };
+      doc.reading = reading;
+      srt.then(() => {
+        reading.done = true;
+        if (doc.reading === reading) doc.blocks.clear();
+      }, () => { if (doc.reading === reading) doc.reading = undefined; });
+    }
+    const reading = doc.reading;
+    doc.waiting += 1;
+    res.once("close", () => {
+      doc.waiting -= 1;
+      if (doc.waiting || reading.done || doc.reading !== reading) return;
+      doc.reading = undefined;
+      reading.abort.abort();
+    });
+    return reading.srt;
   }
 
   private checkMediaPathScope(relPath: string, res: http.ServerResponse): boolean {
@@ -1004,6 +1041,7 @@ export class DlnaProxy {
     rawUrl: string,
     start: number,
     end: number,
+    signal?: AbortSignal,
   ): Promise<{ data: Buffer; totalSize?: number } | null> {
     if (!isLoopbackHttpUrl(`http://${this.upstreamHost}:${this.upstreamPort}`)) return Promise.resolve(null);
     const maxBytes = Math.max(1, end - start + 1);
@@ -1021,6 +1059,7 @@ export class DlnaProxy {
         method: "GET",
         headers: { Range: `bytes=${start}-${end}`, "Accept-Encoding": "identity" },
         timeout: 10_000,
+        signal,
       }, (res) => {
         const status = res.statusCode ?? 0;
         if ((status !== 206 && !(status === 200 && start === 0)) || (res.headers["content-encoding"] ?? "identity") !== "identity") {
