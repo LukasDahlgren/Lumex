@@ -28,6 +28,8 @@ Keep the token private. You can also set `LUMEX_SYNC_URL` and `LUMEX_SYNC_TOKEN`
 
 On the computer that shares, open **Sharing** and choose **Allow control** under **Control from your Mac**. The Lumex menu bar panel on your Mac then lists that computer while Lumex runs there. From the panel you can turn its browser access, TV access and DLNA on or off, and see or stop its streams.
 
+The Sharing page on your other computers uses the same setting. When a service is off on the computer you are using but on at the other one, the page shows that computer's name and streams instead of an empty dashboard. Choose **Show this computer** to get its own settings back.
+
 - Both computers need the same sync server, with `server/` redeployed at this version or later.
 - Permission is stored only on the computer that gives it. After that, anyone holding your sync token can control its sharing, so keep the token private.
 - While control is allowed, that computer sends its sharing switches and the titles being watched to your sync server. The server keeps only the latest report and deletes it when you choose **Stop allowing**.

@@ -129,6 +129,7 @@ function initSharingPage(host) {
   let polling = false;
   let dlnaState = null;
   let webRunning = false;
+  let webError = "";
   let lastActivity = null;
   let mgmtState = null;
   let passwordFormOpen = false;
@@ -346,6 +347,11 @@ function initSharingPage(host) {
     if (viewer) active.push("Browser access");
     if (web) active.push("TV access");
     if (tv) active.push("DLNA");
+    const elsewhere = sharingElsewhere?.summary();
+    if (active.length === 0 && elsewhere) {
+      summary.textContent = `Sharing is off on this computer. ${elsewhere}`;
+      return;
+    }
     if (active.length === 0) {
       summary.textContent = "All sharing is off. Enable browser access below to watch from any browser.";
       return;
@@ -450,6 +456,7 @@ function initSharingPage(host) {
     renderPaired();
     renderBrowserActivity(activity.browser, now);
     renderDlnaCard();
+    sharingElsewhere?.render();
   };
 
   const poll = async () => {
@@ -474,6 +481,7 @@ function initSharingPage(host) {
       timer = null;
     }
     syncMgmtTimer();
+    sharingElsewhere?.setLive(live);
   };
 
   // ----- Browser access management (gateway loopback management channel) -----
@@ -824,7 +832,7 @@ function initSharingPage(host) {
     const toggleBtn = $("webShareViewerToggleBtn");
     if (toggleBtn) {
       toggleBtn.textContent = viewerOn ? "Disable browser access" : "Enable browser access";
-      toggleBtn.classList.toggle("btn-primary", !viewerOn);
+      toggleBtn.classList.toggle("btn-primary", !viewerOn && !sharingElsewhere?.isShown("browser"));
       toggleBtn.disabled = mgmtBusy || (!viewerOn && (!gw.reachable || !gw.passwordConfigured));
     }
 
@@ -1009,6 +1017,7 @@ function initSharingPage(host) {
     renderBrowserStats(lastBrowserActivity, state);
     renderSummary(lastActivity);
     syncNavIndicator();
+    sharingElsewhere?.render();
   };
 
   const refreshMgmt = async () => {
@@ -1307,6 +1316,23 @@ function initSharingPage(host) {
   });
   void refreshRemoteControl();
 
+  // ----- Sharing on another computer -----
+  const sharingElsewhere = typeof lumex.getRemoteSharing === "function"
+    ? window.LumexSharingElsewhere?.init({
+      $, lumex, el, setArt, formatRate, formatClock,
+      isOff: (service) => {
+        if (service === "browser") return Boolean(mgmtState) && !mgmtState.viewerEnabled && !mgmtActionError;
+        // The TV section also lists DLNA TVs that are connected here.
+        if (service === "tv") return Boolean(lastActivity) && !webRunning && !webError && rows.size === 0;
+        return dlnaState?.status === "stopped" && !dlnaState.error;
+      },
+      onChange: () => {
+        if (mgmtState) renderMgmtState(mgmtState);
+        renderSummary(lastActivity);
+      },
+    })
+    : null;
+
   // ----- Sidebar live indicator -----
   const syncNavIndicator = () => {
     const viewerOn = Boolean(mgmtState?.viewerEnabled);
@@ -1349,6 +1375,7 @@ function initSharingPage(host) {
   }).catch(() => {});
   const applyWebState = (state) => {
     webRunning = Boolean(state?.running);
+    webError = state?.error || "";
     webDevices = Array.isArray(state?.devices) ? state.devices : [];
     renderPaired();
     if (lastActivity) renderActivity(lastActivity);
@@ -1379,6 +1406,7 @@ function initSharingPage(host) {
       passwordFormOpen = false;
       expanded.paired = expanded.sessions = expanded.devices = false;
       clearPasswordFields();
+      sharingElsewhere?.closeLocal();
       syncTimer();
     },
     isShown: () => shown,

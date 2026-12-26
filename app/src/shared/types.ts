@@ -1,4 +1,5 @@
 import type { WebShareState } from "./web-share-protocol";
+import type { RemoteHostSharing } from "./sharing-panel";
 import type { EpisodeInfo, MediaClassification } from "./episodes";
 export type { EpisodeInfo, MediaClassification } from "./episodes";
 
@@ -1172,6 +1173,8 @@ export interface LumexBridge {
   getWebShareHostCache: () => Promise<HostCacheStatus>;
   setWebShareHostCache: (sizeGb: number) => Promise<HostCacheStatus>;
   getRemoteControl: () => Promise<RemoteControlStatus>;
+  /** What the owner's other computers that allow it are sharing. */
+  getRemoteSharing: () => Promise<RemoteHostSharing[]>;
   setRemoteControlAllowed: (allowed: boolean) => Promise<RemoteControlStatus>;
   stopWebShareBrowserStream: (playbackId: string) => Promise<{ ok: boolean; stopped?: boolean; error?: string; message?: string }>;
   getSharingActivity: () => Promise<SharingActivity>;

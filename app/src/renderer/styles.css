@@ -7336,6 +7336,7 @@ body.keyboard-nav .setup-choice:focus-visible { background: var(--surface-hover)
 .sharing-section-head {
   display: flex;
   align-items: center;
+  flex-wrap: nowrap;
   gap: 12px;
   padding: 0 2px;
   min-width: 0;

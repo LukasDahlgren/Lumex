@@ -24,7 +24,7 @@ import {
 import { isWebShareViewerEnabled, setWebShareViewerEnabled, stopWebShareViewerPlayback, getWebShareHostState, initWebShareTrust, startWebShareHost, withActiveMdnsUrl } from "../web-share-host";
 import { getWebShareManagementClient, type WebShareManagementClient } from "../web-share-management";
 import { getHostCacheStatus, setHostCacheSize } from "../web-share-host-cache-service";
-import { getRemoteControlStatus, setRemoteControlAllowed } from "../remote-control";
+import { getRemoteControlStatus, getRemoteHosts, refreshRemoteHosts, setRemoteControlAllowed } from "../remote-control";
 import { getSharingActivity } from "../sharing-dashboard";
 import { errorMessage, type IpcContext } from "./shared";
 
@@ -270,6 +270,10 @@ export function registerSharingIpcHandlers(
   handleTrusted("lumex:getWebShareHostCache", () => getHostCacheStatus());
   handleTrusted("lumex:setWebShareHostCache", (_event, sizeGb: unknown) => setHostCacheSize(sizeGb));
   handleTrusted("lumex:getRemoteControl", () => getRemoteControlStatus());
+  handleTrusted("lumex:getRemoteSharing", async () => {
+    await refreshRemoteHosts();
+    return getRemoteHosts();
+  });
   handleTrusted("lumex:setRemoteControlAllowed", (_event, allowed: unknown) => setRemoteControlAllowed(allowed));
   handleTrusted("lumex:getSharingActivity", () => getSharingActivity());
   handleTrusted("lumex:getDlnaSettings", () => getDlnaSettings());
