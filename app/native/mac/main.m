@@ -2086,6 +2086,8 @@ static SEL editingShortcut(NSEvent *event) {
             // mpv's own bindings skip 5 s for a key press; joined ones must match.
             if ([weakKeySelf joinSkip:[key isEqualToString:@"LEFT"] ? -5 : 5]) return nil;
         }
+        // mpv binds 1-8 to contrast, brightness, gamma and saturation, which Lumex has no control to undo.
+        if (key.length == 1 && [key characterAtIndex:0] >= '1' && [key characterAtIndex:0] <= '8') return nil;
         if (key.length) {
             [weakKeySelf command:@[@"keypress", key]];
             return nil;

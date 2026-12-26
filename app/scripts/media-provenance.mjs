@@ -593,69 +593,9 @@ export function selectMpvRelease(releaseData) {
   };
 }
 
-function normalizeLatestFfmpeg(latestFfmpeg) {
-  if (Array.isArray(latestFfmpeg)) {
-    return selectLatestFfmpegTag(latestFfmpeg);
-  }
-  if (typeof latestFfmpeg === "string") {
-    const parsed = parseFfmpegVersion(latestFfmpeg);
-    if (!parsed) throw new Error(`Invalid latest FFmpeg version: ${latestFfmpeg}`);
-    return {
-      tag: parsed.raw.startsWith("n") ? parsed.raw : `n${parsed.version}`,
-      version: parsed.version,
-      tarballUrl: `https://ffmpeg.org/releases/ffmpeg-${parsed.version}.tar.xz`,
-    };
-  }
-  if (latestFfmpeg && typeof latestFfmpeg === "object") {
-    const rawVersion = latestFfmpeg.version || latestFfmpeg.tag;
-    const parsed = parseFfmpegVersion(String(rawVersion));
-    if (!parsed) throw new Error(`Invalid latest FFmpeg version: ${rawVersion}`);
-    return {
-      tag: latestFfmpeg.tag || `n${parsed.version}`,
-      version: parsed.version,
-      tarballUrl:
-        latestFfmpeg.tarballUrl ||
-        latestFfmpeg.url ||
-        `https://ffmpeg.org/releases/ffmpeg-${parsed.version}.tar.xz`,
-    };
-  }
-  return null;
-}
-
-function normalizeLatestLibmpv(latestLibmpv) {
-  if (typeof latestLibmpv === "string") {
-    return {
-      tag: latestLibmpv.trim(),
-      url: `https://github.com/shinchiro/mpv-winbuild-cmake/releases/tag/${latestLibmpv.trim()}`,
-      asset: null,
-      downloadUrl: null,
-      mpvCommit: null,
-      mpvSource: null,
-      sha256: null,
-    };
-  }
-  if (latestLibmpv && typeof latestLibmpv === "object") {
-    if ("tag_name" in latestLibmpv) {
-      return selectLibmpvRelease(latestLibmpv);
-    }
-    if (!latestLibmpv.tag) return null;
-    return {
-      tag: String(latestLibmpv.tag).trim(),
-      url:
-        latestLibmpv.url ||
-        `https://github.com/shinchiro/mpv-winbuild-cmake/releases/tag/${latestLibmpv.tag}`,
-      asset: latestLibmpv.asset || null,
-      downloadUrl: latestLibmpv.downloadUrl || null,
-      mpvCommit: latestLibmpv.mpvCommit || null,
-      mpvSource: latestLibmpv.mpvSource || null,
-      sha256: latestLibmpv.sha256 || null,
-    };
-  }
-  return null;
-}
-
 /**
  * Compare pinned FFmpeg and libmpv versions against upstream releases.
+ * `latestFfmpeg` comes from selectLatestFfmpegTag, `latestLibmpv` from selectLibmpvRelease.
  */
 export function compareMediaVersions({
   pinned,
@@ -672,14 +612,11 @@ export function compareMediaVersions({
     throw new Error("pinned.libmpv.tag is required");
   }
 
-  const normalizedFfmpeg = normalizeLatestFfmpeg(latestFfmpeg);
-  const normalizedLibmpv = normalizeLatestLibmpv(latestLibmpv);
-
-  const ffmpegCmp = normalizedFfmpeg
-    ? compareSemver(pinned.ffmpeg.version, normalizedFfmpeg.version)
+  const ffmpegCmp = latestFfmpeg
+    ? compareSemver(pinned.ffmpeg.version, latestFfmpeg.version)
     : null;
-  const libmpvCmp = normalizedLibmpv
-    ? compareDateTag(pinned.libmpv.tag, normalizedLibmpv.tag)
+  const libmpvCmp = latestLibmpv
+    ? compareDateTag(pinned.libmpv.tag, latestLibmpv.tag)
     : null;
 
   const ffmpegOutdated = ffmpegCmp !== null && ffmpegCmp < 0;
@@ -750,25 +687,25 @@ export function compareMediaVersions({
     checkErrors,
     ffmpeg: {
       current: pinned.ffmpeg.version,
-      latest: normalizedFfmpeg?.version ?? null,
+      latest: latestFfmpeg?.version ?? null,
       outdated: ffmpegOutdated,
       comparison: ffmpegCmp,
       currentSha256: pinned.ffmpeg.sha256 ?? null,
-      latestTag: normalizedFfmpeg?.tag ?? null,
-      latestUrl: normalizedFfmpeg?.tarballUrl ?? null,
+      latestTag: latestFfmpeg?.tag ?? null,
+      latestUrl: latestFfmpeg?.tarballUrl ?? null,
     },
     libmpv: {
       current: pinned.libmpv.tag,
-      latest: normalizedLibmpv?.tag ?? null,
+      latest: latestLibmpv?.tag ?? null,
       outdated: libmpvOutdated,
       comparison: libmpvCmp,
       currentAsset: pinned.libmpv.asset ?? null,
       currentSha256: pinned.libmpv.sha256 ?? null,
-      latestAsset: normalizedLibmpv?.asset ?? null,
-      latestUrl: normalizedLibmpv?.downloadUrl ?? normalizedLibmpv?.url ?? null,
-      latestReleaseUrl: normalizedLibmpv?.url ?? null,
-      latestMpvCommit: normalizedLibmpv?.mpvCommit ?? null,
-      latestSha256: normalizedLibmpv?.sha256 ?? null,
+      latestAsset: latestLibmpv?.asset ?? null,
+      latestUrl: latestLibmpv?.downloadUrl ?? latestLibmpv?.url ?? null,
+      latestReleaseUrl: latestLibmpv?.url ?? null,
+      latestMpvCommit: latestLibmpv?.mpvCommit ?? null,
+      latestSha256: latestLibmpv?.sha256 ?? null,
     },
   };
 }
