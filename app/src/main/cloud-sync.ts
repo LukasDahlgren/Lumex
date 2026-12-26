@@ -14,7 +14,9 @@ import {
   hasLocalWatchlistSyncData,
 } from "./watchlist-store";
 import { startDriveActivitySync, stopDriveActivitySync, syncDriveActivityNow } from "./drive-activity";
+import { startRemoteControl, stopRemoteControl } from "./remote-control";
 import {
+  getTransferSyncDeviceInfo,
   refreshTransferSyncOnFocus,
   startTransferSync,
   stopTransferSync,
@@ -376,6 +378,7 @@ export function startCloudSync(changed: (change?: CloudChange) => void): void {
     startPlaybackDiagnosticUpload({ url, token, filename: dataFile(`playback-outbox-${scope}.json`) });
     startDriveActivitySync({ url, token, filename: dataFile(`drive-activity-outbox-${scope}.json`) });
     startTransferSync({ url, token });
+    startRemoteControl({ url, token, ...getTransferSyncDeviceInfo() });
     setSyncSink((endpoint, payload, immediate) => engine!.enqueue(endpoint, payload, immediate));
     engine.start();
   } catch (err) {
@@ -389,5 +392,6 @@ export function stopCloudSync(): void {
   configureSharedCache();
   stopDriveActivitySync();
   stopTransferSync();
+  stopRemoteControl();
   engine?.stop();
 }

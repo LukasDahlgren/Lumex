@@ -1,5 +1,6 @@
 /**
- * The macOS menu bar panel: sharing switches and live streams under the Lumex menu bar icon.
+ * The macOS menu bar panel: sharing switches and live streams under the Lumex menu bar icon, for this
+ * computer or another one that allows it (remote-control.ts).
  * Its window has its own small preload, and only its own page may use these channels.
  */
 import path from "node:path";
@@ -11,6 +12,7 @@ import { isAllowedRendererUrl } from "./ipc";
 import type { SharingController } from "./ipc/sharing";
 import { errorMessage } from "./ipc/shared";
 import { resolveDisplay } from "./media-title";
+import { getRemoteHosts, refreshRemoteHosts, sendRemoteAction, type RemoteAction } from "./remote-control";
 import { getSharingActivity } from "./sharing-dashboard";
 import { buildSharingPanelState, parseSharingPanelAction, type PanelMovie } from "./sharing-panel-state";
 import { getDriveLibraryEntry, getLocalLibraryItemsWithStatus, lookupMetaCached } from "./store";
@@ -21,6 +23,7 @@ const MIN_HEIGHT = 120;
 const MAX_HEIGHT = 640;
 const MARGIN = 8;
 const REFRESH_MS = 1000;
+const REMOTE_REFRESH_MS = 2000;
 /** Clicking the icon blurs the open panel first; that click must close it, not open it again. */
 const REOPEN_GUARD_MS = 250;
 const MOVIE_CACHE_MS = 30_000;
@@ -35,6 +38,10 @@ export interface SharingPanelDependencies {
 let deps: SharingPanelDependencies | null = null;
 let panel: BrowserWindow | null = null;
 let refreshTimer: NodeJS.Timeout | null = null;
+let remoteTimer: NodeJS.Timeout | null = null;
+/** The computer the panel shows; "" is this one. */
+let computer = "";
+const remoteBusy = new Set<string>();
 let hiddenAt = 0;
 let channelsReady = false;
 const busy = new Set<SharingPanelSwitch>();
@@ -62,7 +69,8 @@ function movieFor(relPath: string): PanelMovie | null {
   return movie;
 }
 
-function currentState(): SharingPanelState {
+/** Sharing on this computer. The remote control host reports it too. */
+export function getLocalSharing(): SharingPanelState {
   return buildSharingPanelState({
     activity: getSharingActivity(),
     dlna: getDlnaState(),
@@ -73,6 +81,31 @@ function currentState(): SharingPanelState {
   });
 }
 
+function currentState(): SharingPanelState {
+  const hosts = getRemoteHosts();
+  const computers = hosts.map((h) => ({ id: h.deviceId, name: h.deviceName }));
+  const remote = hosts.find((h) => h.deviceId === computer);
+  if (!remote) {
+    computer = "";
+    return { ...getLocalSharing(), computers };
+  }
+  const { switches, streams, bitsPerSecond } = remote;
+  const withBusy = (name: SharingPanelSwitch) =>
+    ({ ...switches[name], busy: switches[name].busy || remoteBusy.has(`${computer}:${name}`) });
+  return {
+    computers,
+    computer,
+    switches: { browser: withBusy("browser"), tv: withBusy("tv"), dlna: withBusy("dlna") },
+    pending: [],
+    streams,
+    bitsPerSecond,
+  };
+}
+
+function refreshRemote(): void {
+  void refreshRemoteHosts().then(pushState, () => undefined);
+}
+
 function pushState(): void {
   if (panel && !panel.isDestroyed() && panel.isVisible()) panel.webContents.send("lumex-panel:state", currentState());
 }
@@ -80,6 +113,8 @@ function pushState(): void {
 function stopRefreshing(): void {
   if (refreshTimer) clearInterval(refreshTimer);
   refreshTimer = null;
+  if (remoteTimer) clearInterval(remoteTimer);
+  remoteTimer = null;
   movies.clear();
 }
 
@@ -104,14 +139,34 @@ async function setSwitch(controller: SharingController, name: SharingPanelSwitch
   }
 }
 
+/** Runs a switch change or a stream stop on this computer, for the panel or for a remote computer. */
+export async function runSharingAction(controller: SharingController, action: RemoteAction): Promise<SharingPanelActionResult> {
+  if (action.type === "switch") return setSwitch(controller, action.name, action.on);
+  controller.stopBrowserStream(action.playbackId);
+  return { ok: true };
+}
+
+async function runRemoteAction(deviceId: string, action: RemoteAction): Promise<SharingPanelActionResult> {
+  const key = action.type === "switch" ? `${deviceId}:${action.name}` : "";
+  if (key) remoteBusy.add(key);
+  pushState();
+  try {
+    return await sendRemoteAction(deviceId, action);
+  } finally {
+    remoteBusy.delete(key);
+    pushState();
+  }
+}
+
 async function act(action: SharingPanelAction): Promise<SharingPanelActionResult> {
   const controller = deps?.getController();
   if (!deps || !controller) return { ok: false, message: "Lumex is still starting." };
   switch (action.type) {
     case "switch":
-      return setSwitch(controller, action.name, action.on);
     case "stop-stream":
-      controller.stopBrowserStream(action.playbackId);
+      return computer ? runRemoteAction(computer, action) : runSharingAction(controller, action);
+    case "choose-computer":
+      computer = action.id;
       break;
     case "answer-tv":
       controller.respondDlnaDevice(action.ip, action.decision);
@@ -145,10 +200,12 @@ function registerChannels(): void {
     if (!isPanelSender(event)) throw new Error("Untrusted IPC sender");
     return currentState();
   });
-  ipcMain.handle("lumex-panel:act", async (event, raw: unknown): Promise<SharingPanelActionResult> => {
+  ipcMain.handle("lumex-panel:act", async (event, raw: unknown, shown: unknown): Promise<SharingPanelActionResult> => {
     if (!isPanelSender(event)) throw new Error("Untrusted IPC sender");
     const action = parseSharingPanelAction(raw);
     if (!action) return { ok: false, message: "Unknown action." };
+    // The other computer can drop off between drawing the panel and the click.
+    if (currentState().computer !== shown) return { ok: false, message: "That computer is not available right now." };
     try {
       return await act(action);
     } catch (err) {
@@ -231,6 +288,8 @@ export function toggleSharingPanel(icon: Rectangle, dependencies: SharingPanelDe
   stopRefreshing();
   pushState();
   refreshTimer = setInterval(pushState, REFRESH_MS);
+  refreshRemote();
+  remoteTimer = setInterval(refreshRemote, REMOTE_REFRESH_MS);
 }
 
 export function destroySharingPanel(): void {

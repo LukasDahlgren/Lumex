@@ -66,7 +66,8 @@ import { setPlaybackDiagnosticVersion } from "./playback-diagnostics";
 import { lastPlaybackRequestAt } from "./playback-trace";
 import { diagnosticLog } from "./diagnostic-log";
 import { createTray, destroyTray, refreshTrayMenu, resolveIconPath, updateTrayBrowserShare, updateTrayTooltip } from "./tray";
-import { destroySharingPanel, toggleSharingPanel } from "./sharing-panel";
+import { registerRemoteControlHost } from "./remote-control";
+import { destroySharingPanel, getLocalSharing, runSharingAction, toggleSharingPanel } from "./sharing-panel";
 import { checkForUpdates, initAutoUpdater, stopAutoUpdater } from "./updater";
 import { protectWindowsStartupPaths } from "./windows-private-paths";
 
@@ -1229,6 +1230,8 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv)) {
           },
         },
       ));
+      const controller = sharingController;
+      registerRemoteControlHost({ getSharing: getLocalSharing, act: (action) => runSharingAction(controller, action) });
       if (SMOKE_SCREENSHOT_PATH) {
         showMainWindow();
       }

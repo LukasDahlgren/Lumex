@@ -1,7 +1,7 @@
 /** Turns live sharing activity into the menu bar panel's view. Pure, so it can be tested without Electron. */
 import type { DlnaState, SharingActivity, SharingActivityClient } from "../shared/types";
 import type { WebShareState } from "../shared/web-share-protocol";
-import type { SharingPanelAction, SharingPanelState, SharingPanelStream, SharingPanelSwitch } from "../shared/sharing-panel";
+import type { RemoteHostSharing, SharingPanelAction, SharingPanelState, SharingPanelStream, SharingPanelSwitch } from "../shared/sharing-panel";
 
 export interface PanelMovie {
   title: string;
@@ -103,6 +103,8 @@ export function buildSharingPanelState(input: SharingPanelInput): SharingPanelSt
     if (stream) streams.push(stream);
   }
   return {
+    computers: [],
+    computer: "",
     switches: {
       browser: { on: browserOn, busy: busy.has("browser") },
       tv: { on: web.running, busy: busy.has("tv"), ...(web.error ? { error: web.error } : {}) },
@@ -119,6 +121,57 @@ export function buildSharingPanelState(input: SharingPanelInput): SharingPanelSt
   };
 }
 
+const DEVICE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const DELIVERIES = new Set(["direct", "remux", "transcode"]);
+
+const record = (raw: unknown): Record<string, unknown> =>
+  (raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {});
+const text = (raw: unknown, max = 300): string => (typeof raw === "string" ? raw.slice(0, max) : "");
+const amount = (raw: unknown): number => (typeof raw === "number" && Number.isFinite(raw) && raw > 0 ? raw : 0);
+
+function parseStream(raw: unknown): SharingPanelStream | null {
+  const s = record(raw);
+  const { source } = s;
+  if (!text(s.id) || !DELIVERIES.has(text(s.delivery)) || (source !== "browser" && source !== "tv" && source !== "dlna")) return null;
+  const optional = Object.fromEntries((["resolution", "hdr", "target", "playbackId"] as const)
+    .flatMap((key) => (text(s[key]) ? [[key, text(s[key])]] : [])));
+  return {
+    id: text(s.id),
+    source,
+    title: text(s.title) || "Movie",
+    device: text(s.device),
+    status: text(s.status),
+    delivery: s.delivery as SharingPanelStream["delivery"],
+    ...optional,
+    bitsPerSecond: amount(s.bitsPerSecond),
+    ...(typeof s.positionSec === "number" ? { positionSec: amount(s.positionSec) } : {}),
+    ...(amount(s.durationSec) ? { durationSec: amount(s.durationSec) } : {}),
+  };
+}
+
+/** What the sync server says about the owner's other computers, reduced to the fields the panel uses. */
+export function parseRemoteHosts(raw: unknown): RemoteHostSharing[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((item) => {
+    const { deviceId, deviceName, state: rawState } = record(item);
+    if (typeof deviceId !== "string" || !DEVICE_ID_RE.test(deviceId)) return [];
+    const state = record(rawState);
+    const switchState = (name: SharingPanelSwitch) => {
+      const s = record(record(state.switches)[name]);
+      return { on: s.on === true, busy: s.busy === true, ...(text(s.error) ? { error: text(s.error) } : {}) };
+    };
+    return [{
+      deviceId,
+      deviceName: text(deviceName, 80) || "Another computer",
+      switches: { browser: switchState("browser"), tv: switchState("tv"), dlna: switchState("dlna") },
+      streams: (Array.isArray(state.streams) ? state.streams : []).flatMap((s) => parseStream(s) ?? []),
+      bitsPerSecond: amount(state.bitsPerSecond),
+      results: (Array.isArray(state.results) ? state.results : []).map(record)
+        .map((r) => ({ id: text(r.id), ok: r.ok === true, ...(text(r.message) ? { message: text(r.message) } : {}) })),
+    }];
+  });
+}
+
 /** The panel is its own page, so what it sends is checked before anything acts on it. */
 export function parseSharingPanelAction(raw: unknown): SharingPanelAction | null {
   if (!raw || typeof raw !== "object") return null;
@@ -133,6 +186,8 @@ export function parseSharingPanelAction(raw: unknown): SharingPanelAction | null
     case "answer-tv":
       return typeof a.ip === "string" && (a.decision === "allow-once" || a.decision === "remember" || a.decision === "block")
         ? { type: "answer-tv", ip: a.ip, decision: a.decision } : null;
+    case "choose-computer":
+      return typeof a.id === "string" && (a.id === "" || DEVICE_ID_RE.test(a.id)) ? { type: "choose-computer", id: a.id } : null;
     case "open-sharing":
     case "open-lumex":
     case "quit":

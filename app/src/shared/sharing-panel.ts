@@ -22,7 +22,22 @@ export interface SharingPanelStream {
   playbackId?: string;
 }
 
+/** Another computer that allows control, as it last reported itself. */
+export interface RemoteHostSharing {
+  deviceId: string;
+  deviceName: string;
+  switches: SharingPanelState["switches"];
+  streams: SharingPanelStream[];
+  bitsPerSecond: number;
+  /** How its latest commands went. */
+  results: Array<{ id: string; ok: boolean; message?: string }>;
+}
+
 export interface SharingPanelState {
+  /** Other computers that can be controlled. The panel shows a picker when there are any. */
+  computers: Array<{ id: string; name: string }>;
+  /** The computer shown now; "" is this one. */
+  computer: string;
   switches: Record<SharingPanelSwitch, { on: boolean; busy: boolean; error?: string }>;
   pairingCode?: string;
   /** TVs waiting for approval. */
@@ -35,6 +50,7 @@ export type SharingPanelAction =
   | { type: "switch"; name: SharingPanelSwitch; on: boolean }
   | { type: "stop-stream"; playbackId: string }
   | { type: "answer-tv"; ip: string; decision: "allow-once" | "remember" | "block" }
+  | { type: "choose-computer"; id: string }
   | { type: "open-sharing" }
   | { type: "open-lumex" }
   | { type: "quit" };
@@ -46,7 +62,8 @@ export interface SharingPanelActionResult {
 
 export interface SharingPanelBridge {
   getState: () => Promise<SharingPanelState>;
-  act: (action: SharingPanelAction) => Promise<SharingPanelActionResult>;
+  /** `computer` is the one the panel showed when it was clicked. */
+  act: (action: SharingPanelAction, computer: string) => Promise<SharingPanelActionResult>;
   setHeight: (height: number) => void;
   onState: (cb: (state: SharingPanelState) => void) => void;
 }

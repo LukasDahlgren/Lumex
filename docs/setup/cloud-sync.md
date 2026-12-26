@@ -24,6 +24,15 @@ Only set this up if you want to share that library metadata across multiple comp
 
 Keep the token private. You can also set `LUMEX_SYNC_URL` and `LUMEX_SYNC_TOKEN`, which override the file. Development builds and the browser UI also read the repository-root configuration.
 
+## Control sharing on another computer
+
+On the computer that shares, open **Sharing** and choose **Allow control** under **Control from your Mac**. The Lumex menu bar panel on your Mac then lists that computer while Lumex runs there. From the panel you can turn its browser access, TV access and DLNA on or off, and see or stop its streams.
+
+- Both computers need the same sync server, with `server/` redeployed at this version or later.
+- Permission is stored only on the computer that gives it. After that, anyone holding your sync token can control its sharing, so keep the token private.
+- While control is allowed, that computer sends its sharing switches and the titles being watched to your sync server. The server keeps only the latest report and deletes it when you choose **Stop allowing**.
+- Browser access still needs its gateway and password set up on that computer.
+
 ## Library and playback behavior
 
 - Use **Library → Sync Library from Cloud** or a CLI `--refresh` to discover remote changes. Background sync exchanges library and app state with your sync server on its own schedule. It reuses cached state and fetches updated sections.

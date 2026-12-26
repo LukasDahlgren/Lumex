@@ -71,7 +71,7 @@ test("only well-formed panel actions are accepted", () => {
   ]) assert.equal(parseSharingPanelAction(bad), null);
 });
 
-function loadPanel(controller) {
+function loadPanel(controller, remote = { hosts: [], sent: [] }) {
   const handlers = new Map();
   const windows = [];
   class BrowserWindow {
@@ -106,6 +106,7 @@ function loadPanel(controller) {
     "./hdr": { movieHdr: () => null },
     "./ipc": { isAllowedRendererUrl: (url, file) => url.startsWith("file:") && url.endsWith(path.basename(file)) },
     "./media-title": {}, "./store": {},
+    "./remote-control": { getRemoteHosts: () => remote.hosts, refreshRemoteHosts: async () => {}, sendRemoteAction: async (...args) => { remote.sent.push(args); return { ok: true }; } },
     "./sharing-dashboard": { getSharingActivity: () => activity() },
     "./web-share-host": { getWebShareHostState: () => ({ running: false, urls: [], devices: [] }), isWebShareViewerEnabled: () => false },
   };
@@ -143,12 +144,36 @@ test("only the panel's own page may act, and a failure comes back as a message",
     const act = p.handlers.get("lumex-panel:act");
     const { webContents } = p.windows[0];
     const own = { sender: webContents, senderFrame: webContents.mainFrame };
-    await assert.rejects(act({ sender: {}, senderFrame: webContents.mainFrame }, { type: "quit" }), /Untrusted/);
-    await assert.rejects(act({ sender: webContents, senderFrame: { url: "file:///sharing-panel.html" } }, { type: "quit" }), /Untrusted/);
-    assert.deepEqual(await act(own, { type: "switch", name: "browser", on: true }), { ok: false, message: "Set a password first." });
+    await assert.rejects(act({ sender: {}, senderFrame: webContents.mainFrame }, { type: "quit" }, ""), /Untrusted/);
+    await assert.rejects(act({ sender: webContents, senderFrame: { url: "file:///sharing-panel.html" } }, { type: "quit" }, ""), /Untrusted/);
+    assert.deepEqual(await act(own, { type: "switch", name: "browser", on: true }, ""), { ok: false, message: "Set a password first." });
     assert.deepEqual(calls, [true]);
-    assert.deepEqual(await act(own, { type: "switch", name: "dlna", on: true }), { ok: false, message: "Bad name." });
+    assert.deepEqual(await act(own, { type: "switch", name: "dlna", on: true }, ""), { ok: false, message: "Bad name." });
     assert.equal(p.windows[0].sent.at(-1).switches.dlna.busy, false, "a failed change releases its switch");
+  } finally {
+    p.destroySharingPanel();
+  }
+});
+
+test("a click reaches the computer it was made for, never this one in its place", async () => {
+  const local = [];
+  const remote = { sent: [], hosts: [{
+    deviceId: "pc", deviceName: "Windows PC", streams: [], bitsPerSecond: 0, results: [],
+    switches: { browser: { on: true, busy: false }, tv: { on: false, busy: false }, dlna: { on: false, busy: false } },
+  }] };
+  const p = loadPanel({ setDlnaRunning: (on) => local.push(on) }, remote);
+  try {
+    p.open();
+    const { webContents } = p.windows[0];
+    const act = (action, computer) => p.handlers.get("lumex-panel:act")({ sender: webContents, senderFrame: webContents.mainFrame }, action, computer);
+    const turnOn = { type: "switch", name: "dlna", on: true };
+    await act({ type: "choose-computer", id: "pc" }, "");
+    assert.equal(p.windows[0].sent.at(-1).switches.browser.on, true, "shows the other computer");
+    await act(turnOn, "pc");
+    assert.deepEqual([remote.sent, local], [[["pc", turnOn]], []]);
+    remote.hosts = [];
+    assert.equal((await act(turnOn, "pc")).ok, false);
+    assert.deepEqual(local, [], "the other computer went away before the click");
   } finally {
     p.destroySharingPanel();
   }

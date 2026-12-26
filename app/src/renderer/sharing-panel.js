@@ -42,7 +42,7 @@ function deliveryText(s) {
 async function act(action) {
   actionError = "";
   try {
-    const result = await api.act(action);
+    const result = await api.act(action, lastState?.computer ?? "");
     if (!result.ok) actionError = result.message || "That did not work.";
   } catch (err) {
     actionError = err?.message || "That did not work.";
@@ -106,6 +106,14 @@ function createPendingRow(tv) {
   return row;
 }
 
+function createComputer(computer) {
+  const btn = el("button", "sp-computer", computer.name);
+  btn.type = "button";
+  btn.setAttribute("role", "radio");
+  btn.addEventListener("click", () => void act({ type: "choose-computer", id: computer.id }));
+  return btn;
+}
+
 /** Keeps existing rows in place, so a refresh never drops focus or a click. */
 function syncRows(list, items, keyOf, create, update) {
   const old = new Map([...list.children].filter((n) => n.dataset.key).map((n) => [n.dataset.key, n]));
@@ -120,7 +128,12 @@ function syncRows(list, items, keyOf, create, update) {
 }
 
 function render(state) {
+  // An error belongs to the computer it happened on.
+  if (lastState && lastState.computer !== state.computer && state.computers.some((c) => c.id === lastState.computer)) actionError = "";
   lastState = state;
+  $("computers").hidden = !state.computers.length;
+  syncRows($("computers"), [{ id: "", name: "This Mac" }, ...state.computers], (c) => `computer:${c.id}`, createComputer,
+    (btn, c) => btn.setAttribute("aria-checked", String(c.id === state.computer)));
   for (const node of switches) {
     const name = node.dataset.switch;
     const { on, busy } = state.switches[name];
@@ -141,6 +154,8 @@ function render(state) {
     $("streams").replaceChildren(el("p", "sp-empty", "Nobody is watching right now."));
   }
   setText($("totalRate"), state.streams.length ? formatRate(state.bitsPerSecond) : "");
+  // These act on this computer, which would be easy to misread under another one's name.
+  for (const name of ["open-sharing", "quit"]) document.querySelector(`[data-action="${name}"]`).hidden = Boolean(state.computer);
   api.setHeight($("panel").scrollHeight);
 }
 

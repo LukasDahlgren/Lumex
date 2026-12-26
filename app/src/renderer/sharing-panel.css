@@ -19,6 +19,26 @@
 .sp-head h1 { margin: 0; font-size: 14px; font-weight: 600; }
 .sp-rate { color: var(--text-2); font: 11px var(--font-mono); }
 
+.sp-computers { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 10px 8px; }
+.sp-computers[hidden] { display: none; }
+.sp-computer {
+  max-width: 100%;
+  overflow: hidden;
+  padding: 4px 8px;
+  border: 1px solid var(--pop-border);
+  border-radius: var(--pop-control-radius);
+  background: none;
+  color: var(--text-2);
+  font: inherit;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: default;
+  outline: none;
+}
+.sp-computer:hover,
+body.keyboard-nav .sp-computer:focus-visible { background: var(--pop-hover); color: var(--text); }
+.sp-computer[aria-checked="true"] { border-color: var(--text-2); color: var(--text); }
+
 .sp-switches { padding: 0 4px 4px; }
 .sp-switch {
   display: flex;
