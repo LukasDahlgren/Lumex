@@ -117,7 +117,7 @@
         ${choice("choose-local", "local", "Use local files only", "Add videos or folders from this computer. No account or rclone needed.")}
         ${choice("choose-cloud", "cloud", "Connect encrypted cloud storage", `Stream from an rclone crypt remote (<code class="setup-mono">${escapeHtml(remote())}</code>) on any provider rclone supports.`)}
       </div>
-      <p class="folder-hint">You can reopen this from <strong>Settings → Playback</strong> at any time.</p>`, "");
+      <p class="folder-hint">You can reopen this from <strong>Settings → Cloud storage</strong> at any time.</p>`, "");
   }
 
   async function renderRclone(token) {

@@ -1425,6 +1425,7 @@ function openEmbeddedPlayer(item, startSec, tapAt = Date.now()) {
     posterUrl: item.poster,
     delivery: item.delivery,
     badges: [...item.badges],
+    originalLanguage: item.originalLanguage,
   };
   const preload = detailPreloader.claimForPlay(movie.id, startSec);
   // The player times its start-up from this tap (stream log "sinceTapMs").

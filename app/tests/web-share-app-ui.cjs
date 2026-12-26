@@ -507,6 +507,7 @@ test("Play on a Player device opens a fullscreen frame inside the click", () => 
   assert.doesNotMatch(fn, /\bawait\b/, "no await before requesting fullscreen");
   assert.match(fn, /frame\.allow = "autoplay; fullscreen"/);
   assert.ok(fn.indexOf("frame.lumexInitialMovie = movie;") < fn.indexOf("document.body.append(frame);"));
+  assert.match(fn, /originalLanguage: item\.originalLanguage,/, "the player needs it to list original-language tracks");
   assert.match(fn, /searchParams\.set\("movieId", movie\.id\)/);
   assert.deepEqual([...fn.matchAll(/searchParams\.set\("([^"]+)"/g)].map((match) => match[1]), ["movieId", "startSec"]);
   assert.match(fn, /frame\.requestFullscreen\?\.\(\)/);

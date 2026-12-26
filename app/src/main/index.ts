@@ -628,9 +628,7 @@ function buildApplicationMenu(): Menu {
               {
                 label: "Check for Updates...",
                 click: () => {
-                  if (SMOKE_SCREENSHOT_PATH) {
-        showMainWindow();
-      }
+                  showMainWindow();
                   void checkForUpdates(true);
                 },
               },
@@ -681,9 +679,7 @@ function buildApplicationMenu(): Menu {
               {
                 label: "Check for Updates...",
                 click: () => {
-                  if (SMOKE_SCREENSHOT_PATH) {
-        showMainWindow();
-      }
+                  showMainWindow();
                   void checkForUpdates(true);
                 },
               },

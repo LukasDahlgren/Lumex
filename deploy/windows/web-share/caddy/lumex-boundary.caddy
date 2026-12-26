@@ -48,7 +48,7 @@
 	  <meta charset="utf-8">
 	  <meta name="viewport" content="width=device-width, initial-scale=1">
 	  <meta name="color-scheme" content="dark">
-	  <title>Lumex · Browser access unavailable</title>
+	  <title>Lumex Â· Browser access unavailable</title>
 	  <style>
 	    * { box-sizing: border-box; }
 	    body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px; background: #101010; color: #f0f0f0; font: 15px/1.6 system-ui, sans-serif; }
@@ -177,7 +177,8 @@
 				{path} == "/api/playback" ||
 				{path} == "/api/favorite" ||
 				{path} == "/api/watchlist" ||
-				{path} == "/api/tracks"
+				{path} == "/api/tracks" ||
+				{path} == "/api/prefetch"
 			)) ||
 			(({method} == "GET" || {method} == "HEAD") &&
 				{path}.matches("^/s/[A-Za-z0-9_-]{16,128}/(media|file)/[A-Za-z0-9_-]{1,128}$")

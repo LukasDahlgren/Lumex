@@ -2346,16 +2346,7 @@
     applyReducedMotion(api.pref("reducedMotion", defaultReducedMotion));
     // The IndexedDB backup brings back saved computers when the TV dropped localStorage.
     api.restoreSettings().then(function () {
-      document.addEventListener("visibilitychange", function () {
-      if (document.hidden) {
-        stopDetailBackdropRotation();
-      } else {
-        scheduleDetailBackdropRotation();
-        refreshSyncedLibrary();
-      }
-    });
-
-    applyReducedMotion(api.pref("reducedMotion", defaultReducedMotion));
+      applyReducedMotion(api.pref("reducedMotion", defaultReducedMotion));
       if (api.listHosts().length) start();
       else showSetup(api.droppedOutsideHost ? LAN_ONLY + " Then pair again." : "");
     });

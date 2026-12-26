@@ -31,6 +31,7 @@ const ROUTES = [
   { methods: ["POST"], re: /^\/api\/playback$/, kind: "api-post", activity: false },
   { methods: ["POST"], re: /^\/api\/(?:favorite|watchlist)$/, kind: "api-post", activity: true },
   { methods: ["POST"], re: /^\/api\/tracks$/, kind: "api-post", activity: true },
+  { methods: ["POST"], re: /^\/api\/prefetch$/, kind: "api-post", activity: true },
   { methods: ["GET", "HEAD"], re: new RegExp(`^/s/${STREAM_TOKEN}/(?:media|file)/${ID}$`), kind: "media", activity: true },
   { methods: ["GET"], re: new RegExp(`^/s/${STREAM_TOKEN}/hls/${ID}/${HLS_SUB}$`), kind: "media", activity: true, query: HLS_QUERY },
   { methods: ["GET"], re: new RegExp(`^/s/${STREAM_TOKEN}/subs/${ID}/[A-Za-z0-9_-]{1,32}\\.(?:vtt|pgs)$`), kind: "media", activity: true, query: ["page"] },

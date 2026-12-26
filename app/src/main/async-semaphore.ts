@@ -7,17 +7,19 @@ export class AsyncSemaphore {
 
   async run<T>(fn: () => Promise<T>): Promise<T> {
     if (this.active >= this.maxConcurrency) {
+      // The finishing task hands over its slot, so `active` already counts this one.
       await new Promise<void>((resolve) => {
         this.queue.push(resolve);
       });
+    } else {
+      this.active += 1;
     }
-    this.active += 1;
     try {
       return await fn();
     } finally {
-      this.active -= 1;
       const next = this.queue.shift();
       if (next) next();
+      else this.active -= 1;
     }
   }
 }

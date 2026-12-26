@@ -242,6 +242,27 @@ test("track choices forward exactly {movieId, audioTrackId} or {movieId, subtitl
   assert.deepEqual(JSON.parse(h.fakeHost.requests.at(-1).body), { movieId: "m1", subtitleTrackId: null });
 }));
 
+test("preloads forward exactly {movieId, reason} or {movieId, cancel}, and never from a browser", () => withHarness({}, async (h) => {
+  const { jar, session } = await h.login();
+  const post = (json, headers = {}) => h.request({
+    method: "POST", path: "/api/prefetch", jar, json, headers: { origin: ORIGIN, "x-lumex-csrf": session.csrfToken, ...headers },
+  });
+  const before = h.fakeHost.requests.length;
+  for (const json of [
+    { movieId: "m1" }, { cancel: true }, { movieId: "m1", reason: "episode" }, { movieId: "m1", cancel: false },
+    { movieId: "../x", reason: "page" }, { movieId: "m1", reason: "page", cancel: true }, { movieId: "m1", reason: "page", hls: {} },
+  ]) {
+    assert.equal((await post(json)).status, 400, JSON.stringify(json));
+  }
+  assert.equal((await post({ movieId: "m1", reason: "page" }, { "x-lumex-csrf": null })).status, 403);
+  assert.equal((await post({ movieId: "m1", reason: "page" }, { "sec-fetch-dest": "empty" })).status, 403);
+  assert.equal(h.fakeHost.requests.length, before);
+  for (const json of [{ movieId: "m1", reason: "page" }, { movieId: "m1", cancel: true }]) {
+    assert.equal((await post(json)).status, 200);
+    assert.deepEqual(JSON.parse(h.fakeHost.requests.at(-1).body), json);
+  }
+}));
+
 test("logout revokes the session, closes its open stream and notifies the host", () => withHarness({}, async (h) => {
   const { jar, session } = await h.login({ rememberDevice: true });
   const stream = await h.request({ path: `/s/${TOKEN}/media/slow`, jar: new Map(jar), abortAfterHeaders: true });

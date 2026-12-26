@@ -88,8 +88,7 @@ button {
   visibility: visible;
 }
 
-body.is-playing,
-body.is-playing html {
+body.is-playing {
   background: transparent;
 }
 

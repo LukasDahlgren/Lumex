@@ -1682,12 +1682,10 @@ export class RemoteHostManager {
     }
   }
 
-  /** Cancel speculative host-side prefetching for a remote movie (or all movies). */
+  /** Cancel speculative host-side prefetching for one remote movie. The host accepts no "cancel all". */
   async cancelPrefetch(movieId?: string): Promise<void> {
-    if (!this.enabled || !this.origin || this.isDown()) return;
-    const payload: Record<string, unknown> = { cancel: true };
-    if (movieId && MOVIE_ID_RE.test(movieId)) payload.movieId = movieId;
-    void this.apiPostJson("/api/prefetch", payload).catch(() => undefined);
+    if (!this.enabled || !this.origin || this.isDown() || !movieId || !MOVIE_ID_RE.test(movieId)) return;
+    void this.apiPostJson("/api/prefetch", { movieId, cancel: true }).catch(() => undefined);
   }
 
   async setFavorite(movieId: string, on: boolean): Promise<{ ok: boolean; favorite?: boolean; error?: string }> {

@@ -605,8 +605,9 @@ export function createGateway({ config, now = () => Date.now(), logger = () => {
       return sendJson(res, c.status, { ok: false, error: c.error });
     }
     // Browsers always send Sec-Fetch-Dest over HTTPS and page scripts cannot remove it; the Lumex desktop
-    // app does not send it. Original files are for that app: a browser only gets the host's HLS.
-    if (req.headers["sec-fetch-dest"] !== undefined && /^\/s\/[^/]+\/(?:file|media)\//.test(c.path)) {
+    // app does not send it. Original files and preloading are for that app: a browser only gets the host's HLS.
+    if (req.headers["sec-fetch-dest"] !== undefined &&
+        (c.path === "/api/prefetch" || /^\/s\/[^/]+\/(?:file|media)\//.test(c.path))) {
       return sendJson(res, 403, { ok: false, error: "forbidden" });
     }
     const kind = c.route.kind;
@@ -653,9 +654,12 @@ export function createGateway({ config, now = () => Date.now(), logger = () => {
       if (!isJsonType(req)) return sendJson(res, 400, { ok: false, error: "bad_request" });
       const lease = c.path === "/api/playback";
       const tracks = c.path === "/api/tracks";
+      const prefetch = c.path === "/api/prefetch";
       const raw = await readBody(req, L.maxApiBodyBytes);
       const parsed = tracks
         ? parseExactJson(raw, ["movieId", "audioTrackId"]) ?? parseExactJson(raw, ["movieId", "subtitleTrackId"])
+        : prefetch
+        ? parseExactJson(raw, ["movieId", "reason"]) ?? parseExactJson(raw, ["movieId", "cancel"])
         : lease
         ? parseExactJson(raw, ["token", "stop"]) ?? parseExactJson(raw, ["token", "stop", "status"]) ??
           parseExactJson(raw, ["token", "stop", "status", "reportSeq"]) ??
@@ -688,6 +692,14 @@ export function createGateway({ config, now = () => Date.now(), logger = () => {
         body = Buffer.from(JSON.stringify(audio
           ? { movieId: parsed.movieId, audioTrackId: id }
           : { movieId: parsed.movieId, subtitleTrackId: id }));
+      } else if (prefetch) {
+        if (!parsed || typeof parsed.movieId !== "string" || !MOVIE_ID_RE.test(parsed.movieId) ||
+            !("reason" in parsed ? ["page", "hover"].includes(parsed.reason) : parsed.cancel === true)) {
+          return sendJson(res, 400, { ok: false, error: "bad_request" });
+        }
+        body = Buffer.from(JSON.stringify("reason" in parsed
+          ? { movieId: parsed.movieId, reason: parsed.reason }
+          : { movieId: parsed.movieId, cancel: true }));
       } else {
         if (!parsed || typeof parsed.movieId !== "string" || !MOVIE_ID_RE.test(parsed.movieId) || typeof parsed.on !== "boolean") {
           return sendJson(res, 400, { ok: false, error: "bad_request" });

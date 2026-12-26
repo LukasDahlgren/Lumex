@@ -28,7 +28,7 @@ for (const resume of [false, true]) {
     fs.copyFileSync(path.join(__dirname, "../scripts/ship.mjs"), path.join(app, "scripts/ship.mjs"));
     const pkg = {
       name: "ship-test", version: "1.0.2", private: true,
-      scripts: { build: "node --version", "test:headless:built": "node --version" },
+      scripts: { build: "node --version", "test:headless:built": "node --version", "test:sharing:built": "node --version" },
     };
     const writePackage = () => fs.writeFileSync(path.join(app, "package.json"), JSON.stringify(pkg, null, 2));
     writePackage();

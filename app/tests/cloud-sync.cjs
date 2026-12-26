@@ -581,6 +581,65 @@ test("drive activity syncs to Railway idempotently and restores 24h totals after
   assert.equal(activity.getDriveActivity().upload24h, 8192);
 });
 
+test("drive activity retries after a failure and keeps polling while idle", async (t) => {
+  const root = fixture(t);
+  const activity = require(path.join(dist, "main/drive-activity"));
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.after(() => activity.stopDriveActivitySync());
+  let online = false;
+  let calls = 0;
+  const request = async () => {
+    calls += 1;
+    if (!online) throw new Error("offline");
+    return { ok: true, json: async () => ({ acknowledged: [], buckets: [] }) };
+  };
+  const pass = async (ms) => {
+    t.mock.timers.tick(ms);
+    for (let i = 0; i < 20; i += 1) await new Promise(setImmediate);
+  };
+  activity.startDriveActivitySync({
+    url: "http://localhost", token: "fixture", request,
+    filename: path.join(root, "outbox.json"), historyFilename: path.join(root, "history.json"),
+  });
+  await pass(0);
+  assert.equal(calls, 1);
+  online = true;
+  await pass(30_000);
+  assert.equal(calls, 2, "a failed sync is retried");
+  await pass(60_000);
+  assert.equal(calls, 3, "other devices' totals are fetched while idle");
+
+  // Drive traffic waits for the next poll instead of posting every few seconds.
+  activity.recordDriveCounter("read", {}, 1000);
+  await pass(5_000);
+  assert.equal(calls, 3);
+  await pass(55_000);
+  assert.equal(calls, 4);
+});
+
+test("AsyncSemaphore never runs more than its limit, even when a task starts as another ends", async () => {
+  const { AsyncSemaphore } = require(path.join(dist, "main/async-semaphore"));
+  const gate = new AsyncSemaphore(1);
+  let running = 0;
+  let most = 0;
+  const task = async () => {
+    running += 1;
+    most = Math.max(most, running);
+    await new Promise(setImmediate);
+    running -= 1;
+  };
+  let late;
+  const first = gate.run(task);
+  const queued = gate.run(task);
+  // Runs in the gap between the first task ending and the queued one starting.
+  void first.then(() => { late = gate.run(task); });
+  await first;
+  await queued;
+  await late;
+  await gate.run(task);
+  assert.equal(most, 1);
+});
+
 test("drive activity never drops bytes: offline backlog, pre-connect bytes, and restarts", async (t) => {
   const root = fixture(t);
   const activity = require(path.join(dist, "main/drive-activity"));

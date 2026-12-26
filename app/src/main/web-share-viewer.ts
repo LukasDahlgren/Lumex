@@ -6,7 +6,8 @@
  * The catalog adapter is read-only by construction (WebShareViewerCatalog): no progress writes,
  * track memory, prefetch, owner list, Drive mutation, job or transfer callbacks exist on it. Track
  * memory is a separate service option: Web Share is for the owner, so a browser shares the desktop
- * player's per-movie audio/subtitle choice the same way it shares watch progress.
+ * player's per-movie audio/subtitle choice the same way it shares watch progress. Preloading is also a
+ * service option, used by the Lumex desktop app; the gateway refuses it from browsers.
  */
 import type { Readable } from "node:stream";
 import {
@@ -21,7 +22,7 @@ import {
 import type { MovieCopy, MovieCopyKind } from "../shared/types";
 import type { WebShareLibrary, WebShareMovieInfo, WebShareSourceVideo } from "../shared/web-share-protocol";
 import { MOVIE_ID_RE, sanitizeLibrary, sanitizeMovieInfo } from "./web-share-sanitize";
-import { parseViewerListBody, parseViewerTrackBody, roleCan } from "./web-share-viewer-policy";
+import { parseViewerListBody, parseViewerPrefetchBody, parseViewerTrackBody, roleCan } from "./web-share-viewer-policy";
 import { applyTrackNames, describeWebTrack, resolveWebTrack, type TrackMemory } from "./web-share-track-memory";
 import { ViewerListsError, type ViewerListName, type WebShareViewerLists } from "./web-share-viewer-lists";
 
@@ -231,6 +232,8 @@ export interface WebShareViewerServiceOptions {
   readTrackMemory?(movieId: string): TrackMemory | null;
   /** Remember a browser's track choice for this movie on every Lumex player. False when not found. */
   saveTrackMemory?(movieId: string, patch: TrackMemory): boolean;
+  /** Warm a movie another Lumex computer is about to play; no reason cancels it. */
+  prefetchMovie?(movieId: string, reason?: "page" | "hover"): void;
 }
 
 const LIST_FOR: Record<"favorite" | "watchlist", { list: ViewerListName; permission: BrowserPermission }> = {
@@ -249,6 +252,7 @@ export class WebShareViewerService {
   private readonly writeWatchlist?: (movieId: string, on: boolean) => boolean | Promise<boolean>;
   private readonly readTrackMemory?: (movieId: string) => TrackMemory | null;
   private readonly saveTrackMemory?: (movieId: string, patch: TrackMemory) => boolean;
+  private readonly prefetchMovie?: (movieId: string, reason?: "page" | "hover") => void;
 
   constructor(opts: WebShareViewerServiceOptions) {
     this.catalog = opts.catalog;
@@ -257,6 +261,7 @@ export class WebShareViewerService {
     this.writeWatchlist = opts.setWatchlist;
     this.readTrackMemory = opts.readTrackMemory;
     this.saveTrackMemory = opts.saveTrackMemory;
+    this.prefetchMovie = opts.prefetchMovie;
   }
 
   private require(session: BrowserSessionContext, permission: BrowserPermission): void {
@@ -317,6 +322,17 @@ export class WebShareViewerService {
       if (subtitle) patch.subtitle = subtitle;
     }
     if (Object.keys(patch).length && !save(parsed.movieId, patch)) throw new ViewerApiError(404, "not_found");
+    return { ok: true };
+  }
+
+  /** POST /api/prefetch: start or cancel a preload. Accepts {movieId, reason} or {movieId, cancel: true}. */
+  prefetch(session: BrowserSessionContext, body: unknown): { ok: true } {
+    this.require(session, "play");
+    const parsed = parseViewerPrefetchBody(body);
+    if (!parsed) throw new ViewerApiError(400, "bad_request");
+    if (!this.catalog.isShared(parsed.movieId)) throw new ViewerApiError(404, "not_found");
+    if (!this.prefetchMovie) throw new ViewerApiError(503, "unavailable");
+    this.prefetchMovie(parsed.movieId, parsed.reason);
     return { ok: true };
   }
 

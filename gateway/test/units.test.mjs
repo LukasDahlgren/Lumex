@@ -319,6 +319,8 @@ test("route allowlist: exact paths, methods, query keys and no ambiguous encodin
   assert.ok(ok("POST", "/api/favorite"));
   assert.ok(ok("POST", "/api/tracks"));
   assert.ok(!ok("GET", "/api/tracks"));
+  assert.ok(ok("POST", "/api/prefetch"));
+  assert.ok(!ok("GET", "/api/prefetch"));
   assert.ok(ok("HEAD", `/s/${"a".repeat(32)}/media/m1`));
   assert.ok(ok("GET", `/s/${"a".repeat(32)}/hls/m1/a1-aac/12.m4s?quality=auto&start=12.5`));
   assert.ok(ok("GET", `/s/${"a".repeat(32)}/subs/m1/s0.vtt`));
