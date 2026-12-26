@@ -48,6 +48,10 @@ import { summarizeVoPasses, type ProfilePlayer } from "./profile-sampler";
 export interface RemotePlaybackOptions {
   /** Resolves the stream URL for a quality; only present when the host can convert the movie. */
   urlForQuality?: (quality: string, startSec?: number) => string | null;
+  /** The quality to start in; only the macOS player can start in anything but "original". */
+  startQuality?: string;
+  /** Whether the host can serve a quality now. */
+  checkQuality?: (quality: string, startSec?: number, signal?: AbortSignal) => Promise<boolean>;
   /** Live link to the host, shown in the player's info popup. */
   connection?: () => RemotePlaybackConnection;
   /** Names the host's library gives this movie's embedded tracks. */
@@ -471,6 +475,22 @@ export interface LaunchPlayerResult {
   ok: boolean;
   pid?: number;
   error?: string;
+  /** The viewer closed the player before the movie was handed to it. */
+  cancelled?: boolean;
+}
+
+/**
+ * What a remote movie opens with: its start quality, or the original when the host can't convert it now.
+ * Asked before loading because a player that can't open a stream closes. Call it once the previous
+ * movie's streams are released and the header check is done: reading the original ends a conversion.
+ */
+async function chooseRemoteStart(url: string, start: number, remote?: RemotePlaybackOptions, signal?: AbortSignal): Promise<{ url: string; quality: string }> {
+  const quality = remote?.startQuality ?? "original";
+  const converted = quality === "original" ? null : remote?.urlForQuality?.(quality, start);
+  if (!converted) return { url, quality: "original" };
+  const ready = await remote?.checkQuality?.(quality, start, signal) ?? true;
+  tracePlayback(ready ? `remote start quality: ${quality}` : `remote start quality: ${quality} not available, starting in original`);
+  return ready ? { url: converted, quality } : { url, quality: "original" };
 }
 
 /** How Lumex shows skip prompts and the in-player Up Next row in each native player. */
@@ -1411,20 +1431,32 @@ async function launchPlayerInternal(
       await sourceCheck;
       tracePlayback(`remote header check passed after ${Math.round(performance.now() - started)}ms`);
     }
+    let remoteStart: ReturnType<typeof chooseRemoteStart> | undefined; // A cold retry reuses the answer.
+    const loadNative = async (player: Player): Promise<LaunchPlayerResult> => {
+      await trackPlayback(player, relPath, title, start, started, "reused", notifyLoaded, networkPlayback, subtitles, savedSettings, version, onProgress, remote, audioLanguage);
+      await prepareRendering(player, relPath);
+      let source = url;
+      if (player.remoteQuality && (remote?.startQuality ?? "original") !== "original") {
+        player.remoteQuality.switching = true; // Until the movie loads, like a switch from the menu.
+        remoteStart ??= chooseRemoteStart(url, start, remote, player.abort.signal);
+        const chosen = await remoteStart;
+        if (!isAlive(player)) return { ok: false, cancelled: true, error: "The player was closed." };
+        source = chosen.url;
+        player.remoteQuality.quality = chosen.quality; // The player's menu gets it when the movie loads.
+      }
+      await (player.proc as NativePlayerSession).load(source, title || relPath || "Movie", start, player.abort.signal, audioLanguage, tracks);
+      return launched(player);
+    };
     if (native && prewarmedPlayer && isAlive(prewarmedPlayer) && prewarmedPlayer.bin === mpvBin &&
         canReuseSandboxScope(prewarmedPlayer.sandboxScope, nextScope) &&
         prewarmedPlayer.proc instanceof NativePlayerSession) {
       // A replacement helper must retire the previous movie just like in-process reuse.
       for (const previous of activePlayers) discardPlayer(previous);
       const warm = prewarmedPlayer;
-      const warmProc = warm.proc as NativePlayerSession;
       prewarmedPlayer = null;
       activePlayers.add(warm);
       try {
-        await trackPlayback(warm, relPath, title, start, started, "reused", notifyLoaded, networkPlayback, subtitles, savedSettings, version, onProgress, remote, audioLanguage);
-        await prepareRendering(warm, relPath);
-        await warmProc.load(url, title || relPath || "Movie", start, warm.abort.signal, audioLanguage, tracks);
-        return launched(warm);
+        return await loadNative(warm);
       } catch {
         discardPlayer(warm);
       }
@@ -1467,10 +1499,7 @@ async function launchPlayerInternal(
       try {
         if (current.proc instanceof NativePlayerSession) {
           await current.proc.stop(current.abort.signal);
-          await trackPlayback(current, relPath, title, start, started, "reused", notifyLoaded, networkPlayback, subtitles, savedSettings, version, onProgress, remote, audioLanguage);
-          await prepareRendering(current, relPath);
-          await current.proc.load(url, title || relPath || "Movie", start, current.abort.signal, audioLanguage, tracks);
-          return launched(current);
+          return await loadNative(current);
         }
         current.windows!.broker.releaseSource();
         // gpu-next can hold mpv's core during first-frame shader compilation. Allow a
@@ -1494,13 +1523,14 @@ async function launchPlayerInternal(
         return launched(current);
       } catch { discardPlayer(current); }
     } else if (current) { discardPlayer(current); }
+    const source = native ? await (remoteStart ??= chooseRemoteStart(url, start, remote)) : { url, quality: "original" };
     const launch = native ? null : buildPlayerLaunch({ title, start, audioLanguage });
     const player = createPlayer(
       mpvBin,
       launch?.args ?? [],
       url,
       launch?.assetDir ?? path.resolve(__dirname, "../../assets"),
-      native ? { url, title: title || relPath || "Movie", start, audioLanguage, tracks } : undefined,
+      native ? { url: source.url, title: title || relPath || "Movie", start, audioLanguage, tracks } : undefined,
       windowsNative?.library,
     );
     if (!await player.spawned || !isAlive(player)) return { ok: false, error: "Failed to launch media player" };
@@ -1511,11 +1541,11 @@ async function launchPlayerInternal(
         tracePlayback(`windows player ready for commands after ${Math.round(performance.now() - started)}ms`);
         await trackPlayback(player, relPath, title, start, started, "cold", notifyLoaded, networkPlayback, subtitles, savedSettings, version, onProgress, remote, audioLanguage);
         tracePlayback(`player property observers registered after ${Math.round(performance.now() - started)}ms`);
-        const source = player.windows.broker.select(url);
+        const media = player.windows.broker.select(url);
         preloadSubtitles(player, subtitles);
         await prepareWindowsTracks(player, tracks);
         await prepareRendering(player, relPath);
-        await sendPlayerCommand(player, ["loadfile", source, "replace"]);
+        await sendPlayerCommand(player, ["loadfile", media, "replace"]);
         tracePlayback(`loadfile accepted after ${Math.round(performance.now() - started)}ms`);
       } catch (error) {
         discardPlayer(player);
@@ -1524,6 +1554,7 @@ async function launchPlayerInternal(
     } else {
       // Cold starts must not wait for the helper; observation keeps retrying independently.
       void trackPlayback(player, relPath, title, start, started, "cold", notifyLoaded, networkPlayback, subtitles, savedSettings, version, onProgress, remote, audioLanguage).catch(() => {});
+      if (player.remoteQuality) player.remoteQuality.quality = source.quality;
     }
     tracePlayback(`cold mpv launch in ${Math.round(performance.now() - started)}ms`);
     return launched(player);

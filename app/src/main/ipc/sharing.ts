@@ -6,6 +6,7 @@ import type {
   WebShareManagementActionResult,
   WebShareManagementState,
 } from "../../shared/types";
+import type { SharingLimit } from "../../shared/sharing-panel";
 import { WEB_SHARE_IPC, type WebShareState } from "../../shared/web-share-protocol";
 import {
   getDlnaSettings,
@@ -43,6 +44,8 @@ export interface SharingController {
   setDlnaRunning: (running: boolean) => void;
   respondDlnaDevice: (ip: string, decision: DlnaDeviceDecision) => void;
   stopBrowserStream: (playbackId: string) => boolean;
+  /** Saves the limit on converted streams, the same one as in TV Sharing settings. */
+  setStreamLimit: (limit: SharingLimit) => void;
 }
 
 function unavailableState(viewerEnabled: boolean, message: string): WebShareManagementState {
@@ -300,5 +303,8 @@ export function registerSharingIpcHandlers(
       respondDlnaDevice(ip, decision, undefined, publishDlnaState);
     },
     stopBrowserStream: (playbackId) => stopWebShareViewerPlayback(playbackId),
+    setStreamLimit: ({ maxBitrateMbps, maxResolution }) => {
+      updateDlnaSettings({ maxBitrateMbps, maxResolution }, publishDlnaState);
+    },
   };
 }

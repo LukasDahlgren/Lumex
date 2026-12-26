@@ -1,21 +1,31 @@
 /**
- * The macOS menu bar panel: sharing switches and live streams under the Lumex menu bar icon, for this
- * computer or another one that allows it (remote-control.ts).
+ * The macOS menu bar panel under the Lumex menu bar icon. It is about the host computer this Mac streams
+ * from (remote-control.ts), and shows this Mac's own sharing only while no host is known.
  * Its window has its own small preload, and only its own page may use these channels.
  */
 import path from "node:path";
-import { BrowserWindow, ipcMain, screen, type IpcMainEvent, type IpcMainInvokeEvent, type Rectangle } from "electron";
-import type { SharingPanelAction, SharingPanelActionResult, SharingPanelState, SharingPanelSwitch } from "../shared/sharing-panel";
-import { getDlnaState } from "./dlna";
+import { BrowserWindow, clipboard, ipcMain, Notification, screen, type IpcMainEvent, type IpcMainInvokeEvent, type Rectangle } from "electron";
+import type {
+  HostAction, HostSharing, SharingPanelAction, SharingPanelActionResult, SharingPanelState, SharingPanelSwitch,
+} from "../shared/sharing-panel";
+import { getDataDir } from "./config";
+import { getDlnaSettings, getDlnaState } from "./dlna";
+import { getDriveActivity } from "./drive-activity";
 import { movieHdr } from "./hdr";
 import { isAllowedRendererUrl } from "./ipc";
 import type { SharingController } from "./ipc/sharing";
 import { errorMessage } from "./ipc/shared";
+import { resolveMoviePoster } from "./media";
 import { resolveDisplay } from "./media-title";
-import { getRemoteHosts, refreshRemoteHosts, sendRemoteAction, type RemoteAction } from "./remote-control";
+import { getRemoteControlStatus, getRemoteHosts, refreshRemoteHosts, sendRemoteAction } from "./remote-control";
+import { isRemoteHostEnabled } from "./remote-host";
 import { getSharingActivity } from "./sharing-dashboard";
-import { buildSharingPanelState, parseSharingPanelAction, type PanelMovie } from "./sharing-panel-state";
+import { HostMemory, HostWatch } from "./sharing-panel-host";
+import { buildSharingPanelState, isHostAction, parseSharingPanelAction, type PanelMovie } from "./sharing-panel-state";
 import { getDriveLibraryEntry, getLocalLibraryItemsWithStatus, lookupMetaCached } from "./store";
+import { getStreamQuality, setStreamQuality } from "./stream-quality";
+import { resolveIconPath } from "./tray";
+import { fetchUpNextPosterBase64 } from "./up-next";
 import { getWebShareHostState, isWebShareViewerEnabled } from "./web-share-host";
 
 const WIDTH = 340;
@@ -24,6 +34,9 @@ const MAX_HEIGHT = 640;
 const MARGIN = 8;
 const REFRESH_MS = 1000;
 const REMOTE_REFRESH_MS = 2000;
+const WATCH_MS = 20_000;
+/** How long a newly opened panel waits for news of the host before it draws. */
+const FIRST_ANSWER_MS = 2000;
 /** Clicking the icon blurs the open panel first; that click must close it, not open it again. */
 const REOPEN_GUARD_MS = 250;
 const MOVIE_CACHE_MS = 30_000;
@@ -39,13 +52,22 @@ let deps: SharingPanelDependencies | null = null;
 let panel: BrowserWindow | null = null;
 let refreshTimer: NodeJS.Timeout | null = null;
 let remoteTimer: NodeJS.Timeout | null = null;
-/** The computer the panel shows; "" is this one. */
-let computer = "";
+let watchTimer: NodeJS.Timeout | null = null;
+let memory: HostMemory | null = null;
+const watch = new HostWatch();
+/** Kept so a click still reaches a notification after a garbage collection. */
+const notices = new Map<string, Notification>();
+/** Set while a newly opened panel waits for the first answer about its host. */
+let firstAnswer: Promise<void> | null = null;
+/** Changes on their way to a host. */
 const remoteBusy = new Set<string>();
 let hiddenAt = 0;
+let lastIcon: Rectangle | null = null;
 let channelsReady = false;
 const busy = new Set<SharingPanelSwitch>();
 const movies = new Map<string, { at: number; movie: PanelMovie | null }>();
+/** Posters by address. null is one still loading, or one that failed, which is not tried again until the panel reopens. */
+const posters = new Map<string, string | null>();
 
 const panelHtml = () => path.join(__dirname, "..", "renderer", "sharing-panel.html");
 
@@ -57,7 +79,12 @@ function readMovie(relPath: string): PanelMovie | null {
   const size = drive?.Size ?? local?.size;
   const modTime = drive?.ModTime ?? local?.modTime ?? "";
   const meta = lookupMetaCached(`${relPath}|${size}|${modTime}`);
-  return { title: resolveDisplay(relPath, name).title || name, resolution: meta?.resolution, hdr: movieHdr(name, meta) };
+  return {
+    title: resolveDisplay(relPath, name).title || name,
+    resolution: meta?.resolution,
+    hdr: movieHdr(name, meta),
+    posterUrl: resolveMoviePoster(relPath, name, true).poster,
+  };
 }
 
 function movieFor(relPath: string): PanelMovie | null {
@@ -70,7 +97,8 @@ function movieFor(relPath: string): PanelMovie | null {
 }
 
 /** Sharing on this computer. The remote control host reports it too. */
-export function getLocalSharing(): SharingPanelState {
+export function getLocalSharing(): HostSharing {
+  const { maxBitrateMbps = 0, maxResolution = 0 } = getDlnaSettings();
   return buildSharingPanelState({
     activity: getSharingActivity(),
     dlna: getDlnaState(),
@@ -78,36 +106,122 @@ export function getLocalSharing(): SharingPanelState {
     browserOn: isWebShareViewerEnabled(),
     busy,
     movie: movieFor,
+    limit: { maxBitrateMbps, maxResolution },
+    driveBitsPerSecond: getDriveActivity().readPerSecond * 8,
   });
 }
 
-function currentState(): SharingPanelState {
-  const hosts = getRemoteHosts();
-  const computers = hosts.map((h) => ({ id: h.deviceId, name: h.deviceName }));
-  const remote = hosts.find((h) => h.deviceId === computer);
+// Read on first use, since the data folder is not settled when this file loads.
+const hostMemory = () => (memory ??= new HostMemory(path.join(getDataDir(), "sharing-panel.json")));
+
+/** The host as it last reported itself, or undefined while it is offline. */
+function onlineHost(id: string) {
+  return hostMemory().isFresh() ? getRemoteHosts().find((h) => h.deviceId === id) : undefined;
+}
+
+function hostSharing(id: string): HostSharing {
+  const remote = onlineHost(id);
   if (!remote) {
-    computer = "";
-    return { ...getLocalSharing(), computers };
+    const off = { on: false, busy: false };
+    return { switches: { browser: off, tv: off, dlna: off }, streams: [], bitsPerSecond: 0, pending: [] };
   }
-  const { switches, streams, bitsPerSecond } = remote;
+  const { deviceId, deviceName, results, ...sharing } = remote;
   const withBusy = (name: SharingPanelSwitch) =>
-    ({ ...switches[name], busy: switches[name].busy || remoteBusy.has(`${computer}:${name}`) });
+    ({ ...sharing.switches[name], busy: sharing.switches[name].busy || remoteBusy.has(`${id}:${name}`) });
+  return { ...sharing, switches: { browser: withBusy("browser"), tv: withBusy("tv"), dlna: withBusy("dlna") } };
+}
+
+/** Fetched and shrunk here, so the panel's page needs no network access. It shows once it has loaded. */
+function posterFor(url: string): string | null {
+  const known = posters.get(url);
+  if (known !== undefined) return known;
+  posters.set(url, null);
+  void fetchUpNextPosterBase64(url).then((base64) => {
+    if (!base64 || !isPanelOpen()) return;
+    posters.set(url, `data:image/jpeg;base64,${base64}`);
+    pushState();
+  });
+  return null;
+}
+
+function currentState(): SharingPanelState {
+  const saved = hostMemory().host;
+  const computers = getRemoteHosts().map((h) => ({ id: h.deviceId, name: h.deviceName }));
+  if (saved && !computers.some((c) => c.id === saved.hostId)) computers.unshift({ id: saved.hostId, name: saved.hostName });
+  const sharing = saved ? hostSharing(saved.hostId) : getLocalSharing();
   return {
-    computers,
-    computer,
-    switches: { browser: withBusy("browser"), tv: withBusy("tv"), dlna: withBusy("dlna") },
-    pending: [],
-    streams,
-    bitsPerSecond,
+    ...sharing,
+    streams: sharing.streams.map((s) => {
+      const poster = s.posterUrl && posterFor(s.posterUrl);
+      return poster ? { ...s, poster } : s;
+    }),
+    computers: saved && computers.length === 1 ? [] : computers,
+    computer: saved?.hostId ?? "",
+    ...(saved ? { host: {
+      name: saved.hostName,
+      online: Boolean(onlineHost(saved.hostId)),
+      ...(saved.lastSeenAt !== undefined ? { lastSeenAt: saved.lastSeenAt } : {}),
+    } } : {}),
+    ...(isRemoteHostEnabled() ? { quality: getStreamQuality() } : {}),
   };
 }
 
-function refreshRemote(): void {
-  void refreshRemoteHosts().then(pushState, () => undefined);
+const isPanelOpen = () => Boolean(panel) && !panel!.isDestroyed() && panel!.isVisible();
+
+function notify(body: string): void {
+  try {
+    if (!Notification.isSupported()) return;
+    const notice = new Notification({ title: "Lumex", body, icon: resolveIconPath(false) ?? undefined });
+    notice.on("click", () => {
+      notices.delete(body);
+      if (!isPanelOpen()) openPanel();
+    });
+    notices.set(body, notice);
+    notice.show();
+  } catch {
+    // The panel shows the same thing.
+  }
+}
+
+/** Asks the sync server about the hosts. A failure changes nothing: it says nothing about them. */
+async function refreshRemote(quiet = false): Promise<void> {
+  try {
+    await refreshRemoteHosts(quiet ? { watch: false } : undefined);
+  } catch {
+    return;
+  }
+  const { available, allowed } = getRemoteControlStatus();
+  if (!available) return;
+  const hosts = getRemoteHosts();
+  // A computer that allows control is probably the host itself, so it does not pick one on its own.
+  hostMemory().noteRefresh(hosts, !allowed);
+  const saved = hostMemory().host;
+  if (saved && watchTimer) {
+    const listed = hosts.find((h) => h.deviceId === saved.hostId);
+    const check = { id: saved.hostId, name: saved.hostName, listed: Boolean(listed), pending: listed?.pending ?? [] };
+    watch.check(check, isPanelOpen()).forEach(notify);
+  }
+  pushState();
 }
 
 function pushState(): void {
-  if (panel && !panel.isDestroyed() && panel.isVisible()) panel.webContents.send("lumex-panel:state", currentState());
+  if (!firstAnswer && isPanelOpen()) panel!.webContents.send("lumex-panel:state", currentState());
+}
+
+/**
+ * Nothing recent is known right after a start or sleep. Drawing then would flash "offline", so the panel
+ * waits briefly for the first answer.
+ */
+function awaitFirstAnswer(answer: Promise<void>): void {
+  if (!hostMemory().host || hostMemory().isFresh()) return;
+  let timeout: NodeJS.Timeout | undefined;
+  const wait = Promise.race([answer, new Promise<void>((resolve) => { timeout = setTimeout(resolve, FIRST_ANSWER_MS); })]).then(() => {
+    clearTimeout(timeout);
+    if (firstAnswer !== wait) return;
+    firstAnswer = null;
+    pushState();
+  });
+  firstAnswer = wait;
 }
 
 function stopRefreshing(): void {
@@ -115,7 +229,9 @@ function stopRefreshing(): void {
   refreshTimer = null;
   if (remoteTimer) clearInterval(remoteTimer);
   remoteTimer = null;
+  firstAnswer = null;
   movies.clear();
+  posters.clear();
 }
 
 async function setSwitch(controller: SharingController, name: SharingPanelSwitch, on: boolean): Promise<SharingPanelActionResult> {
@@ -139,15 +255,29 @@ async function setSwitch(controller: SharingController, name: SharingPanelSwitch
   }
 }
 
-/** Runs a switch change or a stream stop on this computer, for the panel or for a remote computer. */
-export async function runSharingAction(controller: SharingController, action: RemoteAction): Promise<SharingPanelActionResult> {
-  if (action.type === "switch") return setSwitch(controller, action.name, action.on);
-  controller.stopBrowserStream(action.playbackId);
+/** Runs an action on this computer, for the panel or for a remote computer. */
+export async function runSharingAction(controller: SharingController, action: HostAction): Promise<SharingPanelActionResult> {
+  switch (action.type) {
+    case "switch":
+      return setSwitch(controller, action.name, action.on);
+    case "stop-stream":
+      controller.stopBrowserStream(action.playbackId);
+      break;
+    case "answer-tv":
+      // Only a TV that is asking now, so a late or forged answer cannot approve another address.
+      if (!getDlnaState().pendingDevices?.some((tv) => tv.ip === action.ip)) return { ok: false, message: "That TV is no longer asking." };
+      controller.respondDlnaDevice(action.ip, action.decision);
+      break;
+    case "set-limit":
+      controller.setStreamLimit({ maxBitrateMbps: action.maxBitrateMbps, maxResolution: action.maxResolution });
+      break;
+  }
   return { ok: true };
 }
 
-async function runRemoteAction(deviceId: string, action: RemoteAction): Promise<SharingPanelActionResult> {
-  const key = action.type === "switch" ? `${deviceId}:${action.name}` : "";
+async function runRemoteAction(deviceId: string, action: HostAction): Promise<SharingPanelActionResult> {
+  const key = action.type === "switch" ? `${deviceId}:${action.name}` : action.type === "set-limit" ? `${deviceId}:limit` : "";
+  if (key && remoteBusy.has(key)) return { ok: false, message: "Still working on the last change." };
   if (key) remoteBusy.add(key);
   pushState();
   try {
@@ -161,16 +291,37 @@ async function runRemoteAction(deviceId: string, action: RemoteAction): Promise<
 async function act(action: SharingPanelAction): Promise<SharingPanelActionResult> {
   const controller = deps?.getController();
   if (!deps || !controller) return { ok: false, message: "Lumex is still starting." };
+  const saved = hostMemory().host;
+  if (isHostAction(action)) {
+    if (!saved) {
+      const result = await runSharingAction(controller, action);
+      pushState();
+      return result;
+    }
+    if (!onlineHost(saved.hostId)) return { ok: false, message: `${saved.hostName} is not reachable right now.` };
+    return runRemoteAction(saved.hostId, action);
+  }
   switch (action.type) {
-    case "switch":
-    case "stop-stream":
-      return computer ? runRemoteAction(computer, action) : runSharingAction(controller, action);
-    case "choose-computer":
-      computer = action.id;
+    case "choose-computer": {
+      const chosen = getRemoteHosts().find((h) => h.deviceId === action.id);
+      if (!chosen && action.id !== saved?.hostId) return { ok: false, message: "That computer is not available right now." };
+      if (chosen) hostMemory().choose(chosen);
       break;
-    case "answer-tv":
-      controller.respondDlnaDevice(action.ip, action.decision);
+    }
+    case "forget-host":
+      // An online host would be picked again by the next refresh.
+      if (saved && onlineHost(saved.hostId)) return { ok: false, message: `${saved.hostName} is online.` };
+      hostMemory().forget();
       break;
+    case "set-quality":
+      setStreamQuality(action.quality);
+      break;
+    case "copy-link": {
+      const { publicUrl } = currentState();
+      if (!publicUrl) return { ok: false, message: "There is no link to copy right now." };
+      clipboard.writeText(publicUrl);
+      break;
+    }
     case "open-sharing":
       panel?.hide();
       deps.openSharing();
@@ -196,16 +347,18 @@ function isPanelSender(event: IpcMainInvokeEvent | IpcMainEvent): boolean {
 function registerChannels(): void {
   if (channelsReady) return;
   channelsReady = true;
-  ipcMain.handle("lumex-panel:get-state", (event) => {
+  ipcMain.handle("lumex-panel:get-state", async (event) => {
     if (!isPanelSender(event)) throw new Error("Untrusted IPC sender");
+    await firstAnswer;
     return currentState();
   });
   ipcMain.handle("lumex-panel:act", async (event, raw: unknown, shown: unknown): Promise<SharingPanelActionResult> => {
     if (!isPanelSender(event)) throw new Error("Untrusted IPC sender");
     const action = parseSharingPanelAction(raw);
     if (!action) return { ok: false, message: "Unknown action." };
-    // The other computer can drop off between drawing the panel and the click.
-    if (currentState().computer !== shown) return { ok: false, message: "That computer is not available right now." };
+    // The panel can move to another computer between drawing it and the click.
+    const aboutShown = isHostAction(action) || action.type === "copy-link" || action.type === "forget-host";
+    if (aboutShown && (hostMemory().host?.hostId ?? "") !== shown) return { ok: false, message: "That computer is not available right now." };
     try {
       return await act(action);
     } catch (err) {
@@ -275,24 +428,46 @@ export function panelPosition(icon: Rectangle, workArea: Rectangle, width = WIDT
 
 export function toggleSharingPanel(icon: Rectangle, dependencies: SharingPanelDependencies): void {
   deps = dependencies;
-  registerChannels();
   if (panel && !panel.isDestroyed() && panel.isVisible()) {
     panel.hide();
     return;
   }
   if (Date.now() - hiddenAt < REOPEN_GUARD_MS) return;
+  lastIcon = icon;
+  openPanel();
+}
+
+/** Under the icon, or where the menu bar icons are when it has not been clicked yet (from a notification). */
+function openPanel(): void {
+  registerChannels();
   if (!panel || panel.isDestroyed()) panel = createPanel();
+  const { x: left, y: top, width } = screen.getPrimaryDisplay().workArea;
+  const icon = lastIcon ?? { x: left + width, y: top, width: 0, height: 0 };
   const { x, y } = panelPosition(icon, screen.getDisplayNearestPoint({ x: icon.x, y: icon.y }).workArea);
   panel.setPosition(x, y);
   panel.show();
   stopRefreshing();
+  awaitFirstAnswer(refreshRemote());
   pushState();
   refreshTimer = setInterval(pushState, REFRESH_MS);
-  refreshRemote();
-  remoteTimer = setInterval(refreshRemote, REMOTE_REFRESH_MS);
+  remoteTimer = setInterval(() => void refreshRemote(), REMOTE_REFRESH_MS);
+}
+
+/** Notices while the panel is closed when a TV asks for approval on the host, or the host goes away. */
+export function startSharingPanelWatch(dependencies: SharingPanelDependencies): void {
+  deps = dependencies;
+  if (watchTimer) return;
+  watchTimer = setInterval(() => {
+    if (isPanelOpen()) return;
+    const { available, allowed } = getRemoteControlStatus();
+    if (available && (hostMemory().host || !allowed)) void refreshRemote(true);
+  }, WATCH_MS);
+  watchTimer.unref();
 }
 
 export function destroySharingPanel(): void {
+  if (watchTimer) clearInterval(watchTimer);
+  watchTimer = null;
   stopRefreshing();
   if (panel && !panel.isDestroyed()) panel.destroy();
   panel = null;

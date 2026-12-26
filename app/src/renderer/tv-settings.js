@@ -99,6 +99,8 @@ let dlnaSettings = {
   allowedIps: [],
   blockedIps: [],
 };
+/** The stream limit as Settings opened. */
+let openedLimit = {};
 let dlnaState = { status: "stopped", name: dlnaName };
 let showingSharingStop = false;
 let webShareTransition = null;
@@ -193,6 +195,13 @@ function setDlnaMaxBitrateSlider(
     sliderEl.value = String(mbps <= 0 ? DLNA_BITRATE_ORIGINAL_SLIDER_VALUE : mbps);
   }
   renderDlnaMaxBitrateReadout(mbps, valueEl, hintEl);
+}
+
+function readDlnaLimitForm() {
+  return {
+    maxResolution: Number(dlnaMaxResolutionSelect.value),
+    maxBitrateMbps: dlnaMaxBitrateSlider ? dlnaBitrateSliderToMbps(dlnaMaxBitrateSlider.value) : 0,
+  };
 }
 
 function normalizeDlnaSettings(raw) {
@@ -1003,6 +1012,7 @@ if (settingsDialog) {
     }
     dlnaMaxResolutionSelect.value = String(settings.maxResolution ?? 0);
     setDlnaMaxBitrateSlider(settings.maxBitrateMbps ?? 0);
+    openedLimit = readDlnaLimitForm();
     if (dlnaStartTimeInput) {
       dlnaStartTimeInput.value = formatDlnaStartTimeInput(settings.startAtSeconds);
       dlnaStartTimeInput.setCustomValidity("");
@@ -1132,6 +1142,8 @@ if (settingsDialog) {
       $("indexSearchUrlInput").reportValidity();
       return;
     }
+    const limit = readDlnaLimitForm();
+    const limitChanged = limit.maxResolution !== openedLimit.maxResolution || limit.maxBitrateMbps !== openedLimit.maxBitrateMbps;
     const patch = {
       name,
       requireApproval: dlnaRequireApprovalCheck ? dlnaRequireApprovalCheck.checked : true,
@@ -1140,8 +1152,8 @@ if (settingsDialog) {
       selectedOnly: dlnaSelectedOnlyCheck ? dlnaSelectedOnlyCheck.checked : false,
       selectedPaths: Array.from(draftSelectedPaths),
       idleTimeoutMinutes: dlnaIdleTimeoutSelect ? Number(dlnaIdleTimeoutSelect.value) : 30,
-      maxResolution: Number(dlnaMaxResolutionSelect.value),
-      maxBitrateMbps: dlnaMaxBitrateSlider ? dlnaBitrateSliderToMbps(dlnaMaxBitrateSlider.value) : 0,
+      // The menu bar panel can change the limit while this is open, so an untouched one is not saved.
+      ...(limitChanged ? limit : {}),
       startAtSeconds,
       resumeFromProgress: dlnaResumeProgressCheck ? dlnaResumeProgressCheck.checked : false,
       burnImageSubtitles: dlnaBurnSubtitlesCheck ? dlnaBurnSubtitlesCheck.checked : true,

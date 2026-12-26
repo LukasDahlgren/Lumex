@@ -26,13 +26,13 @@ Keep the token private. You can also set `LUMEX_SYNC_URL` and `LUMEX_SYNC_TOKEN`
 
 ## Control sharing on another computer
 
-On the computer that shares, open **Sharing** and choose **Allow control** under **Control from your Mac**. The Lumex menu bar panel on your Mac then lists that computer while Lumex runs there. From the panel you can turn its browser access, TV access and DLNA on or off, and see or stop its streams.
+On the computer that shares, open **Sharing** and choose **Allow control** under **Control from your Mac**. The Lumex menu bar panel on your Mac then lists that computer while Lumex runs there. From the panel you can turn its browser access, TV access and DLNA on or off, see or stop its streams, approve or block waiting TVs, and set its limit on converted streams.
 
 The Sharing page on your other computers uses the same setting. When a service is off on the computer you are using but on at the other one, the page shows that computer's name and streams instead of an empty dashboard. Choose **Show this computer** to get its own settings back.
 
-- Both computers need the same sync server, with `server/` redeployed at this version or later.
+- Both computers need the same sync server, with `server/` redeployed at this version or later. TV approvals and the stream limit do not work until the server is updated.
 - Permission is stored only on the computer that gives it. After that, anyone holding your sync token can control its sharing, so keep the token private.
-- While control is allowed, that computer sends its sharing switches and the titles being watched to your sync server. The server keeps only the latest report and deletes it when you choose **Stop allowing**.
+- While control is allowed, that computer sends its sharing switches, the titles being watched with their poster addresses, the TV pairing code, the names and local addresses of waiting TVs, and its browser access address to your sync server. The server keeps only the latest report and deletes it when you choose **Stop allowing**.
 - Browser access still needs its gateway and password set up on that computer.
 
 ## Library and playback behavior

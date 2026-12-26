@@ -68,7 +68,7 @@ import { lastPlaybackRequestAt } from "./playback-trace";
 import { diagnosticLog } from "./diagnostic-log";
 import { createTray, destroyTray, refreshTrayMenu, resolveIconPath, updateTrayBrowserShare, updateTrayTooltip } from "./tray";
 import { registerRemoteControlHost } from "./remote-control";
-import { destroySharingPanel, getLocalSharing, runSharingAction, toggleSharingPanel } from "./sharing-panel";
+import { destroySharingPanel, getLocalSharing, runSharingAction, startSharingPanelWatch, toggleSharingPanel } from "./sharing-panel";
 import { checkForUpdates, initAutoUpdater, stopAutoUpdater } from "./updater";
 import { protectWindowsStartupPaths } from "./windows-private-paths";
 
@@ -1247,6 +1247,12 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv)) {
       });
 
       if (!SMOKE_SCREENSHOT_PATH) {
+        const panelDependencies = {
+          getController: () => sharingController,
+          openLumex: showMainWindow,
+          openSharing: () => sendMenuAction("open-sharing"),
+          quit: requestQuit,
+        };
         createTray({
           getMainWindow: () => mainWindow,
           onToggleWindow: toggleMainWindow,
@@ -1257,16 +1263,10 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv)) {
             void toggleBrowserShareFromTray();
           },
           ...(process.platform === "darwin"
-            ? {
-                onOpenPanel: (iconBounds: Electron.Rectangle) => toggleSharingPanel(iconBounds, {
-                  getController: () => sharingController,
-                  openLumex: showMainWindow,
-                  openSharing: () => sendMenuAction("open-sharing"),
-                  quit: requestQuit,
-                }),
-              }
+            ? { onOpenPanel: (iconBounds: Electron.Rectangle) => toggleSharingPanel(iconBounds, panelDependencies) }
             : {}),
         });
+        if (process.platform === "darwin") startSharingPanelWatch(panelDependencies);
         updateTrayBrowserShare(isWebShareViewerEnabled());
         initAutoUpdater({
           getMainWindow: () => mainWindow,

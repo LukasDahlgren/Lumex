@@ -55,6 +55,7 @@ const PROGRESS_MIN_INTERVAL_MS = 5_000;
 const REQUEST_TIMEOUT_MS = 20_000;
 const STREAM_HEADER_TIMEOUT_MS = 25_000;
 const HLS_HEADER_TIMEOUT_MS = 60_000;
+const QUALITY_CHECK_MS = 15_000; // the gateway gives up on the host after the same time
 const LEASE_HEAD_CACHE_BYTES = 1024 * 1024; // 1 MiB in-memory head buffer per active lease
 const LEASE_TAIL_CACHE_BYTES = 512 * 1024;  // 512 KiB in-memory tail buffer for MKV Cues / MP4 moov
 const CUSTOM_BITRATE_RE = /^([1-9]\d{0,2})mbps$/;
@@ -146,6 +147,10 @@ export interface RemotePlayerStreams {
   canSelectQuality?: boolean;
   /** Resolve the loopback stream URL for a quality ("original" -> direct file; others -> proxied HLS). */
   urlForQuality?: (quality: string, startSec?: number) => string | null;
+  /** The quality to start in: the one asked for, or "original" when the host can't convert this movie. */
+  startQuality: string;
+  /** Whether the host can serve this quality now. On success the host has started converting at `startSec`. */
+  checkQuality: (quality: string, startSec?: number, signal?: AbortSignal) => Promise<boolean>;
   onProgress: (positionSec: number, durationSec: number | null, ended: boolean, final: boolean, paused: boolean) => void;
   release: () => void;
   /** Live link to the host for the player's info popup. Cheap; safe to poll once a second. */
@@ -571,6 +576,8 @@ export class RemoteHostManager {
   private artToken = crypto.randomBytes(18).toString("base64url");
   private streamTokens = new Map<string, LoopbackStreamEntry>();
   private activeLeases = new Set<ActivePlaybackLease>();
+  /** Stop messages the host has not answered yet; until then it may count those streams as running. */
+  private pendingStops = new Set<Promise<unknown>>();
 
   private artCache = new Map<string, ArtCacheEntry>();
   private artCacheBytes = 0;
@@ -1916,10 +1923,11 @@ export class RemoteHostManager {
     };
   }
 
-  /** Acquire a stream lease on the host and expose loopback URLs for mpv + sidecar subtitles. */
+  /** Acquire a stream lease on the host and expose loopback URLs for mpv + sidecar subtitles. `quality` is what playback should start in. */
   async createPlayerStreams(
     movieId: string,
     infoOrPromise?: BrowserMovieInfo | Promise<BrowserMovieInfo | null> | null,
+    quality = "original",
   ): Promise<{ ok: true; streams: RemotePlayerStreams } | { ok: false; error: string }> {
     const movie = this.moviesById.get(movieId);
     if (!movie) return { ok: false, error: "Movie is no longer on the remote host." };
@@ -1974,13 +1982,15 @@ export class RemoteHostManager {
       received: [],
     };
     this.activeLeases.add(lease);
-    this.startLeaseWarmup(lease);
+    const canSelectQuality = (info?.delivery ?? movie.delivery) === "hls";
+    const startQuality = canSelectQuality && isValidRemoteStreamQuality(quality) ? quality : "original";
+    // A lower quality is for slow connections: don't spend them on original bytes that won't be played.
+    if (startQuality === "original") this.startLeaseWarmup(lease);
 
     const ext = extensionForContainer(info?.playback.container);
     const filename = safeDownloadFilename(movie.title, movie.year, ext);
     const movieUrl = this.registerLoopbackTarget(lease, "movie", filename);
     const movieToken = [...lease.tokens][0];
-    const canSelectQuality = (info?.delivery ?? movie.delivery) === "hls";
     const urlForQuality = (quality: string, startSec?: number): string | null => {
       if (lease.released || !isValidRemoteStreamQuality(quality)) return null;
       if (quality === "original") return movieUrl;
@@ -1991,6 +2001,20 @@ export class RemoteHostManager {
         params.set("start", Math.min(86400, startSec).toFixed(3));
       }
       return `http://127.0.0.1:${this.proxyPort}/stream/${movieToken}/hls/master.m3u8?${params.toString()}`;
+    };
+    // The host answers the master playlist once the conversion runs, and with an error when it is busy or fails.
+    const checkQuality = async (quality: string, startSec?: number, signal?: AbortSignal): Promise<boolean> => {
+      const url = urlForQuality(quality, startSec);
+      if (!url) return false;
+      const limit = AbortSignal.any([AbortSignal.timeout(QUALITY_CHECK_MS), ...(signal ? [signal] : [])]);
+      try {
+        // The host converts one video at a time, so the previous movie has to be stopped there first.
+        await Promise.race([Promise.all(this.pendingStops), new Promise((resolve) => limit.addEventListener("abort", resolve, { once: true }))]);
+        const res = await fetch(url, { redirect: "error", signal: limit });
+        return (await res.text()).startsWith("#EXTM3U") && res.ok;
+      } catch {
+        return false;
+      }
     };
 
     // Embedded MKV/MP4 subtitles play directly from the original stream; only register external sidecar subs (id "scN").
@@ -2067,6 +2091,8 @@ export class RemoteHostManager {
         subtitles,
         canSelectQuality,
         urlForQuality,
+        startQuality,
+        checkQuality,
         onProgress,
         release,
         connection: () => this.playbackConnection(lease),
@@ -2134,7 +2160,9 @@ export class RemoteHostManager {
         payload.durationSec = lease.lastDurationSec && lease.lastDurationSec > 0 ? lease.lastDurationSec : 0;
         payload.status = lease.lastStatus;
       }
-      void this.apiPostJson("/api/playback", payload, this.timings.probeTimeoutMs).catch(() => undefined);
+      const stop: Promise<unknown> = this.apiPostJson("/api/playback", payload, this.timings.probeTimeoutMs)
+        .catch(() => undefined).finally(() => this.pendingStops.delete(stop));
+      this.pendingStops.add(stop);
     }
   }
 
@@ -3108,8 +3136,9 @@ export const getRemoteShowDescription = (show: string): MovieDescription | null 
 export const createRemotePlayerStreams = (
   movieId: string,
   infoOrPromise?: BrowserMovieInfo | Promise<BrowserMovieInfo | null> | null,
+  quality?: string,
 ): Promise<{ ok: true; streams: RemotePlayerStreams } | { ok: false; error: string }> =>
-  defaultManager.createPlayerStreams(movieId, infoOrPromise);
+  defaultManager.createPlayerStreams(movieId, infoOrPromise, quality);
 export const getRemoteStreamPort = (): number => defaultManager.getStreamPort();
 export const isPermittedRemoteStreamUrl = (url: string, kind: "movie" | "subtitle"): boolean =>
   defaultManager.isPermittedStreamUrl(url, kind);

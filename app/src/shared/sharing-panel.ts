@@ -13,6 +13,10 @@ export interface SharingPanelStream {
   /** What the original file is, e.g. "4K" and "HDR10". Absent when the movie was never probed. */
   resolution?: string;
   hdr?: string;
+  /** Public https address of the movie's poster, as the host reports it. */
+  posterUrl?: string;
+  /** The poster as a small data: image, which this Mac adds for its own panel. */
+  poster?: string;
   /** What a converted stream was asked for, e.g. "1080p" or "20 Mbps". */
   target?: string;
   bitsPerSecond: number;
@@ -22,35 +26,61 @@ export interface SharingPanelStream {
   playbackId?: string;
 }
 
-/** Another computer that allows control, as it last reported itself. */
-export interface RemoteHostSharing {
-  deviceId: string;
-  deviceName: string;
-  switches: SharingPanelState["switches"];
+/** The quality limit a host puts on converted streams: DLNA and every browser left on Auto. 0 is no limit. */
+export interface SharingLimit {
+  maxBitrateMbps: number;
+  maxResolution: 0 | 720 | 1080;
+}
+
+/** What one computer is sharing. The same shape describes this computer and a remote one. */
+export interface HostSharing {
+  switches: Record<SharingPanelSwitch, { on: boolean; busy: boolean; error?: string }>;
   streams: SharingPanelStream[];
   bitsPerSecond: number;
+  /** Only while TV access is on. */
+  pairingCode?: string;
+  /** TVs waiting for approval. */
+  pending: Array<{ ip: string; name: string }>;
+  /** Absent when the host runs an older Lumex, like the fields below. */
+  limit?: SharingLimit;
+  health?: { driveBitsPerSecond: number; conversions: number; maxConversions: number };
+  /** The https address of browser access, while it is on. */
+  publicUrl?: string;
+}
+
+/** Another computer that allows control, as it last reported itself. */
+export interface RemoteHostSharing extends HostSharing {
+  deviceId: string;
+  deviceName: string;
   /** How its latest commands went. */
   results: Array<{ id: string; ok: boolean; message?: string }>;
 }
 
-export interface SharingPanelState {
-  /** Other computers that can be controlled. The panel shows a picker when there are any. */
+export interface SharingPanelState extends HostSharing {
+  /** The hosts to pick between. Empty when the only one is already shown. */
   computers: Array<{ id: string; name: string }>;
-  /** The computer shown now; "" is this one. */
+  /** The host shown; "" is this Mac, which is only shown when no host is known. */
   computer: string;
-  switches: Record<SharingPanelSwitch, { on: boolean; busy: boolean; error?: string }>;
-  pairingCode?: string;
-  /** TVs waiting for approval. */
-  pending: Array<{ ip: string; name: string }>;
-  streams: SharingPanelStream[];
-  bitsPerSecond: number;
+  /** Set when `computer` is a host. While it is offline the sharing fields are empty and off. */
+  host?: { name: string; online: boolean; lastSeenAt?: number };
+  /** The quality this Mac starts host movies in: "original", "1080p", "720p" or "<2-100>mbps". Absent when it streams from no host. */
+  quality?: string;
 }
 
-export type SharingPanelAction =
+/** What the panel may ask of the computer it shows. A remote computer accepts only these. */
+export type HostAction =
   | { type: "switch"; name: SharingPanelSwitch; on: boolean }
   | { type: "stop-stream"; playbackId: string }
   | { type: "answer-tv"; ip: string; decision: "allow-once" | "remember" | "block" }
+  | ({ type: "set-limit" } & SharingLimit);
+
+export type SharingPanelAction =
+  | HostAction
   | { type: "choose-computer"; id: string }
+  /** Stop showing a host that is gone, and show this Mac until a host appears again. */
+  | { type: "forget-host" }
+  | { type: "set-quality"; quality: string }
+  | { type: "copy-link" }
   | { type: "open-sharing" }
   | { type: "open-lumex" }
   | { type: "quit" };

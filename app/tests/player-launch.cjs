@@ -424,3 +424,88 @@ test("macOS: a failing connection update never affects playback, and reuse clear
   assert.ok((await open("local")).ok);
   assert.deepEqual(calls, [["quality", false], ["connection", null], ["load", "local"]]);
 });
+
+test("macOS: a remote movie starts in the saved quality, or in original when the host can't convert it", {
+  skip: process.platform === "win32",
+}, async t => {
+  const calls = [];
+  const sessions = [];
+  let failLoads = 0;
+  class Session extends require("node:events").EventEmitter {
+    exitCode = null;
+    signalCode = null;
+    constructor(_socket, url, _title, start) {
+      super();
+      this.pid = 779;
+      sessions.push(this);
+      calls.push(["spawn", url.split("/").at(-1), start]);
+      queueMicrotask(() => this.emit("spawn"));
+    }
+    unref() {}
+    observe(observer) { this.observer = observer; observer.ready(); return () => {}; }
+    async focus() {}
+    async setVideoQuality() {}
+    async setSkipPrompt() {}
+    async setUpNext() {}
+    async startupSettingsReady() {}
+    async setRemoteQuality(_enabled, quality) { calls.push(["menu", quality]); }
+    async stop() {}
+    async load(url, _title, start) {
+      if (failLoads-- > 0) throw new Error("load failed");
+      calls.push(["load", url.split("/").at(-1), start]);
+    }
+    kill() { this.exitCode = 0; this.emit("exit", 0, null); }
+  }
+  const { player } = fixture(t, { native: {
+    usesNativeMacPlayer: () => true, nativeMacPlayerPath: () => process.execPath, NativePlayerSession: Session,
+  } });
+  const open = (remote, name = "original") => player.launchPlayer(`http://127.0.0.1:41234/stream/${name}`, "remote/a", "A",
+    undefined, 60, "en", [], Promise.resolve(), () => calls.push(["released", name]), undefined, noProgress, remote);
+  const remote = (ready, startQuality = "720p") => ({
+    startQuality,
+    urlForQuality: (quality, start) => quality === "original" ? "http://127.0.0.1:41234/stream/original" : `http://127.0.0.1:41234/stream/${quality}@${start}`,
+    checkQuality: async (quality, start) => { calls.push(["check", quality, start]); return ready; },
+  });
+  const take = () => calls.splice(0).filter(([what]) => what !== "spawn");
+
+  assert.ok((await open(remote(true), "first")).ok);
+  assert.deepEqual(take(), [["menu", "original"], ["check", "720p", 60], ["load", "720p@60", 60]]);
+  sessions.at(-1).observer.loaded();
+  assert.deepEqual(take(), [["menu", "720p"]], "the menu shows what plays");
+  sessions.at(-1).observer.selectQuality("original");
+  await until(() => calls.some(([what]) => what === "load"));
+  assert.deepEqual(take(), [["menu", "original"], ["load", "original", 60]]);
+
+  // The host still counts the previous movie's conversion until its streams are released.
+  assert.ok((await open(remote(false))).ok);
+  assert.deepEqual(take(), [["released", "first"], ["menu", "original"], ["check", "720p", 60], ["load", "original", 60]]);
+  sessions.at(-1).observer.loaded();
+  assert.deepEqual(take(), [["menu", "original"]]);
+
+  for (const other of [remote(true, "original"), { ...remote(true), urlForQuality: undefined }]) {
+    assert.ok((await open(other)).ok);
+    assert.deepEqual(take().filter(([what]) => what === "check" || what === "load"), [["load", "original", 60]]);
+  }
+
+  // A player that fails to load is replaced; the new one starts the same way without asking again.
+  failLoads = 1;
+  assert.ok((await open(remote(true))).ok);
+  assert.deepEqual(calls.splice(0).filter(([what]) => what === "check" || what === "spawn"), [["check", "720p", 60], ["spawn", "720p@60", 60]]);
+  sessions.at(-1).observer.loaded();
+  assert.deepEqual(take(), [["menu", "720p"]]);
+
+  // Closing the player while the host is asked does not open it again.
+  const spawned = sessions.length;
+  const closed = await open({ ...remote(true), checkQuality: async () => { sessions.at(-1).kill(); return false; } });
+  assert.deepEqual([closed.ok, closed.cancelled], [false, true]);
+  assert.equal(sessions.length, spawned);
+});
+
+test("Windows: a remote movie always starts in original", async t => {
+  const f = fixture(t);
+  const url = "http://127.0.0.1:41234/stream/original";
+  const res = await f.player.launchPlayer(url, "remote/a", "A", undefined, 60, "en", [], undefined, undefined, undefined, noProgress,
+    { startQuality: "720p", urlForQuality: () => "http://127.0.0.1:41234/stream/720p", checkQuality: () => assert.fail("not asked") });
+  assert.ok(res.ok, res.error);
+  assert.deepEqual(f.loads(f.players[0]), [url]);
+});

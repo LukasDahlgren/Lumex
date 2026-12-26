@@ -2,6 +2,7 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const Module = require("node:module");
+const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
 
@@ -16,7 +17,8 @@ const activity = (over = {}) => ({
 const build = (over = {}) => buildSharingPanelState({
   activity: activity(over.activity), dlna: { status: "stopped", name: "Lumex", ...over.dlna },
   web: { running: false, urls: [], devices: [], ...over.web }, browserOn: Boolean(over.browserOn), busy: new Set(over.busy),
-  movie: (p) => (p === DUNE ? { title: "Dune", resolution: "4K", hdr: "HDR10" } : null),
+  movie: (p) => (p === DUNE ? { title: "Dune", resolution: "4K", hdr: "HDR10", posterUrl: "https://img.test/dune.jpg" } : null),
+  limit: { maxBitrateMbps: 20, maxResolution: 0 }, driveBitsPerSecond: 7e6,
 });
 const browserStream = (over) => ({
   playbackId: "playback-1", sessionId: "s", movieId: "m", relPath: DUNE, delivery: "direct",
@@ -31,15 +33,27 @@ test("switches follow each service, and a change in flight is busy", () => {
   assert.equal(build({ dlna: { error: "No network" } }).switches.dlna.error, "No network");
 });
 
+test("the limit, health and public address describe this computer", () => {
+  const idle = build({ browserOn: true });
+  assert.deepEqual(idle.limit, { maxBitrateMbps: 20, maxResolution: 0 });
+  assert.deepEqual(idle.health, { driveBitsPerSecond: 7e6, conversions: 0, maxConversions: 1 });
+  assert.equal("publicUrl" in idle, false);
+  const browser = { publicUrl: "https://lumex.example/", streams: [], limits: { maxTranscodes: 3 }, totals: { activeTranscodes: 2 } };
+  const on = build({ browserOn: true, activity: { browser } });
+  assert.deepEqual([on.publicUrl, on.health.conversions, on.health.maxConversions], ["https://lumex.example/", 2, 3]);
+  assert.equal(build({ activity: { browser } }).publicUrl, undefined, "no address while browser access is off");
+  assert.equal(build({ browserOn: true, activity: { browser: { ...browser, publicUrl: "http://lumex.example/" } } }).publicUrl, undefined);
+});
+
 test("browser streams carry the movie's format and say when the video is converted", () => {
-  const { streams } = build({ activity: { browser: { streams: [
+  const { streams } = build({ activity: { browser: { limits: { maxTranscodes: 1 }, totals: { activeTranscodes: 1 }, streams: [
     browserStream({}),
     browserStream({ playbackId: "playback-2", delivery: "transcode", quality: "20mbps", status: "paused" }),
     browserStream({ playbackId: "playback-3", preloading: true }),
     browserStream({ playbackId: "playback-4", status: "ended" }),
   ] } } });
   assert.deepEqual(streams.map((s) => s.playbackId), ["playback-1", "playback-2"], "only what someone is watching");
-  assert.deepEqual([streams[0].title, streams[0].resolution, streams[0].hdr, streams[0].target], ["Dune", "4K", "HDR10", undefined]);
+  assert.deepEqual([streams[0].title, streams[0].resolution, streams[0].hdr, streams[0].posterUrl, streams[0].target], ["Dune", "4K", "HDR10", "https://img.test/dune.jpg", undefined]);
   assert.deepEqual([streams[1].delivery, streams[1].target, streams[1].status], ["transcode", "20 Mbps", "Paused"]);
 });
 
@@ -64,14 +78,24 @@ test("only well-formed panel actions are accepted", () => {
   for (const ok of [
     { type: "switch", name: "dlna", on: true }, { type: "stop-stream", playbackId: "playback-1" },
     { type: "answer-tv", ip: "192.168.1.9", decision: "block" }, { type: "quit" },
+    { type: "set-limit", maxBitrateMbps: 0, maxResolution: 1080 }, { type: "set-limit", maxBitrateMbps: 8, maxResolution: 0 },
+    ...["original", "1080p", "720p", "2mbps", "100mbps"].map((quality) => ({ type: "set-quality", quality })),
+    { type: "forget-host" }, { type: "copy-link" },
   ]) assert.deepEqual(parseSharingPanelAction({ ...ok, extra: 1 }), ok);
   for (const bad of [
     null, "quit", {}, { type: "switch", name: "gateway", on: true }, { type: "switch", name: "tv", on: "yes" },
     { type: "stop-stream", playbackId: "../x" }, { type: "answer-tv", ip: "192.168.1.9", decision: "remove" },
+    { type: "answer-tv", ip: "8.8.8.8", decision: "block" },
+    { type: "set-limit", maxBitrateMbps: 201, maxResolution: 0 }, { type: "set-limit", maxBitrateMbps: "20", maxResolution: 0 }, { type: "set-limit", maxBitrateMbps: 20 },
+    ...["1mbps", "101mbps", "02mbps", "480p", 20].map((quality) => ({ type: "set-quality", quality })),
   ]) assert.equal(parseSharingPanelAction(bad), null);
 });
 
-function loadPanel(controller, remote = { hosts: [], sent: [] }) {
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+/** `remote` can be changed while the panel runs: hosts, allowed, down, pendingTvs. */
+function loadPanel(controller, remote = {}, dir = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-panel-"))) {
+  const calls = { posters: [], sent: [], notices: [], copied: [], refreshes: [] };
   const handlers = new Map();
   const windows = [];
   class BrowserWindow {
@@ -96,17 +120,35 @@ function loadPanel(controller, remote = { hosts: [], sent: [] }) {
     setVisibleOnAllWorkspaces() {}
     loadFile() { return Promise.resolve(); }
   }
+  class Notification {
+    static isSupported() { return true; }
+    constructor({ body }) { this.body = body; }
+    on(name, cb) { this[name] = cb; }
+    show() { calls.notices.push(this); }
+  }
+  let listed = [];
   const mocks = {
     electron: {
-      BrowserWindow,
+      BrowserWindow, Notification, clipboard: { writeText: (text) => calls.copied.push(text) },
       ipcMain: { handle: (name, cb) => handlers.set(name, cb), on: (name, cb) => handlers.set(name, cb) },
-      screen: { getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 25, width: 1440, height: 875 } }) },
+      screen: Object.fromEntries(["getDisplayNearestPoint", "getPrimaryDisplay"].map((name) => [name, () => ({ workArea: { x: 0, y: 25, width: 1440, height: 875 } })])),
     },
-    "./dlna": { getDlnaState: () => ({ status: "stopped", name: "Lumex" }) },
+    "./config": { getDataDir: () => dir },
+    "./dlna": { getDlnaState: () => ({ status: "stopped", name: "Lumex", pendingDevices: remote.pendingTvs }), getDlnaSettings: () => ({}) },
+    "./drive-activity": { getDriveActivity: () => ({ readPerSecond: 1000 }) },
     "./hdr": { movieHdr: () => null },
     "./ipc": { isAllowedRendererUrl: (url, file) => url.startsWith("file:") && url.endsWith(path.basename(file)) },
-    "./media-title": {}, "./store": {},
-    "./remote-control": { getRemoteHosts: () => remote.hosts, refreshRemoteHosts: async () => {}, sendRemoteAction: async (...args) => { remote.sent.push(args); return { ok: true }; } },
+    "./media": {}, "./media-title": {}, "./up-next": { fetchUpNextPosterBase64: async (url) => { calls.posters.push(url); return url.includes("dune") ? "AA" : null; } }, "./store": {},
+    "./remote-control": {
+      getRemoteHosts: () => listed,
+      refreshRemoteHosts: async (opts) => { calls.refreshes.push(opts?.watch !== false); if (remote.down) throw new Error("down"); listed = remote.hosts ?? []; },
+      sendRemoteAction: async (...args) => { calls.sent.push(args); return remote.answer ?? { ok: true }; },
+      getRemoteControlStatus: () => ({ available: true, allowed: Boolean(remote.allowed) }),
+    },
+    "./remote-host": {
+      isRemoteHostEnabled: () => Boolean(remote.streaming),
+    },
+    "./stream-quality": { getStreamQuality: () => "1080p", setStreamQuality() {} }, "./tray": { resolveIconPath: () => null },
     "./sharing-dashboard": { getSharingActivity: () => activity() },
     "./web-share-host": { getWebShareHostState: () => ({ running: false, urls: [], devices: [] }), isWebShareViewerEnabled: () => false },
   };
@@ -115,18 +157,28 @@ function loadPanel(controller, remote = { hosts: [], sent: [] }) {
   instance.filename = file;
   instance.require = (request) => mocks[request] ?? (request.startsWith(".") ? require(path.resolve(distMain, request)) : require(request));
   instance._compile(fs.readFileSync(file, "utf8"), file);
-  const deps = { getController: () => controller, openLumex() {}, openSharing() {}, quit() {} };
-  return { ...instance.exports, handlers, windows, open: () => instance.exports.toggleSharingPanel({ x: 1400, y: 0, width: 24, height: 24 }, deps) };
+  const deps = {
+    getController: () => controller, openLumex() {}, openSharing() {}, quit() {},
+  };
+  const act = (action, computer) => {
+    const { webContents } = windows[0];
+    return handlers.get("lumex-panel:act")({ sender: webContents, senderFrame: webContents.mainFrame }, action, computer);
+  };
+  return {
+    ...instance.exports, ...calls, handlers, windows, dir, act, shown: () => windows[0].sent.at(-1),
+    startWatch: () => instance.exports.startSharingPanelWatch(deps),
+    open: async () => { instance.exports.toggleSharingPanel({ x: 1400, y: 0, width: 24, height: 24 }, deps); await settle(); },
+  };
 }
 
-test("the panel opens under the icon, and the click that blurs it does not reopen it", () => {
+test("the panel opens under the icon, and the click that blurs it does not reopen it", async () => {
   const p = loadPanel({});
   try {
-    p.open();
+    await p.open();
     assert.equal(p.windows[0].visible, true);
     assert.deepEqual(p.windows[0].position, [1440 - 340 - 8, 28], "kept inside the display");
     p.windows[0].events.blur();
-    p.open();
+    await p.open();
     assert.equal(p.windows[0].visible, false);
   } finally {
     p.destroySharingPanel();
@@ -140,7 +192,7 @@ test("only the panel's own page may act, and a failure comes back as a message",
     setDlnaRunning: () => { throw new Error("Bad name."); },
   });
   try {
-    p.open();
+    await p.open();
     const act = p.handlers.get("lumex-panel:act");
     const { webContents } = p.windows[0];
     const own = { sender: webContents, senderFrame: webContents.mainFrame };
@@ -155,26 +207,138 @@ test("only the panel's own page may act, and a failure comes back as a message",
   }
 });
 
-test("a click reaches the computer it was made for, never this one in its place", async () => {
+const pc = (over = {}) => ({
+  deviceId: "pc", deviceName: "Windows PC", streams: [], bitsPerSecond: 0, results: [], pending: [],
+  switches: { browser: { on: true, busy: false }, tv: { on: false, busy: false }, dlna: { on: false, busy: false } }, ...over,
+});
+const turnOn = { type: "switch", name: "dlna", on: true };
+
+test("the host is shown by default, and stays shown while offline and after a restart", async () => {
   const local = [];
-  const remote = { sent: [], hosts: [{
-    deviceId: "pc", deviceName: "Windows PC", streams: [], bitsPerSecond: 0, results: [],
-    switches: { browser: { on: true, busy: false }, tv: { on: false, busy: false }, dlna: { on: false, busy: false } },
-  }] };
-  const p = loadPanel({ setDlnaRunning: (on) => local.push(on) }, remote);
+  const controller = { setDlnaRunning: (on) => local.push(on) };
+  const remote = { hosts: [pc({ publicUrl: "https://lumex.example/" })] };
+  const p = loadPanel(controller, remote);
+  await p.open();
   try {
-    p.open();
-    const { webContents } = p.windows[0];
-    const act = (action, computer) => p.handlers.get("lumex-panel:act")({ sender: webContents, senderFrame: webContents.mainFrame }, action, computer);
-    const turnOn = { type: "switch", name: "dlna", on: true };
-    await act({ type: "choose-computer", id: "pc" }, "");
-    assert.equal(p.windows[0].sent.at(-1).switches.browser.on, true, "shows the other computer");
-    await act(turnOn, "pc");
-    assert.deepEqual([remote.sent, local], [[["pc", turnOn]], []]);
-    remote.hosts = [];
-    assert.equal((await act(turnOn, "pc")).ok, false);
-    assert.deepEqual(local, [], "the other computer went away before the click");
+    assert.deepEqual([p.shown().computer, p.shown().host.online, p.shown().switches.browser.on, p.shown().computers], ["pc", true, true, []]);
+    await p.act({ type: "copy-link" }, "pc");
+    assert.deepEqual(p.copied, ["https://lumex.example/"]);
+    assert.equal((await p.act({ type: "forget-host" }, "pc")).ok, false, "an online host would come straight back");
+    await p.act(turnOn, "pc");
+    assert.deepEqual([p.sent, local], [[["pc", turnOn]], []]);
+    const limit = { type: "set-limit", maxBitrateMbps: 20, maxResolution: 0 };
+    const twice = await Promise.all([p.act(limit, "pc"), p.act(limit, "pc")]);
+    assert.deepEqual([twice.map((r) => r.ok), p.sent.length], [[true, false], 2], "no second send while the first is on its way");
   } finally {
     p.destroySharingPanel();
   }
+
+  remote.hosts = [];
+  const later = loadPanel(controller, remote, p.dir);
+  await later.open();
+  try {
+    const { computer, host, switches, publicUrl } = later.shown();
+    assert.deepEqual([computer, host.name, host.online, typeof host.lastSeenAt, switches.browser.on, publicUrl], ["pc", "Windows PC", false, "number", false, undefined]);
+    assert.deepEqual(await later.act(turnOn, "pc"), { ok: false, message: "Windows PC is not reachable right now." });
+    assert.deepEqual([later.sent, local], [[], []], "never this Mac in its place");
+    assert.equal((await later.act({ type: "set-quality", quality: "720p" }, "")).ok, true, "local actions still work");
+    assert.equal((await later.act({ type: "forget-host" }, "pc")).ok, true);
+    assert.deepEqual([later.shown().computer, later.shown().host], ["", undefined]);
+  } finally {
+    later.destroySharingPanel();
+  }
+});
+
+test("a few failed refreshes do not flicker, and a stale answer counts as offline", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setInterval", "setTimeout"], now: 1e12 });
+  const remote = { hosts: [pc()] };
+  const p = loadPanel({}, remote);
+  await p.open();
+  try {
+    remote.down = true;
+    for (let i = 0; i < 5; i++) { t.mock.timers.tick(2000); await settle(); }
+    assert.equal(p.shown().host.online, true);
+    t.mock.timers.tick(25_000);
+    assert.equal(p.shown().host.online, false);
+  } finally {
+    p.destroySharingPanel();
+  }
+});
+
+test("a computer that allows control does not pick a host on its own, but can be given one", async () => {
+  const p = loadPanel({}, { allowed: true, hosts: [pc(), pc({ deviceId: "nas", deviceName: "NAS" })] });
+  await p.open();
+  try {
+    assert.deepEqual([p.shown().computer, p.shown().computers.map((c) => c.id)], ["", ["pc", "nas"]]);
+    assert.equal((await p.act({ type: "choose-computer", id: "gone" }, "")).ok, false);
+    await p.act({ type: "choose-computer", id: "nas" }, "");
+    assert.equal(p.shown().host.name, "NAS");
+    assert.equal((await p.act(turnOn, "pc")).ok, false, "drawn for the other host");
+    assert.deepEqual(p.sent, []);
+  } finally {
+    p.destroySharingPanel();
+  }
+});
+
+test("a TV is answered only while it asks", async () => {
+  const answered = [];
+  const remote = { pendingTvs: [{ ip: "192.168.1.9" }] };
+  const p = loadPanel({ respondDlnaDevice: (...args) => answered.push(args) }, remote);
+  await p.open();
+  try {
+    const answer = (ip) => p.act({ type: "answer-tv", ip, decision: "remember" }, "");
+    assert.deepEqual(await answer("192.168.1.8"), { ok: false, message: "That TV is no longer asking." });
+    assert.equal((await answer("192.168.1.9")).ok, true);
+    assert.deepEqual(answered, [["192.168.1.9", "remember"]]);
+  } finally {
+    p.destroySharingPanel();
+  }
+});
+
+test("a playing movie's poster is fetched once and given to the page as an image", async () => {
+  const stream = (id, posterUrl) => ({ id, title: id, bitsPerSecond: 0, posterUrl });
+  const p = loadPanel({}, { hosts: [pc({ streams: [stream("a", "https://img.test/dune.jpg"), stream("b", "https://img.test/gone.jpg"), stream("c")] })] });
+  try {
+    await p.open();
+    assert.deepEqual(p.shown().streams.map((s) => s.poster), ["data:image/jpeg;base64,AA", undefined, undefined]);
+    await p.act({ type: "set-quality", quality: "720p" }, "pc");
+    assert.deepEqual(p.posters, ["https://img.test/dune.jpg", "https://img.test/gone.jpg"], "a failed one is not asked for every second");
+  } finally {
+    p.destroySharingPanel();
+  }
+});
+
+test("a Mac that allows control can still pick the only host by hand", async () => {
+  const p = loadPanel({}, { allowed: true, hosts: [pc()] });
+  try {
+    await p.open();
+    assert.deepEqual([p.shown().computer, p.shown().computers], ["", [{ id: "pc", name: "Windows PC" }]]);
+    await p.act({ type: "choose-computer", id: "pc" }, "");
+    assert.deepEqual([p.shown().computer, p.shown().computers], ["pc", []]);
+  } finally {
+    p.destroySharingPanel();
+  }
+});
+
+test("the closed panel checks quietly, and a notification opens it", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setInterval", "setTimeout"], now: 1e12 });
+  const remote = { hosts: [pc({ pending: [{ ip: "192.168.1.9", name: "Samsung TV" }] })] };
+  const p = loadPanel({}, remote);
+  try {
+    p.startWatch();
+    for (let i = 0; i < 3; i++) { t.mock.timers.tick(20_000); await settle(); }
+    assert.deepEqual(p.refreshes, [false, false, false]);
+    assert.deepEqual(p.notices.map((n) => n.body), ["Samsung TV wants to connect"]);
+    p.notices[0].click();
+    await settle();
+    assert.equal(p.windows[0].visible, true);
+    assert.equal(p.shown().host.online, true);
+  } finally {
+    p.destroySharingPanel();
+  }
+  const host = loadPanel({}, { allowed: true, hosts: [pc()] });
+  host.startWatch();
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(host.refreshes, [], "the host itself does not watch");
+  host.destroySharingPanel();
 });

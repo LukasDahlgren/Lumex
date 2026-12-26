@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none';" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; base-uri 'none';" />
   <title>Lumex sharing</title>
   <link rel="stylesheet" href="./styles.css" />
   <link rel="stylesheet" href="./sharing-panel.css" />
@@ -11,36 +11,74 @@
 <body class="sharing-panel-body">
   <main class="sp" id="panel">
     <header class="sp-head">
-      <h1>Sharing</h1>
+      <h1 id="title">Sharing</h1>
       <span class="sp-rate" id="totalRate"></span>
+      <p class="sp-status" id="status" hidden></p>
     </header>
 
-    <section class="sp-computers" id="computers" role="radiogroup" aria-label="Computer" hidden></section>
+    <section class="sp-choices" id="computers" role="radiogroup" aria-label="Computer" hidden></section>
 
-    <section class="sp-switches" aria-label="What is shared">
-      <button class="sp-switch" type="button" role="switch" aria-checked="false" data-switch="browser">
-        <span class="sp-switch-text"><span class="sp-name">Browser access</span><span class="sp-hint" data-hint>Watch from any browser</span></span>
-        <span class="sp-track" aria-hidden="true"></span>
-      </button>
-      <button class="sp-switch" type="button" role="switch" aria-checked="false" data-switch="tv">
-        <span class="sp-switch-text"><span class="sp-name">TV app and phone remotes</span><span class="sp-hint" data-hint>On your home network</span></span>
-        <span class="sp-track" aria-hidden="true"></span>
-      </button>
-      <button class="sp-switch" type="button" role="switch" aria-checked="false" data-switch="dlna">
-        <span class="sp-switch-text"><span class="sp-name">TV (DLNA)</span><span class="sp-hint" data-hint>For TVs without the Lumex app</span></span>
-        <span class="sp-track" aria-hidden="true"></span>
-      </button>
+    <section class="sp-offline" id="offline" hidden>
+      <p>Lumex isn't answering on that computer. It may be off or asleep.</p>
+      <button class="sp-action" id="forgetHost" type="button" data-action="forget-host">Show this Mac instead</button>
     </section>
 
-    <p class="sp-error" id="error" role="alert" hidden></p>
     <section class="sp-list" id="pending" aria-label="TVs asking to connect" hidden></section>
     <section class="sp-list" id="streams" aria-label="Watching now"></section>
+    <p class="sp-health" id="health" hidden></p>
 
-    <footer class="sp-foot">
-      <button class="sp-action" type="button" data-action="open-sharing">Sharing settings</button>
-      <button class="sp-action" type="button" data-action="open-lumex">Open Lumex</button>
-      <button class="sp-action" type="button" data-action="quit">Quit</button>
-    </footer>
+    <section class="sp-list" id="quality" hidden>
+      <button class="sp-disclosure" id="qualityToggle" type="button" aria-expanded="false" aria-controls="qualityBody">
+        <span class="sp-name" id="qualityLabel">Quality on this Mac</span>
+        <span class="sp-chevron" aria-hidden="true"></span>
+      </button>
+      <div class="sp-quality" id="qualityBody" hidden>
+        <div class="sp-choices" id="qualityChoices" role="radiogroup" aria-labelledby="qualityLabel"></div>
+        <label class="sp-custom" id="customField" hidden>
+          <input class="sp-input" id="customMbps" type="number" min="2" max="100" step="1" aria-label="Custom quality in Mbps" />
+          <span>Mbps</span>
+        </label>
+        <p class="sp-note">Used when you start a movie. Change it for one movie in the player.</p>
+      </div>
+    </section>
+
+    <!-- The sharing controls of the computer shown: folded away for a host, open and near the top for this Mac. -->
+    <section class="sp-list" id="settings" aria-label="Sharing controls">
+      <button class="sp-disclosure" id="settingsToggle" type="button" aria-expanded="false" aria-controls="settingsBody">
+        <span class="sp-name">Host settings</span>
+        <span class="sp-summary" id="settingsSummary"></span>
+        <span class="sp-chevron" aria-hidden="true"></span>
+      </button>
+      <div class="sp-settings" id="settingsBody">
+        <button class="sp-switch" type="button" role="switch" aria-checked="false" data-switch="browser">
+          <span class="sp-switch-text"><span class="sp-name">Browser access</span><span class="sp-hint" data-hint>Watch from any browser</span></span>
+          <span class="sp-track" aria-hidden="true"></span>
+        </button>
+        <button class="sp-switch" type="button" role="switch" aria-checked="false" data-switch="tv">
+          <span class="sp-switch-text"><span class="sp-name">TV app and phone remotes</span><span class="sp-hint" data-hint>On your home network</span></span>
+          <span class="sp-track" aria-hidden="true"></span>
+        </button>
+        <button class="sp-switch" type="button" role="switch" aria-checked="false" data-switch="dlna">
+          <span class="sp-switch-text"><span class="sp-name">TV (DLNA)</span><span class="sp-hint" data-hint>For TVs without the Lumex app</span></span>
+          <span class="sp-track" aria-hidden="true"></span>
+        </button>
+        <div id="limit" hidden>
+          <h2 class="sp-label" id="limitLabel">Limit for browsers and DLNA</h2>
+          <div class="sp-choices" id="limitChoices" role="radiogroup" aria-labelledby="limitLabel"></div>
+          <p class="sp-note" id="limitNote"></p>
+        </div>
+        <button class="sp-action sp-copy" id="copyLink" type="button" data-action="copy-link" hidden>Copy browser link</button>
+      </div>
+    </section>
+
+    <div class="sp-bottom" id="bottom">
+      <p class="sp-error" id="error" role="alert" hidden></p>
+      <footer class="sp-foot">
+        <button class="sp-action" id="openSharing" type="button" data-action="open-sharing">Sharing settings</button>
+        <button class="sp-action" type="button" data-action="open-lumex">Open Lumex</button>
+        <button class="sp-action" type="button" data-action="quit">Quit</button>
+      </footer>
+    </div>
   </main>
 </body>
 </html>

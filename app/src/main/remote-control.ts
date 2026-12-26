@@ -4,17 +4,16 @@
  * Host side: reports this computer's sharing state and carries out what another computer asks. It does
  * nothing until the owner allows it on this computer. The choice stays here and is never synced, so no
  * other computer can grant itself control.
- * Panel side: lists the computers that allow it and sends them switch changes and stream stops.
+ * Panel side: lists the computers that allow it and sends them the actions in HostAction.
  */
 import path from "node:path";
 import type { RemoteControlStatus } from "../shared/types";
-import type { RemoteHostSharing, SharingPanelAction, SharingPanelActionResult } from "../shared/sharing-panel";
+import type { HostAction, HostSharing, RemoteHostSharing, SharingPanelActionResult } from "../shared/sharing-panel";
 import { getDataDir } from "./config";
 import { readJsonFile, writeJsonAtomic } from "./json-file";
-import { parseRemoteHosts, parseSharingPanelAction } from "./sharing-panel-state";
+import { isHostAction, parseHostDetails, parseRemoteHosts, parseSharingPanelAction } from "./sharing-panel-state";
 
-export type RemoteAction = Extract<SharingPanelAction, { type: "switch" | "stop-stream" }>;
-type SharingSnapshot = Pick<RemoteHostSharing, "switches" | "streams" | "bitsPerSecond">;
+export type RemoteAction = HostAction;
 
 export interface RemoteControlConfig {
   url: string;
@@ -27,7 +26,7 @@ export interface RemoteControlConfig {
 
 /** What the host side needs from the sharing services. */
 export interface RemoteControlHost {
-  getSharing: () => SharingSnapshot;
+  getSharing: () => HostSharing;
   act: (action: RemoteAction) => Promise<SharingPanelActionResult>;
 }
 
@@ -63,6 +62,8 @@ async function call(route: string, body?: unknown): Promise<unknown> {
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
   if (response.status === 404) throw new UnsupportedServerError("Update your sync server to control sharing between computers.");
+  // The app checks an action before sending it, so a refused one is newer than the server.
+  if (response.status === 422 && route === "command") throw new UnsupportedServerError("Update your sync server to do this from here.");
   if (response.status === 409) throw new Error("That computer is not available right now.");
   if (!response.ok) throw new Error("The sync server could not do that.");
   return response.json();
@@ -80,13 +81,15 @@ function schedule(delayMs: number): void {
 
 /** Text limits match the sync server, which refuses the whole report otherwise. */
 function reportState(source: RemoteControlHost) {
-  const { switches, streams, bitsPerSecond } = source.getSharing();
+  const sharing = source.getSharing();
+  const { switches, streams, bitsPerSecond } = sharing;
   const trim = (value: string, max: number) => [...value].slice(0, max).join("");
   return {
     switches: Object.fromEntries(Object.entries(switches).map(([name, s]) =>
       [name, { ...s, ...(s.error ? { error: trim(s.error, 300) } : {}) }])),
     streams: streams.slice(0, 50).map((s) => ({ ...s, title: trim(s.title, 300), device: trim(s.device, 100) })),
     bitsPerSecond,
+    ...parseHostDetails(sharing),
     results,
   };
 }
@@ -97,7 +100,7 @@ async function runCommand(raw: unknown): Promise<void> {
   const action = parseSharingPanelAction(rawAction);
   let result: SharingPanelActionResult;
   if (!isAllowed()) result = { ok: false, message: "That computer no longer allows this." };
-  else if (action?.type !== "switch" && action?.type !== "stop-stream") result = { ok: false, message: "That computer needs a newer Lumex." };
+  else if (!isHostAction(action)) result = { ok: false, message: "That computer needs a newer Lumex." };
   else {
     try {
       result = await host.act(action);
@@ -177,10 +180,13 @@ export function getRemoteHosts(): RemoteHostSharing[] {
   return hosts;
 }
 
-/** Hosts report more often while something keeps asking. */
-export async function refreshRemoteHosts(): Promise<void> {
+/**
+ * Hosts report more often while something keeps asking, unless `watch` is false. A failed refresh rejects
+ * and keeps the previous list.
+ */
+export async function refreshRemoteHosts({ watch = true }: { watch?: boolean } = {}): Promise<void> {
   if (!config) return;
-  const reply = await call(`hosts?excludeDevice=${encodeURIComponent(config.deviceId)}`) as { hosts?: unknown };
+  const reply = await call(`hosts?excludeDevice=${encodeURIComponent(config.deviceId)}${watch ? "" : "&watch=false"}`) as { hosts?: unknown };
   hosts = parseRemoteHosts(reply.hosts);
 }
 

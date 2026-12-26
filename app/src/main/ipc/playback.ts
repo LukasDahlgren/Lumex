@@ -16,6 +16,7 @@ import {
   scheduleProbe,
 } from "../media";
 import { assertMediaSource, assertVideoFilename } from "../media-safety";
+import { usesNativeMacPlayer } from "../native-mac-player";
 import {
   cancelAllSpeculativePrefetches,
   cancelSpeculativeMoviePrefetch,
@@ -49,6 +50,7 @@ import {
 } from "../remote-host";
 import { getResumePoint, getResumeStart } from "../resume-position";
 import { findSidecarSubtitles } from "../sidecar-subtitles";
+import { getStreamQuality } from "../stream-quality";
 import { getLibrarySnapshot, getLocalLibraryEntry, upsertLocalLibraryItem } from "../store";
 import { parseSubtitleAppearance, readSubtitleAppearance, saveSubtitleAppearance } from "../subtitle-appearance";
 import { readHighQualityVideo } from "../video-picture";
@@ -151,7 +153,8 @@ async function playMovieCore(
       notifyOpening?.(cleanPath);
       const [audioLanguage, remoteStreamsRes] = await Promise.all([
         getPlaybackAudioLanguage(cleanPath, title, year, undefined),
-        createRemotePlayerStreams(remoteMovieId, infoPromise),
+        // Only the macOS player can switch quality, so only it starts in the saved one.
+        createRemotePlayerStreams(remoteMovieId, infoPromise, usesNativeMacPlayer() ? getStreamQuality() : "original"),
       ]);
       if (!remoteStreamsRes.ok) {
         return { ok: false, error: remoteStreamsRes.error || "Could not open stream on remote host." };
@@ -180,12 +183,15 @@ async function playMovieCore(
           remoteStreams.onProgress,
           {
             urlForQuality: remoteStreams.canSelectQuality ? remoteStreams.urlForQuality : undefined,
+            startQuality: remoteStreams.startQuality,
+            checkQuality: remoteStreams.checkQuality,
             connection: remoteStreams.connection,
             trackNames: hostTrackNames(await infoPromise),
           },
         );
         if (launched.ok) releasePendingRemote = undefined;
         timing("remote player launch");
+        if (launched.cancelled) return { ok: false, cancelled: true };
         if (!launched.ok) {
           return { ok: false, error: launched.error || "Failed to launch media player" };
         }

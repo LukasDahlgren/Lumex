@@ -34,6 +34,9 @@ DeviceId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
 PlaybackId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{8,128}$")]
 SwitchName = Literal["browser", "tv", "dlna"]
 Seconds = Annotated[float, Field(ge=0, le=10**7)]
+OCTET = r"(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])"
+LanIp = Annotated[str, Field(pattern=rf"^(?:10\.{OCTET}|172\.(?:1[6-9]|2[0-9]|3[01])|192\.168)\.{OCTET}\.{OCTET}$")]
+Count = Annotated[int, Field(ge=0, le=1000)]
 
 
 class SwitchState(BaseModel):
@@ -51,11 +54,29 @@ class Stream(BaseModel):
     delivery: Literal["direct", "remux", "transcode"]
     resolution: str | None = Field(default=None, max_length=40)
     hdr: str | None = Field(default=None, max_length=40)
+    posterUrl: str | None = Field(default=None, max_length=300, pattern=r"^https://\S+$")
     target: str | None = Field(default=None, max_length=40)
     bitsPerSecond: float = Field(ge=0, le=10**12)
     positionSec: Seconds | None = None
     durationSec: Seconds | None = None
     playbackId: PlaybackId | None = None
+
+
+class PendingTv(BaseModel):
+    ip: LanIp
+    name: str = Field(max_length=100)
+
+
+class SharingLimit(BaseModel):
+    """What the app's TV Sharing settings accept. 0 is no limit."""
+    maxBitrateMbps: Literal[0] | Annotated[int, Field(strict=True, ge=8, le=200)]
+    maxResolution: Literal[0, 720, 1080]
+
+
+class Health(BaseModel):
+    driveBitsPerSecond: float = Field(ge=0, le=10**12)
+    conversions: Count
+    maxConversions: Count
 
 
 class CommandResult(BaseModel):
@@ -69,6 +90,12 @@ class HostState(BaseModel):
     streams: list[Stream] = Field(default_factory=list, max_length=50)
     bitsPerSecond: float = Field(default=0, ge=0, le=10**12)
     results: list[CommandResult] = Field(default_factory=list, max_length=10)
+    # A host with an older Lumex leaves these out.
+    pairingCode: str | None = Field(default=None, pattern=r"^[0-9]{4,12}$")
+    pending: list[PendingTv] | None = Field(default=None, max_length=20)
+    limit: SharingLimit | None = None
+    health: Health | None = None
+    publicUrl: str | None = Field(default=None, max_length=300, pattern=r"^https://\S+$")
 
 
 class HostReport(BaseModel):
@@ -90,9 +117,21 @@ class StopStreamAction(BaseModel):
     playbackId: PlaybackId
 
 
+class AnswerTvAction(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    type: Literal["answer-tv"]
+    ip: LanIp
+    decision: Literal["allow-once", "remember", "block"]
+
+
+class SetLimitAction(SharingLimit):
+    model_config = ConfigDict(extra="forbid")
+    type: Literal["set-limit"]
+
+
 class CommandRequest(BaseModel):
     deviceId: DeviceId
-    action: Annotated[SwitchAction | StopStreamAction, Field(discriminator="type")]
+    action: Annotated[SwitchAction | StopStreamAction | AnswerTvAction | SetLimitAction, Field(discriminator="type")]
 
 
 class HostRemoval(BaseModel):
@@ -130,15 +169,15 @@ def routes(connection):
         return {"ok": True}
 
     @router.get("/hosts")
-    def hosts(excludeDevice: Annotated[DeviceId, Query()]):
-        """The computers that can be controlled now. Asking makes them report more often for a while."""
+    def hosts(excludeDevice: Annotated[DeviceId, Query()], watch: bool = True):
+        """The computers that can be controlled now. Watching makes them report more often for a while."""
         with connection() as conn:
             conn.execute("DELETE FROM remote_hosts WHERE expires_at <= NOW()")
-            rows = conn.execute(
-                """UPDATE remote_hosts SET watched_until = NOW() + %s * INTERVAL '1 second'
-                   WHERE device_id <> %s RETURNING device_id, device_name, state""",
-                (WATCH_TTL_SEC, excludeDevice),
-            ).fetchall()
+            if watch:
+                conn.execute("UPDATE remote_hosts SET watched_until = NOW() + %s * INTERVAL '1 second' WHERE device_id <> %s",
+                             (WATCH_TTL_SEC, excludeDevice))
+            rows = conn.execute("SELECT device_id, device_name, state FROM remote_hosts WHERE device_id <> %s",
+                                (excludeDevice,)).fetchall()
         return {"hosts": [{"deviceId": row["device_id"], "deviceName": row["device_name"], "state": row["state"]}
                           for row in sorted(rows, key=lambda row: (row["device_name"], row["device_id"]))]}
 

@@ -1072,6 +1072,55 @@ test("connection() reports the download rate, latency and a lost host", async (t
   release();
 });
 
+test("starting in a lower quality reads no original beyond the header check, and Original still works", async (t) => {
+  const { manager, gw } = await connected(t, { gateway: { mediaBuffer: Buffer.alloc(2_200_000, 7) } });
+  const open = async (quality) => (await manager.createPlayerStreams("driveMovie1", null, quality)).streams;
+  const low = await open("720p");
+  assert.equal(low.startQuality, "720p");
+  await httpGet(low.url, { Range: "bytes=0-4095" });
+  assert.equal(await low.checkQuality("720p", 60), true);
+  await new Promise((r) => setTimeout(r, 30));
+  assert.deepEqual(gw.events.fileRanges.map((r) => r.range), ["bytes=0-4095"], "no head or tail warm-up");
+  const back = await httpGet(low.urlForQuality("original"), { Range: "bytes=2000000-" });
+  assert.equal(back.status, 206);
+  assert.equal(back.body.length, 200_000);
+  low.release();
+  assert.equal((await open("nonsense")).startQuality, "original");
+  assert.equal((await open()).startQuality, "original");
+  assert.ok(gw.events.fileRanges.some((r) => r.range === "bytes=0-1048575"), "the original is still warmed up");
+});
+
+test("a movie the host can't convert starts in original", async (t) => {
+  const { manager } = await connected(t);
+  const { streams } = await manager.createPlayerStreams("driveMovie1", { delivery: "direct", playback: {} }, "720p");
+  assert.equal(streams.startQuality, "original");
+  assert.equal(await streams.checkQuality("720p"), false);
+});
+
+test("checkQuality waits for the previous movie's stop and reports a busy or failing host", async (t) => {
+  const { manager, gw } = await connected(t);
+  const open = async () => (await manager.createPlayerStreams("driveMovie1", null, "720p")).streams;
+  const order = [];
+  let hls = null; // [status, body] for the next playlist
+  gw.setIntercept(async (req, res) => {
+    if (req.url === "/api/playback") {
+      await new Promise((r) => setTimeout(r, 60));
+      order.push("stop");
+    } else if (req.url.includes("/hls/")) {
+      order.push("playlist");
+      if (hls) { res.writeHead(hls[0]).end(hls[1]); return true; }
+    }
+    return false;
+  });
+  const first = await open();
+  const second = await open();
+  first.release();
+  assert.equal(await second.checkQuality("720p", 10), true);
+  assert.deepEqual(order, ["stop", "playlist"]);
+  for (hls of [[429, '{"error":"busy"}'], [503, "{}"], [200, "not a playlist"]]) assert.equal(await second.checkQuality("720p", 10), false);
+  assert.equal(await second.checkQuality("720p", 10, AbortSignal.abort()), false);
+});
+
 test("works against the real gateway: sign-in, POSTs, restart, host off, revoke and logout", async (t) => {
   const harness = await import("../../gateway/test/helpers.mjs");
   const h = await harness.startHarness();

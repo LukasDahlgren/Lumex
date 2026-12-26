@@ -1,12 +1,14 @@
 /** Turns live sharing activity into the menu bar panel's view. Pure, so it can be tested without Electron. */
 import type { DlnaState, SharingActivity, SharingActivityClient } from "../shared/types";
 import type { WebShareState } from "../shared/web-share-protocol";
-import type { RemoteHostSharing, SharingPanelAction, SharingPanelState, SharingPanelStream, SharingPanelSwitch } from "../shared/sharing-panel";
+import { WEB_SHARE_BROWSER_DEFAULTS } from "../shared/web-share-browser";
+import type { HostAction, HostSharing, RemoteHostSharing, SharingLimit, SharingPanelAction, SharingPanelStream, SharingPanelSwitch } from "../shared/sharing-panel";
 
 export interface PanelMovie {
   title: string;
   resolution?: string | null;
   hdr?: string | null;
+  posterUrl?: string | null;
 }
 
 export interface SharingPanelInput {
@@ -17,6 +19,9 @@ export interface SharingPanelInput {
   /** Switches with a change still in flight. */
   busy: ReadonlySet<SharingPanelSwitch>;
   movie: (relPath: string) => PanelMovie | null;
+  limit: SharingLimit;
+  /** What this computer is reading from the cloud drive right now. */
+  driveBitsPerSecond: number;
 }
 
 const WATCHING = new Set(["playing", "paused", "buffering", "loading"]);
@@ -50,10 +55,12 @@ function targetLabel(quality: string | undefined): string | undefined {
 
 function movieFields(relPath: string | undefined, movie: SharingPanelInput["movie"]) {
   const found = relPath ? movie(relPath) : null;
+  const posterUrl = httpsUrl(found?.posterUrl);
   return {
     title: found?.title || relPath?.split("/").pop()?.replace(/\.[a-z0-9]{2,4}$/i, ""),
     ...(found?.resolution ? { resolution: found.resolution } : {}),
     ...(found?.hdr ? { hdr: found.hdr } : {}),
+    ...(posterUrl ? { posterUrl } : {}),
   };
 }
 
@@ -75,7 +82,7 @@ function clientStream(c: SharingActivityClient, input: SharingPanelInput): Shari
   };
 }
 
-export function buildSharingPanelState(input: SharingPanelInput): SharingPanelState {
+export function buildSharingPanelState(input: SharingPanelInput): HostSharing {
   const { activity, dlna, web, browserOn, busy } = input;
   const streams: SharingPanelStream[] = [];
   for (const s of activity.browser?.streams ?? []) {
@@ -102,9 +109,8 @@ export function buildSharingPanelState(input: SharingPanelInput): SharingPanelSt
     const stream = clientStream(c, input);
     if (stream) streams.push(stream);
   }
+  const publicUrl = browserOn ? httpsUrl(activity.browser?.publicUrl) : undefined;
   return {
-    computers: [],
-    computer: "",
     switches: {
       browser: { on: browserOn, busy: busy.has("browser") },
       tv: { on: web.running, busy: busy.has("tv"), ...(web.error ? { error: web.error } : {}) },
@@ -118,16 +124,70 @@ export function buildSharingPanelState(input: SharingPanelInput): SharingPanelSt
     pending: (dlna.pendingDevices ?? []).map((d) => ({ ip: d.ip, name: tvName(d.ip, d.userAgent, dlna) })),
     streams,
     bitsPerSecond: activity.totals.bitsPerSecond,
+    limit: input.limit,
+    health: {
+      driveBitsPerSecond: input.driveBitsPerSecond,
+      conversions: activity.browser?.totals.activeTranscodes ?? 0,
+      maxConversions: activity.browser?.limits.maxTranscodes ?? WEB_SHARE_BROWSER_DEFAULTS.maxTranscodes,
+    },
+    ...(publicUrl ? { publicUrl } : {}),
   };
 }
 
 const DEVICE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const DELIVERIES = new Set(["direct", "remux", "transcode"]);
+const LAN_IP_RE = /^(?:10\.(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])|172\.(?:1[6-9]|2[0-9]|3[01])|192\.168)\.(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])$/;
+const MAX_PENDING = 20;
 
 const record = (raw: unknown): Record<string, unknown> =>
   (raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {});
 const text = (raw: unknown, max = 300): string => (typeof raw === "string" ? raw.slice(0, max) : "");
 const amount = (raw: unknown): number => (typeof raw === "number" && Number.isFinite(raw) && raw > 0 ? raw : 0);
+
+function httpsUrl(raw: unknown): string | undefined {
+  if (typeof raw !== "string" || raw.length > 300 || !/^https:\/\/\S+$/.test(raw)) return undefined;
+  try {
+    const { username, password } = new URL(raw);
+    return username || password ? undefined : raw;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The same values the TV Sharing settings accept. */
+export function parseSharingLimit(raw: unknown): SharingLimit | null {
+  const { maxBitrateMbps: mbps, maxResolution } = record(raw);
+  if (typeof mbps !== "number" || !Number.isInteger(mbps) || (mbps !== 0 && (mbps < 8 || mbps > 200))) return null;
+  if (maxResolution !== 0 && maxResolution !== 720 && maxResolution !== 1080) return null;
+  return { maxBitrateMbps: mbps, maxResolution };
+}
+
+function parseHealth(raw: unknown): HostSharing["health"] {
+  const { driveBitsPerSecond, conversions, maxConversions } = record(raw);
+  const count = (n: unknown): n is number => typeof n === "number" && Number.isInteger(n) && n >= 0 && n <= 1000;
+  return typeof driveBitsPerSecond === "number" && count(conversions) && count(maxConversions)
+    ? { driveBitsPerSecond: Math.min(amount(driveBitsPerSecond), 10 ** 12), conversions, maxConversions } : undefined;
+}
+
+/**
+ * The parts of a report that came after its first version, within the sync server's limits. A host uses it
+ * on what it sends too: the server refuses a whole report for one bad field.
+ */
+export function parseHostDetails(raw: unknown): Pick<HostSharing, "pairingCode" | "pending" | "limit" | "health" | "publicUrl"> {
+  const state = record(raw);
+  const limit = parseSharingLimit(state.limit);
+  const health = parseHealth(state.health);
+  const publicUrl = httpsUrl(state.publicUrl);
+  return {
+    ...(/^[0-9]{4,12}$/.test(text(state.pairingCode)) ? { pairingCode: text(state.pairingCode) } : {}),
+    pending: (Array.isArray(state.pending) ? state.pending : []).map(record)
+      .filter((d) => LAN_IP_RE.test(text(d.ip))).slice(0, MAX_PENDING)
+      .map((d) => ({ ip: text(d.ip), name: [...text(d.name)].slice(0, 100).join("") || `TV at ${text(d.ip)}` })),
+    ...(limit ? { limit } : {}),
+    ...(health ? { health } : {}),
+    ...(publicUrl ? { publicUrl } : {}),
+  };
+}
 
 function parseStream(raw: unknown): SharingPanelStream | null {
   const s = record(raw);
@@ -135,6 +195,7 @@ function parseStream(raw: unknown): SharingPanelStream | null {
   if (!text(s.id) || !DELIVERIES.has(text(s.delivery)) || (source !== "browser" && source !== "tv" && source !== "dlna")) return null;
   const optional = Object.fromEntries((["resolution", "hdr", "target", "playbackId"] as const)
     .flatMap((key) => (text(s[key]) ? [[key, text(s[key])]] : [])));
+  const posterUrl = httpsUrl(s.posterUrl);
   return {
     id: text(s.id),
     source,
@@ -143,6 +204,7 @@ function parseStream(raw: unknown): SharingPanelStream | null {
     status: text(s.status),
     delivery: s.delivery as SharingPanelStream["delivery"],
     ...optional,
+    ...(posterUrl ? { posterUrl } : {}),
     bitsPerSecond: amount(s.bitsPerSecond),
     ...(typeof s.positionSec === "number" ? { positionSec: amount(s.positionSec) } : {}),
     ...(amount(s.durationSec) ? { durationSec: amount(s.durationSec) } : {}),
@@ -166,10 +228,23 @@ export function parseRemoteHosts(raw: unknown): RemoteHostSharing[] {
       switches: { browser: switchState("browser"), tv: switchState("tv"), dlna: switchState("dlna") },
       streams: (Array.isArray(state.streams) ? state.streams : []).flatMap((s) => parseStream(s) ?? []),
       bitsPerSecond: amount(state.bitsPerSecond),
+      ...parseHostDetails(state),
       results: (Array.isArray(state.results) ? state.results : []).map(record)
         .map((r) => ({ id: text(r.id), ok: r.ok === true, ...(text(r.message) ? { message: text(r.message) } : {}) })),
     }];
   });
+}
+
+/** Matches isValidRemoteStreamQuality in remote-host.ts, which this pure module cannot import. */
+function isStreamQuality(raw: unknown): raw is string {
+  if (raw === "original" || raw === "1080p" || raw === "720p") return true;
+  const mbps = typeof raw === "string" ? Number(/^([1-9]\d{0,2})mbps$/.exec(raw)?.[1]) : NaN;
+  return mbps >= 2 && mbps <= 100;
+}
+
+/** Whether one computer may ask this of another. The rest is only for the panel's own Mac. */
+export function isHostAction(action: SharingPanelAction | null): action is HostAction {
+  return action?.type === "switch" || action?.type === "stop-stream" || action?.type === "answer-tv" || action?.type === "set-limit";
 }
 
 /** The panel is its own page, so what it sends is checked before anything acts on it. */
@@ -184,10 +259,18 @@ export function parseSharingPanelAction(raw: unknown): SharingPanelAction | null
       return typeof a.playbackId === "string" && /^[A-Za-z0-9_-]{8,128}$/.test(a.playbackId)
         ? { type: "stop-stream", playbackId: a.playbackId } : null;
     case "answer-tv":
-      return typeof a.ip === "string" && (a.decision === "allow-once" || a.decision === "remember" || a.decision === "block")
+      return typeof a.ip === "string" && LAN_IP_RE.test(a.ip) && (a.decision === "allow-once" || a.decision === "remember" || a.decision === "block")
         ? { type: "answer-tv", ip: a.ip, decision: a.decision } : null;
+    case "set-limit": {
+      const limit = parseSharingLimit(a);
+      return limit && { type: "set-limit", ...limit };
+    }
+    case "set-quality":
+      return isStreamQuality(a.quality) ? { type: "set-quality", quality: a.quality } : null;
     case "choose-computer":
       return typeof a.id === "string" && (a.id === "" || DEVICE_ID_RE.test(a.id)) ? { type: "choose-computer", id: a.id } : null;
+    case "forget-host":
+    case "copy-link":
     case "open-sharing":
     case "open-lumex":
     case "quit":

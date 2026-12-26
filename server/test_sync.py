@@ -420,9 +420,26 @@ class ConditionalReadTests(unittest.TestCase):
         for name in ("report", "remove", "command"):
             self.assertEqual(self.client.post("/api/remote-control/" + name, json={}).status_code, 401)
         for action in ({"type": "quit"}, {"type": "switch", "name": "gateway", "on": True},
-                       {"type": "stop-stream", "playbackId": "../x"}, {"type": "switch", "name": "tv", "on": True, "path": "/"}):
+                       {"type": "stop-stream", "playbackId": "../x"}, {"type": "switch", "name": "tv", "on": True, "path": "/"},
+                       {"type": "answer-tv", "ip": "8.8.8.8", "decision": "block"}, {"type": "answer-tv", "ip": "10.0.0.2", "decision": "remove"},
+                       {"type": "set-limit", "maxBitrateMbps": 7, "maxResolution": 0}, {"type": "set-limit", "maxBitrateMbps": 20, "maxResolution": 480},
+                       {"type": "set-limit", "maxBitrateMbps": 20, "maxResolution": 0, "path": "/"}):
             response = self.client.post("/api/remote-control/command", headers=self.headers, json={"deviceId": "pc", "action": action})
             self.assertEqual(response.status_code, 422, response.text)
+
+    def test_remote_control_report_details_are_optional_and_checked(self):
+        from pydantic import ValidationError
+        from remote_control import HostState
+        old = {"switches": {"browser": {"on": False, "busy": False}}, "streams": [], "bitsPerSecond": 0.0, "results": []}
+        self.assertEqual(HostState(**old).model_dump(mode="json", exclude_none=True), old)
+        details = {"pairingCode": "123456", "pending": [{"ip": "192.168.1.9", "name": "Samsung TV"}],
+                   "limit": {"maxBitrateMbps": 0, "maxResolution": 1080}, "publicUrl": "https://lumex.example/",
+                   "health": {"driveBitsPerSecond": 5.0, "conversions": 1, "maxConversions": 1}}
+        self.assertEqual(HostState(**old, **details).model_dump(mode="json", exclude_none=True), {**old, **details})
+        for bad in ({"pairingCode": "<b>"}, {"pending": [{"ip": "10.0.0.256", "name": "TV"}]}, {"pending": details["pending"] * 21},
+                    {"limit": {"maxBitrateMbps": 201, "maxResolution": 0}}, {"publicUrl": "http://lumex.example/"}):
+            with self.assertRaises(ValidationError, msg=bad):
+                HostState(**old, **bad)
 
 
 @unittest.skipUnless(os.environ.get("LUMEX_TEST_DATABASE_URL"), "LUMEX_TEST_DATABASE_URL is required")
@@ -1043,17 +1060,21 @@ class SyncTests(unittest.TestCase):
         report = {"deviceId": "windows-pc", "deviceName": "Windows PC", "state": state}
         turn_on = {"deviceId": "windows-pc", "action": {"type": "switch", "name": "browser", "on": True}}
         stop = {"deviceId": "windows-pc", "action": {"type": "stop-stream", "playbackId": "playback-1"}}
+        answer = {"deviceId": "windows-pc", "action": {"type": "answer-tv", "ip": "192.168.1.9", "decision": "remember"}}
+        limit = {"deviceId": "windows-pc", "action": {"type": "set-limit", "maxBitrateMbps": 20, "maxResolution": 1080}}
         try:
             call("POST", "command", turn_on, 409)  # The host does not allow control.
             self.assertEqual(call("POST", "report", report), {"watched": False, "commands": []})
             self.assertEqual(call("GET", "hosts?excludeDevice=windows-pc")["hosts"], [])
             self.assertFalse(call("POST", "report", report)["watched"], "a host does not watch itself")
+            self.assertEqual(len(call("GET", "hosts?excludeDevice=mac&watch=false")["hosts"]), 1)
+            self.assertFalse(call("POST", "report", report)["watched"], "a quiet check does not watch")
             self.assertEqual([h["deviceName"] for h in call("GET", "hosts?excludeDevice=mac")["hosts"]], ["Windows PC"])
 
-            sent = [call("POST", "command", body)["id"] for body in (turn_on, stop)]
+            sent = [call("POST", "command", body)["id"] for body in (turn_on, stop, answer, limit)]
             collected = call("POST", "report", report)
             self.assertTrue(collected["watched"])
-            self.assertEqual([(c["id"], c["action"]) for c in collected["commands"]], list(zip(sent, (turn_on["action"], stop["action"]))))
+            self.assertEqual([(c["id"], c["action"]) for c in collected["commands"]], list(zip(sent, (body["action"] for body in (turn_on, stop, answer, limit)))))
             self.assertEqual(call("POST", "report", report)["commands"], [], "a command is collected once")
 
             call("POST", "command", turn_on)
