@@ -170,62 +170,6 @@ function animateMoviePageExit() {
   animation.finished.then(cleanup, cleanup);
 }
 
-let legacyFavoritesMigrated = false;
-
-async function migrateLegacyFavorites() {
-  if (legacyFavoritesMigrated || !allMovies.length || !lumex.setMovieFavorite) return;
-  let raw = null;
-  try {
-    raw = localStorage.getItem("lumex.favorites");
-  } catch {
-    legacyFavoritesMigrated = true;
-    return;
-  }
-  if (raw === null) {
-    legacyFavoritesMigrated = true;
-    return;
-  }
-  let saved = null;
-  try {
-    saved = JSON.parse(raw);
-  } catch {
-    try { localStorage.removeItem("lumex.favorites"); } catch {}
-    legacyFavoritesMigrated = true;
-    return;
-  }
-  legacyFavoritesMigrated = true;
-  if (!Array.isArray(saved) || saved.length === 0) {
-    try { localStorage.removeItem("lumex.favorites"); } catch {}
-    return;
-  }
-  const byPath = new Map(allMovies.map((m) => [m.path, m]));
-  let changed = false;
-  let failed = false;
-  for (const moviePath of saved) {
-    if (typeof moviePath !== "string") continue;
-    const movie = byPath.get(moviePath);
-    if (!movie || movie.favorite) continue;
-    try {
-      const data = await lumex.setMovieFavorite(moviePath, true);
-      if (data && data.ok) {
-        movie.favorite = true;
-        movie.override = data.override || movie.override || { favorite: true };
-        changed = true;
-      } else {
-        failed = true;
-      }
-    } catch {
-      failed = true;
-    }
-  }
-  if (!failed) {
-    try { localStorage.removeItem("lumex.favorites"); } catch {}
-  } else {
-    legacyFavoritesMigrated = false;
-  }
-  if (changed) renderMovies({ keepContextMenu: true });
-}
-
 const savedSort = localStorage.getItem("lumex.sort");
 if (savedSort && ["title", "recent", "size", "duration", "watched"].includes(savedSort)) {
   $("sortSelect").value = savedSort;
@@ -2126,7 +2070,6 @@ async function loadLibrary(refresh = false, opts = {}) {
     validateLibrarySelection();
     renderMovies({ keepContextMenu: Boolean(opts.keepContextMenu) });
     window.LumexDiscoverWatchlist?.onLibraryOrCloudChanged({ reload: true });
-    void migrateLegacyFavorites();
 
     if (!driveSpace && !remoteHost?.enabled) {
       refreshCachedSpace(false);
