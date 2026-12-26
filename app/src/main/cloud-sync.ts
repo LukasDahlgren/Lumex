@@ -379,7 +379,7 @@ export function startCloudSync(changed: (change?: CloudChange) => void): void {
     startDriveActivitySync({ url, token, filename: dataFile(`drive-activity-outbox-${scope}.json`) });
     startTransferSync({ url, token });
     startRemoteControl({ url, token, ...getTransferSyncDeviceInfo() });
-    setSyncSink((endpoint, payload, immediate) => engine!.enqueue(endpoint, payload, immediate));
+    setSyncSink((endpoint, payload, immediate) => engine!.enqueue(endpoint, payload, immediate), (edits) => engine!.enqueueMany(edits));
     engine.start();
   } catch (err) {
     disabledError = err instanceof Error ? err.message : "Could not initialize cloud sync";
