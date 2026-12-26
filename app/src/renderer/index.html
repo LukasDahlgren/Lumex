@@ -22,6 +22,7 @@
   <script src="./tv-settings.js" defer></script>
   <script src="./app/remote-host-status.js" defer></script>
   <script src="./remote-host-settings.js" defer></script>
+  <script src="./app/sharing-elsewhere.js" defer></script>
   <script src="./sharing-page.js" defer></script>
   <script src="./app/icons.js" defer></script>
   <script src="./app/custom-select.js" defer></script>
@@ -337,6 +338,7 @@
               <div class="sharing-section-title-row">
                 <h3 class="sharing-section-title" id="webShareMgmtTitle">Browser access</h3>
                 <span class="sharing-state" id="webShareViewerStatusPill" data-state="off">Disabled</span>
+                <span class="sharing-state" id="browserElsewherePill" data-state="on" hidden></span>
               </div>
               <p class="sharing-section-hint" id="webShareMgmtSummary">Watch from any browser, at home or away, through the HTTPS gateway.</p>
             </div>
@@ -346,7 +348,14 @@
             </div>
           </header>
 
-          <div class="settings-card sharing-card">
+          <div class="settings-card sharing-card" id="browserElsewhere" hidden>
+            <div id="browserElsewhereHosts"></div>
+            <div class="sharing-card-foot">
+              <span>Browser access is off on this computer.</span>
+              <button class="btn btn-ghost sharing-row-action" id="browserElsewhereToggle" type="button">Show this computer</button>
+            </div>
+          </div>
+          <div class="settings-card sharing-card" id="webShareLocalBody">
             <div class="sharing-card-bar">
               <span class="sharing-state" id="webShareGatewayStatusPill" data-state="muted">Checking…</span>
               <div class="sharing-link" id="webSharePublicUrlRow" hidden>
@@ -455,6 +464,7 @@
               <div class="sharing-section-title-row">
                 <h3 class="sharing-section-title" id="sharingLocalTitle">TV access</h3>
                 <span class="sharing-state" id="sharingLocalStatusPill" data-state="off">Off</span>
+                <span class="sharing-state" id="tvElsewherePill" data-state="on" hidden></span>
               </div>
               <p class="sharing-section-hint">The Lumex Samsung TV app and phone remotes. Works on your home network only, never over the internet.</p>
             </div>
@@ -463,7 +473,14 @@
             </div>
           </header>
 
-          <div class="sharing-layout">
+          <div class="settings-card sharing-card" id="tvElsewhere" hidden>
+            <div id="tvElsewhereHosts"></div>
+            <div class="sharing-card-foot">
+              <span>TV access is off on this computer.</span>
+              <button class="btn btn-ghost sharing-row-action" id="tvElsewhereToggle" type="button">Show this computer</button>
+            </div>
+          </div>
+          <div class="sharing-layout" id="tvLocalBody">
             <div class="settings-card sharing-card sharing-devices-card">
               <div class="sharing-block">
                 <div class="sharing-block-head">
@@ -508,6 +525,7 @@
               <div class="sharing-section-title-row">
                 <h3 class="sharing-section-title" id="sharingAddressesTitle">DLNA</h3>
                 <span class="sharing-state" id="sharingDlnaStatus" data-state="off">Off</span>
+                <span class="sharing-state" id="dlnaElsewherePill" data-state="on" hidden></span>
               </div>
               <p class="sharing-section-hint" id="sharingDlnaHint">Lets any TV's built-in media player browse your library. Rarely needed with the Lumex TV app.</p>
             </div>
@@ -516,7 +534,14 @@
             </div>
           </header>
 
-          <div class="settings-card sharing-card sharing-dlna-body">
+          <div class="settings-card sharing-card" id="dlnaElsewhere" hidden>
+            <div id="dlnaElsewhereHosts"></div>
+            <div class="sharing-card-foot">
+              <span>DLNA is off on this computer.</span>
+              <button class="btn btn-ghost sharing-row-action" id="dlnaElsewhereToggle" type="button">Show this computer</button>
+            </div>
+          </div>
+          <div class="settings-card sharing-card sharing-dlna-body" id="dlnaLocalBody">
             <div class="sharing-dlna-off" id="sharingDlnaOff">
               <ol class="sharing-steps">
                 <li><span class="sharing-step-num">1</span><span>Start DLNA here.</span></li>
@@ -550,7 +575,7 @@
                 <h3 class="sharing-section-title" id="remoteControlTitle">Control from your Mac</h3>
                 <span class="sharing-state" id="remoteControlStatus" data-state="off">Off</span>
               </div>
-              <p class="sharing-section-hint" id="remoteControlHint">Lets the Lumex menu bar panel on your Mac turn sharing on or off here, and see or stop streams. Works through your sync server.</p>
+              <p class="sharing-section-hint" id="remoteControlHint">Lets your other computers see what this one is sharing, and the menu bar panel on your Mac control it. Works through your sync server.</p>
             </div>
             <div class="sharing-head-actions">
               <button class="btn" id="remoteControlToggleBtn" type="button" disabled>Allow control</button>

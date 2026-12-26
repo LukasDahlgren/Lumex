@@ -68,6 +68,7 @@ const api: LumexBridge = {
   setWebShareHostCache: (sizeGb: number) => ipcRenderer.invoke("lumex:setWebShareHostCache", sizeGb),
   stopWebShareBrowserStream: (playbackId: string) => ipcRenderer.invoke("lumex:stopWebShareBrowserStream", playbackId),
   getRemoteControl: () => ipcRenderer.invoke("lumex:getRemoteControl"),
+  getRemoteSharing: () => ipcRenderer.invoke("lumex:getRemoteSharing"),
   setRemoteControlAllowed: (allowed: boolean) => ipcRenderer.invoke("lumex:setRemoteControlAllowed", allowed),
   getSharingActivity: () => ipcRenderer.invoke("lumex:getSharingActivity"),
   getDlnaSettings: () => ipcRenderer.invoke("lumex:getDlnaSettings"),
