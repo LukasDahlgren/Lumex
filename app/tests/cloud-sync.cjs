@@ -617,6 +617,29 @@ test("drive activity retries after a failure and keeps polling while idle", asyn
   assert.equal(calls, 4);
 });
 
+test("AsyncSemaphore never runs more than its limit, even when a task starts as another ends", async () => {
+  const { AsyncSemaphore } = require(path.join(dist, "main/async-semaphore"));
+  const gate = new AsyncSemaphore(1);
+  let running = 0;
+  let most = 0;
+  const task = async () => {
+    running += 1;
+    most = Math.max(most, running);
+    await new Promise(setImmediate);
+    running -= 1;
+  };
+  let late;
+  const first = gate.run(task);
+  const queued = gate.run(task);
+  // Runs in the gap between the first task ending and the queued one starting.
+  void first.then(() => { late = gate.run(task); });
+  await first;
+  await queued;
+  await late;
+  await gate.run(task);
+  assert.equal(most, 1);
+});
+
 test("drive activity never drops bytes: offline backlog, pre-connect bytes, and restarts", async (t) => {
   const root = fixture(t);
   const activity = require(path.join(dist, "main/drive-activity"));
