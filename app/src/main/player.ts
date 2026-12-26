@@ -52,6 +52,8 @@ export interface RemotePlaybackOptions {
   startQuality?: string;
   /** Whether the host can serve a quality now. */
   checkQuality?: (quality: string, startSec?: number, signal?: AbortSignal) => Promise<boolean>;
+  /** The viewer picked this quality in the player's menu, and it loaded. */
+  onQualityPicked?: (quality: string) => void;
   /** Live link to the host, shown in the player's info popup. */
   connection?: () => RemotePlaybackConnection;
   /** Names the host's library gives this movie's embedded tracks. */
@@ -1077,6 +1079,7 @@ function trackPlayback(
             const proc = player.proc as NativePlayerSession;
             await proc.setRemoteQuality(true, quality, player.abort.signal);
             await proc.load(nextUrl, player.playback?.title || relPath || "Movie", pos, player.abort.signal, player.remoteQuality?.audioLanguage || audioLanguage);
+            remote?.onQualityPicked?.(quality);
           } catch (error) {
             if (player.remoteQuality) {
               player.remoteQuality.quality = prevQuality;
@@ -1573,6 +1576,11 @@ async function launchPlayerInternal(
 export function hasActivePlayers(): boolean {
   for (const player of activePlayers) if (!isAlive(player)) player.dispose();
   return activePlayers.size > 0;
+}
+
+/** Also true while a movie is still opening. */
+export function isPlayerBusy(): boolean {
+  return activeLaunches > 0 || hasActivePlayers();
 }
 
 export function getActivePlayback(): ActivePlayback[] {

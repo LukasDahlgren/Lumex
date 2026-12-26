@@ -26,14 +26,29 @@ Keep the token private. You can also set `LUMEX_SYNC_URL` and `LUMEX_SYNC_TOKEN`
 
 ## Control sharing on another computer
 
-On the computer that shares, open **Sharing** and choose **Allow control** under **Control from your Mac**. The Lumex menu bar panel on your Mac then lists that computer while Lumex runs there. From the panel you can turn its browser access, TV access and DLNA on or off, see or stop its streams, approve or block waiting TVs, and set its limit on converted streams.
+On the computer that shares, open **Sharing** and choose **Allow control** under **Control from your Mac**. The Lumex menu bar panel on your Mac then lists that computer while Lumex runs there. From the panel you can turn its browser access, TV access and DLNA on or off, see or stop its streams, approve or block waiting TVs, and set the highest bitrate it sends to TVs (and to browsers left on Auto).
 
 The Sharing page on your other computers uses the same setting. When a service is off on the computer you are using but on at the other one, the page shows that computer's name and streams instead of an empty dashboard. Choose **Show this computer** to get its own settings back.
 
-- Both computers need the same sync server, with `server/` redeployed at this version or later. TV approvals and the stream limit do not work until the server is updated.
+- Both computers need the same sync server, with `server/` redeployed at this version or later. TV approvals, the bitrate for TVs and waking a computer do not work until the server is updated.
 - Permission is stored only on the computer that gives it. After that, anyone holding your sync token can control its sharing, so keep the token private.
-- While control is allowed, that computer sends its sharing switches, the titles being watched with their poster addresses, the TV pairing code, the names and local addresses of waiting TVs, and its browser access address to your sync server. The server keeps only the latest report and deletes it when you choose **Stop allowing**.
+- While control is allowed, that computer sends its sharing switches, the titles being watched with their poster addresses, the TV pairing code, the names and local addresses of waiting TVs, its browser access address, and its network hardware (MAC) addresses to your sync server. The server keeps only the latest report and deletes it when you choose **Stop allowing**.
 - Browser access still needs its gateway and password set up on that computer.
+
+## Stream from your other computers automatically
+
+Sign in to each computer once under **Settings → Remote host**. Each needs its own browser access address. Lumex then streams from the first one in the list that is available, and uses this computer's own library when none is. Use the arrows to choose the order.
+
+- When a computer higher in the list comes back, Lumex moves back to it, but never while a movie plays. A host that was working gets 30 seconds to return before the next one takes over.
+- **Disconnect** turns the automatic choice off, so you can stay on this computer. Turn **Choose the computer automatically** on again to go back.
+
+Lumex can also wake a sleeping first choice when you open the app:
+
+1. Turn on Wake-on-LAN on that computer, in its BIOS or UEFI and in its network adapter settings. A cable is more reliable than Wi-Fi.
+2. Choose **Allow control** on its Sharing page, with browser access on, and open Lumex on this computer once while both are on. This is how Lumex learns the hardware addresses to wake it by.
+3. Keep Lumex running on another computer on the same home network, also with **Allow control**. It sends the wake-up, because one cannot be sent from outside the home. The sync server must be at this version or later.
+
+Until the first choice is up, Lumex uses the next computer in the list.
 
 ## Library and playback behavior
 

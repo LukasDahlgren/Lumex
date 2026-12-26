@@ -27,21 +27,6 @@
     <section class="sp-list" id="streams" aria-label="Watching now"></section>
     <p class="sp-health" id="health" hidden></p>
 
-    <section class="sp-list" id="quality" hidden>
-      <button class="sp-disclosure" id="qualityToggle" type="button" aria-expanded="false" aria-controls="qualityBody">
-        <span class="sp-name" id="qualityLabel">Quality on this Mac</span>
-        <span class="sp-chevron" aria-hidden="true"></span>
-      </button>
-      <div class="sp-quality" id="qualityBody" hidden>
-        <div class="sp-choices" id="qualityChoices" role="radiogroup" aria-labelledby="qualityLabel"></div>
-        <label class="sp-custom" id="customField" hidden>
-          <input class="sp-input" id="customMbps" type="number" min="2" max="100" step="1" aria-label="Custom quality in Mbps" />
-          <span>Mbps</span>
-        </label>
-        <p class="sp-note">Used when you start a movie. Change it for one movie in the player.</p>
-      </div>
-    </section>
-
     <!-- The sharing controls of the computer shown: folded away for a host, open and near the top for this Mac. -->
     <section class="sp-list" id="settings" aria-label="Sharing controls">
       <button class="sp-disclosure" id="settingsToggle" type="button" aria-expanded="false" aria-controls="settingsBody">
@@ -63,10 +48,27 @@
           <span class="sp-track" aria-hidden="true"></span>
         </button>
         <div id="limit" hidden>
-          <h2 class="sp-label" id="limitLabel">Limit for browsers and DLNA</h2>
-          <div class="sp-choices" id="limitChoices" role="radiogroup" aria-labelledby="limitLabel"></div>
+          <div class="sp-range settings-range-field">
+            <div class="settings-range-head">
+              <label for="limitSlider">Max bitrate for TVs</label>
+              <span class="settings-range-value" id="limitValue"></span>
+            </div>
+            <input class="settings-range" id="limitSlider" type="range" min="8" max="201" step="1" />
+            <div class="settings-range-scale" aria-hidden="true">
+              <span>8 Mbps</span>
+              <span>50 Mbps</span>
+              <span>100 Mbps</span>
+              <span>Original</span>
+            </div>
+          </div>
+          <button class="sp-more" id="limitResolutionToggle" type="button" aria-expanded="false" aria-controls="limitResolutionChoices">
+            <span id="limitResolutionLabel">Resolution</span>
+            <span class="sp-chevron" aria-hidden="true"></span>
+          </button>
+          <div class="sp-choices" id="limitResolutionChoices" role="radiogroup" aria-labelledby="limitResolutionLabel" hidden></div>
           <p class="sp-note" id="limitNote"></p>
         </div>
+        <p class="sp-note" id="limitMissing" hidden>To set the bitrate for TVs from here, update Lumex on the host and your sync server.</p>
         <button class="sp-action sp-copy" id="copyLink" type="button" data-action="copy-link" hidden>Copy browser link</button>
       </div>
     </section>

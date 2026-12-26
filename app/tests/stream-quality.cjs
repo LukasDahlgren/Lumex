@@ -44,7 +44,7 @@ function playback({ mac = true, launched = { ok: true } } = {}) {
     "../resume-position": require(path.join(dist, "main/resume-position.js")),
     "./shared": { sanitizeRelPath: (p) => p, playerBin: () => "player", errorMessage: String },
     "../native-mac-player": { usesNativeMacPlayer: () => mac },
-    "../stream-quality": { getStreamQuality: () => "720p" },
+    "../stream-quality": { getStreamQuality: () => "720p", setStreamQuality: (quality) => log.push(["saved", quality]) },
     "../playback-trace": { markPlaybackRequested: noop, tracePlayback: noop },
     "../remote-host": {
       parseRemoteMovieId,
@@ -57,18 +57,21 @@ function playback({ mac = true, launched = { ok: true } } = {}) {
     },
     "../media-safety": { assertMediaSource: async () => {} },
     "../windows-player": { usesWindowsPlayerSandbox: () => false },
-    "../player": { launchPlayer: async (...args) => { log.push(["launch", args[11].startQuality]); return launched; } },
+    "../player": { launchPlayer: async (...args) => { log.push(["launch", args[11].startQuality]); p.pick = args[11].onQualityPicked; return launched; } },
     "../media": { getPlaybackAudioLanguage: async () => "en" },
     "../config": { getResolvedBins: () => ({}) },
     "../web-share-track-memory": { hostTrackNames: () => [] },
   }, {});
-  return { log, play: () => playMovieFromUpNext("remote/a", () => null) };
+  const p = { log, play: () => playMovieFromUpNext("remote/a", () => null) };
+  return p;
 }
 
 test("a remote movie starts in the saved quality, on the macOS player only", async () => {
   const p = playback();
   assert.equal((await p.play()).ok, true);
   assert.deepEqual(p.log, [["streams", "720p"], ["launch", "720p"]]);
+  p.pick("20mbps");
+  assert.deepEqual(p.log.at(-1), ["saved", "20mbps"], "a pick in the player is for the next movies too");
   const other = playback({ mac: false });
   await other.play();
   assert.deepEqual(other.log.at(-1), ["launch", "original"]);

@@ -50,13 +50,17 @@ export function normalizeClientIp(raw: string | undefined): string | null {
   return null;
 }
 
-/**
- * Pick a private RFC 1918 LAN IPv4 address so LAN servers (Web Sharing, DLNA) never bind 0.0.0.0 across VPNs or public interfaces.
- */
-export function selectPrivateLanAddress(
+export interface LanInterface {
+  address: string;
+  netmask: string;
+  mac: string;
+}
+
+/** Every IPv4 address on a home or office network, the usual Ethernet and Wi-Fi names first. */
+export function privateLanInterfaces(
   interfaces: NodeJS.Dict<os.NetworkInterfaceInfo[]> = os.networkInterfaces(),
-): string | null {
-  const candidates: Array<{ name: string; address: string; preferred: boolean }> = [];
+): LanInterface[] {
+  const candidates: Array<LanInterface & { preferred: boolean }> = [];
   for (const [name, entries] of Object.entries(interfaces || {})) {
     if (!entries || VPN_OR_VIRTUAL_IFACE_RE.test(name)) continue;
     for (const entry of entries) {
@@ -64,12 +68,22 @@ export function selectPrivateLanAddress(
       if (entry.internal || (family !== "IPv4" && family !== "4")) continue;
       if (!isRfc1918Ipv4(entry.address)) continue;
       candidates.push({
-        name,
         address: entry.address,
+        netmask: entry.netmask,
+        mac: entry.mac,
         preferred: PREFERRED_LAN_IFACE_RE.test(name),
       });
     }
   }
   candidates.sort((a, b) => Number(b.preferred) - Number(a.preferred));
-  return candidates[0]?.address ?? null;
+  return candidates.map(({ address, netmask, mac }) => ({ address, netmask, mac }));
+}
+
+/**
+ * Pick a private RFC 1918 LAN IPv4 address so LAN servers (Web Sharing, DLNA) never bind 0.0.0.0 across VPNs or public interfaces.
+ */
+export function selectPrivateLanAddress(
+  interfaces: NodeJS.Dict<os.NetworkInterfaceInfo[]> = os.networkInterfaces(),
+): string | null {
+  return privateLanInterfaces(interfaces)[0]?.address ?? null;
 }

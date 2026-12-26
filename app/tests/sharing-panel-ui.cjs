@@ -93,7 +93,7 @@ const STREAM = { id: "s1", source: "browser", title: "Test Movie", device: "Brow
 const local = (over) => ({ computers: [], computer: "", switches: { browser: OFF, tv: OFF, dlna: OFF }, pending: [], streams: [], bitsPerSecond: 0, ...over });
 const hosted = (over) => local({
   computer: "pc", host: { name: "TEST-PC", online: true }, switches: { browser: ON, tv: ON, dlna: OFF }, pairingCode: "123456",
-  limit: { maxBitrateMbps: 0, maxResolution: 0 }, quality: "original", publicUrl: "https://example.invalid", ...over,
+  limit: { maxBitrateMbps: 0, maxResolution: 0 }, publicUrl: "https://example.invalid", ...over,
 });
 const settle = () => new Promise(setImmediate);
 
@@ -106,14 +106,17 @@ async function open(state) {
     setHeight: (height) => env.heights.push(height),
     onState: (cb) => { env.push = (next) => { env.state = next; cb(next); }; },
   };
-  vm.runInNewContext(SOURCE, { window: { lumexPanel }, document, setTimeout: (fn) => env.timers.push(fn) });
+  vm.runInNewContext(SOURCE, { window: { lumexPanel }, document, setTimeout: (fn) => env.timers.push(fn), clearTimeout: (id) => { if (id) env.timers[id - 1] = null; } });
   await settle();
   const $ = document.getElementById;
   const radio = (group, label) => $(group).children.find((n) => n.textContent === label);
   const checked = (group) => $(group).children.filter((n) => n.getAttribute("aria-checked") === "true").map((n) => n.textContent);
   const hidden = (...ids) => ids.map((id) => $(id).hidden);
-  const type = (value) => { $("customMbps").value = value; $("customMbps").fire("input"); };
-  return { document, env, $, radio, checked, hidden, type };
+  /** Moves the slider without letting go; `release` lets go and waits until it is sent. */
+  const drag = (value) => { $("limitSlider").value = String(value); $("limitSlider").fire("input"); };
+  const release = () => { $("limitSlider").fire("change"); for (const fn of env.timers.splice(0)) fn?.(); };
+  const slider = () => [$("limitSlider").value, $("limitValue").textContent];
+  return { document, env, $, radio, checked, hidden, drag, release, slider };
 }
 
 test("an online host shows its name, streams with posters, health, and folded settings", async () => {
@@ -149,7 +152,7 @@ test("an offline host keeps what works without it, and can be swapped for this M
   const offline = (lastSeenAt) => hosted({ host: { name: "TEST-PC", online: false, lastSeenAt }, switches: local().switches, limit: undefined });
   const { env, $, hidden } = await open(offline(seen.getTime()));
   assert.equal($("status").textContent, `Not reachable, last seen ${time(seen)}`);
-  assert.deepEqual(hidden("offline", "streams", "health", "settings", "quality"), [false, true, true, true, false]);
+  assert.deepEqual(hidden("offline", "streams", "health", "settings"), [false, true, true, true]);
   env.push(offline(new Date(2020, 0, 5, 14, 32).getTime()));
   assert.match($("status").textContent, /last seen .*5.* /);
   env.push(offline());
@@ -161,64 +164,62 @@ test("an offline host keeps what works without it, and can be swapped for this M
 test("without a host the panel is about this Mac, with its switches open at the top", async () => {
   const { env, $, hidden } = await open(local());
   assert.deepEqual([$("title").textContent, $("openSharing").textContent], ["Sharing", "Sharing settings"]);
-  assert.deepEqual(hidden("status", "settingsToggle", "settingsBody", "limit", "copyLink", "quality"), [true, true, false, true, true, true]);
+  assert.deepEqual(hidden("status", "settingsToggle", "settingsBody", "limit", "copyLink"), [true, true, false, true, true]);
   const order = () => $("panel").children.map((n) => n.id).filter((id) => ["settings", "streams", "bottom"].includes(id));
   assert.deepEqual(order(), ["settings", "streams", "bottom"]);
   env.push(hosted());
   assert.deepEqual([order(), $("settingsBody").hidden], [["streams", "settings", "bottom"], true]);
 });
 
-test("the limit matches a preset or gets its own entry, and a change stays busy until the host answers", async () => {
-  const { env, $, radio, checked } = await open(hosted({ limit: { maxBitrateMbps: 8, maxResolution: 720 } }));
-  assert.deepEqual([checked("limitChoices"), $("limitChoices").children.length], [["720p"], 5]);
-  env.push(hosted({ limit: { maxBitrateMbps: 25, maxResolution: 1080 } }));
-  assert.deepEqual([checked("limitChoices"), $("limitChoices").children.length], [["25 Mbps, 1080p"], 6]);
+test("the limit slider matches the app's, and a change keeps the resolution and waits for the host", async () => {
+  const { env, $, radio, checked, hidden, drag, release, slider } = await open(hosted());
+  const app = fs.readFileSync(path.join(renderer, "index.html"), "utf8").match(/<input id="dlnaMaxBitrateSlider"[^>]*>/)[0];
+  for (const name of ["min", "max", "step"]) assert.equal($("limitSlider").getAttribute(name), new RegExp(` ${name}="(\\d+)"`).exec(app)[1]);
+  assert.deepEqual([slider(), hidden("limitResolutionChoices")], [["201", "Original"], [true]], "resolution is folded away");
+  $("limitResolutionToggle").click();
+  assert.deepEqual([checked("limitResolutionChoices"), hidden("limitResolutionChoices")], [["Same as the movie"], [false]]);
+  $("limitResolutionToggle").click();
+  assert.deepEqual(hidden("limitResolutionChoices"), [true]);
+  env.push(hosted({ limit: { maxBitrateMbps: 20, maxResolution: 1080 } }));
+  assert.deepEqual([slider(), checked("limitResolutionChoices")], [["20", "20 Mbps"], ["1080p"]]);
 
   let answer;
   env.answer = () => new Promise((resolve) => { answer = resolve; });
-  radio("limitChoices", "1080p").click();
-  radio("limitChoices", "Off").click();
+  drag(35);
   env.push(env.state);
-  assert.deepEqual(env.sent, [[{ type: "set-limit", maxBitrateMbps: 15, maxResolution: 1080 }, "pc"]], "a second pick waits");
-  assert.deepEqual([checked("limitChoices"), radio("limitChoices", "1080p").getAttribute("aria-busy")], [["1080p"], "true"]);
+  assert.deepEqual([slider(), env.sent], [["35", "35 Mbps"], []], "a refresh does not move it, and nothing is sent until it is let go");
+  drag(40);
+  release();
+  drag(60);
+  release();
+  assert.deepEqual(env.sent.splice(0), [[{ type: "set-limit", maxBitrateMbps: 40, maxResolution: 1080 }, "pc"]], "a second change waits");
+  assert.deepEqual([slider(), $("limitSlider").getAttribute("aria-busy")], [["60", "60 Mbps"], "true"]);
+  env.state = hosted({ limit: { maxBitrateMbps: 40, maxResolution: 1080 } });
+  answer({ ok: true });
+  await settle();
+  assert.deepEqual(env.sent.splice(0), [[{ type: "set-limit", maxBitrateMbps: 60, maxResolution: 1080 }, "pc"]], "and follows");
   answer({ ok: false, message: "TEST-PC did not answer." });
   await settle();
-  assert.deepEqual([checked("limitChoices"), $("error").hidden, $("error").textContent], [["25 Mbps, 1080p"], false, "TEST-PC did not answer."]);
-  assert.equal(radio("limitChoices", "1080p").getAttribute("aria-disabled"), "false");
+  assert.deepEqual([slider(), $("error").textContent], [["40", "40 Mbps"], "TEST-PC did not answer."], "a failed change goes back");
+
+  drag(201);
+  radio("limitResolutionChoices", "720p").click();
+  release();
+  assert.deepEqual(env.sent.splice(0), [[{ type: "set-limit", maxBitrateMbps: 0, maxResolution: 720 }, "pc"]], "one change with both");
+  answer({ ok: false });
+  await settle();
+  drag(90);
   env.push(hosted({ computer: "nas" }));
-  assert.equal($("error").hidden, true, "the error belongs to the other computer");
+  release();
+  assert.deepEqual([slider(), env.sent, $("error").hidden], [["201", "Original"], [], true], "a move and an error belong to the other computer");
 });
 
-test("a custom quality survives refreshes while typed, and is sent on Enter or when leaving", async () => {
-  const { document, env, $, radio, checked, hidden, type } = await open(hosted());
-  assert.deepEqual([$("qualityToggle").textContent, ...hidden("quality", "qualityBody")], ["Quality on this Mac", false, true], "only the title until it is opened");
-  $("qualityToggle").click();
+test("a host that cannot report its limit says what to update", async () => {
+  const { env, $, hidden } = await open(hosted({ limit: undefined }));
+  assert.deepEqual(hidden("limit", "limitMissing"), [true, false]);
   env.push(hosted());
-  assert.equal($("qualityBody").hidden, false, "a refresh does not fold it");
-  radio("qualityChoices", "Custom").click();
-  assert.deepEqual([$("customMbps").value, document.activeElement, env.sent], ["20", $("customMbps"), []]);
-  type("3");
-  env.push(hosted());
-  assert.deepEqual([$("customMbps").value, document.activeElement, hidden("customField"), checked("qualityChoices")], ["3", $("customMbps"), [false], ["Custom"]]);
-
-  radio("qualityChoices", "1080p").click();
-  assert.deepEqual(env.sent.splice(0), [[{ type: "set-quality", quality: "1080p" }, "pc"]], "another choice replaces the typed number");
-  await settle();
-  radio("qualityChoices", "Custom").click();
-  type("35");
-  env.answer = async () => { env.state = hosted({ quality: "35mbps" }); return { ok: true }; };
-  $("customMbps").fire("keydown", { key: "Enter" });
-  await settle();
-  $("customMbps").blur();
-  assert.deepEqual(env.sent.splice(0), [[{ type: "set-quality", quality: "35mbps" }, "pc"]], "Enter and leaving send it once");
-  assert.deepEqual([checked("qualityChoices"), $("customMbps").value], [["Custom"], "35"]);
-
-  type("500");
-  env.answer = async () => { throw new Error("No answer."); };
-  $("customMbps").blur();
-  assert.equal(env.sent[0][0].quality, "100mbps");
-  await settle();
-  assert.deepEqual([$("customMbps").value, $("error").textContent], ["35", "No answer."]);
+  assert.deepEqual(hidden("limit", "limitMissing"), [false, true]);
+  assert.match($("limitNote").textContent, /browsers set to Auto/);
 });
 
 test("the other controls send their action for the computer shown", async () => {

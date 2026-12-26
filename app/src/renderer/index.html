@@ -712,8 +712,26 @@
               </div>
             </div>
           </div>
+          <div class="settings-group" id="remoteHostAutoGroup" hidden>
+            <div class="settings-card">
+              <label class="settings-check-row settings-card-row">
+                <input type="checkbox" id="remoteHostAutoToggle" />
+                <span class="settings-check-text">
+                  <strong>Choose the computer automatically</strong>
+                  <span class="folder-hint">Streams from the first computer below that is available. Lumex never switches while a movie plays.</span>
+                </span>
+              </label>
+              <label class="settings-check-row settings-card-row" id="remoteHostWakeRow">
+                <input type="checkbox" id="remoteHostWakeToggle" />
+                <span class="settings-check-text">
+                  <strong>Wake my first choice when I open Lumex</strong>
+                  <span class="folder-hint" id="remoteHostWakeHint"></span>
+                </span>
+              </label>
+            </div>
+          </div>
           <div class="settings-group" id="remoteHostSavedGroup" hidden>
-            <h5 class="settings-card-title">Saved hosts</h5>
+            <h5 class="settings-card-title" id="remoteHostSavedTitle">Saved hosts</h5>
             <div class="settings-card" id="remoteHostSavedList"></div>
           </div>
           <div class="settings-group" id="remoteHostConnectGroup">

@@ -58,24 +58,25 @@ test("a computer reports nothing until its owner allows control, and leaves the 
 test("the host runs the actions meant for a host only, and reports how each went", async (t) => {
   const answer = { type: "answer-tv", ip: "10.0.0.2", decision: "remember" };
   const limit = { type: "set-limit", maxBitrateMbps: 20, maxResolution: 1080 };
-  const sent = [TURN_ON, { type: "quit" }, answer, limit, { type: "resume", path: "Movies/Dune.mkv" }, { ...limit, maxBitrateMbps: 7 }];
+  const wake = { type: "wake", macs: ["3c:22:fb:01:0a:ff"] };
+  const sent = [TURN_ON, { type: "quit" }, answer, limit, { type: "resume", path: "Movies/Dune.mkv" }, { ...limit, maxBitrateMbps: 7 }, wake, { type: "wake", macs: ["ff:ff:ff:ff:ff:ff"] }];
   const { acted, reports } = setup(t, (_route, _body, calls) => ({
     watched: true, commands: calls.length === 1 ? sent.map((action, i) => ({ id: String(i), action })) : [],
   }));
   await remote.setRemoteControlAllowed(true);
   await until(() => reports().length > 1);
-  assert.deepEqual(acted, [TURN_ON, answer, limit]);
+  assert.deepEqual(acted, [TURN_ON, answer, limit, wake]);
   const { results } = reports()[1].body.state;
   const newer = "That computer needs a newer Lumex.";
   const own = "Set a password first.";
-  assert.deepEqual(results.map((r) => [r.id, r.ok, r.message]), [own, newer, own, own, newer, newer].map((m, i) => [String(i), false, m]));
+  assert.deepEqual(results.map((r) => [r.id, r.ok, r.message]), [own, newer, own, own, newer, newer, own, newer].map((m, i) => [String(i), false, m]));
 });
 
 test("a report carries what the panel needs, within the server's limits", async (t) => {
   const tv = (i, over) => ({ ip: `192.168.1.${i}`, name: "TV", ...over });
   const extras = {
     pairingCode: "123456", limit: { maxBitrateMbps: 20, maxResolution: 0 }, publicUrl: "https://lumex.example/",
-    health: { driveBitsPerSecond: 5, conversions: 1, maxConversions: 1 },
+    health: { driveBitsPerSecond: 5, conversions: 1, maxConversions: 1 }, macs: ["3c:22:fb:01:0a:ff"],
   };
   const { reports } = setup(t, () => ({}), {
     ...extras, pending: [tv(1, { name: "📺".repeat(150) }), { ip: "127.0.0.1", name: "TV" }, ...Array.from({ length: 30 }, (_, i) => tv(i + 2))],
@@ -139,7 +140,7 @@ test("what the server says about other computers is reduced to known fields", ()
   assert.deepEqual(parseRemoteHosts("nope"), []);
 
   assert.deepEqual(host.pending, []);
-  for (const key of ["pairingCode", "limit", "health", "publicUrl"]) assert.equal(key in host, false, `${key} is unknown for an older host`);
+  for (const key of ["pairingCode", "limit", "health", "publicUrl", "macs"]) assert.equal(key in host, false, `${key} is unknown for an older host`);
   const parse = (state) => parseRemoteHosts([{ deviceId: "pc", state }])[0];
   const good = {
     pairingCode: "123456", pending: [{ ip: "172.16.0.9", name: "LG TV" }], limit: { maxBitrateMbps: 200, maxResolution: 720 },

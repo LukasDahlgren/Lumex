@@ -55,6 +55,7 @@ import {
   restoreActivePlayerWindows,
 } from "./player";
 import { closePlaybackProxy, getPrefetchCacheMemoryBytes, getStreamPid, getStreamPort, sampleStreamDriveReads, startStreamIdleWatchdog, stopStreamIdleWatchdog, stopStreamServer, setPlaybackStreamErrorListener, setStreamServerStartedListener, setUnindexedPlaybackListener } from "./rclone";
+import { startRemoteHostPicker, stopRemoteHostPicker } from "./ipc/remote-host";
 import { closeRemoteHost } from "./remote-host";
 import { openHostCache } from "./web-share-host-cache-service";
 import { cancelAllSpeculativePrefetches, prefetchNextEpisode, scheduleContinueWatchingPrefetch, setPrefetchBatteryCheck } from "./playback-prefetch";
@@ -589,6 +590,7 @@ function cleanupBeforeQuit(): void {
     void stopWebShareHostMdns();
     stopStreamServer();
     closePlaybackProxy();
+    stopRemoteHostPicker();
     closeRemoteHost();
   } catch {
     // Ignore cleanup errors
@@ -1169,6 +1171,7 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv)) {
           },
         },
       ));
+      startRemoteHostPicker(() => mainWindow);
       const controller = sharingController;
       registerRemoteControlHost({ getSharing: getLocalSharing, act: (action) => runSharingAction(controller, action) });
       const iconPath = resolveIconPath(false, process.platform === "darwin");

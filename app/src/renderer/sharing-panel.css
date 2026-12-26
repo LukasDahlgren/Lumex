@@ -61,24 +61,9 @@ body.keyboard-nav .sp-choice:focus-visible { background: var(--pop-hover); color
 .sp [aria-busy="true"] { opacity: 0.8; animation: sp-busy 1.2s ease-in-out infinite alternate; }
 @keyframes sp-busy { to { opacity: 0.45; } }
 
-.sp-label { margin: 0; padding: 10px 14px 6px; color: var(--text-2); font: 11px var(--font-mono); }
 .sp-note { margin: 0; padding: 0 14px 10px; color: var(--text-2); font-size: 11.5px; line-height: 1.4; }
 
-.sp-custom { display: flex; align-items: center; gap: 8px; padding: 0 14px 8px; color: var(--text-2); }
-.sp-input {
-  width: 56px;
-  padding: 4px 8px;
-  border: 1px solid var(--pop-border);
-  border-radius: var(--pop-control-radius);
-  background: none;
-  color: var(--text);
-  font: 12px var(--font-mono);
-  appearance: textfield;
-  outline: none;
-}
-.sp-input::-webkit-inner-spin-button { display: none; }
-.sp-input:hover,
-.sp-input:focus { border-color: var(--text-2); background: var(--pop-hover); }
+.sp-range { padding: 10px 14px 8px; }
 
 .sp-switch {
   display: flex;
@@ -154,10 +139,27 @@ body.keyboard-nav .sp-disclosure:focus-visible { background: var(--pop-hover); }
   transform: rotate(45deg) translate(-1px, -1px);
   transition: transform 0.16s var(--sidebar-ease);
 }
-.sp-disclosure[aria-expanded="true"] .sp-chevron { transform: rotate(-135deg) translate(-1px, -1px); }
+[aria-expanded="true"] > .sp-chevron { transform: rotate(-135deg) translate(-1px, -1px); }
+.sp-more {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 8px 6px;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: var(--pop-control-radius);
+  background: none;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: default;
+  outline: none;
+}
+.sp-more:hover,
+body.keyboard-nav .sp-more:focus-visible { background: var(--pop-hover); color: var(--text); }
 .sp-settings { padding-bottom: 4px; }
-.sp-quality { padding-top: 2px; }
 .sp-settings .sp-switch { width: calc(100% - 8px); margin: 0 4px; }
+#limitMissing { padding-top: 6px; }
 .sp-copy { margin: 0 14px 8px; }
 .sp-offline .sp-action, .sp-settings .sp-copy { border: 1px solid var(--pop-border); }
 .sp-list.is-local { border-top: 0; }

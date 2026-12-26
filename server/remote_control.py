@@ -36,6 +36,7 @@ SwitchName = Literal["browser", "tv", "dlna"]
 Seconds = Annotated[float, Field(ge=0, le=10**7)]
 OCTET = r"(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])"
 LanIp = Annotated[str, Field(pattern=rf"^(?:10\.{OCTET}|172\.(?:1[6-9]|2[0-9]|3[01])|192\.168)\.{OCTET}\.{OCTET}$")]
+Mac = Annotated[str, Field(pattern=r"^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$")]
 Count = Annotated[int, Field(ge=0, le=1000)]
 
 
@@ -96,6 +97,7 @@ class HostState(BaseModel):
     limit: SharingLimit | None = None
     health: Health | None = None
     publicUrl: str | None = Field(default=None, max_length=300, pattern=r"^https://\S+$")
+    macs: list[Mac] | None = Field(default=None, max_length=4)
 
 
 class HostReport(BaseModel):
@@ -129,9 +131,16 @@ class SetLimitAction(SharingLimit):
     type: Literal["set-limit"]
 
 
+class WakeAction(BaseModel):
+    """Asks a computer that is on to wake another one on its network."""
+    model_config = ConfigDict(extra="forbid")
+    type: Literal["wake"]
+    macs: list[Mac] = Field(min_length=1, max_length=4)
+
+
 class CommandRequest(BaseModel):
     deviceId: DeviceId
-    action: Annotated[SwitchAction | StopStreamAction | AnswerTvAction | SetLimitAction, Field(discriminator="type")]
+    action: Annotated[SwitchAction | StopStreamAction | AnswerTvAction | SetLimitAction | WakeAction, Field(discriminator="type")]
 
 
 class HostRemoval(BaseModel):

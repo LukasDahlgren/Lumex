@@ -26,7 +26,7 @@ export interface SharingPanelStream {
   playbackId?: string;
 }
 
-/** The quality limit a host puts on converted streams: DLNA and every browser left on Auto. 0 is no limit. */
+/** The quality limit a host puts on converted streams: the TV app, DLNA and every browser left on Auto. 0 is no limit. */
 export interface SharingLimit {
   maxBitrateMbps: number;
   maxResolution: 0 | 720 | 1080;
@@ -46,6 +46,8 @@ export interface HostSharing {
   health?: { driveBitsPerSecond: number; conversions: number; maxConversions: number };
   /** The https address of browser access, while it is on. */
   publicUrl?: string;
+  /** Network hardware addresses, so another computer at home can wake this one. */
+  macs?: string[];
 }
 
 /** Another computer that allows control, as it last reported itself. */
@@ -63,8 +65,6 @@ export interface SharingPanelState extends HostSharing {
   computer: string;
   /** Set when `computer` is a host. While it is offline the sharing fields are empty and off. */
   host?: { name: string; online: boolean; lastSeenAt?: number };
-  /** The quality this Mac starts host movies in: "original", "1080p", "720p" or "<2-100>mbps". Absent when it streams from no host. */
-  quality?: string;
 }
 
 /** What the panel may ask of the computer it shows. A remote computer accepts only these. */
@@ -72,14 +72,15 @@ export type HostAction =
   | { type: "switch"; name: SharingPanelSwitch; on: boolean }
   | { type: "stop-stream"; playbackId: string }
   | { type: "answer-tv"; ip: string; decision: "allow-once" | "remember" | "block" }
-  | ({ type: "set-limit" } & SharingLimit);
+  | ({ type: "set-limit" } & SharingLimit)
+  /** Wake a sleeping computer on the host's network. */
+  | { type: "wake"; macs: string[] };
 
 export type SharingPanelAction =
   | HostAction
   | { type: "choose-computer"; id: string }
   /** Stop showing a host that is gone, and show this Mac until a host appears again. */
   | { type: "forget-host" }
-  | { type: "set-quality"; quality: string }
   | { type: "copy-link" }
   | { type: "open-sharing" }
   | { type: "open-lumex" }

@@ -1,4 +1,4 @@
-// The quality this computer starts remote host movies in. The player's own menu does not change it.
+// The quality last picked in the player for a remote host's movies. The next ones start in it.
 import path from "node:path";
 import { getDataDir } from "./config";
 import { readJsonFile, writeJsonAtomic } from "./json-file";

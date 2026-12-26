@@ -51,3 +51,20 @@ test("without movies the reason replaces the empty library instead of the banner
   assert.equal(connecting.banner, "Connecting to lumex.example.com…");
   assert.equal(connecting.empty, null);
 });
+
+test("while Lumex looks for another computer, the chip says this one is used", () => {
+  const off = (hosts, auto = {}) => describeRemoteHost({
+    enabled: false, status: "off", hostLabel: "", url: "", movieCount: 0, lastSyncedAt: null,
+    savedHosts: hosts.map(([name, remembered]) => ({ url: `https://${name}`, hostLabel: name, remembered, lastConnectedAt: null })),
+    auto: { enabled: true, wake: true, canWake: false, order: ["https://pc.example", "https://mac.example"], ...auto },
+  }, { hasMovies: true });
+  const view = off([["mac.example", true], ["pc.example", true]]);
+  assert.equal(view.chip.text, "This computer");
+  assert.equal(view.local, true);
+  assert.equal(view.settings.meta, "Lumex switches to pc.example or mac.example as soon as it answers.");
+  assert.deepEqual([view.banner, view.problem, view.action, view.empty], ["", "", "", null]);
+  assert.equal(off([["pc.example", false]]).chip.tone, "warn");
+  assert.match(off([["pc.example", false]]).settings.meta, /Sign in to pc\.example/);
+  assert.equal(off([]), null);
+  assert.equal(off([["pc.example", true]], { enabled: false }), null);
+});

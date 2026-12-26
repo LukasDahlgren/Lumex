@@ -46,6 +46,8 @@ let footerSync = null;
 /** Last RemoteHostState from the main process; its `enabled` is false when no host is set up. */
 let remoteHostState = null;
 let remoteHostRetrying = false;
+/** Address of the host whose movies are shown, "" for this computer's own library, null before the first load. */
+let libraryHost = null;
 let libraryLoads = 0;
 let driveSpace = null;
 let totalBytes = 0;
@@ -1590,12 +1592,25 @@ function renderRemoteHostStatus() {
   button.textContent = view?.action === "sign-in" ? "Sign in" : remoteHostRetrying ? "Retrying…" : "Retry now";
 }
 
+const hostAddress = (state) => (state?.enabled ? state.url : "");
+
+/** Lumex chose another computer by itself: show its movies once they are there. */
+function followRemoteHost() {
+  const state = remoteHostState;
+  if (!state?.auto?.enabled || libraryLoads || libraryHost === null || libraryHost === hostAddress(state)) return false;
+  if (state.enabled && state.status !== "connected") return false;
+  void loadLibrary(false, { keepContextMenu: true }).then((loaded) => {
+    if (loaded) showToast(state.enabled ? `Now streaming from ${state.hostLabel}` : "Now using this computer's library", "ok");
+  });
+  return true;
+}
+
 function applyRemoteHostState(state, fromLibrary = false) {
   const previous = remoteHostState;
   remoteHostState = state || null;
   renderRemoteHostStatus();
   renderFooterStatus();
-  if (fromLibrary) return;
+  if (fromLibrary || followRemoteHost()) return;
   if (isRemoteHostDown(previous) && state?.status === "connected" && previous.url === state.url) {
     void loadLibrary(false, { keepContextMenu: true }).then(() => showToast(`Reconnected to ${state.hostLabel}`, "ok"));
   } else if (!allMovies.length && !libraryLoads) {
@@ -2066,6 +2081,7 @@ async function loadLibrary(refresh = false, opts = {}) {
       ? `Refresh library from ${remoteHost.hostLabel} • ${syncNote}`
       : `Sync library from cloud storage • ${syncNote}`;
     applyRemoteHostState(remoteHost, true);
+    libraryHost = hostAddress(remoteHost);
 
     validateLibrarySelection();
     renderMovies({ keepContextMenu: Boolean(opts.keepContextMenu) });
@@ -2096,6 +2112,7 @@ async function loadLibrary(refresh = false, opts = {}) {
     }
     return true;
   } catch (err) {
+    libraryHost = hostAddress(remoteHostState); // The Retry button takes it from here.
     libraryCommit = null;
     dockLibraryControlsToTop();
     $("movieList").classList.remove("is-home");
@@ -2111,6 +2128,7 @@ async function loadLibrary(refresh = false, opts = {}) {
     libraryLoads -= 1;
     refreshBtn.classList.remove("spin");
     refreshBtn.disabled = false;
+    followRemoteHost();
   }
 }
 

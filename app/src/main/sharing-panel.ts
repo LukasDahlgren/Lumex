@@ -18,14 +18,13 @@ import { errorMessage } from "./ipc/shared";
 import { resolveMoviePoster } from "./media";
 import { resolveDisplay } from "./media-title";
 import { getRemoteControlStatus, getRemoteHosts, refreshRemoteHosts, sendRemoteAction } from "./remote-control";
-import { isRemoteHostEnabled } from "./remote-host";
 import { getSharingActivity } from "./sharing-dashboard";
 import { HostMemory, HostWatch } from "./sharing-panel-host";
 import { buildSharingPanelState, isHostAction, parseSharingPanelAction, type PanelMovie } from "./sharing-panel-state";
 import { getDriveLibraryEntry, getLocalLibraryItemsWithStatus, lookupMetaCached } from "./store";
-import { getStreamQuality, setStreamQuality } from "./stream-quality";
 import { resolveIconPath } from "./tray";
 import { fetchUpNextPosterBase64 } from "./up-next";
+import { lanMacs, sendMagicPackets } from "./wake-on-lan";
 import { getWebShareHostState, isWebShareViewerEnabled } from "./web-share-host";
 
 const WIDTH = 340;
@@ -99,7 +98,7 @@ function movieFor(relPath: string): PanelMovie | null {
 /** Sharing on this computer. The remote control host reports it too. */
 export function getLocalSharing(): HostSharing {
   const { maxBitrateMbps = 0, maxResolution = 0 } = getDlnaSettings();
-  return buildSharingPanelState({
+  const sharing = buildSharingPanelState({
     activity: getSharingActivity(),
     dlna: getDlnaState(),
     web: getWebShareHostState(),
@@ -109,6 +108,7 @@ export function getLocalSharing(): HostSharing {
     limit: { maxBitrateMbps, maxResolution },
     driveBitsPerSecond: getDriveActivity().readPerSecond * 8,
   });
+  return { ...sharing, macs: lanMacs() };
 }
 
 // Read on first use, since the data folder is not settled when this file loads.
@@ -162,7 +162,6 @@ function currentState(): SharingPanelState {
       online: Boolean(onlineHost(saved.hostId)),
       ...(saved.lastSeenAt !== undefined ? { lastSeenAt: saved.lastSeenAt } : {}),
     } } : {}),
-    ...(isRemoteHostEnabled() ? { quality: getStreamQuality() } : {}),
   };
 }
 
@@ -271,6 +270,9 @@ export async function runSharingAction(controller: SharingController, action: Ho
     case "set-limit":
       controller.setStreamLimit({ maxBitrateMbps: action.maxBitrateMbps, maxResolution: action.maxResolution });
       break;
+    case "wake":
+      if (!await sendMagicPackets(action.macs)) return { ok: false, message: "That computer is not on a home network right now." };
+      break;
   }
   return { ok: true };
 }
@@ -312,9 +314,6 @@ async function act(action: SharingPanelAction): Promise<SharingPanelActionResult
       // An online host would be picked again by the next refresh.
       if (saved && onlineHost(saved.hostId)) return { ok: false, message: `${saved.hostName} is online.` };
       hostMemory().forget();
-      break;
-    case "set-quality":
-      setStreamQuality(action.quality);
       break;
     case "copy-link": {
       const { publicUrl } = currentState();

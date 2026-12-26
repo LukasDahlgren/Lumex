@@ -6,19 +6,21 @@ const api = window.lumexPanel;
 const $ = (id) => document.getElementById(id);
 const switches = [...document.querySelectorAll("[data-switch]")];
 const HINTS = Object.fromEntries(switches.map((el) => [el.dataset.switch, el.querySelector("[data-hint]").textContent]));
-const DEFAULT_CUSTOM_MBPS = 20;
 const COPIED_MS = 1500;
-const QUALITIES = [["original", "Original"], ["1080p", "1080p"], ["720p", "720p"]].map(([quality, label]) =>
-  ({ key: quality, label, pick: () => sendQuality(quality) }));
-const LIMITS = [["Off", 0, 0], ["40 Mbps", 40, 0], ["20 Mbps", 20, 0], ["1080p", 15, 1080], ["720p", 8, 720]].map(([label, rate, height]) =>
-  limitChoice(label, { maxBitrateMbps: rate, maxResolution: height }));
+/** The arrow keys change a slider one step at a time, so wait for the last one before asking the host. */
+const SLIDER_SETTLE_MS = 400;
+const LIMIT_RESOLUTIONS = [[0, "Same as the movie"], [1080, "1080p"], [720, "720p"]];
+/** The slider works like the one in the app's Sharing settings: the far right is the original, 0 here. */
+const SLIDER_ORIGINAL = 201;
+/** Whether the resolution was opened or closed by hand. Until then it is open only while one is set. */
+let resolutionOpen = null;
+/** The slider's bitrate while it is moved but not sent yet, as { mbps, timer, ready }. A refresh leaves it alone. */
+let draft = null;
 /** The last action's failure and the computer it happened on. It outranks a sharing service's own error until the next action. */
 let actionError = null;
 let lastState = null;
 /** Actions still running, by computer and control. A remote computer can take several seconds to answer. */
 const inFlight = new Map();
-/** True from picking Custom, or typing in it, until the number is sent. A refresh leaves the field alone meanwhile. */
-let editingCustom = false;
 let copied = false;
 
 function el(tag, className, text) {
@@ -80,6 +82,7 @@ async function act(action) {
   inFlight.delete(key);
   if (!result.ok) actionError = { computer, text: result.message || "That did not work." };
   if (state) render(state);
+  sendDraft();
   return result.ok;
 }
 
@@ -181,11 +184,13 @@ function renderRadios(group, choices, selected, pending) {
     btn.setAttribute("role", "radio");
     btn.addEventListener("click", () => {
       if (btn.getAttribute("aria-disabled") === "true") return;
-      if (choice.pick) choice.pick();
-      else if (btn.getAttribute("aria-checked") !== "true") void act(choice.action);
+      const { pick, action } = btn._choice;
+      if (pick) pick();
+      else if (btn.getAttribute("aria-checked") !== "true") void act(action);
     });
     return btn;
   }, (btn, choice) => {
+    btn._choice = choice; // A limit's action carries the other half of the current limit, which can change.
     btn.setAttribute("aria-checked", String(choice.key === selected));
     setBusy(btn, Boolean(pending), Boolean(pending) && choice.key === selected);
   });
@@ -194,58 +199,66 @@ function renderRadios(group, choices, selected, pending) {
   for (const radio of radios) radio.tabIndex = radio === stop ? 0 : -1;
 }
 
-function limitChoice(label, { maxBitrateMbps, maxResolution }) {
-  return { key: `${maxBitrateMbps}x${maxResolution}`, label, action: { type: "set-limit", maxBitrateMbps, maxResolution } };
+function dropDraft() {
+  clearTimeout(draft?.timer);
+  draft = null;
 }
 
-/** The presets, plus the host's own limit when it was set to something else on its Sharing page. */
-function limitChoices(limit) {
-  const { maxBitrateMbps: rate, maxResolution: height } = limit;
-  const current = limitChoice([rate && `${rate} Mbps`, height && `${height}p`].filter(Boolean).join(", "), limit);
-  return LIMITS.some((c) => c.key === current.key) ? LIMITS : [...LIMITS, current];
+const setLimit = (maxBitrateMbps, maxResolution) => void act({ type: "set-limit", maxBitrateMbps, maxResolution });
+
+/** Sends where the slider was left. While an earlier change is on its way it waits, and act() calls this again. */
+function sendDraft() {
+  if (!draft?.ready || pendingAction("set-limit")) return;
+  const { mbps } = draft;
+  dropDraft();
+  if (mbps === lastState.limit.maxBitrateMbps) render(lastState);
+  else setLimit(mbps, lastState.limit.maxResolution);
 }
 
-const customMbps = (quality) => /^(\d+)mbps$/.exec(quality || "")?.[1];
+function renderLimit(limit) {
+  const pending = pendingAction("set-limit");
+  const { maxBitrateMbps, maxResolution } = pending ?? limit;
+  const mbps = draft?.mbps ?? maxBitrateMbps;
+  const slider = $("limitSlider");
+  const text = mbps ? `${mbps} Mbps` : "Original";
+  if (!draft) slider.value = String(mbps || SLIDER_ORIGINAL);
+  setText($("limitValue"), text);
+  slider.setAttribute("aria-valuetext", text);
+  slider.setAttribute("aria-busy", String(Boolean(pending)));
 
-function openCustom() {
-  if (!editingCustom) {
-    editingCustom = true;
-    $("customMbps").value = customMbps(lastState.quality) || String(DEFAULT_CUSTOM_MBPS);
-    render(lastState);
-  }
-  $("customMbps").focus();
-  $("customMbps").select();
+  // The lesser choice, so it stays folded unless one is set or it is opened.
+  const open = resolutionOpen ?? maxResolution > 0;
+  $("limitResolutionToggle").setAttribute("aria-expanded", String(open));
+  $("limitResolutionChoices").hidden = !open;
+  renderRadios($("limitResolutionChoices"), LIMIT_RESOLUTIONS.map(([value, label]) => ({
+    key: String(value), label,
+    pick: () => {
+      if (value === maxResolution) return;
+      dropDraft(); // It goes along with this.
+      setLimit(mbps, value);
+    },
+  })), String(maxResolution), pending);
 }
 
-function sendQuality(quality) {
-  editingCustom = false;
-  if (quality === lastState.quality) render(lastState);
-  else void act({ type: "set-quality", quality });
-}
-
-function commitCustom() {
-  if (!editingCustom) return;
-  const typed = $("customMbps").value.trim();
-  sendQuality(typed ? `${Math.min(100, Math.max(2, Math.round(Number(typed))))}mbps` : lastState.quality);
-}
-
-function renderQuality(state) {
-  $("quality").hidden = !state.quality;
-  if (!state.quality) {
-    editingCustom = false;
-    return;
-  }
-  const pending = pendingAction("set-quality");
-  const quality = pending?.quality ?? state.quality;
-  const mbps = customMbps(quality);
-  const custom = editingCustom || Boolean(mbps);
-  renderRadios($("qualityChoices"), [...QUALITIES, { key: "custom", label: "Custom", pick: openCustom }], custom ? "custom" : quality, pending);
-  const input = $("customMbps");
-  if (!custom && document.activeElement === input) [...$("qualityChoices").children].find((r) => r.tabIndex === 0).focus();
-  $("customField").hidden = !custom;
-  input.readOnly = Boolean(pending);
-  if (!editingCustom && mbps && input.value !== mbps) input.value = mbps;
-}
+$("limitSlider").addEventListener("input", () => {
+  if (!lastState) return;
+  dropDraft();
+  const value = Number($("limitSlider").value);
+  draft = { mbps: value >= SLIDER_ORIGINAL ? 0 : value };
+  render(lastState);
+});
+$("limitSlider").addEventListener("change", () => {
+  if (!draft) return;
+  clearTimeout(draft.timer);
+  draft.timer = setTimeout(() => {
+    draft.ready = true;
+    sendDraft();
+  }, SLIDER_SETTLE_MS);
+});
+$("limitResolutionToggle").addEventListener("click", () => {
+  resolutionOpen = $("limitResolutionToggle").getAttribute("aria-expanded") !== "true";
+  if (lastState) render(lastState);
+});
 
 function statusText(host) {
   if (host.online) return "Online";
@@ -287,11 +300,10 @@ function renderSettings(state) {
   setText($("settingsSummary"), `Browser ${shown.browser ? "on" : "off"}, TV ${shown.tv ? "on" : "off"}${code}`);
 
   $("limit").hidden = !state.limit;
-  if (state.limit) {
-    const pending = pendingAction("set-limit");
-    renderRadios($("limitChoices"), limitChoices(state.limit), limitChoice("", pending ?? state.limit).key, pending);
-  }
-  setText($("limitNote"), `${local ? "This Mac" : "The host"} converts video to fit. Browsers set to Original ignore it. One conversion runs at a time.`);
+  $("limitMissing").hidden = local || Boolean(state.limit);
+  if (state.limit) renderLimit(state.limit);
+  else dropDraft();
+  setText($("limitNote"), `Also for browsers set to Auto. ${local ? "This Mac" : "The host"} converts movies above it, one at a time.`);
   $("copyLink").hidden = !state.publicUrl;
   setText($("copyLink"), copied ? "Copied" : "Copy browser link");
   setBusy($("copyLink"), Boolean(pendingAction("copy-link")));
@@ -314,8 +326,11 @@ function syncRows(list, items, keyOf, create, update) {
 }
 
 function render(state) {
-  // A half-typed quality or a "Copied" belongs to the computer it was made on.
-  if (lastState && lastState.computer !== state.computer) editingCustom = copied = false;
+  // A slider being moved or a "Copied" belongs to the computer it was made on.
+  if (lastState && lastState.computer !== state.computer) {
+    copied = false;
+    dropDraft();
+  }
   lastState = state;
   const { host } = state;
   const offline = Boolean(host) && !host.online;
@@ -345,7 +360,6 @@ function render(state) {
   $("health").hidden = !health;
   setText($("health"), health);
 
-  renderQuality(state);
   renderSettings(state);
 
   const failed = actionError?.computer === state.computer ? actionError.text : "";
@@ -381,29 +395,14 @@ for (const node of document.querySelectorAll("[data-action]")) {
   const type = node.dataset.action;
   node.addEventListener("click", () => void (type === "copy-link" ? copyLink() : act({ type })));
 }
-for (const id of ["computers", "qualityChoices", "limitChoices"]) initRadioGroup($(id));
+for (const id of ["computers", "limitResolutionChoices"]) initRadioGroup($(id));
 
-const isExpanded = (id) => $(`${id}Toggle`).getAttribute("aria-expanded") === "true";
-
-for (const id of ["quality", "settings"]) {
-  $(`${id}Toggle`).addEventListener("click", () => {
-    const open = !isExpanded(id);
-    if (!open && id === "quality") commitCustom();
-    $(`${id}Toggle`).setAttribute("aria-expanded", String(open));
-    $(`${id}Body`).hidden = !open;
-    fitHeight();
-    // In a full panel the controls would otherwise open out of sight. With the settings open below, the end is not where the quality is.
-    if (open && (id === "settings" || !isExpanded("settings"))) $("panel").scrollTop = $("panel").scrollHeight;
-  });
-}
-
-$("customMbps").addEventListener("input", () => { editingCustom = true; });
-$("customMbps").addEventListener("keydown", (event) => {
-  if (event.key === "Enter") commitCustom();
-});
-// Leaving the section sends the number. Moving to another choice does not, because that choice replaces it.
-$("quality").addEventListener("focusout", (event) => {
-  if (!$("quality").contains(event.relatedTarget)) commitCustom();
+$("settingsToggle").addEventListener("click", () => {
+  const open = $("settingsToggle").getAttribute("aria-expanded") !== "true";
+  $("settingsToggle").setAttribute("aria-expanded", String(open));
+  $("settingsBody").hidden = !open;
+  fitHeight();
+  if (open) $("panel").scrollTop = $("panel").scrollHeight; // In a full panel they would otherwise open out of sight.
 });
 
 document.addEventListener("keydown", (event) => {

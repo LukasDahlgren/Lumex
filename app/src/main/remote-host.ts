@@ -34,6 +34,7 @@ import type {
   MovieDescription,
   MovieProgress,
   RemoteHostActionResponse,
+  RemoteHostAuto,
   RemoteHostState,
   RemoteHostStatus,
   RemotePlaybackConnection,
@@ -80,6 +81,8 @@ const DEFAULT_TIMINGS = {
   /** Idle check while connected; skipped when other traffic succeeded recently. */
   idleCheckMs: 30_000,
   probeTimeoutMs: 8_000,
+  /** Shorter when only asking whether a saved host is there. */
+  checkTimeoutMs: 4_000,
   /** How long Play waits for a recheck while the host is away. */
   playRecheckMs: 2_500,
   /** Longest wait for the host when leaving or forgetting it. */
@@ -537,6 +540,8 @@ export class RemoteHostManager {
   private storedCookie = "";
   private storedCookieEnc = "";
   private savedHosts: SavedHost[] = [];
+  /** Decided by RemoteHostPicker and only passed on here, so the UI gets one state. */
+  private auto: RemoteHostAuto = { enabled: false, order: [], wake: false, canWake: false };
 
   private link: "connecting" | "connected" | "lost" | "host-off" = "connecting";
   private unreachable = false;
@@ -759,7 +764,33 @@ export class RemoteHostManager {
         remembered: Boolean(h.enc || h.cookie),
         lastConnectedAt: h.lastConnectedAt,
       })),
+      auto: this.auto,
     };
+  }
+
+  setAuto(auto: RemoteHostAuto): void {
+    this.auto = auto;
+    this.publishState();
+  }
+
+  /** True while the host has a stream open for this computer, or has not answered its last stop. */
+  isStreaming(): boolean {
+    return this.activeLeases.size > 0 || this.pendingStops.size > 0;
+  }
+
+  /** Whether Lumex answers at that address. Sends no sign-in and leaves the connection alone. */
+  async checkHost(origin: string): Promise<boolean> {
+    try {
+      const res = await this.requestBuffered("GET", "/login", {
+        origin,
+        headers: { Accept: "text/html" },
+        maxBytes: MAX_LOGIN_HTML_BYTES,
+        timeoutMs: this.timings.checkTimeoutMs,
+      });
+      return res.status === 200;
+    } catch {
+      return false;
+    }
   }
 
   /** Called with the new state on every real change. Returns an unsubscribe function. */
@@ -3107,6 +3138,9 @@ const defaultManager = new RemoteHostManager();
 export const isRemoteHostEnabled = (): boolean => defaultManager.isEnabled();
 export const getRemoteHostState = (): RemoteHostState => defaultManager.getState();
 export const onRemoteHostStateChange = (cb: (state: RemoteHostState) => void): (() => void) => defaultManager.onStateChange(cb);
+export const setRemoteHostAuto = (auto: RemoteHostAuto): void => defaultManager.setAuto(auto);
+export const checkRemoteHost = (url: string): Promise<boolean> => defaultManager.checkHost(url);
+export const isRemoteHostStreaming = (): boolean => defaultManager.isStreaming();
 export const handleRemoteHostWake = (): void => defaultManager.handleWake();
 export const connectRemoteHost = (url: string, password: string): Promise<RemoteHostActionResponse> =>
   defaultManager.connect(url, password);

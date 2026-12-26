@@ -382,6 +382,18 @@ export interface RemoteHostState {
   error: string | null;
   /** Hosts used before and not connected now, newest first. */
   savedHosts: SavedRemoteHost[];
+  auto: RemoteHostAuto;
+}
+
+/** Which computer Lumex streams from when it chooses by itself. */
+export interface RemoteHostAuto {
+  enabled: boolean;
+  /** Addresses of all known hosts: the first choice, then its fallbacks. This computer comes after them. */
+  order: string[];
+  /** Ask for the first choice to be woken when Lumex is opened. */
+  wake: boolean;
+  /** Whether the first choice has said how to wake it. */
+  canWake: boolean;
 }
 
 export interface SavedRemoteHost {
@@ -1206,6 +1218,7 @@ export interface LumexBridge {
   testRemoteHost: () => Promise<RemoteHostActionResponse>;
   connectSavedRemoteHost: (url: string) => Promise<RemoteHostActionResponse>;
   forgetRemoteHost: (url: string) => Promise<RemoteHostActionResponse>;
+  setRemoteHostAuto: (change: Partial<Pick<RemoteHostAuto, "enabled" | "wake" | "order">>) => Promise<RemoteHostState>;
   onRemoteHostState: (cb: (state: RemoteHostState) => void) => () => void;
   getLibrary: () => Promise<LibraryResponse>;
   syncDrive: () => Promise<LibraryResponse>;

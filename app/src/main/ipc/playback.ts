@@ -50,7 +50,7 @@ import {
 } from "../remote-host";
 import { getResumePoint, getResumeStart } from "../resume-position";
 import { findSidecarSubtitles } from "../sidecar-subtitles";
-import { getStreamQuality } from "../stream-quality";
+import { getStreamQuality, setStreamQuality } from "../stream-quality";
 import { getLibrarySnapshot, getLocalLibraryEntry, upsertLocalLibraryItem } from "../store";
 import { parseSubtitleAppearance, readSubtitleAppearance, saveSubtitleAppearance } from "../subtitle-appearance";
 import { readHighQualityVideo } from "../video-picture";
@@ -153,7 +153,7 @@ async function playMovieCore(
       notifyOpening?.(cleanPath);
       const [audioLanguage, remoteStreamsRes] = await Promise.all([
         getPlaybackAudioLanguage(cleanPath, title, year, undefined),
-        // Only the macOS player can switch quality, so only it starts in the saved one.
+        // Only the macOS player can switch quality, so only it starts in the one last picked there.
         createRemotePlayerStreams(remoteMovieId, infoPromise, usesNativeMacPlayer() ? getStreamQuality() : "original"),
       ]);
       if (!remoteStreamsRes.ok) {
@@ -185,6 +185,7 @@ async function playMovieCore(
             urlForQuality: remoteStreams.canSelectQuality ? remoteStreams.urlForQuality : undefined,
             startQuality: remoteStreams.startQuality,
             checkQuality: remoteStreams.checkQuality,
+            onQualityPicked: setStreamQuality,
             connection: remoteStreams.connection,
             trackNames: hostTrackNames(await infoPromise),
           },

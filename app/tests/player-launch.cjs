@@ -465,7 +465,9 @@ test("macOS: a remote movie starts in the saved quality, or in original when the
     startQuality,
     urlForQuality: (quality, start) => quality === "original" ? "http://127.0.0.1:41234/stream/original" : `http://127.0.0.1:41234/stream/${quality}@${start}`,
     checkQuality: async (quality, start) => { calls.push(["check", quality, start]); return ready; },
+    onQualityPicked: (quality) => picked.push(quality),
   });
+  const picked = [];
   const take = () => calls.splice(0).filter(([what]) => what !== "spawn");
 
   assert.ok((await open(remote(true), "first")).ok);
@@ -475,6 +477,14 @@ test("macOS: a remote movie starts in the saved quality, or in original when the
   sessions.at(-1).observer.selectQuality("original");
   await until(() => calls.some(([what]) => what === "load"));
   assert.deepEqual(take(), [["menu", "original"], ["load", "original", 60]]);
+  assert.deepEqual(picked, ["original"], "only a pick in the menu is remembered");
+  sessions.at(-1).observer.loaded();
+  failLoads = 1;
+  sessions.at(-1).observer.selectQuality("1080p");
+  await until(() => calls.filter(([what]) => what === "menu").length === 3);
+  take();
+  assert.deepEqual(picked, ["original"], "a switch that failed is not");
+  failLoads = 0;
 
   // The host still counts the previous movie's conversion until its streams are released.
   assert.ok((await open(remote(false))).ok);

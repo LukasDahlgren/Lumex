@@ -79,7 +79,6 @@ test("only well-formed panel actions are accepted", () => {
     { type: "switch", name: "dlna", on: true }, { type: "stop-stream", playbackId: "playback-1" },
     { type: "answer-tv", ip: "192.168.1.9", decision: "block" }, { type: "quit" },
     { type: "set-limit", maxBitrateMbps: 0, maxResolution: 1080 }, { type: "set-limit", maxBitrateMbps: 8, maxResolution: 0 },
-    ...["original", "1080p", "720p", "2mbps", "100mbps"].map((quality) => ({ type: "set-quality", quality })),
     { type: "forget-host" }, { type: "copy-link" },
   ]) assert.deepEqual(parseSharingPanelAction({ ...ok, extra: 1 }), ok);
   for (const bad of [
@@ -87,7 +86,6 @@ test("only well-formed panel actions are accepted", () => {
     { type: "stop-stream", playbackId: "../x" }, { type: "answer-tv", ip: "192.168.1.9", decision: "remove" },
     { type: "answer-tv", ip: "8.8.8.8", decision: "block" },
     { type: "set-limit", maxBitrateMbps: 201, maxResolution: 0 }, { type: "set-limit", maxBitrateMbps: "20", maxResolution: 0 }, { type: "set-limit", maxBitrateMbps: 20 },
-    ...["1mbps", "101mbps", "02mbps", "480p", 20].map((quality) => ({ type: "set-quality", quality })),
   ]) assert.equal(parseSharingPanelAction(bad), null);
 });
 
@@ -148,7 +146,7 @@ function loadPanel(controller, remote = {}, dir = fs.mkdtempSync(path.join(os.tm
     "./remote-host": {
       isRemoteHostEnabled: () => Boolean(remote.streaming),
     },
-    "./stream-quality": { getStreamQuality: () => "1080p", setStreamQuality() {} }, "./tray": { resolveIconPath: () => null },
+    "./tray": { resolveIconPath: () => null },
     "./sharing-dashboard": { getSharingActivity: () => activity() },
     "./web-share-host": { getWebShareHostState: () => ({ running: false, urls: [], devices: [] }), isWebShareViewerEnabled: () => false },
   };
@@ -241,7 +239,7 @@ test("the host is shown by default, and stays shown while offline and after a re
     assert.deepEqual([computer, host.name, host.online, typeof host.lastSeenAt, switches.browser.on, publicUrl], ["pc", "Windows PC", false, "number", false, undefined]);
     assert.deepEqual(await later.act(turnOn, "pc"), { ok: false, message: "Windows PC is not reachable right now." });
     assert.deepEqual([later.sent, local], [[], []], "never this Mac in its place");
-    assert.equal((await later.act({ type: "set-quality", quality: "720p" }, "")).ok, true, "local actions still work");
+    assert.equal((await later.act({ type: "choose-computer", id: "pc" }, "")).ok, true, "local actions still work");
     assert.equal((await later.act({ type: "forget-host" }, "pc")).ok, true);
     assert.deepEqual([later.shown().computer, later.shown().host], ["", undefined]);
   } finally {
@@ -301,7 +299,7 @@ test("a playing movie's poster is fetched once and given to the page as an image
   try {
     await p.open();
     assert.deepEqual(p.shown().streams.map((s) => s.poster), ["data:image/jpeg;base64,AA", undefined, undefined]);
-    await p.act({ type: "set-quality", quality: "720p" }, "pc");
+    await p.act({ type: "choose-computer", id: "pc" }, "pc");
     assert.deepEqual(p.posters, ["https://img.test/dune.jpg", "https://img.test/gone.jpg"], "a failed one is not asked for every second");
   } finally {
     p.destroySharingPanel();

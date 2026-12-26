@@ -98,7 +98,16 @@ import {
 export function registerLibraryIpcHandlers(ctx: IpcContext): void {
   const { handleTrusted, getMainWindow } = ctx;
 
+  const librarySource = () => (isRemoteHostEnabled?.() ? getRemoteHostState?.().url : "");
+
   const readLibrary = async (forceRefresh = false): Promise<LibraryResponse> => {
+    const source = librarySource();
+    const library = await readLibraryOnce(forceRefresh);
+    // Lumex moved to another computer meanwhile, so these movies belong to the previous one.
+    return librarySource() === source ? library : readLibraryOnce();
+  };
+
+  const readLibraryOnce = async (forceRefresh = false): Promise<LibraryResponse> => {
     const remoteEnabled = Boolean(isRemoteHostEnabled?.());
     const snapshot = remoteEnabled
       ? getLibrarySnapshot()

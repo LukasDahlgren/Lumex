@@ -2,6 +2,7 @@
 import type { DlnaState, SharingActivity, SharingActivityClient } from "../shared/types";
 import type { WebShareState } from "../shared/web-share-protocol";
 import { WEB_SHARE_BROWSER_DEFAULTS } from "../shared/web-share-browser";
+import { normalizeMac } from "./lan-mac";
 import type { HostAction, HostSharing, RemoteHostSharing, SharingLimit, SharingPanelAction, SharingPanelStream, SharingPanelSwitch } from "../shared/sharing-panel";
 
 export interface PanelMovie {
@@ -169,15 +170,20 @@ function parseHealth(raw: unknown): HostSharing["health"] {
     ? { driveBitsPerSecond: Math.min(amount(driveBitsPerSecond), 10 ** 12), conversions, maxConversions } : undefined;
 }
 
+function parseMacs(raw: unknown): string[] {
+  return (Array.isArray(raw) ? raw : []).flatMap((mac) => normalizeMac(mac) ?? []).slice(0, 4);
+}
+
 /**
  * The parts of a report that came after its first version, within the sync server's limits. A host uses it
  * on what it sends too: the server refuses a whole report for one bad field.
  */
-export function parseHostDetails(raw: unknown): Pick<HostSharing, "pairingCode" | "pending" | "limit" | "health" | "publicUrl"> {
+export function parseHostDetails(raw: unknown): Pick<HostSharing, "pairingCode" | "pending" | "limit" | "health" | "publicUrl" | "macs"> {
   const state = record(raw);
   const limit = parseSharingLimit(state.limit);
   const health = parseHealth(state.health);
   const publicUrl = httpsUrl(state.publicUrl);
+  const macs = parseMacs(state.macs);
   return {
     ...(/^[0-9]{4,12}$/.test(text(state.pairingCode)) ? { pairingCode: text(state.pairingCode) } : {}),
     pending: (Array.isArray(state.pending) ? state.pending : []).map(record)
@@ -186,6 +192,7 @@ export function parseHostDetails(raw: unknown): Pick<HostSharing, "pairingCode" 
     ...(limit ? { limit } : {}),
     ...(health ? { health } : {}),
     ...(publicUrl ? { publicUrl } : {}),
+    ...(macs.length ? { macs } : {}),
   };
 }
 
@@ -235,16 +242,10 @@ export function parseRemoteHosts(raw: unknown): RemoteHostSharing[] {
   });
 }
 
-/** Matches isValidRemoteStreamQuality in remote-host.ts, which this pure module cannot import. */
-function isStreamQuality(raw: unknown): raw is string {
-  if (raw === "original" || raw === "1080p" || raw === "720p") return true;
-  const mbps = typeof raw === "string" ? Number(/^([1-9]\d{0,2})mbps$/.exec(raw)?.[1]) : NaN;
-  return mbps >= 2 && mbps <= 100;
-}
-
 /** Whether one computer may ask this of another. The rest is only for the panel's own Mac. */
 export function isHostAction(action: SharingPanelAction | null): action is HostAction {
-  return action?.type === "switch" || action?.type === "stop-stream" || action?.type === "answer-tv" || action?.type === "set-limit";
+  return action?.type === "switch" || action?.type === "stop-stream" || action?.type === "answer-tv" || action?.type === "set-limit" ||
+    action?.type === "wake";
 }
 
 /** The panel is its own page, so what it sends is checked before anything acts on it. */
@@ -255,6 +256,10 @@ export function parseSharingPanelAction(raw: unknown): SharingPanelAction | null
     case "switch":
       return (a.name === "browser" || a.name === "tv" || a.name === "dlna") && typeof a.on === "boolean"
         ? { type: "switch", name: a.name, on: a.on } : null;
+    case "wake": {
+      const macs = parseMacs(a.macs);
+      return macs.length ? { type: "wake", macs } : null;
+    }
     case "stop-stream":
       return typeof a.playbackId === "string" && /^[A-Za-z0-9_-]{8,128}$/.test(a.playbackId)
         ? { type: "stop-stream", playbackId: a.playbackId } : null;
@@ -265,8 +270,6 @@ export function parseSharingPanelAction(raw: unknown): SharingPanelAction | null
       const limit = parseSharingLimit(a);
       return limit && { type: "set-limit", ...limit };
     }
-    case "set-quality":
-      return isStreamQuality(a.quality) ? { type: "set-quality", quality: a.quality } : null;
     case "choose-computer":
       return typeof a.id === "string" && (a.id === "" || DEVICE_ID_RE.test(a.id)) ? { type: "choose-computer", id: a.id } : null;
     case "forget-host":

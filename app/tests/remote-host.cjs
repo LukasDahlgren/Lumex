@@ -981,6 +981,59 @@ test("switching hosts keeps each sign-in", async (t) => {
   assert.ok(second.events.logins[1].remember);
 });
 
+test("checking a saved host shows no sign-in and leaves the connection alone", async (t) => {
+  const { manager, gw, statuses } = await connected(t);
+  const second = await startMockGateway();
+  t.after(() => second.close());
+  const cookies = [];
+  second.setIntercept((req) => { cookies.push(req.headers.cookie); return false; });
+  assert.equal(await manager.checkHost(second.origin), true);
+  assert.deepEqual(cookies, [undefined]);
+  second.setOff(true);
+  assert.equal(await manager.checkHost(second.origin), false, "Browser Access is off there");
+  await second.stop();
+  assert.equal(await manager.checkHost(second.origin), false);
+  assert.equal(manager.getState().url, gw.origin);
+  assert.deepEqual(statuses, []);
+});
+
+test("the picker moves a real connection to the fallback and back, with each sign-in intact", async (t) => {
+  const { manager, gw, dir } = await connected(t);
+  const second = await startMockGateway();
+  t.after(() => second.close());
+  const { RemoteHostPicker } = require("../dist/main/remote-host-auto");
+  const picker = new RemoteHostPicker({
+    file: () => path.join(dir, "remote-host-auto.json"),
+    getState: () => manager.getState(),
+    check: (url) => manager.checkHost(url),
+    connect: (url) => manager.connectSaved(url),
+    disconnect: () => manager.disconnect(),
+    isBusy: () => manager.isStreaming(),
+    isInUse: () => false, findMacs: async () => [], wake: async () => false,
+    onChange: (auto) => manager.setAuto(auto),
+    timings: { graceMs: 50, hurryMs: 10, checkMs: 10, idleMs: 20 },
+  });
+  t.after(() => picker.stop());
+  manager.onStateChange((state) => picker.noteState(state));
+  picker.start();
+  const using = (origin) => () => manager.getState().connected && manager.getState().url === origin;
+  assert.equal((await manager.connect(second.origin, PASSWORD)).ok, true);
+  await until(using(gw.origin), "back to the first choice");
+  assert.deepEqual(manager.getState().auto.order, [gw.origin, second.origin]);
+  await gw.stop();
+  void manager.testConnection();
+  await until(using(second.origin), "the fallback");
+  await gw.start();
+  await until(using(gw.origin), "the first choice again");
+  await Promise.all([gw.stop(), second.stop()]);
+  void manager.testConnection();
+  await until(() => !manager.isEnabled(), "this computer's own library");
+  assert.deepEqual(manager.getState().savedHosts.map((h) => h.remembered), [true, true]);
+  await second.start();
+  await until(using(second.origin), "whichever answers");
+  assert.equal(gw.events.logins.length + second.events.logins.length, 2, "one password each");
+});
+
 test("a saved host that revoked this computer asks for the password", async (t) => {
   const { manager, gw } = await connected(t);
   await manager.disconnect();
