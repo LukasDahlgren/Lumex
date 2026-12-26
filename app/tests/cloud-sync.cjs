@@ -581,6 +581,42 @@ test("drive activity syncs to Railway idempotently and restores 24h totals after
   assert.equal(activity.getDriveActivity().upload24h, 8192);
 });
 
+test("drive activity retries after a failure and keeps polling while idle", async (t) => {
+  const root = fixture(t);
+  const activity = require(path.join(dist, "main/drive-activity"));
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.after(() => activity.stopDriveActivitySync());
+  let online = false;
+  let calls = 0;
+  const request = async () => {
+    calls += 1;
+    if (!online) throw new Error("offline");
+    return { ok: true, json: async () => ({ acknowledged: [], buckets: [] }) };
+  };
+  const pass = async (ms) => {
+    t.mock.timers.tick(ms);
+    for (let i = 0; i < 20; i += 1) await new Promise(setImmediate);
+  };
+  activity.startDriveActivitySync({
+    url: "http://localhost", token: "fixture", request,
+    filename: path.join(root, "outbox.json"), historyFilename: path.join(root, "history.json"),
+  });
+  await pass(0);
+  assert.equal(calls, 1);
+  online = true;
+  await pass(30_000);
+  assert.equal(calls, 2, "a failed sync is retried");
+  await pass(60_000);
+  assert.equal(calls, 3, "other devices' totals are fetched while idle");
+
+  // Drive traffic waits for the next poll instead of posting every few seconds.
+  activity.recordDriveCounter("read", {}, 1000);
+  await pass(5_000);
+  assert.equal(calls, 3);
+  await pass(55_000);
+  assert.equal(calls, 4);
+});
+
 test("drive activity never drops bytes: offline backlog, pre-connect bytes, and restarts", async (t) => {
   const root = fixture(t);
   const activity = require(path.join(dist, "main/drive-activity"));

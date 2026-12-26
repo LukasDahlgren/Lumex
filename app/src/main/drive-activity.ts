@@ -245,15 +245,18 @@ export function syncDriveActivityNow(): Promise<void> {
   if (!connection) return Promise.resolve();
   flushDriveActivity();
   if (syncing) return syncing;
-  syncing = runSyncOnce().finally(() => {
+  const active = connection;
+  syncing = runSyncOnce(active).catch(() => SYNC_RETRY_MS).then((nextDelay) => {
     syncing = null;
+    // scheduleSync ignores calls while a sync is running, so the next one is set here. A connection
+    // replaced meanwhile has not synced yet.
+    scheduleSync(connection === active ? nextDelay : 0);
   });
   return syncing;
 }
 
-async function runSyncOnce(): Promise<void> {
-  const active = connection;
-  if (!active) return;
+/** Returns how long to wait before the next sync. */
+async function runSyncOnce(active: DriveActivitySyncConfig): Promise<number> {
   const now = Date.now();
   if (prunePending(now)) persistPending(active.filename);
   const batch = pendingEvents(now).slice(0, SYNC_BATCH_EVENTS);
@@ -290,9 +293,7 @@ async function runSyncOnce(): Promise<void> {
   } catch {
     // Retry independently of library sync and playback.
   }
-  if (connection === active) {
-    scheduleSync(nextDelay);
-  }
+  return nextDelay;
 }
 
 export function recordDriveCounter(direction: Direction, source: object, value: unknown): void {
