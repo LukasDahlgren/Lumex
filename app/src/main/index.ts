@@ -72,6 +72,7 @@ import { createTray, destroyTray, refreshTrayMenu, resolveIconPath, updateTrayBr
 import { registerRemoteControlHost } from "./remote-control";
 import { destroySharingPanel, getLocalSharing, runSharingAction, startSharingPanelWatch, toggleSharingPanel } from "./sharing-panel";
 import { checkForUpdates, initAutoUpdater, stopAutoUpdater } from "./updater";
+import { sweepStaleWindowsWorkspaces } from "./windows-media-sandbox";
 import { protectWindowsStartupPaths } from "./windows-private-paths";
 
 interface WindowState {
@@ -1219,6 +1220,9 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv)) {
           cleanupBeforeQuit();
         },
       });
+      if (process.platform === "win32") {
+        setTimeout(() => { if (!isQuitting) void sweepStaleWindowsWorkspaces(); }, 15_000).unref();
+      }
       startupSucceeded = true;
     } finally {
       starting = false;

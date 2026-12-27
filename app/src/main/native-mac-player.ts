@@ -474,6 +474,26 @@ interface PendingRpc {
   timer: NodeJS.Timeout;
 }
 
+/** Private player folders that still exist. Quitting ends Lumex before the helper reports its exit. */
+const sessionTempDirs = new Set<string>();
+let exitHooked = false;
+
+function createSessionTempDir(): string {
+  if (!exitHooked) {
+    exitHooked = true;
+    process.once("exit", removeSessionTempDirs);
+  }
+  const dir = createSandboxTempDir("lumex-player-home-");
+  sessionTempDirs.add(dir);
+  return dir;
+}
+
+function removeSessionTempDirs(): void {
+  for (const dir of sessionTempDirs) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* macOS clears its temp folder later. */ }
+  }
+}
+
 /**
  * Out-of-process, Seatbelt-sandboxed macOS native libmpv player session.
  * Communicates strictly over a 0700 Unix domain socket using JSON-RPC 2.0.
@@ -532,7 +552,7 @@ export class NativePlayerSession extends EventEmitter {
     const localFilePath = !isLoopback && path.isAbsolute(url) ? canonicalizePath(url) : undefined;
     // Refuse a path the sandbox profile cannot express before creating anything on disk.
     if (localFilePath) sbplQuote(localFilePath);
-    this.sandboxTempDir = createSandboxTempDir("lumex-player-home-");
+    this.sandboxTempDir = createSessionTempDir();
     this.sandboxScope = isLoopback
       ? { kind: "loopback", port: loopbackPort }
       : { kind: "local", canonicalPath: localFilePath || url };
@@ -1181,6 +1201,9 @@ export class NativePlayerSession extends EventEmitter {
     this.client = null;
     try { this.server.close(); } catch { /* Ignore. */ }
     try { fs.unlinkSync(this.socketPath); } catch { /* Ignore. */ }
-    try { fs.rmSync(this.sandboxTempDir, { recursive: true, force: true }); } catch { /* Ignore. */ }
+    try {
+      fs.rmSync(this.sandboxTempDir, { recursive: true, force: true });
+      sessionTempDirs.delete(this.sandboxTempDir);
+    } catch { /* Ignore. */ }
   }
 }

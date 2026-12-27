@@ -14,7 +14,8 @@ function loadModule(overrides = {}) {
   const instance = new Module(filename, module);
   instance.filename = filename;
   instance.paths = Module._nodeModulePaths(path.dirname(filename));
-  const envProcess = overrides.process;
+  // Spreading `process` drops its inherited event methods.
+  const envProcess = overrides.process && { once() {}, ...overrides.process };
   const wrappedCode = envProcess
     ? `const process = __mockProcess;\n${fs.readFileSync(filename, 'utf8')}`
     : fs.readFileSync(filename, 'utf8');
