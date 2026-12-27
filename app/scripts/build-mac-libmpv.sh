@@ -345,7 +345,7 @@ if printf '%s\n' ${libs} | grep -Eq "/lib(${STATIC_ONLY_LIBS})[.0-9]*\.dylib$"; 
 fi
 # libhvf exists only on macOS 15.4+; FreeType checks for it at run time.
 if grep -q '/libhvf\.' <<< "${libs}"; then
-  otool -l "${LIBMPV}" | grep -A2 LC_LOAD_WEAK_DYLIB | grep -q '/usr/lib/libhvf.dylib' \
+  otool -l "${LIBMPV}" | grep -A2 LC_LOAD_WEAK_DYLIB | grep '/usr/lib/libhvf.dylib' >/dev/null \
     || { echo "ERROR: libmpv must weak-link libhvf (macOS ${MACOS_MIN} lacks it)" >&2; exit 1; }
 fi
 # The pinned libass must be the one linked in (its version and CoreText provider).
@@ -353,8 +353,8 @@ symbols="$(nm "${LIBMPV}")"
 for symbol in _ass_library_version _ass_set_fonts _hb_shape _FT_Init_FreeType _fribidi_get_par_embedding_levels_ex _uchardet_new; do
   grep -q " [Tt] ${symbol}$" <<< "${symbols}" || { echo "ERROR: ${symbol} is not linked into libmpv" >&2; exit 1; }
 done
-nm -gU "${LIBMPV}" | grep -q ' _mpv_create$' || { echo "ERROR: libmpv does not export mpv_create" >&2; exit 1; }
-if strings "${LIBMPV}" | grep -q "${MPV_PREFIX_DIR}/etc"; then
+nm -gU "${LIBMPV}" | grep ' _mpv_create$' >/dev/null || { echo "ERROR: libmpv does not export mpv_create" >&2; exit 1; }
+if strings "${LIBMPV}" | grep -F "${MPV_PREFIX_DIR}/etc" >/dev/null; then
   echo "ERROR: libmpv embeds the build directory as its config dir" >&2
   exit 1
 fi

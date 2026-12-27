@@ -235,7 +235,7 @@ for bin in ffmpeg ffprobe; do
     echo "ERROR: ${bin} links a library outside the allowlist!" >&2
     exit 1
   fi
-  if nm -u "${bin}" | grep -Eq "${FORBIDDEN_SYMBOLS}"; then
+  if nm -u "${bin}" | grep -E "${FORBIDDEN_SYMBOLS}" >/dev/null; then
     echo "ERROR: ${bin} imports a socket API!" >&2
     nm -u "${bin}" | grep -E "${FORBIDDEN_SYMBOLS}" >&2
     exit 1
@@ -247,9 +247,9 @@ if [ "${protocols}" != "fd file pipe " ]; then
   echo "ERROR: unexpected protocols: ${protocols}" >&2
   exit 1
 fi
-./ffmpeg -hide_banner -encoders | grep -q hevc_videotoolbox || { echo "ERROR: hevc_videotoolbox is missing" >&2; exit 1; }
+./ffmpeg -hide_banner -encoders | grep hevc_videotoolbox >/dev/null || { echo "ERROR: hevc_videotoolbox is missing" >&2; exit 1; }
 # Web Sharing's lossless audio path (?sound=flac, src/main/flac-support.ts).
-./ffmpeg -hide_banner -encoders | grep -Eq '^ *A\S* +flac ' || { echo "ERROR: flac encoder is missing" >&2; exit 1; }
+./ffmpeg -hide_banner -encoders | grep -E '^ *A\S* +flac ' >/dev/null || { echo "ERROR: flac encoder is missing" >&2; exit 1; }
 # Subtitles in the smaller MP4 copies for phones (src/main/movie-copies.ts).
 ./ffmpeg -hide_banner -encoders 2>&1 | grep -E '^ *S\S* +mov_text ' >/dev/null ||
   { echo "ERROR: mov_text encoder is missing" >&2; exit 1; }
