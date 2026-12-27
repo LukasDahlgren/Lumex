@@ -414,6 +414,20 @@
               </div>
             </div>
 
+            <div class="sharing-block" id="webShareAccessBlock">
+              <div class="sharing-setting-row">
+                <div class="sharing-setting-text">
+                  <strong id="webShareAccessLabel">Who can connect</strong>
+                  <span id="webShareAccessHint" role="status"></span>
+                </div>
+                <select class="settings-select sharing-access-select" id="webShareAccessMode" aria-labelledby="webShareAccessLabel" aria-describedby="webShareAccessHint" disabled>
+                  <option value="" hidden>Unknown</option>
+                  <option value="tailscale">Tailscale only</option>
+                  <option value="public">Public with password</option>
+                </select>
+              </div>
+            </div>
+
             <div class="sharing-block" id="webShareCacheBlock" hidden>
               <div class="sharing-setting-row">
                 <div class="sharing-setting-text">

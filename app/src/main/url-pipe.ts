@@ -87,6 +87,10 @@ blockedIPv6.addSubnet("2001:db8::", 32, "ipv6");
 blockedIPv6.addSubnet("2002::", 16, "ipv6");
 blockedIPv6.addSubnet("3fff::", 20, "ipv6");
 
+export function isPublicIpv4(address: string): boolean {
+  return isIP(address) === 4 && !blockedIPv4.check(address, "ipv4");
+}
+
 function assertDownloadUrl(url: URL): void {
   if (url.protocol !== "https:" || url.username || url.password) {
     throw new Error("Downloads require an HTTPS URL without embedded credentials.");

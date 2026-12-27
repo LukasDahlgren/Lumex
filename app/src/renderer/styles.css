@@ -7639,6 +7639,7 @@ body.keyboard-nav .sharing-row-action.is-danger:focus-visible:not(:disabled) {
 .sharing-setting-text strong { font-size: 13px; font-weight: 550; color: var(--text); }
 .sharing-setting-text span { font-size: 12px; color: var(--muted); }
 .sharing-cache-select { flex: none; width: 104px; }
+.sharing-access-select { flex: none; width: 176px; }
 .web-share-password-wrap {
   display: flex;
   flex-direction: column;

@@ -60,6 +60,7 @@ const api: LumexBridge = {
     ipcRenderer.on("lumex:web-share-viewer-changed", handler);
     return () => ipcRenderer.removeListener("lumex:web-share-viewer-changed", handler);
   },
+  setWebShareAccessMode: (mode) => ipcRenderer.invoke("lumex:setWebShareAccessMode", mode),
   setWebSharePassword: (password: string) => ipcRenderer.invoke("lumex:setWebSharePassword", password),
   revokeWebShareSession: (sessionId: string) => ipcRenderer.invoke("lumex:revokeWebShareSession", sessionId),
   revokeWebShareRememberedDevice: (deviceId: string) => ipcRenderer.invoke("lumex:revokeWebShareRememberedDevice", deviceId),

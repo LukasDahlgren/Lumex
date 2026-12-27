@@ -14,11 +14,13 @@ import {
 } from "electron";
 import { getDataDir, getWindowStatePath } from "./config";
 import { isAllowedRendererUrl, registerIpcHandlers, stopSharingPowerSaveBlocker } from "./ipc";
+import type { BrowserAccessMode } from "../shared/types";
 import type { SharingController } from "./ipc/sharing";
 import { playMovieFromUpNext } from "./ipc/playback";
 import {
   buildQuitConfirmContent,
   enableBrowserShareWithRetry,
+  browserAccessArg,
   hasBrowserShareArg,
   hasQuitArg,
   hasShowWindowArg,
@@ -1019,8 +1021,8 @@ function createMainWindow(initialHtml?: string): BrowserWindow {
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 
-// `--quit` with no Lumex running has nothing to do.
-if (!gotSingleInstanceLock || hasQuitArg(process.argv)) {
+// `--quit` and `--browser-access` with no Lumex running have nothing to do.
+if (!gotSingleInstanceLock || hasQuitArg(process.argv) || browserAccessArg(process.argv) !== undefined) {
   app.quit();
 } else {
   app.setName("Lumex");
@@ -1031,6 +1033,7 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv)) {
   let starting = true;
   let pendingShowMainWindow = false;
   let pendingBrowserShareStart = false;
+  let pendingAccessMode: BrowserAccessMode | null = null;
   app.on("second-instance", (_event, commandLine) => {
     if (hasQuitArg(commandLine)) {
       // Like Windows logoff: no prompt, players save their position. Browser access sessions are
@@ -1038,6 +1041,12 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv)) {
       diagnosticLog("app", "Quitting on request (--quit)");
       isQuitting = true;
       requestQuit();
+      return;
+    }
+    const accessMode = browserAccessArg(commandLine);
+    if (accessMode !== undefined) {
+      if (accessMode && sharingController) void sharingController.setBrowserAccessMode(accessMode);
+      else pendingAccessMode = accessMode;
       return;
     }
     const wantsBrowserShare = hasBrowserShareArg(commandLine);
@@ -1171,6 +1180,7 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv)) {
       ));
       startRemoteHostPicker(() => mainWindow);
       const controller = sharingController;
+      if (pendingAccessMode) void controller.setBrowserAccessMode(pendingAccessMode);
       registerRemoteControlHost({ getSharing: getLocalSharing, act: (action) => runSharingAction(controller, action) });
       const iconPath = resolveIconPath(false, process.platform === "darwin");
       if (iconPath) {

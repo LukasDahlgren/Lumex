@@ -30,7 +30,7 @@ Default runtime root: `C:\ProgramData\Lumex\web-share\` (defined in [service-lay
 
 | Path | `SYSTEM` & `Administrators` | `NT SERVICE\LumexWebShareCaddy` | `NT SERVICE\LumexWebShareGateway` | Desktop Owner | `Users` / `Everyone` |
 | --- | --- | --- | --- | --- | --- |
-| `caddy\config\` (`Caddyfile`, `caddy.env`) | Full | Read/Execute | None | None | None |
+| `caddy\config\` (`Caddyfile`, `caddy.env`, which holds a Cloudflare DNS token with DNS-01) | Full | Read/Execute | None | None | None |
 | `caddy\data\` (TLS certs & private keys) | Full | Modify | None | None | None |
 | `caddy\logs\` (redacted JSON access logs) | Full | Modify | None | None | None |
 | `gateway\config\` (`gateway.env`) | Full | None | Read/Execute | None | None |
@@ -42,10 +42,19 @@ Default runtime root: `C:\ProgramData\Lumex\web-share\` (defined in [service-lay
 
 Neither restricted service account has access to `%USERPROFILE%`, `%APPDATA%\rclone`, Drive secrets, or media directories, and neither service may start Lumex Desktop.
 
+## Tailscale only or public
+
+The gateway lets in only the owner's Tailscale devices until **Who can connect** in Lumex (Sharing → Browser access), or Fleet, is set to **Public with password**. Details are in the [gateway README](../../../gateway/README.md#who-can-connect).
+
+The web address stays the same. Lumex moves its A record to this computer's Tailscale address or to the home's public address when the mode changes and when browser access starts. DNS can take a couple of minutes to follow. This needs `cloudflareTokenFile` in `web-share-settings.json`, which `scripts/Enable-TailscaleAccess.ps1` sets. It also moves Caddy to DNS-01 certificates, because TLS-ALPN-01 can't renew while the address isn't public.
+
+Run it **before** deploying a gateway that has access modes. Otherwise the gateway starts in Tailscale-only mode while the address still points at the public internet, and nobody can connect. If that happens, choose Public in Lumex on this computer.
+
 ## Files
 
 - `caddy/lumex-boundary.caddy` — Shared edge boundary snippet imported by both production and staging Caddyfiles (method/path/route allowlist, header stripping, `X-Lumex-Edge-Key`, single-peer `X-Forwarded-For`, `flush_interval 10ms`, opt-in HSTS, redacted JSON logs).
 - `caddy/Caddyfile.production.template` — Production TLS-ALPN-01 on TCP 443 (`disable_http_challenge`, `auto_https disable_redirects`, `admin off`, `strict_sni_host on`).
+- `caddy/Caddyfile.production-dns.template` — The same with DNS-01 certificates through Cloudflare, for switching between Tailscale only and public.
 - `caddy/Caddyfile.staging.template` — Private staging & offline validation with private test TLS certificates (no ACME, no internet calls).
 - `config/caddy.env.example`, `config/gateway.env.example`, `config/dns-updater.env.example` — Secret environment file templates (placeholders only).
 - `config/winsw-gateway.xml.template` — Service descriptor rendered alongside the WinSW executable by the staging script.
@@ -55,6 +64,7 @@ Neither restricted service account has access to `%USERPROFILE%`, `%APPDATA%\rcl
 - `scripts/Install-Services.ps1` — Registers `LumexWebShareCaddy` and `LumexWebShareGateway` with `NT SERVICE\*` accounts, `sc.exe sidtype restricted`, Manual (`demand`) start by default, bounded failure recovery, and NTFS ACL isolation (`-WhatIf` supported).
 - `scripts/Configure-Firewall.ps1` — Manages scoped Windows Defender Firewall rules: `Prepare` creates the IPv4 TCP 443 Caddy rule **disabled** plus an **enabled** IPv6 TCP 443 block rule covering all IPv6 addresses. Supports `Prepare`, `Enable`, `Disable`, `Remove`, `Status`, and `-WhatIf`.
 - `scripts/Update-CloudflareDns.ps1` — Separate least-privilege Cloudflare DNS-only (`proxied: false`) A-record updater. Requires the Lumex ownership comment for updates and rollback. Guards against apex edits, AAAA creation, and non-public/CGNAT IPs. Supports `Check`, `Update`, `Rollback`, `-DryRun`, and `-WhatIf`.
+- `scripts/Enable-TailscaleAccess.ps1` — One-time setup for [access modes](#tailscale-only-or-public): Lumex's Cloudflare token setting and DNS-01 certificates in Caddy (`-WhatIf` supported, restores the old setup if Caddy does not start).
 - `scripts/Check-Health.ps1` — Host-only loopback check for service state, restricted SIDs, loopback-only binds (`47101`, `47102`), Caddy admin disabled (`2019`), authenticated gateway `/health` on port 47103, TLS certificate expiry warning, and firewall state.
 - `scripts/Emergency-Shutdown.ps1` — Independent cutoff (`-Mode InternetOnly` disables TCP 443 firewall rule while keeping LAN/Tailscale; `-Mode Full` disables firewall, calls loopback session revocation if reachable, and stops Caddy + Gateway without touching Lumex Desktop).
 - `scripts/Rollback-Remove.ps1` — Staged rollback (`-Mode TrialRollback` removes only trial firewall rules + optional `-RollbackDns`, keeping local LAN/Tailscale services; `-Mode FullRemove` deletes services + firewall rules + optional `-PurgeData`).

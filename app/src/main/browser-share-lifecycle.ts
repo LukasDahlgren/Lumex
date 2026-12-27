@@ -1,4 +1,4 @@
-import type { WebShareManagementActionResult } from "../shared/types";
+import type { BrowserAccessMode, WebShareManagementActionResult } from "../shared/types";
 
 export const BROWSER_SHARE_ARG = "--browser-share";
 export const SHOW_WINDOW_ARG = "--show-window";
@@ -22,6 +22,19 @@ export const QUIT_ARG = "--quit";
 
 export function hasQuitArg(argv: readonly string[] | null | undefined): boolean {
   return Array.isArray(argv) && argv.includes(QUIT_ARG);
+}
+
+const ACCESS_ARG_PREFIX = "--browser-access=";
+
+/**
+ * `Lumex.exe --browser-access=tailscale|public` changes who can reach Browser access in the running Lumex
+ * (used by Fleet). Like `--quit`, it does nothing when Lumex isn't running. Null when the value is unknown.
+ */
+export function browserAccessArg(argv: readonly string[] | null | undefined): BrowserAccessMode | null | undefined {
+  const arg = Array.isArray(argv) ? argv.find((a) => typeof a === "string" && a.startsWith(ACCESS_ARG_PREFIX)) : undefined;
+  if (arg === undefined) return undefined;
+  const mode = arg.slice(ACCESS_ARG_PREFIX.length);
+  return mode === "tailscale" || mode === "public" ? mode : null;
 }
 
 export interface QuitConfirmRequest {

@@ -1519,6 +1519,8 @@ export function initWebShareTrust(): void {
 interface WebShareHostSettings {
   /** Browser access hostname, only for showing its public link. The TV listener never uses it. */
   customDomain?: string;
+  /** Cloudflare API token file (Zone DNS edit). When set, Lumex moves the web address with the access mode. */
+  cloudflareTokenFile?: string;
 }
 
 function readHostSettings(): WebShareHostSettings | null {
@@ -1529,6 +1531,11 @@ export function getConfiguredCustomDomain(): string | undefined {
   const fromEnv = normalizeCustomDomain(process.env.LUMEX_WEB_SHARE_DOMAIN);
   if (fromEnv) return fromEnv;
   return normalizeCustomDomain(readHostSettings()?.customDomain);
+}
+
+export function getCloudflareTokenFile(): string | undefined {
+  const file = readHostSettings()?.cloudflareTokenFile;
+  return typeof file === "string" && file.trim() ? file.trim() : undefined;
 }
 
 export async function startWebShareHost(

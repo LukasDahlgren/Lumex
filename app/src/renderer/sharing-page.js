@@ -841,6 +841,21 @@ function initSharingPage(host) {
       errEl.textContent = gw.error && gw.message ? gw.message : mgmtActionError;
     }
 
+    const access = $("webShareAccessMode");
+    if (access) {
+      access.disabled = mgmtBusy || !gw.reachable || !gw.accessMode;
+      // Never change the select while its menu may be open.
+      if (document.activeElement !== access || access.disabled) access.value = gw.accessMode || "";
+      access.querySelector('option[value="public"]').disabled = !gw.passwordConfigured;
+      $("webShareAccessHint").textContent = !gw.reachable
+        ? "Connect the gateway to see or change this."
+        : !gw.accessMode
+          ? "This gateway can't limit access yet, so anyone on the internet can reach the sign-in page. Update it to change this."
+          : gw.accessMode === "public"
+            ? "Anyone on the internet can reach the sign-in page. The viewer password lets them in."
+            : "Only devices on your Tailscale network can connect, and they still sign in with the viewer password.";
+    }
+
     const pwExpand = $("webSharePasswordExpandBtn");
     const pwWrap = $("webSharePasswordFormWrap");
     if (pwExpand) {
@@ -1151,6 +1166,29 @@ function initSharingPage(host) {
         showToast(err?.message || "Could not change browser access", "err");
       } finally {
         mgmtBusy = false;
+        renderMgmtState(mgmtState);
+      }
+    });
+
+    $("webShareAccessMode")?.addEventListener("change", async () => {
+      const mode = $("webShareAccessMode").value;
+      if (mgmtBusy || !mode || mode === mgmtState?.gateway?.accessMode) return;
+      mgmtBusy = true;
+      mgmtActionError = "";
+      renderMgmtState(mgmtState);
+      try {
+        const res = await lumex.setWebShareAccessMode(mode);
+        if (res?.state) mgmtState = res.state;
+        // A message on success means the web address did not follow.
+        mgmtActionError = res?.ok ? res.message || "" : res?.message || "Could not change who can connect.";
+        if (mgmtActionError) showToast(mgmtActionError, "err");
+        else showToast(mode === "public" ? "Browser access is public" : "Browser access is limited to Tailscale", "ok");
+      } catch (err) {
+        mgmtActionError = err?.message || "Could not change who can connect.";
+        showToast(mgmtActionError, "err");
+      } finally {
+        mgmtBusy = false;
+        $("webShareAccessMode").value = mgmtState?.gateway?.accessMode || "";
         renderMgmtState(mgmtState);
       }
     });

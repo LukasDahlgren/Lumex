@@ -71,11 +71,20 @@ test("management: authenticated loopback channel sets the password, lists and re
     assert.equal((await manage(r.mport, "GET", "/health", { headers: { ...hostFor, origin: "http://127.0.0.1:0" } })).status, 403);
     assert.equal((await manage(r.mport, "GET", "/health", { headers: { ...hostFor, [MANAGEMENT_KEY_HEADER]: EDGE_KEY } })).status, 403);
     const health = await manage(r.mport, "GET", "/health", { headers: hostFor });
-    assert.deepEqual(health.json, { ok: true, passwordConfigured: false, sessions: 0, devices: 0 });
+    assert.deepEqual(health.json, {
+      ok: true, accessMode: "tailscale", host: HOST, passwordConfigured: false, sessions: 0, devices: 0,
+    });
+    const access = (body) => manage(r.mport, "POST", "/access", { headers: hostFor, body });
+    assert.deepEqual((await access({ mode: "public" })).json, { ok: false, error: "password_required" });
+    for (const body of [{}, { mode: "open" }, { mode: ["public"] }, { mode: "public", extra: 1 }]) assert.equal((await access(body)).status, 400);
 
     const weak = await manage(r.mport, "POST", "/password", { headers: hostFor, body: { password: "short" } });
     assert.deepEqual(weak.json, { ok: false, error: "weak_password", reason: "too_short" });
     assert.equal((await manage(r.mport, "POST", "/password", { headers: hostFor, body: { password: PASSWORD } })).status, 200);
+    for (const mode of ["public", "tailscale"]) {
+      assert.deepEqual((await access({ mode })).json, { ok: true, accessMode: mode });
+      assert.equal((await manage(r.mport, "GET", "/health", { headers: hostFor })).json.accessMode, mode);
+    }
 
     const a = await r.login(true);
     const b = await r.login(false);

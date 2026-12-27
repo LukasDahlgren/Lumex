@@ -1,5 +1,6 @@
 import * as path from "path";
 import type {
+  BrowserAccessMode,
   DlnaDeviceDecision,
   DlnaSettings,
   DlnaStartOptions,
@@ -22,8 +23,10 @@ import {
   setWebShareStateListener,
   stopWebShare,
 } from "../web-share";
-import { isWebShareViewerEnabled, setWebShareViewerEnabled, stopWebShareViewerPlayback, getWebShareHostState, initWebShareTrust, startWebShareHost, withActiveMdnsUrl } from "../web-share-host";
+import { getCloudflareTokenFile, getConfiguredCustomDomain, isWebShareViewerEnabled, setWebShareViewerEnabled, stopWebShareViewerPlayback, getWebShareHostState, initWebShareTrust, startWebShareHost, withActiveMdnsUrl } from "../web-share-host";
 import { getWebShareManagementClient, type WebShareManagementClient } from "../web-share-management";
+import { syncBrowserAccessAddress, type AddressSyncResult } from "../web-share-access";
+import { diagnosticLog } from "../diagnostic-log";
 import { getHostCacheStatus, setHostCacheSize } from "../web-share-host-cache-service";
 import { getRemoteControlStatus, getRemoteHosts, refreshRemoteHosts, setRemoteControlAllowed } from "../remote-control";
 import { getSharingActivity } from "../sharing-dashboard";
@@ -34,10 +37,12 @@ export interface SharingIpcDependencies {
   isViewerEnabled?: () => boolean;
   setViewerEnabled?: (enabled: boolean) => Promise<void>;
   onBrowserShareChanged?: (enabled: boolean) => void;
+  syncAddress?: (mode: BrowserAccessMode, host: string | undefined) => Promise<AddressSyncResult>;
 }
 
 export interface SharingController {
   setBrowserShareEnabled: (enabled: boolean) => Promise<WebShareManagementActionResult>;
+  setBrowserAccessMode: (mode: BrowserAccessMode) => Promise<WebShareManagementActionResult>;
   endAllBrowserSessions: () => Promise<boolean>;
   setTvAccessRunning: (running: boolean) => Promise<WebShareState>;
   /** Starts with the saved TV Sharing settings. */
@@ -101,6 +106,42 @@ export function registerSharingIpcHandlers(
     if (!pendingEndAll || !state.gateway.reachable) return state;
     return await flushPendingEnd(client) ? client.getManagementState(enabled) : state;
   };
+
+  const syncAddress = deps.syncAddress ?? ((mode, host) => syncBrowserAccessAddress({
+    mode,
+    domain: getConfiguredCustomDomain() ?? host,
+    tokenFile: getCloudflareTokenFile(),
+  }));
+  const pointAddress = async ({ gateway }: WebShareManagementState): Promise<AddressSyncResult | null> => {
+    if (!gateway.accessMode) return null;
+    const result = await syncAddress(gateway.accessMode, gateway.host);
+    diagnosticLog("app", `[BrowserShare] Web address for ${gateway.accessMode}: ${result.status}${"reason" in result ? ` (${result.reason})` : ""}`);
+    return result;
+  };
+
+  // One at a time, so the address always ends up matching the last choice.
+  let accessQueue: Promise<unknown> = Promise.resolve();
+  const inAccessQueue = <T>(job: () => Promise<T>): Promise<T> => {
+    const next = accessQueue.then(job);
+    accessQueue = next.catch(() => {});
+    return next;
+  };
+
+  const setBrowserAccessMode = (mode: BrowserAccessMode): Promise<WebShareManagementActionResult> => inAccessQueue(async () => {
+    const client = managementClient();
+    if (!client) return { ok: false, error: "unavailable", message: "Web Share management client is unavailable." };
+    const result = await client.setAccessMode(mode);
+    if (!result.ok) {
+      diagnosticLog("app", `[BrowserShare] Could not change access to ${mode}: ${result.message}`);
+      return { ...result, state: await loadManagementState() };
+    }
+    const state = await loadManagementState();
+    const address = await pointAddress(state);
+    const warning = address && "reason" in address
+      ? `Access changed, but the web address may still point to the old place: ${address.reason}.`
+      : undefined;
+    return { ok: true, state, ...(warning ? { message: warning } : {}) };
+  });
 
   const publishDlnaState = (dlnaState: ReturnType<typeof getDlnaState>) => {
     syncSharingPowerSaveBlocker();
@@ -182,7 +223,10 @@ export function registerSharingIpcHandlers(
         state: await loadManagementState(),
       };
     }
-    return { ok: true, state: await loadManagementState() };
+    const state = await loadManagementState();
+    // The home's public address may have changed, or another computer may have had the web address since.
+    if (enabled) void inAccessQueue(async () => pointAddress(await loadManagementState())).catch(() => {});
+    return { ok: true, state };
   };
 
   handleTrusted("lumex:getWebShareManagementState", async (): Promise<WebShareManagementState> => loadManagementState());
@@ -194,6 +238,16 @@ export function registerSharingIpcHandlers(
         return { ok: false, error: "bad_request", message: "Invalid browser access value." };
       }
       return setBrowserShareEnabled(enabled);
+    },
+  );
+
+  handleTrusted(
+    "lumex:setWebShareAccessMode",
+    async (_event, mode: unknown): Promise<WebShareManagementActionResult> => {
+      if (mode !== "tailscale" && mode !== "public") {
+        return { ok: false, error: "bad_request", message: "Invalid access mode." };
+      }
+      return setBrowserAccessMode(mode);
     },
   );
 
@@ -289,6 +343,7 @@ export function registerSharingIpcHandlers(
 
   return {
     setBrowserShareEnabled,
+    setBrowserAccessMode,
     endAllBrowserSessions: async () => {
       pendingEndAll = true;
       return flushPendingEnd(managementClient());

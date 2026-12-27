@@ -120,6 +120,8 @@ if ($adminListeners.Count -gt 0) {
 try {
     $resp = Invoke-WebRequest -Uri "http://127.0.0.1:47103/health" -Headers (Get-LumexManagementHeaders -BaseDir $layout.baseDir) -MaximumRedirection 0 -Method Get -TimeoutSec 5 -UseBasicParsing
     if ($resp.StatusCode -eq 200) {
+        $mode = ($resp.Content | ConvertFrom-Json).PSObject.Properties['accessMode']
+        Add-CheckResult -Name 'AccessMode' -Status 'INFO' -Detail $(if ($mode) { $mode.Value } else { 'Not supported by this gateway (open to the internet).' })
         Add-CheckResult -Name 'GatewayHealthz' -Status 'PASS' -Detail "http://127.0.0.1:47103/health returned 200."
     } else {
         Add-CheckResult -Name 'GatewayHealthz' -Status 'FAIL' -Detail "Unexpected HTTP $($resp.StatusCode) from gateway /health."

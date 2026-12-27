@@ -11,7 +11,9 @@
 import * as fs from "fs";
 import * as http from "http";
 import * as path from "path";
+import { normalizeCustomDomain } from "./web-share-http";
 import type {
+  BrowserAccessMode,
   WebShareGatewayDevice,
   WebShareGatewaySession,
   WebShareManagementActionResult,
@@ -192,6 +194,8 @@ type RawGatewayResponse =
 export interface WebShareManagementClient {
   getManagementState: (viewerEnabled: boolean) => Promise<WebShareManagementState>;
   setPassword: (password: string) => Promise<WebShareManagementActionResult>;
+  /** Switching to Tailscale only also ends live sessions, but keeps remembered devices. */
+  setAccessMode: (mode: BrowserAccessMode) => Promise<WebShareManagementActionResult>;
   revokeSession: (sessionId: string) => Promise<WebShareManagementActionResult>;
   revokeDevice: (deviceId: string) => Promise<WebShareManagementActionResult>;
   /** End live sessions but keep remembered devices. */
@@ -287,6 +291,10 @@ export function createWebShareManagementClient(options: ManagementClientOptions 
               finish({ ok: false, error: "unauthorized", message: "Gateway rejected the management key." });
               return;
             }
+            if (body.error === "password_required") {
+              finish({ ok: false, error: "bad_request", message: "Set a viewer password before opening browser access to the internet." });
+              return;
+            }
             if (status === 409 || body.error === "busy") {
               finish({
                 ok: false,
@@ -363,6 +371,12 @@ export function createWebShareManagementClient(options: ManagementClientOptions 
       }
 
       const passwordConfigured = health.body.passwordConfigured === true;
+      const { accessMode } = health.body;
+      const host = normalizeCustomDomain(health.body.host);
+      const access = {
+        ...(accessMode === "tailscale" || accessMode === "public" ? { accessMode } as const : {}),
+        ...(host ? { host } : {}),
+      };
       const sessionsRes = await request("GET", "/sessions");
       if (!sessionsRes.ok) {
         return {
@@ -372,6 +386,7 @@ export function createWebShareManagementClient(options: ManagementClientOptions 
             passwordConfigured,
             sessionCount: finiteNumber(health.body.sessions) ?? 0,
             deviceCount: finiteNumber(health.body.devices) ?? 0,
+            ...access,
             error: sessionsRes.error,
             message: sessionsRes.message,
           },
@@ -394,6 +409,7 @@ export function createWebShareManagementClient(options: ManagementClientOptions 
           passwordConfigured,
           sessionCount: sessions.length,
           deviceCount: devices.length,
+          ...access,
         },
         sessions,
         devices,
@@ -412,6 +428,16 @@ export function createWebShareManagementClient(options: ManagementClientOptions 
         return { ok: false, error: res.error, ...(res.reason ? { reason: res.reason } : {}), message: res.message };
       }
       return { ok: true };
+    },
+
+    async setAccessMode(mode: BrowserAccessMode): Promise<WebShareManagementActionResult> {
+      const res = await request("POST", "/access", { mode });
+      if (res.ok) return { ok: true };
+      return {
+        ok: false,
+        error: res.error,
+        message: res.error === "not_found" ? "Update the Web Share gateway to choose who can connect." : res.message,
+      };
     },
 
     async revokeSession(sessionId: string): Promise<WebShareManagementActionResult> {

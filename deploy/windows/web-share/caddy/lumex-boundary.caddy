@@ -64,7 +64,7 @@
 	  <main>
 	    <p class="brand">Lumex</p>
 	    <h1>Browser access is unavailable</h1>
-	    <p class="detail">Enable Browser access in the Lumex desktop app, then try again.</p>
+	    <p class="detail">Enable Browser access in the Lumex desktop app and connect this device to Tailscale, then try again.</p>
 	    <a href="/">Try again</a>
 	  </main>
 	</body>

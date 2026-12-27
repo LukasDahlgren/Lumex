@@ -1,5 +1,6 @@
 // Private management channel on its own loopback port (never proxied by Caddy). Every request needs
 // x-lumex-management-key, the exact loopback Host, and no browser Origin (blocks DNS rebinding and CSRF).
+import { ACCESS_MODES } from "./access.mjs";
 import { safeEqual } from "./tokens.mjs";
 
 export const MANAGEMENT_KEY_HEADER = "x-lumex-management-key";
@@ -70,6 +71,17 @@ export function createManagementHandler({ config, gateway }) {
       case "/revoke-all":
         gateway.revokeAll();
         return send(res, 200, { ok: true });
+      case "/access":
+        if (!ACCESS_MODES.includes(body.mode) || Object.keys(body).length !== 1) {
+          return send(res, 400, { ok: false, error: "bad_request" });
+        }
+        try {
+          gateway.setAccessMode(body.mode);
+          return send(res, 200, { ok: true, accessMode: body.mode });
+        } catch (err) {
+          if (err && err.code === "password_required") return send(res, 409, { ok: false, error: "password_required" });
+          return send(res, 500, { ok: false, error: "unavailable" });
+        }
       case "/password":
         if (typeof body.password !== "string" || Object.keys(body).length !== 1) {
           return send(res, 400, { ok: false, error: "bad_request" });

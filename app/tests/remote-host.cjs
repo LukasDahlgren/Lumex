@@ -1179,7 +1179,7 @@ test("works against the real gateway: sign-in, POSTs, restart, host off, revoke 
   const h = await harness.startHarness();
   // Stands in for Caddy: adds the edge headers and the public host name.
   const edge = http.createServer((req, res) => {
-    const headers = { ...req.headers, host: harness.HOST, "x-lumex-edge-key": harness.EDGE_KEY, "x-forwarded-for": "203.0.113.5" };
+    const headers = { ...req.headers, host: harness.HOST, "x-lumex-edge-key": harness.EDGE_KEY, "x-forwarded-for": "100.100.1.5" };
     if (headers.origin) headers.origin = harness.ORIGIN;
     const up = http.request({ host: "127.0.0.1", port: h.port, method: req.method, path: req.url, headers, agent: false }, (upRes) => {
       res.writeHead(upRes.statusCode, upRes.headers);

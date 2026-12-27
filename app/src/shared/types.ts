@@ -1090,6 +1090,9 @@ export interface WebShareGatewayDevice {
   name?: string;
 }
 
+/** Who can reach Browser access: only devices on the owner's Tailscale network, or anyone with the password. */
+export type BrowserAccessMode = "tailscale" | "public";
+
 export interface WebShareManagementState {
   viewerEnabled: boolean;
   gateway: {
@@ -1097,6 +1100,10 @@ export interface WebShareManagementState {
     passwordConfigured: boolean;
     sessionCount: number;
     deviceCount: number;
+    /** Missing when the gateway is offline or too old to limit access, which means it is open to the internet. */
+    accessMode?: BrowserAccessMode;
+    /** The web address's hostname. */
+    host?: string;
     error?: WebShareManagementErrorCode;
     message?: string;
   };
@@ -1178,6 +1185,8 @@ export interface LumexBridge {
   getWebShareManagementState: () => Promise<WebShareManagementState>;
   setWebShareViewerEnabled: (enabled: boolean) => Promise<WebShareManagementActionResult>;
   onWebShareViewerChanged: (cb: (enabled: boolean) => void) => () => void;
+  /** `message` on success is a warning: access changed, but the web address did not follow. */
+  setWebShareAccessMode: (mode: BrowserAccessMode) => Promise<WebShareManagementActionResult>;
   setWebSharePassword: (password: string) => Promise<WebShareManagementActionResult>;
   revokeWebShareSession: (sessionId: string) => Promise<WebShareManagementActionResult>;
   revokeWebShareRememberedDevice: (deviceId: string) => Promise<WebShareManagementActionResult>;

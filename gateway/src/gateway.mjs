@@ -4,6 +4,7 @@ import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import { pipeline } from "node:stream";
+import { AccessPolicy } from "./access.mjs";
 import { ConfigError } from "./config.mjs";
 import { LOGIN_CSP, loadLoginBundle } from "./login-page.mjs";
 import { PasswordStore } from "./password.mjs";
@@ -217,6 +218,7 @@ export function createGateway({ config, now = () => Date.now(), logger = () => {
   const passwords = new PasswordStore({ stateDir: config.stateDir, params: config.argon2, now });
   passwords.load();
   let passwordStamp = statStamp(passwords.file);
+  const access = new AccessPolicy({ stateDir: config.stateDir });
   const devices = new RememberedDevices({
     stateDir: config.stateDir, now, rememberMs: L.rememberDeviceMs, graceMs: L.rememberGraceMs,
     maxDevices: L.maxRememberedDevices, getEpoch: () => passwords.epoch,
@@ -600,6 +602,11 @@ export function createGateway({ config, now = () => Date.now(), logger = () => {
       log({ event: "edge_rejected", reason: ctx.why });
       return rejectEdge(res, ctx.status);
     }
+    // Same answer as when Browser access is off: strangers learn nothing, and apps keep their sign-in.
+    if (!access.allows(ctx.ip)) {
+      log({ event: "access_refused" });
+      return sendJson(res, 503, { ok: false, error: "unavailable" });
+    }
     if (req.headers.authorization !== undefined || req.headers["x-lumex-credential"] !== undefined) {
       return sendJson(res, 403, { ok: false, error: "forbidden" });
     }
@@ -782,8 +789,22 @@ export function createGateway({ config, now = () => Date.now(), logger = () => {
         passwordChangeBusy = false;
       }
     },
+    /** Throws code "password_required" when opening to the internet without a password. */
+    setAccessMode(mode) {
+      if (mode === "public" && !passwords.isConfigured()) {
+        throw Object.assign(new Error("password required"), { code: "password_required" });
+      }
+      const closing = mode === "tailscale" && access.mode !== mode;
+      try {
+        access.set(mode);
+      } finally {
+        // An open stream would otherwise keep running for someone who is no longer allowed in.
+        if (closing) sessions.revokeAll("access_changed");
+      }
+      log({ event: "access_mode", mode });
+    },
     status() {
-      return { passwordConfigured: passwords.isConfigured(), sessions: sessions.list().length, devices: devices.list().length };
+      return { accessMode: access.mode, host: config.hosts[0], passwordConfigured: passwords.isConfigured(), sessions: sessions.list().length, devices: devices.list().length };
     },
   };
 }

@@ -30,6 +30,7 @@ What belongs here, and when to delete it: [AGENTS.md](../../AGENTS.md#windows-an
 - [ ] **HDR prompt.** With HDR on, Play starts without a pause for HDR. With HDR turned off in Windows, "Turn on HDR for this movie?" still appears.
 - [ ] **Look.** Drag and resize the window on Home and a movie page: no color trails, and the title bar still drags.
 - [ ] **Browser access and power.** Playback continues with the screen locked and recovers after sleep. With auto-host enabled, a reboot brings Browser access back. With it off, Lumex stays closed.
+- [ ] **Who can connect.** Set Browser access to Tailscale only: after a couple of minutes a phone on mobile data opens the web address with Tailscale on and not with it off. With Public with password it opens both ways and asks for the password. Switch it from Fleet too.
 - [ ] **Browser playback in Chrome.** Open a resumable movie, wait 30 s and press Play: `app.log` shows `adopted=1` and one `pipeline-start`. Play a high-bitrate Original title with lossless audio past a quiet-to-busy scene: the copied stream log has no `bufferFullError`.
 - [ ] **Downloads.** Download a Drive movie with a 1080p cap: Transfers shows time left, and the file seeks offline.
 - [ ] **Transfers.** During an upload on another computer, the sidebar shows that computer's name without pause or stop buttons. Browser viewers see no trace of the transfer.

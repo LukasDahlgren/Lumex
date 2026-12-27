@@ -29,7 +29,7 @@ node src/main.mjs                                  # starts both loopback listen
 | `LUMEX_GATEWAY_EDGE_KEY[_FILE]` | Secret that Caddy proves on every request. Use 32+ printable characters. |
 | `LUMEX_GATEWAY_SERVICE_KEY[_FILE]` | HMAC key for gateway → host context. Must differ from the other keys. |
 | `LUMEX_GATEWAY_MANAGEMENT_KEY[_FILE]` | Secret for the private management listener. |
-| `LUMEX_GATEWAY_STATE_DIR` | Absolute directory holding `password.json` and `devices.json`. |
+| `LUMEX_GATEWAY_STATE_DIR` | Absolute directory holding `password.json`, `devices.json` and `access.json`. |
 | `LUMEX_GATEWAY_PORT` / `_BACKEND_PORT` / `_MANAGEMENT_PORT` | Default 47101 / 47102 / 47103. Listeners always bind `127.0.0.1`. |
 | `LUMEX_GATEWAY_LOGIN_DIR` | Optional. Absolute path to the built `web-share` folder that holds the frontend's `login.html` template and its assets. When unset, the gateway serves a minimal built-in page at the same URLs. |
 
@@ -46,6 +46,14 @@ Caddy must do all of the following on every proxied request:
 5. Keep `Host` exactly as the browser sent it, without a port, and pass `Cookie`, `Origin`, `Sec-Fetch-Site`, `Range`, `If-Range`, `Accept`, `x-lumex-csrf`, `x-lumex-client` and `x-lumex-device-name` unchanged.
 6. Disable response buffering and caching for proxied responses.
 7. Keep the upstream transport `keepalive` (Caddy's default is 2 min) below the gateway's 150 s keep-alive timeout. Otherwise Caddy can reuse a closed socket and fail a non-idempotent `POST /login`.
+
+### Who can connect
+
+Access is **Tailscale only** by default. The gateway then answers 503 `unavailable`, on every route, to any address in `X-Forwarded-For` outside Tailscale's ranges (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`) and loopback. Home network addresses are refused too. **Public** lets anyone reach the sign-in page. Both modes need the password.
+
+The choice is saved in `access.json` in the state directory. A missing or damaged file means Tailscale only. Loopback is this computer, so never put a tunnel, such as Tailscale Funnel or cloudflared, in front of Caddy: its visitors would count as local.
+
+Lumex also moves the web address: see [Windows hosting](../deploy/windows/web-share/README.md#tailscale-only-or-public).
 
 Before doing any other work, the gateway rejects any of the following:
 
@@ -153,12 +161,13 @@ This is a separate loopback listener for the desktop app. Caddy must never route
 
 | Route | Effect |
 | --- | --- |
-| `GET /health` | `{ok, passwordConfigured, sessions, devices}` |
+| `GET /health` | `{ok, accessMode, host, passwordConfigured, sessions, devices}` |
 | `GET /sessions` | Sessions (`sessionId`, `deviceId`, timestamps) and remembered devices (`deviceId`, `kind` of `browser` or `app`, `name`, timestamps; `expiresAtMs` is null for apps). No secrets. |
 | `POST /sessions/revoke {sessionId}` | End the session and its streams. Revoke its remembered device and sibling sessions if present. |
 | `POST /devices/revoke {deviceId}` | Forget a device and end its sessions. |
 | `POST /sessions/end-all` | End every session and its streams but keep remembered devices. Lumex calls it when browser access is disabled or Lumex quits. |
 | `POST /revoke-all` | Sign out everywhere, forgetting every remembered device. |
+| `POST /access {mode}` | `tailscale` or `public`. Switching to `tailscale` ends every session and its streams but keeps remembered devices. `public` returns 409 `password_required` without a password. |
 | `POST /password {password}` | Apply the policy, hash, replace atomically, then end every session and device. Returns 400 `weak_password` with a reason. |
 
 `cli.mjs set-password` writes the same files. A running gateway notices the change within one sweep (5 s) or on the next login, and ends all sessions.

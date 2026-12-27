@@ -167,7 +167,7 @@ function updateJar(jar, setCookie) {
 /** HTTP request with edge headers by default. Returns { status, headers, body, json, setCookie }. */
 export function request(port, { method = "GET", path: p = "/", headers = {}, jar, json, body, edge = true, abortAfterHeaders = false } = {}) {
   return new Promise((resolve, reject) => {
-    const h = { host: HOST, ...(edge ? { "x-lumex-edge-key": EDGE_KEY, "x-forwarded-for": "203.0.113.5" } : {}), ...headers };
+    const h = { host: HOST, ...(edge ? { "x-lumex-edge-key": EDGE_KEY, "x-forwarded-for": "100.100.1.5" } : {}), ...headers };
     let payload = body;
     if (json !== undefined) {
       payload = JSON.stringify(json);
