@@ -150,7 +150,7 @@ function primaryLanguage(tag: string | undefined): string {
   const t = (tag ?? "").trim();
   if (!t) return "";
   try {
-    return new Intl.Locale(Intl.getCanonicalLocales(t)[0]).language;
+    return new Intl.Locale(Intl.getCanonicalLocales(t)[0]).language ?? "";
   } catch {
     return t.toLowerCase();
   }
