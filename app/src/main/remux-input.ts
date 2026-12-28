@@ -11,11 +11,14 @@ import { constants } from "node:fs";
 import { open, type FileHandle } from "node:fs/promises";
 import { buildFfprobeSandboxProfile, createSanitizedEnv, wrapMacSandbox } from "./sandbox";
 import { subtitleBurnInFilterGraph } from "./subtitle-burn";
+import { MAX_KEPT_SUBTITLES, normalizeLanguageCode, toMkvLanguageTag, type PolicyStreams, type RemuxTrack } from "./track-policy";
 import { prepareWindowsMediaSandbox } from "./windows-media-sandbox";
 
 export const REMUX_FORMATS = "matroska,webm,mov,avi,asf,mpegts";
 export const PROBE_PREFIX_BYTES = 4 * 1024 * 1024;
-const MAX_PROBE_OUTPUT = 128 * 1024;
+// Up to 128 streams, each with a title and flags.
+const MAX_PROBE_OUTPUT = 1024 * 1024;
+const MAX_TRACK_TITLE = 200;
 const TEXT_CODECS = new Set(["subrip", "webvtt", "mov_text"]);
 export const ALLOWED_VIDEO_CODECS = new Set([
   "h264", "hevc", "av1", "vp9", "vp8", "mpeg2video", "mpeg4", "vc1",
@@ -29,7 +32,8 @@ export const ALLOWED_AUDIO_CODECS = new Set([
 export const MAX_TOTAL_STREAMS = 128;
 export const MAX_VIDEO_STREAMS = 4;
 export const MAX_AUDIO_STREAMS = 24;
-export const MAX_SUBTITLE_STREAMS = 32;
+/** Counted after the track policy has chosen languages; see filterTracksForRemux. */
+export const MAX_SUBTITLE_STREAMS = MAX_KEPT_SUBTITLES;
 export const MIN_VIDEO_DIMENSION = 16;
 export const MAX_VIDEO_WIDTH = 8192;
 export const MAX_VIDEO_HEIGHT = 4320;
@@ -50,8 +54,9 @@ export interface RawProbeStream {
   color_space?: string;
   color_range?: string;
   channels?: number;
-  disposition?: { attached_pic?: number };
-  tags?: { language?: string };
+  profile?: string;
+  disposition?: Partial<Record<"attached_pic" | "default" | "forced" | "comment" | "hearing_impaired" | "visual_impaired" | "original" | "dub", number>>;
+  tags?: { language?: string; title?: string };
   side_data_list?: Array<{ dv_profile?: number; dv_bl_signal_compatibility_id?: number }>;
 }
 
@@ -75,21 +80,33 @@ interface VideoTrack extends MediaTrack {
   dolbyVisionOnly?: boolean;
 }
 
-interface AudioTrack extends MediaTrack {
-  language?: string;
+interface AudioTrack extends RemuxTrack {
   channels?: number;
-  codec?: string;
 }
 
-interface SubtitleTrack extends MediaTrack {
-  language?: string;
-}
-
-export interface ValidatedRemuxStreams {
+/** `language` is the ISO 639-2/B code. `title` is untrusted text that only helps classify the track. */
+export interface ValidatedRemuxStreams extends PolicyStreams<AudioTrack> {
   duration?: number;
   video: VideoTrack[];
-  audio: AudioTrack[];
-  subtitles: SubtitleTrack[];
+}
+
+/** The language, title and raised flags of an audio or subtitle stream. */
+function trackDescription(item: RawProbeStream): Omit<RemuxTrack, "ordinal" | "channels"> {
+  const code = normalizeLanguageCode(item.tags?.language);
+  const title = typeof item.tags?.title === "string"
+    ? item.tags.title.slice(0, MAX_TRACK_TITLE).replace(/[\p{Cc}\s]+/gu, " ").trim() : "";
+  const flags = item.disposition ?? {};
+  return {
+    ...(code ? { language: toMkvLanguageTag(code) } : {}),
+    ...(title ? { title } : {}),
+    ...(flags.default === 1 ? { default: true } : {}),
+    ...(flags.forced === 1 ? { forced: true } : {}),
+    ...(flags.comment === 1 ? { commentary: true } : {}),
+    ...(flags.hearing_impaired === 1 ? { hearingImpaired: true } : {}),
+    ...(flags.visual_impaired === 1 ? { visualImpaired: true } : {}),
+    ...(flags.original === 1 ? { original: true } : {}),
+    ...(flags.dub === 1 ? { dub: true } : {}),
+  };
 }
 
 /** Match only the source-size overlay emitted by buildLiveTranscodeArgs. */
@@ -118,10 +135,12 @@ export function launchRemuxTool(
   outputLimit?: number,
   cpuLimitSec?: number,
   memoryMiB: number = MAC_WORKER_KERNEL_MEMORY_MIB.remux,
+  /** The worker also gets the caller's fourth stdio pipe, as pipe:3. */
+  extraPipe = false,
 ) {
   if (process.platform === "win32") {
     const sandbox = prepareWindowsMediaSandbox(bin, args);
-    return { ...sandbox, args: ["--remux", ...sandbox.args] };
+    return { ...sandbox, args: [extraPipe ? "--remux-pipe" : "--remux", ...sandbox.args] };
   }
   const wrapped = wrapMacSandbox(bin, args, buildFfprobeSandboxProfile({
     ffprobeBin: bin,
@@ -261,7 +280,9 @@ export function validateRemuxStreams(rawStreams: unknown): ValidatedRemuxStreams
 
   const video: VideoTrack[] = [];
   const audio: AudioTrack[] = [];
-  const subtitles: SubtitleTrack[] = [];
+  const subtitles: RemuxTrack[] = [];
+  const pgsSubtitles: RemuxTrack[] = [];
+  const assSubtitles: RemuxTrack[] = [];
   let videoOrdinal = 0;
   let audioOrdinal = 0;
   let subtitleOrdinal = 0;
@@ -317,27 +338,28 @@ export function validateRemuxStreams(rawStreams: unknown): ValidatedRemuxStreams
           (!Number.isInteger(item.channels) || item.channels < 1 || item.channels > MAX_AUDIO_CHANNELS)) {
         throw new Error("Video blocked: unsupported audio channel layout.");
       }
-      const language = item.tags?.language;
-      audio.push({ ordinal, channels: item.channels, codec,
-        ...(language && /^[a-z]{3}$/i.test(language) ? { language: language.toLowerCase() } : {}) });
+      const profile = typeof item.profile === "string" ? item.profile.slice(0, 80) : "";
+      audio.push({ ordinal, channels: item.channels, codec, ...(profile ? { profile } : {}), ...trackDescription(item) });
       if (audio.length > MAX_AUDIO_STREAMS) {
         throw new Error("Video blocked: too many audio tracks.");
       }
     } else if (item.codec_type === "subtitle") {
       const ordinal = subtitleOrdinal++;
-      if (!TEXT_CODECS.has(codec) || subtitles.length >= MAX_SUBTITLE_STREAMS) continue;
-      const language = item.tags?.language;
-      subtitles.push({
-        ordinal,
-        language: language && /^[a-z]{3}$/i.test(language) ? language.toLowerCase() : undefined,
-      });
+      // Only text is remuxed. Every track is listed, so the limit applies after languages are chosen.
+      const track = { ordinal, ...trackDescription(item) };
+      if (TEXT_CODECS.has(codec)) subtitles.push({ language: undefined, ...track });
+      else if (codec === "hdmv_pgs_subtitle") pgsSubtitles.push({ ...track, codec });
+      else if (codec === "ass" || codec === "ssa") assSubtitles.push({ ...track, codec });
     }
   }
 
   if (video.length === 0) {
     throw new Error("Video blocked: no supported video track found.");
   }
-  return { video, audio, subtitles };
+  return {
+    video, audio, subtitles,
+    ...(pgsSubtitles.length ? { pgsSubtitles } : {}), ...(assSubtitles.length ? { assSubtitles } : {}),
+  };
 }
 
 export async function probeRemuxStreams(
@@ -351,7 +373,7 @@ export async function probeRemuxStreams(
     "-max_streams", String(MAX_TOTAL_STREAMS),
     "-format_whitelist", REMUX_FORMATS, "-probesize", String(PROBE_PREFIX_BYTES),
     "-analyzeduration", "2000000",
-    "-show_entries", "format=duration:stream=codec_type,codec_name,width,height,avg_frame_rate,sample_aspect_ratio,pix_fmt,color_primaries,color_transfer,color_space,color_range,channels:stream_disposition=attached_pic:stream_tags=language:stream_side_data=dv_profile,dv_bl_signal_compatibility_id",
+    "-show_entries", "format=duration:stream=codec_type,codec_name,profile,width,height,avg_frame_rate,sample_aspect_ratio,pix_fmt,color_primaries,color_transfer,color_space,color_range,channels:stream_disposition=attached_pic,default,forced,comment,hearing_impaired,visual_impaired,original,dub:stream_tags=language,title:stream_side_data=dv_profile,dv_bl_signal_compatibility_id",
     "-of", "json",
     "-i", buffered ? "pipe:0" : "fd:",
   ];

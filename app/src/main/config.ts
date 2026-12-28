@@ -225,6 +225,19 @@ export function getMovieCopiesPath(): string {
   return path.join(getDataDir(), "movie-copies.json");
 }
 
+export function getMediaAiSettingsPath(): string {
+  return path.join(getDataDir(), "media-ai-settings.json");
+}
+
+export function getTrackReviewPath(): string {
+  return path.join(getDataDir(), "track-review.json");
+}
+
+/** Short audio clips waiting for the user to name their language. */
+export function getTrackSnippetsDir(): string {
+  return path.join(getDataDir(), "track-review-snippets");
+}
+
 /** Temporary movies that smaller copies are made from. Emptied on every launch. */
 export function getCopySourcesDir(): string {
   return path.join(getDataDir(), "copy-sources");

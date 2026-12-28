@@ -7,6 +7,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { Writable } = require("node:stream");
 const { test } = require("node:test");
+const { trackServiceMock } = require("./helpers/track-service.cjs");
 
 const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
 const MKV_HEADER = Buffer.from("1a45dfa38b4282886d6174726f736b61", "hex");
@@ -94,6 +95,7 @@ test("transfer job rclone RC requires Basic auth (401 unauthenticated, fetchRcSt
   const jobsMod = loadIsolatedModule(path.join(dist, "main/jobs.js"), {
     electron: { Notification: { isSupported: () => false } },
     "./tray": { resolveIconPath: () => null },
+    "./track-service": trackServiceMock(path.join(tmp, "tracks")),
     "./config": {
       ...configMod,
       findFfmpeg: () => "mock-ffmpeg",
@@ -117,6 +119,7 @@ test("transfer job rclone RC requires Basic auth (401 unauthenticated, fetchRcSt
       }),
     },
     "./media": {
+      findOriginalLanguage: async () => undefined,
       scheduleProbe() {},
     },
     "./remux": {
@@ -426,6 +429,7 @@ test("rclone child process env strips LUMEX_SYNC_TOKEN, TMDB_API_KEY, and LUMEX_
   const jobsForUrl = loadIsolatedModule(path.join(dist, "main/jobs.js"), {
     electron: { Notification: { isSupported: () => false } },
     "./tray": { resolveIconPath: () => null },
+    "./track-service": trackServiceMock(path.join(os.tmpdir(), "lumex-unused-tracks")),
     "./config": {
       ...configMod,
       findFfmpeg: () => "mock-ffmpeg",
@@ -448,7 +452,7 @@ test("rclone child process env strips LUMEX_SYNC_TOKEN, TMDB_API_KEY, and LUMEX_
         MimeType: opts.mimeType || "",
       }),
     },
-    "./media": { probeUploadSource: async () => null, scheduleProbe() {} },
+    "./media": { findOriginalLanguage: async () => undefined, probeUploadSource: async () => null, scheduleProbe() {} },
     "./remux": { async remuxToStream(_input, consume, options) { await consume(new Blob([MKV_HEADER]).stream(), options.signal); } },
     "./diagnostic-log": { diagnosticLog() {} },
     "./url-pipe": {
@@ -542,6 +546,7 @@ test("local upload TOCTOU: swapping file on disk after FD open uploads original 
       "node:fs": wrappedFs,
       electron: { Notification: { isSupported: () => false } },
       "./tray": { resolveIconPath: () => null },
+      "./track-service": trackServiceMock(path.join(tmp, "tracks")),
       "./config": {
         ...configMod,
         findFfmpeg: () => "mock-ffmpeg",
@@ -570,7 +575,7 @@ test("local upload TOCTOU: swapping file on disk after FD open uploads original 
           MimeType: opts.mimeType || "",
         }),
       },
-      "./media": { scheduleProbe() {} },
+      "./media": { findOriginalLanguage: async () => undefined, scheduleProbe() {} },
       "./remux": {
         async remuxToStream({ fileHandle }, consume, options) {
           await consume(new Blob([await fileHandle.readFile()]).stream(), options.signal);
@@ -682,6 +687,7 @@ test("Native ingest and on-demand Deep Clean publish verified output on an encry
   const jobs = loadIsolatedModule(path.join(dist, "main/jobs.js"), {
     electron: { Notification: { isSupported: () => false } },
     "./tray": { resolveIconPath: () => null },
+    "./track-service": trackServiceMock(path.join(root, "tracks")),
     "./config": scopedConfig,
     "./rclone": {
       ...rclone,
@@ -693,9 +699,11 @@ test("Native ingest and on-demand Deep Clean publish verified output on an encry
     },
     "./store": {
       setMetaEntry: (key, meta) => markers.set(key, meta),
+      getDriveLibraryEntry: () => null,
+      isSanitizedDriveEntry: () => false,
       upsertLibraryItem: (Path, { size, modTime }) => ({ Path, Size: size, ModTime: modTime }),
     },
-    "./media": { ...require(path.join(dist, "main/media.js")), scheduleProbe() {} },
+    "./media": { ...require(path.join(dist, "main/media.js")), findOriginalLanguage: async () => undefined, scheduleProbe() {} },
     "./url-pipe": {
       openUrlForRamPipe: async () => ({
         filename: urlFilename,
@@ -791,6 +799,21 @@ test("Native ingest and on-demand Deep Clean publish verified output on an encry
   childProcess.execFileSync(ffmpegBin, ["-hide_banner", "-loglevel", "error", "-i", source, "-c", "copy", rawSource]);
   childProcess.execFileSync(rcloneBin, ["--config", conf, "copyto", rawSource, "movies-crypt:" + rawPath]);
   rclone.markStreamDirty(rawPath);
+  // Tracks are checked from byte ranges, through the stream server and through `rclone cat`.
+  const sources = loadIsolatedModule(path.join(dist, "main/track-source.js"), { "./config": scopedConfig, "./rclone": rclone });
+  const rawBytes = fs.readFileSync(rawSource);
+  const remoteRaw = sources.remoteTrackSource(rcloneBin, "movies-crypt:" + rawPath, "Uncleaned.mkv", rawBytes.length);
+  for (const from of [sources.cloudTrackSource(rawPath, rawBytes.length), remoteRaw]) {
+    const signal = AbortSignal.timeout(20_000);
+    for (const [start, end] of [[0, 4095], [10_001, 90_000]]) {
+      const chunks = [];
+      for await (const chunk of await from.createStream(start, end, signal)) chunks.push(chunk);
+      assert.equal(Buffer.concat(chunks).equals(rawBytes.subarray(start, end + 1)), true, `${start}-${end}`);
+    }
+    const probed = await sources.probeTrackSource(ffprobeBin, from, signal);
+    assert.ok(probed.video.length === 1 && probed.duration > 1);
+  }
+  await assert.rejects(async () => sources.cloudTrackSource(rawPath, rawBytes.length + 1).createStream(0, 4095), /part of the movie/, "a movie of another size");
   const rawCleaned = await waitForJob(jobs.enqueueCleanMovieJob(rawPath, true));
   assert.equal(rawCleaned.status, "done", rawCleaned.log);
   const cleanedRawPath = "Test/Uncleaned.mkv";

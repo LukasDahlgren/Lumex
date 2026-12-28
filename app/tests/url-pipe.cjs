@@ -555,3 +555,30 @@ test("a server that never sends headers is dropped after 30 seconds", async (t) 
   t.mock.timers.tick(1_000);
   assert.equal(await opening, null);
 });
+
+test("track checks read exact ranges of a download, and refuse a server that cannot seek", async (t) => {
+  publicDownload(t);
+  const { urlTrackSource } = require(path.join(__dirname, "..", "dist", "main", "track-source.js"));
+  const payload = crypto.randomBytes(64 * 1024);
+  const seen = [];
+  const server = http.createServer((req, res) => {
+    seen.push([req.url, req.headers.cookie, req.headers.range]);
+    const [, start, end] = /bytes=(\d+)-(\d+)/.exec(req.headers.range).map(Number);
+    if (req.url === "/moved") res.writeHead(302, { Location: "/movie" }).end();
+    else if (req.url === "/private") res.writeHead(302, { Location: "http://127.0.0.1/movie" }).end();
+    else if (req.url === "/whole") res.writeHead(200, { "Content-Length": payload.length }).end(payload);
+    else res.writeHead(206, { "Content-Range": `bytes ${start}-${end}/${payload.length}`, "Content-Length": end - start + 1 }).end(payload.subarray(start, end + 1));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const source = (route, size = payload.length) => urlTrackSource(`https://downloads.example:${server.address().port}${route}`, "session=abc", "Movie.mkv", size);
+  for (const route of ["/movie", "/moved"]) {
+    const chunks = [];
+    for await (const chunk of await source(route).createStream(1000, 40_000, AbortSignal.timeout(5000))) chunks.push(chunk);
+    assert.equal(Buffer.concat(chunks).equals(payload.subarray(1000, 40_001)), true, route);
+  }
+  assert.deepEqual(seen[0], ["/movie", "session=abc", "bytes=1000-40000"]);
+  await assert.rejects(source("/whole").createStream(0, 99), /does not support seeking/);
+  await assert.rejects(source("/movie", payload.length + 1).createStream(0, 99), /does not support seeking/, "another file");
+  await assert.rejects(source("/private").createStream(0, 99));
+});

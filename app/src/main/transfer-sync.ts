@@ -18,13 +18,13 @@ const TERMINAL_HEARTBEAT_WINDOW_MS = 90_000;
 const CHANGE_DEBOUNCE_MS = 150;
 
 const VALID_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
-const VALID_KINDS = new Set(["copyurl", "copy", "move", "import-cloud", "download", "clean"]);
+const VALID_KINDS = new Set(["copyurl", "copy", "move", "import-cloud", "download", "clean", "subtitles"]);
 const VALID_STATUSES = new Set<TransferJob["status"]>(["queued", "running", "paused", "done", "error", "cancelled"]);
 const ACTIVE_STATUSES = new Set<TransferJob["status"]>(["queued", "running", "paused"]);
 
 export interface SyncedTransferJobPayload {
   id: string;
-  kind: "copyurl" | "copy" | "move" | "import-cloud" | "download" | "clean";
+  kind: "copyurl" | "copy" | "move" | "import-cloud" | "download" | "clean" | "subtitles";
   filename: string;
   dest?: string;
   status: TransferJob["status"];

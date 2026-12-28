@@ -12,6 +12,7 @@
 import { hdr10MetadataFromProbe, type Hdr10Metadata } from "./hdr10-metadata";
 import path from "node:path";
 import { MAX_AUDIO_CHANNELS, MAX_VIDEO_FPS, MAX_VIDEO_HEIGHT, MAX_VIDEO_WIDTH } from "./remux-input";
+import { synthesizeAudioTitle, synthesizeSubtitleTitle } from "./track-policy";
 import type {
   WebShareAudioTrack,
   WebShareDelivery,
@@ -278,7 +279,9 @@ export function buildAudioTracks(streams: ProbeStream[]): AudioPlan[] {
     const ch = channelLabel(channels);
     if (ch) parts.push(ch);
     parts.push(codecLabel);
-    if (title && !parts.some((p) => title.toLowerCase() === p.toLowerCase())) parts.push(title);
+    // A cleaned movie's own track names repeat what the label already says.
+    const generated = synthesizeAudioTitle({ language: lang, codec, profile: s.profile, channels });
+    if (title && title !== generated && !parts.some((p) => title.toLowerCase() === p.toLowerCase())) parts.push(title);
     const track: AudioPlan = {
       id: `a${index}`,
       label: parts.join(" · ").slice(0, 120),
@@ -314,7 +317,8 @@ export function buildSubtitleTracks(streams: ProbeStream[], opts: { textAvailabl
     const parts = [languageName(lang) ?? (lang && lang !== "und" ? lang.toUpperCase() : undefined) ?? `Subtitles ${index + 1}`];
     if (forced) parts.push("Forced");
     if (s.disposition?.hearing_impaired === 1) parts.push("SDH");
-    if (title && !parts.some((p) => title.toLowerCase() === p.toLowerCase())) parts.push(title);
+    const generated = synthesizeSubtitleTitle({ language: lang, forced, hearingImpaired: s.disposition?.hearing_impaired === 1 });
+    if (title && title !== generated && !parts.some((p) => title.toLowerCase() === p.toLowerCase())) parts.push(title);
     if (kind) parts.push(kind);
     const available = text && opts.textAvailable;
     const track: SubtitlePlan = {

@@ -6,6 +6,7 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
+import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { Notification } from "electron";
 import type {
@@ -37,8 +38,8 @@ import {
   statSourceRemoteFile,
   verifyRemoteFile,
 } from "./rclone";
-import { getSanitizedDrivePaths, setMetaEntry, upsertLibraryItem } from "./store";
-import { parseFfprobeData, runFfprobe, scheduleProbe } from "./media";
+import { getDriveLibraryEntry, getLibrarySnapshot, getSanitizedDrivePaths, isSanitizedDriveEntry, setMetaEntry, upsertLibraryItem } from "./store";
+import { findOriginalLanguage, parseFfprobeData, resolveDisplay, runFfprobe, scheduleProbe } from "./media";
 import { hasActivePlayers } from "./player";
 import { resolveIconPath } from "./tray";
 import { openUrlForRamPipe } from "./url-pipe";
@@ -46,6 +47,13 @@ import { prioritizePlayback } from "./playback-bandwidth";
 import { remuxToStaging, remuxToStream, type RemuxStreamConsumer } from "./remux";
 import { MAX_TRANSFER_WORKERS } from "./remux-resources";
 import { diagnosticLog } from "./diagnostic-log";
+import { MediaAiError } from "./media-ai-client";
+import { convertSubtitle, needsTrackAi, sidecarPath, type SidecarTags } from "./pgs-ocr";
+import { isPgs, SubtitleCapture } from "./subtitle-capture";
+import { classifySubtitleTrack, trackLanguage, type FilteredTracks, type RemuxTrack, type TrackPolicyOptions } from "./track-policy";
+import type { CloudFile, SavedSubtitle } from "./track-review";
+import { connectOcr, detectBeforeTransfer, getTrackReviews, type TransferDetection } from "./track-service";
+import { cloudTrackSource, localTrackSource, remoteTrackSource, urlTrackSource, type TrackSource } from "./track-source";
 import { setFolderMembership } from "./folders";
 import { setTransferProcessPaused } from "./transfer-process";
 import { recordDriveCounter } from "./drive-activity";
@@ -119,6 +127,7 @@ type QueueItem =
       jobId: string;
       relPath: string;
       deepClean?: boolean;
+      request?: CleanRequest;
       /** Set for runs started by the background Deep Clean queue. */
       queueId?: string;
       onStage?: (stage: string | undefined) => void;
@@ -131,6 +140,16 @@ type QueueItem =
       queueId: string;
       onStage: (stage: string | undefined) => void;
     };
+
+/** Track choices made for one exact version of a movie. */
+export interface CleanRequest {
+  file: CloudFile;
+  tracks: TrackPolicyOptions;
+  /** Refuse to start while the track AI service cannot read this movie's picture subtitles. */
+  needsOcr?: true;
+}
+
+type KeptTracks = FilteredTracks<RemuxTrack, RemuxTrack>;
 
 type BackgroundRun = { queueId: string; onStage: (stage: string | undefined) => void };
 
@@ -192,13 +211,13 @@ export function hasRunningTransfers(): boolean {
     if (proc.exitCode === null && !proc.killed) return true;
   }
   for (const job of jobs.values()) {
-    if (job.status === "running") return true;
+    if (job.status === "running" && job.kind !== "subtitles") return true;
   }
   return false;
 }
 
 /**
- * True while a transfer the user is waiting on is running. Background Deep Cleans
+ * True while a transfer the user is waiting on is running. Background Deep Cleans and subtitle conversions
  * are excluded: quitting stops them safely, they resume on the next launch, and
  * they must not hold up quit prompts or update installs for hours.
  */
@@ -209,7 +228,7 @@ export function hasActiveJobs(): boolean {
     }
   }
   for (const job of jobs.values()) {
-    if (!job.queueId && (job.status === "queued" || job.status === "running" || job.status === "paused")) return true;
+    if (!job.queueId && job.kind !== "subtitles" && (job.status === "queued" || job.status === "running" || job.status === "paused")) return true;
   }
   return false;
 }
@@ -359,6 +378,7 @@ export function startDeepCleanQueue(): void {
       if (isCleanStageFor(orphan.path, orphan.stage) && !journaled.has(orphan.stage)) await cleanupStagedRemoteFile(rclone, orphan.stage);
     }
     queue.pump();
+    convertSavedSubtitles();
   })().catch((error) => diagnosticLog("app", `Could not start the Deep Clean queue: ${String(error)}`));
 }
 
@@ -392,12 +412,14 @@ export function followDeepCleanRename(oldPath: string, newPath: string): void {
     copySources.set(newPath, run);
   }
   deepQueue?.renamePath(oldPath, newPath);
+  getTrackReviews().renamed(oldPath, newPath);
 }
 export function dropDeepCleanMovie(relPath: string): void {
   // The cloud movie is gone, so the user's own file stays.
   const run = copySources.get(relPath);
   if (run) run.deleteOriginal = undefined;
   deepQueue?.removePath(relPath);
+  getTrackReviews().movieDeleted(relPath);
 }
 
 function showDesktopNotification(title: string, body: string): void {
@@ -619,22 +641,24 @@ export function enqueueUploadFilesJobs(req: UploadFilesRequest): string[] {
   return jobIds;
 }
 
+/** Movies with a waiting or running clean. */
+export function cleaningPaths(): Set<string> {
+  return new Set([...jobs.values()].filter(({ kind, status }) =>
+    kind === "clean" && (status === "queued" || status === "running" || status === "paused")).map(({ url }) => url));
+}
+
 export function enqueueCleanMovieJob(
   relPath: string,
   deepClean = false,
   background?: BackgroundRun,
+  request?: CleanRequest,
 ): string {
   const cleanPath = String(relPath || "").trim().replace(/^\/+/, "");
   if (!cleanPath) throw new Error("Invalid movie path.");
   assertVideoFilename(path.posix.basename(cleanPath));
-  for (const existing of jobs.values()) {
-    if (existing.kind === "clean" && existing.url === cleanPath &&
-        (existing.status === "queued" || existing.status === "running" || existing.status === "paused")) {
-      throw new Error("This movie is already queued for cleaning.");
-    }
-  }
+  if (cleaningPaths().has(cleanPath)) throw new Error("This movie is already queued for cleaning.");
   const jobId = addMovieJob(cleanPath, background?.queueId);
-  jobQueue.push({ kind: "clean", jobId, relPath: cleanPath, deepClean, queueId: background?.queueId, onStage: background?.onStage });
+  jobQueue.push({ kind: "clean", jobId, relPath: cleanPath, deepClean, request, queueId: background?.queueId, onStage: background?.onStage });
   notifyJobsChanged();
   void drainQueue();
   return jobId;
@@ -773,6 +797,16 @@ function attachRcloneOutput(proc: ChildProcess, jobId: string, direction: "read"
   });
 }
 
+/** Dropped tracks are gone from the new file, so the log says which and why. */
+function logTracks(name: string, tracks: KeptTracks, policy: TrackPolicyOptions): void {
+  if (!tracks.dropped.length && !tracks.audioFallbackKept && !tracks.unknownOriginalKept) return;
+  const dropped = tracks.dropped.map(({ type, ordinal, reason }) => `${type} ${ordinal + 1} (${reason})`).join(", ");
+  diagnosticLog("app", `Tracks of ${name} (original language ${policy.originalLanguage ?? "unknown"}): kept ${tracks.audio.length} audio and ` +
+    `${tracks.subtitles.length} subtitle${dropped ? `; left out ${dropped}` : ""}` +
+    `${tracks.audioFallbackKept ? "; kept audio outside the chosen languages because nothing else was left" : ""}` +
+    `${tracks.unknownOriginalKept ? "; kept foreign audio because one of those tracks may be the original" : ""}.`);
+}
+
 async function streamRemuxToStage(
   jobId: string,
   job: TransferJob,
@@ -786,6 +820,9 @@ async function streamRemuxToStage(
   quality?: DownloadQuality,
   /** Set while the input waits for a download, which must not count as a stalled conversion. */
   waitForInput?: () => Promise<void> | undefined,
+  tracks: TrackPolicyOptions = {},
+  onKept?: (kept: KeptTracks, durationSec?: number) => void,
+  subtitles?: SubtitleSaver,
 ): Promise<number> {
   job.sourceBytes = "fileHandle" in input && input.fileHandle
     ? (await input.fileHandle.stat()).size : ("contentLength" in input ? input.contentLength : undefined);
@@ -856,7 +893,12 @@ async function streamRemuxToStage(
   };
   if (!ffmpegBin || !ffprobeBin) throw new Error("Install FFmpeg and ffprobe to clean movies.");
   await remuxToStream(input, consume, {
-    ffmpegBin, ffprobeBin, signal, deepClean, quality,
+    ffmpegBin, ffprobeBin, signal, deepClean, quality, ...tracks,
+    onTracks: (kept, durationSec) => {
+      logTracks(job.filename, kept, tracks);
+      onKept?.(kept, durationSec);
+    },
+    ...(subtitles ? { captureSubtitles: (wanted) => subtitles.start(wanted) } : {}),
     ...(quality ? {
       onConversion: (progress) => { if (!signal.aborted) job.conversion = progress; },
       onDownloadDecoder: (decoder) => { if (!signal.aborted) job.downloadDecoder = decoder; },
@@ -887,6 +929,90 @@ async function cleanupStagedRemoteFile(rcloneBin: string | null | undefined, sta
     if (code !== 3 && code !== 4) {
       diagnosticLog("app", `Could not remove unfinished staging object: ${stagedPath}`);
     }
+  }
+}
+
+/** Opens the source on the first read, so it does not sit idle while the movie's tracks are checked. */
+function openOnRead(open: () => ReadableStream<Uint8Array>): ReadableStream<Uint8Array> {
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      reader ??= open().getReader();
+      const { done, value } = await reader.read();
+      if (done) controller.close();
+      else controller.enqueue(value);
+    },
+    async cancel(reason) { await reader?.cancel(reason); },
+  }, { highWaterMark: 0 });
+}
+
+/** Saves which tracks still need the user. The movie is already in place, so a problem here is only logged. */
+function recordTracks(relPath: string, info: LibraryRawItem, kept: KeptTracks | undefined, originalLanguage?: string,
+  found?: TransferDetection, answered?: TrackPolicyOptions["trackOverrides"]): number {
+  if (!kept) return 0;
+  try {
+    return getTrackReviews().recordWritten({ path: relPath, size: info.Size, modTime: info.ModTime }, {
+      title: resolveDisplay(relPath, path.posix.basename(relPath)).title, originalLanguage, durationSec: found?.streams.duration,
+    }, kept, found?.detection.uncertain, answered);
+  } catch (error) {
+    diagnosticLog("app", `Could not save the track review of ${relPath}: ${String(error)}`);
+    return 0;
+  }
+}
+
+/** Saves the picture and styled subtitles of one movie while it is cleaned. */
+class SubtitleSaver {
+  private capture?: SubtitleCapture;
+  private ids?: string[];
+  /** Set by keep(): a wanted track exists only in the source now, which must stay. */
+  incomplete = false;
+
+  /** Again for every attempt; a failed one has removed its own files. */
+  start(tracks: RemuxTrack[]): SubtitleCapture {
+    // The store sweeps unknown files when it is created, so it has to exist first.
+    const reviews = getTrackReviews();
+    return this.capture = new SubtitleCapture(tracks, (extension) => reviews.createSubtitleFile(extension), reviews.subtitleBudget());
+  }
+
+  /** Why a track could not be saved, once the movie has been written. */
+  problem(): string | undefined {
+    return this.capture?.end(true).failed[0]?.error;
+  }
+
+  /** Hands the files over for conversion, which starts once the job has let go of the movie. Returns a note for the log. */
+  keep(relPath: string, originalLanguage?: string, durationSec?: number): string {
+    if (!this.capture) return "";
+    const { saved, failed } = this.capture.end(true);
+    this.incomplete = failed.length > 0;
+    for (const { track, error } of failed) diagnosticLog("app", `Subtitle ${track.ordinal + 1} of ${relPath} was not saved: ${error}`);
+    try {
+      this.ids = getTrackReviews().addSubtitles(saved.map(({ track, filename }) => {
+        const { forced, sdh } = classifySubtitleTrack(track);
+        const language = trackLanguage(track);
+        return {
+          path: relPath, title: resolveDisplay(relPath, path.posix.basename(relPath)).title, filename, ordinal: track.ordinal,
+          format: isPgs(track) ? "pgs" as const : "ass" as const, ...(language ? { language } : {}),
+          ...(forced ? { forced: true as const } : {}), ...(sdh ? { sdh: true as const } : {}),
+          ...(durationSec ? { durationSec } : {}), ...(originalLanguage ? { originalLanguage } : {}),
+        };
+      }));
+    } catch (error) {
+      this.incomplete = true;
+      diagnosticLog("app", `Could not save the subtitles of ${relPath}: ${String(error)}`);
+      return " Its picture subtitles could not be saved.";
+    }
+    return (saved.length ? ` ${saved.length === 1 ? "One subtitle track is" : `${saved.length} subtitle tracks are`} converted to text next.` : "") +
+      (failed.length ? ` ${failed.length === 1 ? "One picture subtitle track" : `${failed.length} picture subtitle tracks`} could not be saved.` : "");
+  }
+
+  /** The movie was not replaced after all, so it still has its subtitles. */
+  undo(): void {
+    for (const id of this.ids ?? []) getTrackReviews().removeSubtitle(id);
+  }
+
+  /** Removes files that were never handed over. */
+  discard(): void {
+    if (this.capture && !this.ids) getTrackReviews().removeSubtitleFiles(this.capture.end(false).saved.map(({ filename }) => filename));
   }
 }
 
@@ -1011,6 +1137,7 @@ async function runCopyJob(item: Extract<QueueItem, { kind: "movie-copy" }>): Pro
     job.log = "Checking movie in cloud storage...";
     notifyJobsChanged();
 
+    const language = findOriginalLanguage(relPath);
     await cleanRecovery;
     signal.throwIfAborted();
     claim(target);
@@ -1026,10 +1153,12 @@ async function runCopyJob(item: Extract<QueueItem, { kind: "movie-copy" }>): Pro
       const stage = path.posix.join(path.posix.dirname(relPath), `.lumex-copy-${crypto.randomUUID()}.stage.mp4`);
       stagedPath = stage;
       item.onStage(stage);
+      const tracks: TrackPolicyOptions = { originalLanguage: await language };
+      signal.throwIfAborted();
       const convert = (from: typeof input & {}, waitForInput?: () => Promise<void> | undefined) => {
         input = from;
         return streamRemuxToStage(jobId, job, rcloneBin, findFfmpeg(), ffprobeBin, from, stage, signal, true,
-          movieCopyQuality(copy), waitForInput);
+          movieCopyQuality(copy), waitForInput, tracks);
       };
       let outputBytes: number | undefined;
       // The movie can have been cleaned or replaced since it was added.
@@ -1092,6 +1221,176 @@ async function runCopyJob(item: Extract<QueueItem, { kind: "movie-copy" }>): Pro
   }
 }
 
+// --- Saved subtitles -------------------------------------------------------------
+// Picture subtitles take a minute or two each to read, so they follow the transfer as their own job, one
+// at a time. Whatever cannot be converted yet stays saved: until the service is back, or for the user.
+
+let subtitleWork: Promise<void> | undefined;
+let subtitlesAdded = false;
+let subtitleJobId: string | undefined;
+
+export function convertSavedSubtitles(): void {
+  if (shuttingDown) return;
+  if (subtitleWork) { subtitlesAdded = true; return; }
+  subtitleWork = runSavedSubtitles()
+    .catch((error) => diagnosticLog("app", `Could not convert saved subtitles: ${String(error)}`))
+    .finally(() => {
+      subtitleWork = undefined;
+      if (!subtitlesAdded) return;
+      subtitlesAdded = false;
+      convertSavedSubtitles();
+    });
+}
+
+export function subtitleProgress(): { title: string; status: string } | undefined {
+  const job = subtitleJobId === undefined ? undefined : jobs.get(subtitleJobId);
+  return job && { title: resolveDisplay(job.url, job.filename).title, status: job.log };
+}
+
+async function runSavedSubtitles(): Promise<void> {
+  const reviews = getTrackReviews();
+  const { rclone: rcloneBin } = getResolvedBins();
+  if (!rcloneBin || !reviews.subtitles.some(({ state }) => state === "waiting")) return;
+  let client = await connectOcr();
+  while (!shuttingDown) {
+    const ready = reviews.subtitles.filter((item) => item.state === "waiting" && !pendingCleanPaths.has(item.path) && (client || !needsTrackAi(item)));
+    if (!ready.length) return;
+    const movie = ready.filter((item) => item.path === ready[0].path);
+    if (!await convertMovieSubtitles(rcloneBin, movie, client)) client = undefined;
+  }
+}
+
+const OFFLINE_CLIENT: NonNullable<Awaited<ReturnType<typeof connectOcr>>> = {
+  ocrPgs() { throw new MediaAiError("The track AI service is not reachable.", "offline"); },
+  detectTextLanguage() { throw new MediaAiError("The track AI service is not reachable.", "offline"); },
+};
+
+/** False when the service went away; the remaining tracks then keep waiting. */
+async function convertMovieSubtitles(rcloneBin: string, items: readonly SavedSubtitle[], client = OFFLINE_CLIENT): Promise<boolean> {
+  const reviews = getTrackReviews();
+  const relPath = items[0].path;
+  const jobId = crypto.randomBytes(4).toString("hex");
+  const dir = path.posix.dirname(relPath);
+  const job: TransferJob = {
+    id: jobId, url: relPath, filename: path.posix.basename(relPath), dest: dir === "." ? REMOTE : `${REMOTE}${dir}/`,
+    kind: "subtitles", status: "running", startedAt: Date.now() / 1000, log: "Reading subtitles...",
+  };
+  const controller = new AbortController();
+  const { signal } = controller;
+  jobs.set(jobId, job);
+  jobAborts.set(jobId, () => controller.abort());
+  subtitleJobId = jobId;
+  notifyJobsChanged();
+  const added: string[] = [];
+  let questions = 0;
+  let failure: string | undefined;
+  let online = true;
+  /** Leaves a track to the user, with its own language as the suggestion. */
+  const askUser = (item: SavedSubtitle, change: Partial<SavedSubtitle>) => reviews.updateSubtitle(item.id, {
+    state: "review", decision: undefined, error: undefined,
+    ...(!item.guesses.length && item.language ? { guesses: [{ lang: item.language, prob: 1 }] } : {}), ...change,
+  });
+  try {
+    for (const [index, item] of items.entries()) {
+      // Deleted, or answered, while an earlier track was read.
+      if (!reviews.subtitles.includes(item) || item.state !== "waiting") continue;
+      const name = `Subtitle ${item.ordinal + 1} of ${item.path}`;
+      job.log = `${item.format === "pgs" ? "Reading Blu-ray" : "Converting styled"} subtitles (${index + 1} of ${items.length})...`;
+      notifyJobsChanged();
+      try {
+        const outcome = await convertSubtitle(item, reviews.readSubtitle(item.id), client, signal);
+        signal.throwIfAborted();
+        if (!reviews.subtitles.includes(item)) continue;
+        if (outcome.action === "review") {
+          askUser(item, { guesses: outcome.guesses, sampleLines: outcome.sampleLines, ...(outcome.error ? { error: outcome.error } : {}) });
+          questions++;
+          continue;
+        }
+        if (outcome.action === "upload") {
+          job.log = "Uploading the subtitle file...";
+          const target = await uploadSidecar(rcloneBin, jobId, item, outcome.srt, outcome.tags, signal);
+          added.push(path.posix.basename(target));
+          diagnosticLog("app", `${name} was saved as ${path.posix.basename(target)}.`);
+        } else diagnosticLog("app", `${name} was left out: ${outcome.reason}.`);
+        reviews.removeSubtitle(item.id);
+      } catch (error) {
+        if (signal.aborted) break;
+        if (error instanceof MediaAiError && error.kind === "offline") { online = false; break; }
+        failure = error instanceof Error ? error.message : String(error);
+        diagnosticLog("app", `${name} could not be converted: ${failure}`);
+        askUser(item, { error: failure });
+      }
+    }
+    if (signal.aborted) {
+      // Quitting resumes on the next launch. A track the user stopped waits for the user.
+      if (!shuttingDown) for (const item of items) if (item.state === "waiting") askUser(item, { error: "Stopped before it was converted." });
+      return online;
+    }
+    const review = questions ? ` ${questions === 1 ? "One subtitle track needs" : `${questions} subtitle tracks need`} your review in Settings, Tracks.` : "";
+    job.status = failure || !online ? "error" : "done";
+    job.exitCode = failure || !online ? 1 : 0;
+    job.log = `${added.length ? `Added ${added.join(", ")}.` : failure || !online || review ? "" : "No subtitles to add."}${review}` +
+      `${failure ? ` ${failure} The subtitles are kept in Settings, Tracks.` : ""}` +
+      `${online ? "" : " The track AI service went offline. The remaining subtitles are saved and continue when it is back."}`;
+    job.log = job.log.trim();
+    return online;
+  } finally {
+    controller.abort();
+    jobAborts.delete(jobId);
+    subtitleJobId = undefined;
+    notifyJobsChanged();
+  }
+}
+
+/** Puts a text file next to the movie under a free name, and shows it in the library. */
+async function uploadSidecar(rcloneBin: string, jobId: string, item: SavedSubtitle, srt: string, tags: SidecarTags, signal: AbortSignal): Promise<string> {
+  const data = Buffer.from(srt, "utf8");
+  const stage = path.posix.join(path.posix.dirname(item.path), `.lumex-ingest-${crypto.randomUUID()}.partial`);
+  let staged = true;
+  try {
+    const proc = spawn(rcloneBin, ["rcat", REMOTE + stage], { stdio: ["pipe", "ignore", "ignore"], windowsHide: true, env: createRcloneEnv() });
+    const stop = () => terminateChildProcess(proc);
+    signal.addEventListener("abort", stop, { once: true });
+    try {
+      const code = await new Promise<number | null>((resolve, reject) => {
+        proc.once("error", reject);
+        proc.once("close", resolve);
+        proc.stdin!.on("error", () => {}); // The exit code says why.
+        proc.stdin!.end(data);
+      });
+      signal.throwIfAborted();
+      if (code !== 0) throw new Error("Cloud storage rejected the subtitle file.");
+    } finally {
+      signal.removeEventListener("abort", stop);
+    }
+    const info = (await verifyRemoteFile(stage)).info;
+    if (!info || info.Size !== data.length || !info.ModTime) throw new Error("Could not verify the subtitle file in cloud storage.");
+    // A clean that is just replacing the movie takes its name away for a moment.
+    for (let wait = 0; pendingCleanPaths.has(item.path) && wait < 60; wait++) await delay(1000, undefined, { signal });
+    // A rename during the upload has changed the path.
+    const movie = item.path;
+    if ((await verifyRemoteFile(movie)).status !== "ok") throw new Error("The movie could not be found in cloud storage.");
+    const taken = new Set(getLibrarySnapshot().files.map((file) => file.Path.toLowerCase()));
+    for (let attempt = 1; attempt < 100; attempt++) {
+      const target = sidecarPath(movie, tags, attempt);
+      if (taken.has(target.toLowerCase())) continue;
+      const existing = await verifyRemoteFile(target);
+      if (existing.status === "ok") continue;
+      if (existing.status !== "missing") throw new Error(existing.error || "Could not check the subtitle file's name in cloud storage.");
+      signal.throwIfAborted();
+      publishingJobs.add(jobId);
+      const published = await publishStage(rcloneBin, stage, info, target);
+      staged = false;
+      upsertLibraryItem(target, { size: published.Size, modTime: published.ModTime, mimeType: published.MimeType });
+      return target;
+    }
+    throw new Error("This movie already has too many subtitle files.");
+  } finally {
+    publishingJobs.delete(jobId);
+    if (staged) await cleanupStagedRemoteFile(rcloneBin, stage);
+  }
+}
+
 async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise<void> {
   const { jobId, relPath, deepClean = false } = item;
   const job = jobs.get(jobId);
@@ -1111,6 +1410,8 @@ async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise
 
   let input: Parameters<typeof remuxToStream>[0] | undefined;
   let stagedPath: string | undefined;
+  const subtitles = new SubtitleSaver();
+  let durationSec: number | undefined;
   const ownedPaths: string[] = [];
   try {
     if (!rcloneBin) throw new Error("rclone was not found. Install rclone and configure movies-crypt:.");
@@ -1128,6 +1429,7 @@ async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise
     const finalName = path.posix.parse(fileName).name + ".mkv";
     const target = `${prefix}${finalName}`;
 
+    const language = findOriginalLanguage(relPath);
     await cleanRecovery;
     if (pendingCleanPaths.has(relPath) || pendingCleanPaths.has(target)) {
       throw new Error("This movie has an unfinished replacement. Restart Lumex to retry recovery.");
@@ -1146,12 +1448,38 @@ async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise
     if (original.status === "missing") throw new Error("Movie was not found in cloud storage.");
     if (original.status !== "ok" || !original.info) throw new Error(original.error || "Could not check movie in cloud storage.");
     const originalInfo = original.info;
+    const file: CloudFile = { path: relPath, size: originalInfo.Size, modTime: originalInfo.ModTime };
+    if (item.request && (item.request.file.size !== file.size || item.request.file.modTime !== file.modTime)) {
+      throw new Error("This movie changed after its tracks were checked. Scan it again.");
+    }
     if (target !== relPath) {
       const existingTarget = await verifyRemoteFile(target);
       if (existingTarget.status === "ok") throw new Error(`"${finalName}" already exists in cloud storage.`);
       if (existingTarget.status !== "missing") throw new Error(existingTarget.error || "Could not check destination in cloud storage.");
     }
 
+    if (item.request?.needsOcr && !await connectOcr(signal)) {
+      throw new Error("Local Track AI is offline, so this movie's picture subtitles cannot be converted to text. Nothing was changed.");
+    }
+
+    // Languages that a scan already found, or that the user chose, are not looked up again.
+    const reviews = getTrackReviews();
+    const review = reviews.reviewFor(file);
+    const known = review ?? reviews.ready.find((entry) => entry.path === file.path && entry.size === file.size && entry.modTime === file.modTime);
+    const dismissed = reviews.isDismissed(file);
+    let tracks: TrackPolicyOptions = item.request?.tracks ??
+      { originalLanguage: await language ?? known?.originalLanguage, trackOverrides: known?.overrides };
+    let found: TransferDetection | undefined;
+    if (!item.request && !known && !dismissed) {
+      found = await detectBeforeTransfer({
+        source: cloudTrackSource(relPath, originalInfo.Size), ffmpegBin, ffprobeBin, originalLanguage: tracks.originalLanguage, signal,
+        onStart: () => { job.log = "Checking track languages..."; },
+      });
+      tracks = { ...tracks, trackOverrides: found?.detection.overrides };
+    }
+    // Copying the streams of a Deep Cleaned movie keeps it Deep Cleaned.
+    const reencoded = deepClean || isSanitizedDriveEntry(relPath, file.size, file.modTime, true);
+    let kept: KeptTracks | undefined;
     signal.throwIfAborted();
     job.log = "Connecting to cloud stream...";
     input = await openCloudMovie(relPath, originalInfo, signal);
@@ -1160,7 +1488,11 @@ async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise
     const stage = `${prefix}.lumex-clean-${swapId}.stage.mkv`;
     stagedPath = stage;
     item.onStage?.(stage);
-    const outputBytes = await streamRemuxToStage(jobId, job, rcloneBin, ffmpegBin, ffprobeBin, input, stage, signal, deepClean);
+    const outputBytes = await streamRemuxToStage(jobId, job, rcloneBin, ffmpegBin, ffprobeBin, input, stage, signal, deepClean,
+      undefined, undefined, tracks, (result, duration) => { kept = result; durationSec = duration; }, subtitles);
+    // The original still has them, so a trim stops here rather than lose any.
+    const unsaved = item.request && subtitles.problem();
+    if (unsaved) throw new Error(`Could not save this movie's picture subtitles: ${unsaved} Nothing was changed.`);
 
     job.log = "Verifying clean copy in cloud storage...";
     const staged = (await verifyRemoteFile(stage)).info;
@@ -1193,8 +1525,11 @@ async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise
       originalId: original.info.ID || "", stagedId: staged.ID || "",
       originalSize: original.info.Size, originalModTime: original.info.ModTime,
       stagedSize: staged.Size, stagedModTime: staged.ModTime,
-      meta: { ...verifiedMeta, probedAt: Date.now(), sanitized: { version: 1, mode: deepClean ? "reencode" : "remux", cleanedAt: utcNowIso() } },
+      meta: { ...verifiedMeta, probedAt: Date.now(), sanitized: { version: 1, mode: reencoded ? "reencode" : "remux", cleanedAt: utcNowIso() } },
     };
+    // Saved first: after the swap, these files are the only copy, even if Lumex stops halfway.
+    const subtitleNote = subtitles.keep(target, tracks.originalLanguage, durationSec);
+    if (item.request && subtitles.incomplete) throw new Error("Could not save this movie's picture subtitles. Nothing was changed.");
     const journal = writeCleanJournal(swap);
     pendingCleanPaths.add(relPath);
     pendingCleanPaths.add(target);
@@ -1208,14 +1543,24 @@ async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise
     }
     pendingCleanPaths.delete(relPath);
     pendingCleanPaths.delete(target);
-    if (!published) throw new Error("Could not publish the cleaned movie. The original was preserved.");
+    if (!published) {
+      subtitles.undo();
+      throw new Error("Could not publish the cleaned movie. The original was preserved.");
+    }
     // Cleaning can change the extension; other queued work on this movie follows it.
     if (target !== relPath) deepQueue?.renamePath(relPath, target);
+    const written = getDriveLibraryEntry(target) ?? staged;
+    if (kept) {
+      reviews.replaced(file, { path: target, size: written.Size, modTime: written.ModTime }, kept, Boolean(item.request));
+      if (item.request || (!review && !dismissed)) {
+        recordTracks(target, written, kept, tracks.originalLanguage, found, item.request?.tracks.trackOverrides);
+      }
+    }
 
     job.filename = finalName;
     job.status = "done";
     job.exitCode = 0;
-    job.log = deepClean ? "Deep Cleaned movie ready in cloud storage." : "Cleaned movie ready in cloud storage.";
+    job.log = (deepClean ? "Deep Cleaned movie ready in cloud storage." : "Cleaned movie ready in cloud storage.") + subtitleNote;
     outcome = { status: "done" };
     showDesktopNotification(deepClean ? "Movie Deep Cleaned" : "Movie Cleaned", `${finalName} is now ${deepClean ? "deep cleaned" : "cleaned"} and ready for TV/DLNA.`);
   } catch (error) {
@@ -1227,6 +1572,7 @@ async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise
     }
   } finally {
     controller.abort();
+    subtitles.discard();
     if (input && "body" in input && !input.body.locked) void input.body.cancel().catch(() => {});
     // The original is untouched until the swap; a failed or cancelled run only removes its own staging.
     await cleanupStagedRemoteFile(rcloneBin, stagedPath);
@@ -1238,6 +1584,7 @@ async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise
     jobRcAddrs.delete(jobId);
     jobRcAuths.delete(jobId);
     settleCleanJob(jobId, outcome.status !== "done" && outcome.status !== "failed" && shuttingDown ? { status: "interrupted" } : outcome);
+    convertSavedSubtitles();
   }
 }
 
@@ -1251,11 +1598,14 @@ async function saveConvertedMovie(
   const contentLength = job.sourceBytes;
   if (!contentLength) throw new Error("Unknown movie size. Refresh the library or download the original file.");
   const stage = path.join(path.dirname(localPath), `.lumex-${crypto.randomUUID()}.partial.mkv`);
+  const tracks: TrackPolicyOptions = { originalLanguage: await findOriginalLanguage(relPath) };
+  signal.throwIfAborted();
   const body = await openMovieBody(relPath, contentLength, signal);
   try {
     job.log = "Converting and downloading…";
     await remuxToStaging({ filename: job.filename, body, contentLength }, stage, {
-      ffmpegBin, ffprobeBin, quality, signal,
+      ffmpegBin, ffprobeBin, quality, signal, ...tracks,
+      onTracks: (kept) => logTracks(job.filename, kept, tracks),
       onDownloadDecoder(decoder) {
         if (!signal.aborted) job.downloadDecoder = decoder;
       },
@@ -1402,6 +1752,8 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" | "movie-co
   let publishedInfo: LibraryRawItem | undefined;
   let copyRun: CopySourceRun | undefined;
   let copyNote = "";
+  const subtitles = new SubtitleSaver();
+  let durationSec: number | undefined;
   try {
     if (!rcloneBin) throw new Error("rclone was not found. Install rclone and configure movies-crypt:.");
     if (!ffmpegBin || !ffprobeBin) throw new Error("Install FFmpeg and ffprobe to clean movies.");
@@ -1413,21 +1765,37 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" | "movie-co
       : (item.kind === "import-cloud" ? `Checking ${item.sourceRemote}...` : "Checking local file...");
     notifyJobsChanged();
 
+    let trackSource: TrackSource;
+    /** For a direct download: closes the waiting connection, and opens a new one. */
+    let pauseSource: (() => Promise<void>) | undefined;
+    let resumeOpenSource: (() => Promise<ReadableStream<Uint8Array>>) | undefined;
     if (item.kind === "copyurl") {
       const opened = await openUrlForRamPipe(item.url, item.filename, item.cookie, signal);
       signal.throwIfAborted();
       if (!opened) throw new Error("Download blocked. Use a direct video link with a verified filename and Content-Length.");
-      input = {
-        ...opened,
-        body: prioritizePlayback(opened.body, signal),
-        async reopen(retrySignal) {
-          const reopened = await openUrlForRamPipe(item.url, item.filename, item.cookie, retrySignal);
-          if (!reopened || reopened.filename !== opened.filename || reopened.contentLength !== opened.contentLength) {
-            if (reopened) void reopened.body.cancel().catch(() => {});
-            throw new Error("The video download changed before Deep Clean could retry.");
+      const body = prioritizePlayback(opened.body, signal);
+      const reopen = async (retrySignal: AbortSignal) => {
+        const reopened = await openUrlForRamPipe(item.url, item.filename, item.cookie, retrySignal);
+        if (!reopened) throw new Error("The download server stopped answering.");
+        if (reopened.filename !== opened.filename || reopened.contentLength !== opened.contentLength) {
+          void reopened.body.cancel().catch(() => {});
+          throw new Error("The video download changed before it could be opened again.");
+        }
+        return prioritizePlayback(reopened.body, retrySignal);
+      };
+      input = { ...opened, body, reopen };
+      trackSource = urlTrackSource(item.url, item.cookie, opened.filename, opened.contentLength);
+      pauseSource = () => body.cancel();
+      resumeOpenSource = async () => {
+        // The check must not cost the download, so a server that hesitates is asked again.
+        for (const waitMs of [500, 2000, 5000]) {
+          try {
+            return await reopen(signal);
+          } catch {
+            await delay(waitMs, undefined, { signal });
           }
-          return prioritizePlayback(reopened.body, retrySignal);
-        },
+        }
+        return reopen(signal);
       };
     } else if (item.kind === "import-cloud") {
       const srcCheck = await statSourceRemoteFile(item.sourceRemote, item.sourcePath);
@@ -1458,7 +1826,7 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" | "movie-co
       };
       input = {
         filename: item.filename,
-        body: openCloudBody(signal),
+        body: openOnRead(() => openCloudBody(signal)),
         contentLength: sourceInfo.Size,
         async reopen(retrySignal) {
           if (catProc) terminateChildProcess(catProc);
@@ -1471,17 +1839,20 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" | "movie-co
           return openCloudBody(retrySignal);
         },
       };
+      trackSource = remoteTrackSource(rcloneBin, `${item.sourceRemote}${item.sourcePath}`, item.filename, sourceInfo.Size);
     } else {
       fileHandle = await fs.promises.open(item.localPath, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
       localStat = await fileHandle.stat();
       if (!localStat.isFile()) throw new Error("Selected path is not a file.");
       input = { filename: item.filename, localPath: item.localPath, fileHandle };
+      trackSource = localTrackSource(item.localPath, item.filename, localStat.size, fileHandle);
     }
 
     assertVideoFilename(input.filename);
     const finalName = path.parse(input.filename).name + ".mkv";
     const prefix = dest ? dest + "/" : "";
     const target = prefix + finalName;
+    const language = findOriginalLanguage(target);
     await cleanRecovery;
     signal.throwIfAborted();
     if (pendingCleanPaths.has(target) || ingestPaths.has(target)) throw new Error("Another upload is already using this movie name.");
@@ -1491,6 +1862,20 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" | "movie-co
     const existing = await verifyRemoteFile(target);
     if (existing.status === "ok") throw new Error("A movie with this name already exists in cloud storage.");
     if (existing.status !== "missing") throw new Error(existing.error || "Could not check the upload destination.");
+
+    // A track that stays unknown is uploaded as it is, and the user is asked about it afterwards.
+    const originalLanguage = await language;
+    let sourcePaused = false;
+    const found = await detectBeforeTransfer({
+      source: trackSource, ffmpegBin, ffprobeBin, originalLanguage, signal,
+      async onStart() {
+        job.log = "Checking track languages...";
+        // The server has just answered range requests, so it can be asked again.
+        sourcePaused = Boolean(pauseSource);
+        await pauseSource?.();
+      },
+    });
+    if (sourcePaused && "body" in input) input = { ...input, body: await resumeOpenSource!() };
 
     // Smaller copies are made alongside the upload when their source is on this computer.
     if (item.copies?.length && item.kind === "upload") {
@@ -1523,8 +1908,12 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" | "movie-co
     // The transfer cleans the container at network speed, and Deep Clean follows in the background.
     job.log = "Remuxing and uploading to cloud storage...";
     const stage = `${prefix}.lumex-ingest-${crypto.randomUUID()}.partial`;
+    const tracks: TrackPolicyOptions = { originalLanguage, trackOverrides: found?.detection.overrides };
+    let kept: KeptTracks | undefined;
+    signal.throwIfAborted();
     stagedPath = stage;
-    const outputBytes = await streamRemuxToStage(jobId, job, rcloneBin, ffmpegBin, ffprobeBin, input, stage, signal, false);
+    const outputBytes = await streamRemuxToStage(jobId, job, rcloneBin, ffmpegBin, ffprobeBin, input, stage, signal, false,
+      undefined, undefined, tracks, (result, duration) => { kept = result; durationSec = duration; }, subtitles);
 
     if (fileHandle) {
       const afterRemux = await fileHandle.stat();
@@ -1549,6 +1938,7 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" | "movie-co
     const cacheKey = `${file.Path}|${file.Size}|${file.ModTime}`;
     setMetaEntry(cacheKey, { sanitized: { version: 1, mode: "remux", cleanedAt: utcNowIso() } });
     markStreamDirty(target);
+    const questions = recordTracks(target, published, kept, originalLanguage, found);
     // Analyze the new upload even when background Drive probes are suppressed.
     scheduleProbe(cacheKey, target, { force: true });
     if (item.folderId) {
@@ -1556,8 +1946,12 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" | "movie-co
       catch (error) { diagnosticLog("app", `Uploaded ${target}, but could not add it to the chosen folder: ${String(error)}`); }
     }
 
-
-    if (item.kind === "upload" && item.move) {
+    // Before any source is deleted: it is the only other copy of these subtitles.
+    let subtitleNote = subtitles.keep(target, originalLanguage, durationSec);
+    const removesSource = item.kind === "upload" ? item.move : item.kind === "import-cloud" && item.removeSource;
+    if (removesSource && subtitles.incomplete) {
+      subtitleNote += " The original file was kept.";
+    } else if (item.kind === "upload" && item.move) {
       const { localPath } = item;
       const deleteOriginal = () => {
         if (!localStat || !isSameLocalFile(localPath, localStat)) return;
@@ -1589,7 +1983,8 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" | "movie-co
       ...(item.copies?.length ? [item.copies.length > 1 ? "Smaller copies" : "Smaller copy"] : []),
       ...(item.deepClean ? ["Deep Clean"] : []),
     ].join(" and ");
-    job.log = `Movie ready in cloud storage.${queued ? ` ${queued} queued.${copyNote}` : ""}`;
+    job.log = `Movie ready in cloud storage.${queued ? ` ${queued} queued.${copyNote}` : ""}` +
+      (questions ? ` ${questions === 1 ? "One track needs" : `${questions} tracks need`} your review in Settings, Tracks.` : "") + subtitleNote;
     publishedPath = target;
     showDesktopNotification("Transfer Complete", `${finalName} is now ready in ${REMOTE}`);
   } catch (error) {
@@ -1600,6 +1995,7 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" | "movie-co
     }
   } finally {
     controller.abort();
+    subtitles.discard();
     if (catProc) terminateChildProcess(catProc);
     if (input && "body" in input && !input.body.locked) void input.body.cancel().catch(() => {});
     await fileHandle?.close().catch(() => {});
@@ -1621,6 +2017,7 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" | "movie-co
         diagnosticLog("app", `Could not queue background work: ${String(error)}`);
       }
     }
+    convertSavedSubtitles();
   }
 }
 

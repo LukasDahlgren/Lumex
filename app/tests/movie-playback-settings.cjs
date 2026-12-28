@@ -145,6 +145,25 @@ test('track names follow the track, not its id, and reach open players', (t) => 
   assert.equal(settings.cleanTrackName('x'.repeat(79) + '😀'), 'x'.repeat(79));
 });
 
+test('a name given before a clean titled the track is still found, and can be removed', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'track-names-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const config = require('../dist/main/config');
+  const getDataDir = config.getDataDir;
+  config.getDataDir = () => dir;
+  t.after(() => { config.getDataDir = getDataDir; });
+  const settings = require('../dist/main/movie-playback-settings');
+  const movie = 'Cleaned names.mkv';
+  const track = (title) => [{ type: 'audio', id: 1, lang: 'eng', codec: 'ac3', ...(title ? { title } : {}) }];
+  const shown = (tracks) => settings.resolveTrackNames(tracks, settings.readMoviePlaybackSettings(movie).trackNames);
+  settings.saveTrackName(movie, track(), 'audio', '1', 'Living room');
+  const cleaned = track('English · AC3 5.1');
+  assert.deepEqual(shown(cleaned), [{ type: 'audio', id: 1, name: 'Living room' }]);
+  assert.deepEqual(shown(track('Commentary')), []);
+  settings.saveTrackName(movie, cleaned, 'audio', '1', '');
+  assert.deepEqual(shown(cleaned), []);
+});
+
 test('synced track names merge per track, newest first, without echo', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'track-names-sync-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

@@ -519,7 +519,7 @@ test("Windows/macOS strict remux retains HDR video, audio, and plain-text subtit
     assert.deepEqual(result.streams.map((stream) => stream.codec_type), ["video", "audio", "subtitle", "subtitle"]);
     assert.deepEqual(result.streams.slice(2).map((stream) => stream.codec_name), ["subrip", "subrip"]);
     assert.deepEqual(result.streams.slice(2).map((stream) => stream.tags?.language), ["eng", "swe"]);
-    assert.equal(result.streams[2].tags?.title, undefined);
+    assert.deepEqual(result.streams.slice(2).map((stream) => stream.tags?.title), ["English", "Swedish"], "the source title never reaches the output");
     for (const [ordinal, text] of [[0, "A test subtitle"], [1, "A WebVTT subtitle"]]) {
       const cues = execFileSync(ffmpeg, ["-nostdin", "-v", "error", "-i", staged, "-map", `0:s:${ordinal}`, "-f", "srt", "pipe:1"],
         { windowsHide: true, timeout: 10_000, encoding: "utf8" });
@@ -834,6 +834,7 @@ test("Remux stream allowlist validates mainstream codecs, dimensions, FPS, chann
     { ordinal: 1, language: "eng" },
     { ordinal: 2, language: undefined },
   ]);
+  assert.deepEqual(valid.assSubtitles, [{ ordinal: 0, language: "eng", codec: "ass" }], "styled subtitles are listed but never remuxed");
 
   // Unknown VFR avg_frame_rate ("0/0") and high frame rate (120fps) are accepted.
   assert.equal(validateRemuxStreams([
@@ -886,7 +887,9 @@ test("Remux stream allowlist validates mainstream codecs, dimensions, FPS, chann
     baseVideo,
     ...Array.from({ length: 40 }, () => ({ codec_type: "subtitle", codec_name: "subrip", tags: { language: "eng" } })),
   ]);
-  assert.equal(manySubs.subtitles.length, 32);
+  assert.equal(manySubs.subtitles.length, 40, "every text track is listed so languages are chosen before the limit");
+  const { filterTracksForRemux } = require(path.join(dist, "main/track-policy.js"));
+  assert.equal(filterTracksForRemux(manySubs).subtitles.length, 32);
 });
 
 test("buildRemuxArgs supports lossless container remux and deep-clean re-encoding", () => {

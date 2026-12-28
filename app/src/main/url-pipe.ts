@@ -222,6 +222,45 @@ export async function fetchPublicHttpsBuffer(
   };
 }
 
+/** Every hop is checked and pinned by openPinnedResponse. */
+async function followDownloadRedirects(url: URL, headers: Record<string, string>, signal: AbortSignal) {
+  let current = url;
+  for (let redirects = 0; ; redirects++) {
+    const res = await openPinnedResponse(current, headers, signal);
+    if (![301, 302, 303, 307, 308].includes(res.status)) return { res, current };
+    const location = res.headers.get("location");
+    await res.body?.cancel();
+    if (!location || redirects >= 5) throw new Error("Too many download redirects.");
+    const next = new URL(location, current);
+    assertDownloadUrl(next);
+    // A host serving the movie must not receive another host's session cookie.
+    if (next.origin !== current.origin) delete headers.Cookie;
+    current = next;
+  }
+}
+
+function downloadHeaders(cookie: string): Record<string, string> {
+  return { "Accept-Encoding": "identity", "User-Agent": "rclone/v1.76.0", ...(cookie ? { Cookie: cookie } : {}) };
+}
+
+/** Whether a response is exactly the requested part of a file of the expected size. */
+export function isExactRange(status: number, contentRange: string | null, start: number, end: number, total: number): boolean {
+  const match = /^bytes (\d+)-(\d+)\/(\d+)$/i.exec(contentRange?.trim() ?? "");
+  return status === 206 && match !== null && Number(match[1]) === start && Number(match[2]) === end && Number(match[3]) === total;
+}
+
+/** One byte range of a download, under the same checks as the download itself. Throws when the server cannot seek. */
+export async function openUrlRange(
+  url: string, cookie: string, start: number, end: number, total: number, signal: AbortSignal,
+): Promise<ReadableStream<Uint8Array>> {
+  const { res } = await followDownloadRedirects(new URL(url), { ...downloadHeaders(cookie), Range: `bytes=${start}-${end}` }, signal);
+  if (!isExactRange(res.status, res.headers.get("content-range"), start, end, total)) {
+    await res.body.cancel().catch(() => {});
+    throw new Error("This download server does not support seeking.");
+  }
+  return res.body;
+}
+
 /**
  * Opens a public HTTPS GET stream suitable for full-duplex RAM piping into `rclone rcat`.
  * Returns `null` when Content-Length cannot be determined; container bytes determine the filename extension.
@@ -234,29 +273,12 @@ export async function openUrlForRamPipe(
 ): Promise<OpenedUrlStream | null> {
   const parsedUrl = new URL(url);
   assertDownloadUrl(parsedUrl);
-  const headers: Record<string, string> = {
-    "Accept-Encoding": "identity",
-    "User-Agent": "rclone/v1.76.0",
-  };
-  if (cookie) {
-    headers.Cookie = cookie;
-  }
+  const headers = downloadHeaders(cookie);
 
   let res: DownloadResponse;
-  let current = parsedUrl;
+  let current: URL;
   try {
-    for (let redirects = 0; ; redirects++) {
-      res = await openPinnedResponse(current, headers, signal);
-      if (![301, 302, 303, 307, 308].includes(res.status)) break;
-      const location = res.headers.get("location");
-      await res.body?.cancel();
-      if (!location || redirects >= 5) throw new Error("Too many download redirects.");
-      const next = new URL(location, current);
-      assertDownloadUrl(next);
-      // A host serving the movie must not receive another host's session cookie.
-      if (next.origin !== current.origin) delete headers.Cookie;
-      current = next;
-    }
+    ({ res, current } = await followDownloadRedirects(parsedUrl, headers, signal));
   } catch {
     return null;
   }

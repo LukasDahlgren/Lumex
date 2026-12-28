@@ -1,0 +1,85 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const Module = require("node:module");
+const path = require("node:path");
+const vm = require("node:vm");
+const { test } = require("node:test");
+
+const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
+const renderer = path.resolve(__dirname, "../src/renderer");
+const ID = "00000000-0000-4000-8000-000000000001";
+
+function handlers() {
+  const filename = path.join(dist, "main/ipc/tracks.js");
+  const calls = [];
+  const note = (name, result) => (...args) => { calls.push([name, ...args]); return result; };
+  const mocks = {
+    "../media-ai-client": {
+      getMediaAiAddress: () => ({ url: "http://example.com", source: "environment", error: "Use an address on this computer." }),
+      createMediaAiClient: () => assert.fail("a refused address is never contacted"),
+      setMediaAiUrl() { throw new Error("Use an address on this computer."); },
+    },
+    "../track-library": { getTrackLibrary: () => ({ scan: async (...args) => { calls.push(["scan", ...args]); if (args[0] === "Busy.mkv") throw new Error("already running"); },
+      cancel: note("cancel"), apply: note("apply"), cleanReady: note("cleanReady", 2), convertSubtitles: note("convertSubtitles"), decideSubtitle: note("decideSubtitle"), state: () => ({}) }) },
+    "../track-service": { getTrackReviews: () => ({ snippet: note("snippet", Buffer.from("RIFF")), decide: note("decide", true), dismiss: note("dismiss", true) }) },
+    "../diagnostic-log": { diagnosticLog() {} },
+    "./shared": { errorMessage: (error) => error.message, sanitizeRelPath: (raw) => typeof raw === "string" && raw && !raw.split(/[\\/]/).includes("..") ? raw : null },
+  };
+  const mod = new Module(filename, module);
+  mod.require = (id) => id in mocks ? mocks[id] : assert.fail(`unexpected ${id}`);
+  mod._compile(fs.readFileSync(filename, "utf8"), filename);
+  const found = {};
+  mod.exports.registerTracksIpcHandlers({ handleTrusted: (channel, run) => { found[channel.replace("lumex:", "")] = (...args) => run({}, ...args); } });
+  return { ipc: found, calls };
+}
+
+test("track requests from the window are validated before anything runs", async () => {
+  const { ipc, calls } = handlers();
+  for (const args of [[], ["../x", "audio", 0, 0], [ID, "video", 0, 0], [ID, "audio", -1, 0], [ID, "audio", 0, "../review.json"], [ID, "audio", 1.5, 0], [ID, "audio", 0, 1e9]]) {
+    assert.equal(ipc.getTrackSnippet(...args), null);
+  }
+  for (const args of [[ID, "audio", 0, "fr"], [ID, "audio", 0], [ID, "audio", "0", "en"], [{}, "audio", 0, "en"]]) assert.equal(ipc.decideTrack(...args).ok, false);
+  for (const args of [[ID, null], [ID, "fr"], [ID], ["../x", "en"], [{}, "delete"]]) assert.equal(ipc.decideSubtitle(...args).ok, false);
+  for (const raw of ["../x.mkv", "@local/1/x.mkv", 7, {}]) {
+    assert.equal((await ipc.scanTracks(raw)).ok, false);
+    assert.equal(ipc.cleanReadyTracks(raw).ok, false);
+  }
+  for (const raw of [undefined, "x", 3]) assert.deepEqual([ipc.applyTrackReview(raw).ok, ipc.dismissTrackReview(raw).ok], [false, false]);
+  assert.deepEqual(calls, []);
+
+  assert.equal(ipc.getTrackSnippet(ID, "audio", 0, 2).toString(), "RIFF");
+  assert.deepEqual([ipc.decideTrack(ID, "sub", 3, "sv"), ipc.decideTrack(ID, "sub", 3, null)], [{ ok: true }, { ok: true }]);
+  assert.deepEqual([await ipc.scanTracks(), await ipc.scanTracks("Busy.mkv"), ipc.cleanReadyTracks("A.mkv")],
+    [{ ok: true }, { ok: false, error: "already running" }, { ok: true, queued: 2 }]);
+  assert.deepEqual(ipc.decideSubtitle(ID, "da"), { ok: true });
+  assert.equal(calls.length, 7);
+});
+
+test("a refused service address is shown and never contacted", async () => {
+  const { ipc } = handlers();
+  assert.deepEqual(await ipc.getMediaAiStatus(), { url: "http://example.com", source: "environment", online: false, error: "Use an address on this computer." });
+  assert.equal(ipc.setMediaAiUrl("http://example.com").ok, false);
+});
+
+test("the Tracks page plays clips from memory only and writes file text as text", () => {
+  const source = fs.readFileSync(path.join(renderer, "track-settings.js"), "utf8");
+  const html = fs.readFileSync(path.join(renderer, "index.html"), "utf8");
+  assert.doesNotMatch(source, /innerHTML|insertAdjacentHTML|outerHTML|\.style\b|eval\(/);
+  const csp = html.match(/Content-Security-Policy" content="([^"]+)"/)[1];
+  assert.match(csp, /script-src 'self';/);
+  assert.match(csp, /media-src blob:;/);
+  assert.equal(csp.match(/blob:/g).length, 1);
+  for (const [, id] of source.matchAll(/\$\("([\w-]+)"\)/g)) assert.ok(html.includes(`id="${id}"`), id);
+});
+
+test("track facts read naturally", () => {
+  const context = vm.createContext({ window: {} });
+  vm.runInContext(fs.readFileSync(path.join(renderer, "track-settings.js"), "utf8"), context);
+  const { describeEntry, describeScan, formatSaving } = context.window.LumexTrackSettings;
+  assert.equal(describeEntry({ type: "audio", reason: "language", guesses: [{ name: "Danish", prob: 0.62 }, { name: "Norwegian", prob: 0.34 }] }), "Danish 62% · Norwegian 34%");
+  assert.equal(describeEntry({ type: "audio", reason: "language", guesses: [], speechSeconds: 0 }), "No speech heard in the clips");
+  assert.equal(describeEntry({ type: "audio", reason: "original", language: "French", guesses: [] }), "French. Is this the original language?");
+  assert.equal(describeScan({ running: true, done: 3, total: 9 }), "3 of 9 · Waiting until nothing is playing");
+  assert.equal(describeScan({ running: false, summary: { checked: 1, cancelled: false } }), "Checked 1 movie.");
+  assert.deepEqual([formatSaving(0), formatSaving(1000), formatSaving(8e7), formatSaving(2.34e9)], ["", "about 1 MB", "about 80 MB", "about 2.3 GB"]);
+});

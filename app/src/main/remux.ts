@@ -1,7 +1,7 @@
 import { DOWNLOAD_PROGRESS_ARGS, watchDownloadProgress, type ConversionListener } from "./download-progress";
 import type { DownloadQuality } from "../shared/types";
 import {
-  canScaleWithVideoToolbox, downloadAudioArgs, downloadAudioLanguages, downloadDimensions, downloadFilter, downloadOutputBudget,
+  canScaleWithVideoToolbox, downloadAudioArgs, downloadAudioOutput, downloadDimensions, downloadFilter, downloadOutputBudget,
   MP4_CODEC_ARGS, MP4_PIPE_ARGS,
 } from "./download-quality";
 import { fitMovieCopyQuality } from "./movie-copies";
@@ -21,6 +21,8 @@ import { canonicalizePath } from "./sandbox";
 import { detectLiveVideoEncoder, type LiveVideoEncoder } from "./live-transcode";
 import { bufferRemuxPrefix, launchRemuxTool, openRemuxProbeFile, probeRemuxStreams, REMUX_ALLOCATION_ARGS, REMUX_FORMATS, type ValidatedRemuxStreams } from "./remux-input";
 import { deepCleanOutputLimit, remuxDeadlineMs, remuxOutputLimit, REMUX_STALL_MS, reserveRemuxSpace, UNKNOWN_REMUX_INPUT_BYTES } from "./remux-resources";
+import { buildTrackRemuxArgs, filterTracksForRemux, type FilteredTracks, type RemuxTrack, type TrackPolicyOptions } from "./track-policy";
+import type { SubtitleCapture } from "./subtitle-capture";
 import { pumpStreamWithRamBuffer } from "./url-pipe";
 import { canEncodeRawNvenc, encodeWithGpu, gpuVideoGeometry, GpuEncodeError, type DownloadDecoder } from "./gpu-encode";
 
@@ -34,7 +36,7 @@ type RemuxInput = {
   filename: string;
 } & (LocalRemuxInput | StreamRemuxInput);
 
-interface RemuxOptions {
+interface RemuxOptions extends TrackPolicyOptions {
   ffmpegBin: string;
   ffprobeBin: string;
   signal?: AbortSignal;
@@ -53,6 +55,13 @@ interface RemuxOptions {
   softwareEncoderFallback?: boolean;
   onEncoder?: (encoder: string) => void;
   sourceOptions?: Pick<NonNullable<Parameters<typeof pumpStreamWithRamBuffer>[3]>, "waitWhilePaused" | "onSample">;
+  /** Which tracks the policy kept and dropped, once the input is probed. */
+  onTracks?: (tracks: FilteredTracks<RemuxTrack, RemuxTrack>, durationSec?: number) => void;
+  /**
+   * Called with the wanted PGS and ASS subtitles, which the clean movie leaves out, before a streamed
+   * lossless remux. The sink then receives them as a subtitle-only Matroska stream, in the given order.
+   */
+  captureSubtitles?: (tracks: RemuxTrack[]) => Pick<SubtitleCapture, "push" | "end"> | undefined;
   /** How a streamed upload's seek index was written; see reserveMatroskaIndex. */
   onIndex?: (outcome: ReservedIndexOutcome | "appended-only", fillerBytes: number) => void;
 }
@@ -99,6 +108,7 @@ function indexedConsumer(
   streams: ValidatedRemuxStreams,
   inputBytes: number | undefined,
   options: RemuxOptions,
+  indexer: MatroskaStreamIndexer,
 ): RemuxStreamConsumer {
   if (options.quality?.mp4) return (body, signal) => consume(flattenFragmentedMp4(body), signal);
   // Deep Clean re-encodes, so its output size has nothing to do with the source.
@@ -106,10 +116,10 @@ function indexedConsumer(
   if (cuesAt === undefined) {
     return (body, signal) => {
       options.onIndex?.("appended-only", 0);
-      return consume(appendMatroskaIndex(body), signal);
+      return consume(appendMatroskaIndex(body, indexer), signal);
     };
   }
-  return (body, signal) => consume(reserveMatroskaIndex(body, cuesAt, options.onIndex), signal);
+  return (body, signal) => consume(reserveMatroskaIndex(body, cuesAt, options.onIndex, indexer), signal);
 }
 
 /** Build sandboxed FFmpeg arguments for either lossless container remux or deep-clean re-encode. */
@@ -122,17 +132,20 @@ export function buildRemuxArgs(opts: {
   encoder?: LiveVideoEncoder;
   videoToolboxScale?: "trial" | "enabled";
   streamOutput?: boolean;
-}): string[] {
-  const { streams, localInput, toolLimit, deepClean = false, encoder } = opts;
+  /** Subtitles copied to pipe:3 as they are; see RemuxOptions.captureSubtitles. */
+  capture?: readonly RemuxTrack[];
+} & TrackPolicyOptions): string[] {
+  const { localInput, toolLimit, deepClean = false, encoder } = opts;
+  // remuxAttempt already passes filtered tracks; filtering them again changes nothing.
+  const streams = { ...opts.streams, ...filterTracksForRemux(opts.streams, opts) };
+  const tracks = buildTrackRemuxArgs({
+    ...streams, originalLanguage: opts.originalLanguage,
+    ...(deepClean ? { audioOutput: downloadAudioOutput(opts.quality) } : {}),
+  });
   const mappings = [
     ...(deepClean ? streams.video.slice(0, 1) : streams.video).flatMap(({ ordinal }) => ["-map", `0:v:${ordinal}`]),
-    ...streams.audio.flatMap(({ ordinal }) => ["-map", `0:a:${ordinal}`]),
-    ...streams.subtitles.flatMap(({ ordinal }) => ["-map", `0:s:${ordinal}`]),
+    ...tracks.mapArgs,
   ];
-  const languages = streams.subtitles.flatMap(({ language }, index) =>
-    language ? [`-metadata:s:s:${index}`, `language=${language}`] : []);
-
-  if (opts.quality) languages.push(...downloadAudioLanguages(streams));
   const inputArgs: string[] = [];
   const codecArgs: string[] = [];
   if (!deepClean) {
@@ -206,16 +219,23 @@ export function buildRemuxArgs(opts: {
     "-format_whitelist", REMUX_FORMATS,
     ...inputArgs, "-i", localInput ? "fd:" : "pipe:0",
     ...mappings, ...codecArgs,
-    "-map_metadata", "-1", "-map_metadata:s", "-1", "-map_chapters", "-1", ...languages,
+    "-map_metadata", "-1", "-map_metadata:s", "-1", "-map_chapters", "-1", ...tracks.metadataArgs,
     // The Matroska muxer consumes this numeric hint to write Duration even on a pipe.
     ...(opts.streamOutput && streams.duration ? ["-metadata", `DURATION=${streams.duration.toFixed(9)}`] : []),
-    "-abort_on", "empty_output+empty_output_stream",
+    // This would also stop the movie when a captured track is empty, so remuxAttempt checks the output then.
+    ...(opts.capture ? [] : ["-abort_on", "empty_output+empty_output_stream"]),
     "-max_muxing_queue_size", "512", "-muxing_queue_data_threshold", String(16 * 1024 * 1024),
     "-fs", String(toolLimit),
     ...(opts.videoToolboxScale === "trial" ? ["-frames:v", "1", "-f", "null", "pipe:1"]
       : opts.streamOutput && opts.quality?.mp4 ? [...MP4_PIPE_ARGS, "pipe:1"]
       : opts.streamOutput ? ["-cluster_time_limit", "1000", "-flush_packets", "1", "-f", "matroska", "pipe:1"]
       : ["-fd", "1", "-f", "matroska", "fd:"]),
+    // No size cutoff: the reader discards what is over its limits, and the movie continues.
+    ...(opts.capture ? [
+      ...opts.capture.flatMap(({ ordinal }) => ["-map", `0:s:${ordinal}`]), "-c", "copy", "-fflags", "-autobsf",
+      "-map_metadata", "-1", "-map_metadata:s", "-1", "-map_chapters", "-1",
+      "-max_interleave_delta", "100000", "-cluster_time_limit", "1000", "-flush_packets", "1", "-f", "matroska", "pipe:3",
+    ] : []),
   ];
 }
 
@@ -373,11 +393,12 @@ async function remuxAttempt(
   let checking: Promise<void> | undefined;
   let complete = false;
   let streamedBytes = 0;
+  let capture: ReturnType<NonNullable<RemuxOptions["captureSubtitles"]>>;
   try {
     initialSignal.throwIfAborted();
     const ffmpeg = canonicalizePath(options.ffmpegBin);
     const ffprobe = canonicalizePath(options.ffprobeBin);
-    let streams;
+    let streams: ValidatedRemuxStreams;
     let prefix: Buffer | undefined;
     let inputBytes: number | undefined;
     if ("localPath" in input) {
@@ -419,6 +440,10 @@ async function remuxAttempt(
     if ((options.deepClean || options.quality) && streams.video.some((track) => track.dolbyVisionOnly)) {
       throw new Error("This movie's Dolby Vision format (profile 5) cannot be converted without ruining its colors. The original movie is unchanged.");
     }
+    // Filter before anything is sized or mapped, so every encoder path below sees the same tracks.
+    const filtered = filterTracksForRemux(streams, options);
+    streams = { ...streams, ...filtered };
+    options.onTracks?.(filtered, streams.duration);
     if (options.quality?.mp4) options = { ...options, quality: fitMovieCopyQuality(options.quality, streams, inputBytes) };
     // A compact 4K source can still take hours to decode. Allow for runtime as well as network speed.
     const deadline = Math.max(remuxDeadlineMs(inputBytes),
@@ -429,7 +454,8 @@ async function remuxAttempt(
     if (typeof outputPath === "function" && !streams.duration) {
       throw new Error("Could not determine video duration for streaming remux. Try uploading a local copy.");
     }
-    const consumeIndexed = typeof outputPath === "function" ? indexedConsumer(outputPath, streams, inputBytes, options) : undefined;
+    const indexer = new MatroskaStreamIndexer();
+    const consumeIndexed = typeof outputPath === "function" ? indexedConsumer(outputPath, streams, inputBytes, options, indexer) : undefined;
 
     const budget = options.quality && downloadOutputBudget(streams, options.quality);
     const preferredLimit = Math.min(
@@ -452,7 +478,7 @@ async function remuxAttempt(
       try {
         options.onEncoder?.("hevc_nvenc");
         streamedBytes = await encodeWithGpu({
-          bin: ffmpeg, streams, local, quality: options.quality, onConversion: options.onConversion,
+          bin: ffmpeg, streams, originalLanguage: options.originalLanguage, local, quality: options.quality, onConversion: options.onConversion,
           probePrefix: prefix, onDownloadDecoder: options.onDownloadDecoder,
           body: download?.body ?? (source ? Readable.toWeb(source) as ReadableStream<Uint8Array> : undefined),
           inputBytes, outputLimit, signal, sourceOptions: options.sourceOptions,
@@ -504,8 +530,15 @@ async function remuxAttempt(
       canScaleWithVideoToolbox(streams.video[0], options.quality) &&
       await tryVideoToolboxScale(ffmpeg, prefix, streams, options.quality, signal);
     prefix = undefined;
+    const wanted = typeof outputPath === "function" && !options.deepClean && !options.quality
+      ? [...filtered.pgsSubtitles ?? [], ...filtered.assSubtitles ?? []] : [];
+    if (wanted.length) capture = options.captureSubtitles?.(wanted);
     const args = buildRemuxArgs({
       streams,
+      capture: capture && wanted,
+      originalLanguage: options.originalLanguage,
+      trackFilter: options.trackFilter,
+      trackOverrides: options.trackOverrides,
       videoToolboxScale: accelerated ? "enabled" : undefined,
       localInput: Boolean(local),
       toolLimit,
@@ -516,9 +549,9 @@ async function remuxAttempt(
     });
     if (options.onConversion) args.unshift(...DOWNLOAD_PROGRESS_ARGS);
     const cpuLimitSec = options.deepClean ? 21_600 : 1800;
-    launch = launchRemuxTool(ffmpeg, args, toolLimit, cpuLimitSec);
+    launch = launchRemuxTool(ffmpeg, args, toolLimit, cpuLimitSec, undefined, Boolean(capture));
     const proc = spawn(launch.command, launch.args, {
-      stdio: [local?.fd ?? "pipe", outputHandle?.fd ?? "pipe", "pipe"],
+      stdio: [local?.fd ?? "pipe", outputHandle?.fd ?? "pipe", "pipe", ...(capture ? ["pipe" as const] : [])],
       env: launch.env,
       windowsHide: true,
       signal,
@@ -526,6 +559,12 @@ async function remuxAttempt(
     });
 
     watchMacWorkerMemory(proc, MAC_WORKER_MEMORY_MIB.remux, MAC_WORKER_CPU_PERCENT.remux, { cpuLimitSec });
+    if (capture) {
+      // Always read to the end: a full pipe would hold up the movie.
+      const subtitles = proc.stdio[3] as Readable;
+      subtitles.on("data", (chunk: Buffer) => capture!.push(chunk));
+      subtitles.on("error", () => {});
+    }
     const pipeAbort = new AbortController();
     const pipeSignal = AbortSignal.any([signal, pipeAbort.signal]);
     let spawnError: Error | undefined;
@@ -622,12 +661,14 @@ async function remuxAttempt(
     }
     if (pipedOutput.status === "rejected") throw pipedOutput.reason;
     if (pipedInput.status === "rejected") throw pipedInput.reason;
-    if (!size) throw new Error("Sandboxed FFmpeg produced an empty remuxed movie.");
+    if (!size || (capture && indexer.hasEmptyMediaTrack())) throw new Error("Sandboxed FFmpeg produced an empty remuxed movie.");
+    capture?.end(true);
     complete = true;
     return undefined;
   } finally {
     clearInterval(monitor);
     await checking;
+    if (!complete) capture?.end(false);
     source?.destroy();
     if (replay && !replay.locked) void replay.cancel().catch(() => {});
     try {

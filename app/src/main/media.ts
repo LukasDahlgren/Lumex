@@ -43,6 +43,7 @@ export {
 } from "./poster-search";
 
 export {
+  findOriginalLanguage,
   getMovieDescription,
   getPlaybackAudioLanguage,
   getShowDescription,

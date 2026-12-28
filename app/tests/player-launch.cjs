@@ -21,6 +21,7 @@ function fixture(t, options = {}) {
   const windowsPlayer = fakeWindowsPlayer(dist, {
     spawnError: options.spawnError,
     onCommand(command, record, request) {
+      options.onCommand?.(command, record);
       if (options.tracks && command[0] === "get_property" && command[1] === "track-list") {
         record.pipe.reply(request, options.tracks);
         return true;
@@ -305,7 +306,7 @@ test("macOS restoreSettings dispatches pre-track RPCs in parallel before startup
   assert.equal(settingsReady, 0);
   for (const finish of pending.splice(0)) finish();
   await until(() => settingsReady === 1);
-  assert.equal(subTrack, "auto");
+  assert.equal(subTrack, "no", "a movie in a language the viewer understands starts without its full subtitles");
 });
 
 test("reports player spawn failure", async (t) => {
@@ -335,6 +336,61 @@ test("embedded track numbers are verified once and preselected on the same file 
   assert.equal(settings.subtitle.version, "v2");
   f.player.stopAllPlayers();
   assert.deepEqual(await open("v2"), ["2", "4"]);
+});
+
+test("with nothing remembered, Lumex picks the tracks before the start and does not save them as a choice", async t => {
+  const settings = {};
+  const tracks = [
+    { type: "audio", id: 1, lang: "eng", codec: "truehd", default: true, selected: true, forced: false },
+    { type: "audio", id: 2, lang: "jpn", codec: "aac", "demux-channels": "stereo", forced: false },
+    { type: "audio", id: 3, lang: "jpn", codec: "flac", "demux-channels": "5.1(side)", forced: false },
+    { type: "sub", id: 1, lang: "eng", codec: "subrip", title: "Signs (Forced)", default: true, selected: true, forced: false },
+    { type: "sub", id: 2, lang: "eng", codec: "subrip", "hearing-impaired": true, forced: false },
+    { type: "sub", id: 3, lang: "eng", codec: "subrip", forced: false },
+  ];
+  const f = fixture(t, { settings, tracks });
+  const open = async (language, sub, aid) => {
+    const result = await f.player.launchPlayer("movie.mkv", "movie", "Movie", undefined, 0, language, [], undefined, undefined, "v1");
+    assert.ok(result.ok, result.error);
+    const proc = f.players.at(-1);
+    const released = c => c[1] === "user-data/lumex-settings-pending" && c[2] === false;
+    await until(() => proc.commands.some(released));
+    await turn();
+    const commands = proc.commands.splice(0);
+    const before = commands.slice(0, commands.findIndex(released));
+    assert.deepEqual(before.filter(c => c[0] === "script-message" && c[1] === "lumex-select-sub").map(c => c[2]), [sub]);
+    assert.deepEqual(before.filter(c => c[0] === "set_property" && c[1] === "aid").map(c => c[2]), aid);
+    for (const [name, data] of [["aid", aid[0] ?? "1"], ["user-data/lumex-sub", sub]]) proc.event({ event: "property-change", name, data });
+    return proc;
+  };
+  await open("en", "1", []); // Forced only, and mpv already plays the right audio.
+  const proc = await open("ja", "3", ["3"]);
+  await new Promise(resolve => setTimeout(resolve, 1700)); // Past the track-memory grace period.
+  proc.event({ event: "property-change", name: "sub-pos", data: 90 });
+  await until(() => settings.subPos === 90);
+  assert.ok(!settings.audio && !settings.subtitle, "automatic picks are not remembered");
+  proc.event({ event: "property-change", name: "user-data/lumex-sub", data: "2" });
+  await until(() => settings.subtitle);
+  assert.equal(settings.subtitle.id, 2, "the viewer's own pick is");
+});
+
+test("a sidecar the viewer picks while others still load stays on", async t => {
+  const subtitles = ["en", "sv"].map(lang => ({ url: `http://127.0.0.1:41234/stream/tok/Movie.${lang}.srt`, name: `Movie.${lang}.srt`, title: lang === "en" ? "English" : "Swedish", lang }));
+  for (const viewerPicks of [true, false]) {
+    const tracks = [{ type: "audio", id: 1, lang: "eng", codec: "ac3", selected: true }];
+    let added = 0;
+    const f = fixture(t, { settings: {}, tracks, onCommand(command, record) {
+      if (command[0] !== "sub-add") return;
+      added += 1;
+      tracks.push({ type: "sub", id: added, lang: command[4], title: command[3], codec: "subrip", external: true });
+      if (added === 1 && viewerPicks) record.event({ event: "property-change", name: "user-data/lumex-sub", data: "1" });
+    } });
+    assert.ok((await f.player.launchPlayer("http://127.0.0.1:41234/stream/tok/movie.mkv", "movie", "Movie", undefined, 0, "en", subtitles)).ok);
+    const picks = () => f.players[0].commands.filter(c => c[1] === "lumex-select-sub").map(c => c[2]);
+    await until(() => added === 2 && picks().length > 0);
+    assert.deepEqual(picks(), [viewerPicks ? "auto" : "no"]);
+    f.player.stopAllPlayers();
+  }
 });
 
 test("track startup leaves sidecars and unknown file versions to post-load matching", () => {

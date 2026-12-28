@@ -600,6 +600,103 @@ export interface DeepCleanQueueItem {
   job?: TransferJob;
 }
 
+/** What the user says an unrecognised track is. */
+export type TrackDecision = "original" | "en" | "sv" | "da" | "delete";
+/** The same for saved subtitles, where "delete" takes effect at once. */
+export type SubtitleDecision = Exclude<TrackDecision, "delete">;
+
+export interface MediaAiStatus {
+  url: string;
+  /** Where the address comes from; the environment variable cannot be changed in the app. */
+  source: "environment" | "setting" | "default";
+  online: boolean;
+  /** Such as "cuda" and "large-v3-turbo". */
+  device?: string;
+  model?: string;
+  error?: string;
+}
+
+export interface TrackReviewEntry {
+  type: "audio" | "sub";
+  ordinal: number;
+  /** Such as "Audio #4 · AC3 5.1". */
+  label: string;
+  /** "original": the track's language is known, but not whether it is the movie's original. */
+  reason: "language" | "original";
+  language?: string;
+  guesses: { name: string; prob: number }[];
+  speechSeconds?: number;
+  /** Labels of the playable clips; getTrackSnippet returns the audio by index. */
+  clips: string[];
+  sampleLines?: string[];
+  decision?: TrackDecision;
+}
+
+export interface TrackReviewMovie {
+  id: string;
+  path: string;
+  title: string;
+  originalLanguage?: string;
+  entries: TrackReviewEntry[];
+  otherTracks: string[];
+  /** Subtitles that become text files next to the movie, such as "2 PGS → SRT via OCR (English, Swedish)". */
+  convert: string[];
+  cleaning: boolean;
+}
+
+export interface TrackReadyMovie {
+  path: string;
+  title: string;
+  keep: string[];
+  drop: string[];
+  /** Subtitles that become text files next to the movie. */
+  convert: string[];
+  /** An estimate. */
+  savedBytes: number;
+  labelsOnly: boolean;
+  cleaning: boolean;
+}
+
+export interface TrackScanSummary {
+  checked: number;
+  clean: number;
+  ready: number;
+  review: number;
+  /** Not offered for trimming: their subtitles need the track AI service, which is offline. */
+  held: { title: string; subtitles: string[] }[];
+  /** Movies with unknown tracks that were skipped because the service was offline. */
+  waiting: number;
+  failed: { title: string; error: string }[];
+  cancelled: boolean;
+}
+
+/** Picture or styled subtitles of a cleaned movie whose language the user has to name. */
+export interface TrackSubtitleReview {
+  id: string;
+  title: string;
+  /** Such as "Subtitle #3 · Forced". */
+  label: string;
+  /** Such as "PGS OCR". */
+  badge: string;
+  guesses: { name: string; prob: number }[];
+  sampleLines?: string[];
+  /** Why the last try failed. */
+  error?: string;
+}
+
+export interface TrackReviewState {
+  subtitles: {
+    review: TrackSubtitleReview[];
+    /** Tracks that Lumex still has to convert. */
+    waiting: number;
+    /** The movie being worked on now. */
+    running?: { title: string; status: string };
+  };
+  scan: { running: boolean; done: number; total: number; current?: string; summary?: TrackScanSummary };
+  review: TrackReviewMovie[];
+  ready: TrackReadyMovie[];
+}
+
 export interface DeepCleanQueueState {
   idleOnly: boolean;
   /** Downloads may keep a temporary file to make their smaller copies from. */
@@ -1293,6 +1390,21 @@ export interface LumexBridge {
   moveDeepClean: (id: string, direction: "up" | "down" | "top") => Promise<{ ok: boolean; error?: string }>;
   setDeepCleanIdleOnly: (idleOnly: boolean) => Promise<{ ok: boolean; error?: string }>;
   setMovieCopyTempDisk: (tempDisk: boolean) => Promise<{ ok: boolean; error?: string }>;
+  getMediaAiStatus: () => Promise<MediaAiStatus>;
+  /** An empty address goes back to the default. */
+  setMediaAiUrl: (url: string) => Promise<{ ok: boolean; error?: string }>;
+  getTrackReview: () => Promise<TrackReviewState>;
+  /** Checks one movie, or every cloud movie. */
+  scanTracks: (relPath?: string) => Promise<{ ok: boolean; error?: string }>;
+  cancelTrackScan: () => Promise<{ ok: boolean }>;
+  getTrackSnippet: (id: string, type: "audio" | "sub", ordinal: number, index: number) => Promise<Uint8Array | null>;
+  decideTrack: (id: string, type: "audio" | "sub", ordinal: number, decision: TrackDecision | null) => Promise<{ ok: boolean; error?: string }>;
+  /** Converts and uploads the saved subtitles in this language, or deletes them. */
+  decideSubtitle: (id: string, decision: TrackDecision) => Promise<{ ok: boolean; error?: string }>;
+  dismissTrackReview: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  applyTrackReview: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  /** Cleans one ready movie, or all of them. */
+  cleanReadyTracks: (relPath?: string) => Promise<{ ok: boolean; queued: number; error?: string }>;
   getSubtitleAppearance: () => Promise<{ scale: number; yellow: boolean; background: boolean } | undefined>;
   setSubtitleAppearance: (value: { scale: number; yellow: boolean; background: boolean }) => Promise<{ ok: boolean; error?: string }>;
   getVideoQuality: () => Promise<{ high: boolean }>;
@@ -1343,6 +1455,11 @@ export interface OverlayTrack {
   selected?: boolean;
   default?: boolean;
   forced?: boolean;
+  /** The codec profile, which tells Atmos and DTS-HD MA apart. The macOS player does not report it or the flags below. */
+  profile?: string;
+  commentary?: boolean;
+  hearingImpaired?: boolean;
+  visualImpaired?: boolean;
   /** Loaded from a separate file, such as a sidecar subtitle. */
   external?: boolean;
 }

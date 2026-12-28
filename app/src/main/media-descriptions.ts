@@ -6,7 +6,7 @@ import { lookupCloudDescription, saveCloudDescription } from "./cloud-sync";
 import { ART_VERSION, MAX_ROLES, readCachedDescription, sanitizeDescription, writeCachedDescription } from "./description-cache";
 import { rememberEpisodeTitles } from "./episode-titles";
 import { getPosterEntry } from "./store";
-import { episodeForPath, makePosterKey } from "./media-title";
+import { episodeForPath, makePosterKey, resolveDisplay } from "./media-title";
 import { type ScoredPosterCandidate, searchImdbPosters } from "./poster-search";
 import {
   bestMovieTitleMatches,
@@ -418,6 +418,27 @@ export async function getMovieAudioLanguage(title: string, year: string, posterU
       new Promise<null>((resolve) => { timeout = setTimeout(resolve, 750, null); }),
     ]);
     return description?.details?.originalLanguage || readCachedDescription(key)?.details?.originalLanguage || "en";
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+/**
+ * The original language of a movie or episode, for deciding which tracks to keep. Unlike the playback
+ * lookups it never guesses: an unmatched title, no network or a slow answer is undefined.
+ */
+export async function findOriginalLanguage(relPath: string, timeoutMs = 5000): Promise<string | undefined> {
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const episode = episodeForPath(relPath);
+    const { title, year, poster } = resolveDisplay(relPath, relPath.slice(relPath.lastIndexOf("/") + 1));
+    const description = await Promise.race([
+      episode ? getShowDescription(episode.show, episode.showYear) : getMovieDescription(title, year, poster || undefined),
+      new Promise<null>((resolve) => { timeout = setTimeout(resolve, timeoutMs, null); }),
+    ]);
+    return description?.details?.originalLanguage || undefined;
+  } catch {
+    return undefined;
   } finally {
     clearTimeout(timeout);
   }

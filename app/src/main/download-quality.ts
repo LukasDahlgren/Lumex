@@ -54,14 +54,15 @@ export function downloadOutputBudget(streams: ValidatedRemuxStreams, quality: Do
   return { minimum: padded(1.05), preferred: padded(1.15) };
 }
 
-export function downloadAudioLanguages(streams: ValidatedRemuxStreams): string[] {
-  return streams.audio.flatMap((track, i) => track.language ? [`-metadata:s:a:${i}`, `language=${track.language}`] : []);
-}
-
 /** Phone copies are stereo: every phone and pair of headphones plays it, at a third of the size. */
 export function downloadAudioArgs(streams: ValidatedRemuxStreams, quality?: DownloadQuality): string[] {
   if (quality?.mp4) return ["-c:a", "aac", "-b:a", "160k", "-ac", "2"];
   return ["-c:a", "aac", "-b:a", streams.audio.some(a => (a.channels ?? 2) >= 6) ? "512k" : "192k"];
+}
+
+/** What downloadAudioArgs turns every track into, for naming the output. */
+export function downloadAudioOutput(quality?: DownloadQuality): { codec: string; channels?: number } {
+  return { codec: "aac", ...(quality?.mp4 ? { channels: 2 } : {}) };
 }
 
 /** Apple players only accept HEVC tagged hvc1, and MP4 has its own text subtitle format. */

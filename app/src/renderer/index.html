@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#000000" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: http://127.0.0.1:*; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self';" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: http://127.0.0.1:*; font-src 'self' data:; connect-src 'self'; media-src blob:; object-src 'none'; base-uri 'self';" />
   <title>Lumex</title>
   <link rel="icon" type="image/png" sizes="512x512" href="./icon.png" />
   <link rel="icon" type="image/x-icon" href="./icon.ico" />
@@ -21,6 +21,7 @@
   <script src="./setup-wizard.js" defer></script>
   <script src="./cloud-import.js" defer></script>
   <script src="./tv-settings.js" defer></script>
+  <script src="./track-settings.js" defer></script>
   <script src="./app/remote-host-status.js" defer></script>
   <script src="./remote-host-settings.js" defer></script>
   <script src="./app/sharing-elsewhere.js" defer></script>
@@ -621,6 +622,11 @@
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3z"/></svg>
             <span>Deep Clean</span>
           </button>
+          <button class="settings-nav-item" id="settingsTabTracks" type="button" role="tab" aria-selected="false" aria-controls="settingsPaneTracks" data-settings-tab="tracks" tabindex="-1">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9v6"/><path d="M8 6v12"/><path d="M12 3v18"/><path d="M16 7v10"/><path d="M20 10v4"/></svg>
+            <span>Tracks</span>
+            <span class="track-count" id="trackReviewBadge" hidden></span>
+          </button>
           <button class="settings-nav-item" id="settingsTabMovieSearch" type="button" role="tab" aria-selected="false" aria-controls="settingsPaneMovieSearch" data-settings-tab="movie-search" tabindex="-1">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
             <span>Movie search</span>
@@ -798,6 +804,75 @@
                 <span class="folder-hint">Smaller copies of URL and cloud imports are made during the download instead of downloading the movie again. This needs free space for the whole movie on this computer until its copies are done.</span>
               </span>
             </label>
+          </div>
+        </section>
+
+        <section class="settings-pane" id="settingsPaneTracks" role="tabpanel" aria-labelledby="settingsTabTracks" data-settings-pane="tracks" hidden>
+          <div class="settings-pane-head">
+            <h4>Tracks</h4>
+            <p>Remove audio and subtitles you don't use, and name the ones without a language.</p>
+          </div>
+          <div class="settings-group" id="trackReviewGroup" hidden>
+            <h5 class="settings-card-title" id="trackReviewTitle">Needs your review</h5>
+            <div class="track-review-list" id="trackReviewList"></div>
+          </div>
+          <div class="settings-group">
+            <h5 class="settings-card-title">Library</h5>
+            <div class="settings-card">
+              <div class="settings-card-row setup-settings-row">
+                <span class="settings-check-text">
+                  <strong id="trackScanTitle">Scan library tracks</strong>
+                  <span class="folder-hint" id="trackScanHint" role="status" aria-live="polite">Checks every cloud movie. Nothing changes until you choose to trim.</span>
+                </span>
+                <button class="btn" id="trackScanBtn" type="button">Scan</button>
+              </div>
+              <div class="settings-card-row" id="trackScanProgressRow" hidden>
+                <progress class="track-progress" id="trackScanProgress" max="1" value="0" aria-label="Track scan progress"></progress>
+              </div>
+              <div class="settings-card-row" id="trackSummaryRow" hidden>
+                <div class="track-summary" id="trackSummary"></div>
+              </div>
+              <div class="settings-card-row" id="trackSubtitleRow" hidden>
+                <span class="settings-check-text" role="status" aria-live="polite">
+                  <strong id="trackSubtitleTitle"></strong>
+                  <span class="folder-hint" id="trackSubtitleHint"></span>
+                </span>
+              </div>
+              <div class="settings-card-row setup-settings-row" id="trackReadyRow" hidden>
+                <span class="settings-check-text">
+                  <strong id="trackReadyTitle"></strong>
+                  <span class="folder-hint" id="trackReadyHint"></span>
+                </span>
+                <button class="btn btn-primary" id="trackCleanReadyBtn" type="button">Trim ready movies</button>
+              </div>
+              <div class="track-ready-list" id="trackReadyList" hidden></div>
+            </div>
+          </div>
+          <div class="settings-group">
+            <h5 class="settings-card-title">Local Track AI</h5>
+            <div class="settings-card">
+              <div class="settings-card-row setup-settings-row">
+                <div class="remote-host-status">
+                  <span class="remote-host-dot" id="mediaAiDot" aria-hidden="true"></span>
+                  <span class="settings-check-text" role="status" aria-live="polite">
+                    <strong id="mediaAiTitle">Checking…</strong>
+                    <span class="folder-hint" id="mediaAiMeta"></span>
+                  </span>
+                </div>
+                <button class="btn" id="mediaAiRefreshBtn" type="button">Refresh</button>
+              </div>
+              <div class="settings-card-row">
+                <label class="field">
+                  <span>Service address</span>
+                  <input id="mediaAiUrlInput" type="text" inputmode="url" maxlength="512" placeholder="http://127.0.0.1:8788" autocomplete="off" spellcheck="false" />
+                </label>
+                <p class="folder-error" id="mediaAiError" role="alert" hidden></p>
+                <div class="remote-host-connect-row">
+                  <button class="btn" id="mediaAiSaveBtn" type="button">Save address</button>
+                </div>
+                <p class="folder-hint">Listens to short clips and reads subtitle lines to find their language, and turns Blu-ray picture subtitles into text. Only this computer, your home network or Tailscale can be used. Without it, unknown tracks are always kept.</p>
+              </div>
+            </div>
           </div>
         </section>
 

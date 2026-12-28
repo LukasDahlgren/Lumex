@@ -6,6 +6,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { PassThrough, Writable } = require("node:stream");
 const { test } = require("node:test");
+const { trackServiceMock } = require("./helpers/track-service.cjs");
 
 const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
 const { createDeepCleanQueue } = require(path.join(dist, "main/deep-clean-queue.js"));
@@ -180,7 +181,7 @@ let nextId = 1; // Shared so objects from a "previous launch" never collide with
 function createWorld(t, { cloud = new Map(), dataDir } = {}) {
   dataDir ||= tempDir(t);
   const stamp = (size) => ({ ID: `id-${nextId++}`, Size: size, ModTime: "2026-01-01T00:00:00Z", MimeType: "video/x-matroska" });
-  const log = { remux: [], meta: [], deleted: [], moved: [], notifications: [], reads: [] };
+  const log = { remux: [], meta: [], deleted: [], moved: [], notifications: [], reads: [], languages: [], overrides: [], opened: 0, files: new Map() };
   const behaviors = { deep: [], clean: [] };
   const strip = (remote) => remote.replace(REMOTE, "");
 
@@ -198,6 +199,7 @@ function createWorld(t, { cloud = new Map(), dataDir } = {}) {
         log.moved.push([from, to]);
         if (!cloud.has(from) || cloud.has(to)) throw new Error("move refused");
         cloud.set(to, cloud.get(from));
+        log.files.set(to, log.files.get(from));
         cloud.delete(from);
       }
       done(null, "", "");
@@ -210,6 +212,7 @@ function createWorld(t, { cloud = new Map(), dataDir } = {}) {
     const proc = new EventEmitter();
     const name = strip(args[1]);
     let size = 0;
+    const chunks = [];
     proc.pid = 4242;
     proc.exitCode = null;
     proc.signalCode = null;
@@ -217,7 +220,7 @@ function createWorld(t, { cloud = new Map(), dataDir } = {}) {
     proc.stdout = new PassThrough();
     proc.stderr = new PassThrough();
     proc.stdin = new Writable({
-      write(chunk, _enc, cb) { size += chunk.length; cloud.set(name, { ...(cloud.get(name) || stamp(0)), Size: size }); cb(); },
+      write(chunk, _enc, cb) { size += chunk.length; chunks.push(chunk); log.files.set(name, Buffer.concat(chunks)); cloud.set(name, { ...(cloud.get(name) || stamp(0)), Size: size }); cb(); },
       final(cb) { cb(); setImmediate(() => { proc.exitCode = 0; proc.emit("exit", 0, null); proc.emit("close", 0, null); }); },
     });
     proc.kill = () => {
@@ -238,6 +241,7 @@ function createWorld(t, { cloud = new Map(), dataDir } = {}) {
   const mocks = {
     electron: { Notification: { isSupported: () => false } },
     "./tray": { resolveIconPath: () => null },
+    "./track-service": trackServiceMock(dataDir, async (options) => behaviors.detect?.(options), async () => behaviors.ocr),
     "node:child_process": { execFile, spawn },
     "./config": {
       REMOTE,
@@ -261,6 +265,9 @@ function createWorld(t, { cloud = new Map(), dataDir } = {}) {
       verifyRemoteFile: async (rel) => (cloud.has(rel) ? { status: "ok", info: { Path: rel, Name: path.basename(rel), ...cloud.get(rel) } } : { status: "missing" }),
     },
     "./store": {
+      getDriveLibraryEntry: (rel) => cloud.has(rel) ? { Path: rel, Name: path.basename(rel), ...cloud.get(rel) } : null,
+      isSanitizedDriveEntry: (rel, _size, _modTime, deepOnly) => Boolean(library.get(rel)?.sanitized) && (!deepOnly || library.get(rel).sanitized.mode === "reencode"),
+      getLibrarySnapshot: () => ({ files: [...cloud.keys()].filter((name) => !name.includes(".lumex-")).map((name) => ({ Path: name })) }),
       getSanitizedDrivePaths: (deepOnly) => [...library.entries()].filter(([, m]) => m.sanitized && (!deepOnly || m.sanitized.mode === "reencode")).map(([p]) => p),
       migrateMetaCachePath() {},
       renameLibraryItem() {},
@@ -269,6 +276,8 @@ function createWorld(t, { cloud = new Map(), dataDir } = {}) {
       upsertLibraryItem: (rel, opts) => ({ Path: rel, Name: path.basename(rel), Size: opts.size || 0, ModTime: opts.modTime || "", MimeType: opts.mimeType || "" }),
     },
     "./media": {
+      resolveDisplay: (rel) => ({ title: path.basename(rel, path.extname(rel)) }),
+      findOriginalLanguage: async () => "ja",
       parseFfprobeData: () => ({ duration: 10 }),
       runFfprobe: async () => JSON.stringify({ streams: [{ codec_type: "video" }], format: { duration: "10" } }),
       scheduleProbe() {},
@@ -276,13 +285,19 @@ function createWorld(t, { cloud = new Map(), dataDir } = {}) {
     "./cloud-sync": { renamePlayback() {} },
     "./player": { hasActivePlayers: () => false, renameActivePlayback() {} },
     "./url-pipe": {
-      openUrlForRamPipe: async (url, filename) => ({ filename, contentLength: 200, body: bytesBody(download) }),
+      openUrlForRamPipe: async (url, filename) => {
+        log.opened++;
+        return behaviors.refuse?.(log.opened) ? null : { filename, contentLength: 200, body: bytesBody(download) };
+      },
     },
     "./diagnostic-log": { diagnosticLog() {} },
     "./transfer-process": { setTransferProcessPaused: async () => {} },
     "./drive-activity": { recordDriveCounter() {} },
     "./remux": {
       async remuxToStream(input, consume, options) {
+        log.languages.push(options.originalLanguage);
+        log.overrides.push(options.trackOverrides);
+        if (behaviors.kept) options.onTracks?.(behaviors.kept);
         log.remux.push({ deepClean: options.deepClean === true, filename: input.filename, ...(options.quality ? { quality: options.quality } : {}) });
         const behavior = (options.deepClean ? behaviors.deep : behaviors.clean).shift();
         await behavior?.(input, consume, options);
@@ -308,7 +323,7 @@ function createWorld(t, { cloud = new Map(), dataDir } = {}) {
   const queueFile = path.join(dataDir, "deep-clean-queue.json");
   const finished = async (jobId) => until(async () => ["done", "error", "cancelled"].includes((await jobs.getMergedJobs())[jobId]?.status), `job ${jobId}`);
   const stages = () => [...cloud.keys()].filter((name) => name.includes(".lumex-"));
-  return { download, copies: mocks["./movie-copies"], jobs, cloud, log, behaviors, library, queueFile, dataDir, stamp, finished, stages };
+  return { reviews: mocks["./track-service"].getTrackReviews, download, copies: mocks["./movie-copies"], jobs, cloud, log, behaviors, library, queueFile, dataDir, stamp, finished, stages };
 }
 
 test("transfer cleans the container inline, marks Cleaned, then a queued Deep Clean swaps the movie recoverably", async (t) => {
@@ -340,6 +355,7 @@ test("a transfer makes the smaller copy from the original before Deep Clean repl
     url: "https://downloads.example/Movie.mp4", filename: "Movie.mp4", dest: "Films", deepClean: true, copies: ["1080p"] }));
   await until(() => log.remux.length === 3, "copy, then Deep Clean");
   await until(async () => (await jobs.getDeepCleanQueueState()).items.length === 0, "queue empty");
+  assert.deepEqual(log.languages, ["ja", "ja", "ja"], "the download, its copy and Deep Clean all know the original language");
   assert.deepEqual(log.remux.slice(1).map((run) => run.quality), [{ resolution: "1080p", videoKbps: 5000, mp4: true }, undefined]);
   const copy = "Films/.lumex-copy-1080p-Movie.mp4";
   assert.deepEqual(copies.getMovieCopies("Films/Movie.mkv").map(({ kind, path: file, size }) => [kind, file, size]), [["1080p", copy, 80]]);
@@ -658,4 +674,238 @@ test("a crash leaves no orphan: a staging object recorded in the queue is delete
   // The movie itself is gone, so the entry fails cleanly instead of touching anything.
   await until(async () => (await world.jobs.getDeepCleanQueueState()).items[0]?.state === "failed", "entry fails safely");
   assert.match((await world.jobs.getDeepCleanQueueState()).items[0].error, /not found/);
+});
+
+const streams = { video: [], audio: [
+  { ordinal: 0, language: "fre", codec: "ac3", channels: 6 }, { ordinal: 1, language: "eng", codec: "ac3", channels: 6 },
+  { ordinal: 2, codec: "ac3", channels: 6 },
+], subtitles: [{ ordinal: 0, language: "eng", codec: "subrip" }], duration: 100 };
+const keptTracks = { audio: [streams.audio[1], streams.audio[2]], subtitles: streams.subtitles, dropped: [{ type: "audio", ordinal: 0 }] };
+const reviewStore = (world) => new (require(path.join(dist, "main/track-review.js")).TrackReviewStore)(
+  path.join(world.dataDir, "track-review.json"), path.join(world.dataDir, "track-review-snippets"));
+
+test("an upload uses the languages found before it, and asks about the rest by their new track numbers", async (t) => {
+  const world = createWorld(t);
+  const { jobs, log, behaviors, finished, cloud } = world;
+  const file = path.join(world.dataDir, "Movie.mkv");
+  fs.writeFileSync(file, world.download);
+  behaviors.kept = keptTracks;
+  behaviors.detect = async ({ source, originalLanguage }) => {
+    assert.deepEqual([source.local, source.size, originalLanguage, log.remux.length], [true, world.download.length, "ja", 0], "checked before the transfer starts");
+    return { streams, detection: {
+      overrides: { audio: { 1: { lang: "en" } }, subtitles: {} }, failed: [],
+      uncertain: [{ type: "audio", ordinal: 2, guesses: [{ lang: "da", prob: 0.6 }], speechSeconds: 9, clips: [{ positionSec: 15, pcm: Buffer.alloc(64) }] }],
+    } };
+  };
+  const [jobId] = jobs.enqueueUploadFilesJobs({ paths: [file] });
+  await finished(jobId);
+  assert.match((await jobs.getMergedJobs())[jobId].log, /One track needs your review/);
+  assert.deepEqual(log.overrides, [{ audio: { 1: { lang: "en" } }, subtitles: {} }]);
+  const [item] = reviewStore(world).review;
+  assert.deepEqual([item.path, item.size, item.title, item.originalLanguage], ["Movie.mkv", cloud.get("Movie.mkv").Size, "Movie", "ja"]);
+  assert.deepEqual(item.entries.map(({ ordinal, guesses }) => [ordinal, guesses[0].lang]), [[1, "da"]]);
+});
+
+test("cleaning a scanned movie uses its choices, refuses a changed file, and keeps a Deep Clean marker", async (t) => {
+  const world = createWorld(t);
+  const { jobs, cloud, log, library, behaviors, finished } = world;
+  cloud.set("Movie.mkv", world.stamp(500));
+  library.set("Movie.mkv", { sanitized: { mode: "reencode" } });
+  behaviors.detect = () => assert.fail("the scan already checked this movie");
+  behaviors.kept = keptTracks;
+  const file = { path: "Movie.mkv", size: 500, modTime: "2026-01-01T00:00:00Z" };
+  const tracks = { originalLanguage: "en", trackOverrides: { audio: { 2: { drop: true } }, subtitles: {} } };
+  const changed = jobs.enqueueCleanMovieJob("Movie.mkv", false, undefined, { file: { ...file, size: 499 }, tracks });
+  assert.deepEqual([...jobs.cleaningPaths()], ["Movie.mkv"]);
+  await finished(changed);
+  assert.match((await jobs.getMergedJobs())[changed].log, /changed after its tracks were checked/);
+  assert.equal(log.remux.length, 0);
+  const jobId = jobs.enqueueCleanMovieJob("Movie.mkv", false, undefined, { file, tracks });
+  await finished(jobId);
+  assert.equal((await jobs.getMergedJobs())[jobId].status, "done", (await jobs.getMergedJobs())[jobId].log);
+  assert.deepEqual([log.languages, log.overrides], [["en"], [tracks.trackOverrides]]);
+  assert.equal(library.get("Movie.mkv").sanitized.mode, "reencode");
+  assert.equal(jobs.cleaningPaths().size, 0);
+});
+
+test("a download that was closed for a track check is opened again, even when its server hesitates", async (t) => {
+  const world = createWorld(t);
+  const { jobs, log, behaviors, cloud, finished } = world;
+  behaviors.detect = async ({ onStart }) => { await onStart(); return undefined; };
+  behaviors.refuse = (attempt) => attempt === 2;
+  const received = [];
+  behaviors.clean.push(async (input) => { received.push(await readAll(input.body)); });
+  const jobId = jobs.enqueueCopyUrlJob({ url: "https://downloads.example/Movie.mkv", filename: "Movie.mkv" });
+  await finished(jobId);
+  assert.equal((await jobs.getMergedJobs())[jobId].status, "done", (await jobs.getMergedJobs())[jobId].log);
+  assert.equal(log.opened, 3);
+  assert.deepEqual(received, [world.download], "the whole file, from its first byte");
+  assert.ok(cloud.has("Movie.mkv"));
+});
+
+// ---- picture and styled subtitles of a cleaned movie -------------------------
+
+const { buildSubtitleMkv, supCues } = require("./ffmpeg-fixtures.cjs");
+const SUP = fs.readFileSync(path.resolve(__dirname, "../fixtures/subtitles-en.sup"));
+const pgs = (ordinal, language, extra) => ({ ordinal, codec: "hdmv_pgs_subtitle", ...(language ? { language } : {}), ...extra });
+const srtOf = (text) => `1\n00:00:02,000 --> 00:00:04,500\n${text}\n`;
+const guessed = (lang, confident, extra) => ({ lang, confident, confidence: 1, topCandidates: [{ lang, prob: 0.64 }, { lang: "nb", prob: 0.31 }], forced: false, sdh: false, ...extra });
+
+/** The remux writes these tracks to the capture pipe, as the sandboxed worker does. */
+const capturing = (world, tracks, { complete = true } = {}) => {
+  world.behaviors.kept = { ...keptTracks, pgsSubtitles: tracks.filter(({ codec }) => codec !== "ass"), assSubtitles: tracks.filter(({ codec }) => codec === "ass") };
+  world.behaviors.clean.push(async (_input, _consume, options) => {
+    const sink = options.captureSubtitles(tracks);
+    const stream = buildSubtitleMkv(tracks.map(({ codec }) => codec === "ass"
+      ? { codecId: "S_TEXT/ASS", cues: [{ startMs: 1000, durationMs: 2000, text: "{\\i1}Hej{\\i0}\\Nmed dig" }, { startMs: 4000, durationMs: 900, text: "{\\p1}m 0 0 l 9 9{\\p0}" }] }
+      : { codecId: "S_HDMV/PGS", cues: supCues(SUP) }));
+    for (let at = 0; at < stream.length; at += 1000) sink.push(stream.subarray(at, at + 1000));
+    sink.end(complete);
+  });
+};
+const savedFiles = (world) => { try { return fs.readdirSync(path.join(world.dataDir, "track-review-snippets")); } catch { return []; } };
+const upload = async (world) => {
+  const file = path.join(world.dataDir, "Movie.mkv");
+  fs.writeFileSync(file, world.download);
+  const [jobId] = world.jobs.enqueueUploadFilesJobs({ paths: [file] });
+  await world.finished(jobId);
+  return (await world.jobs.getMergedJobs())[jobId];
+};
+const subtitleJobs = async (world) => Object.values(await world.jobs.getMergedJobs()).filter(({ kind }) => kind === "subtitles");
+const converted = (world) => until(async () => { const all = await subtitleJobs(world); return all.length && all.every(({ status }) => status !== "running"); }, "subtitle job");
+const sidecars = (world) => [...world.cloud.keys()].filter((name) => name.endsWith(".srt")).sort();
+const libraryFor = (world) => {
+  const { TrackLibrary } = require(path.join(dist, "main/track-library.js"));
+  return new TrackLibrary({ reviews: world.reviews, cleaning: () => new Set(), convertSubtitles: world.jobs.convertSavedSubtitles, subtitleProgress: world.jobs.subtitleProgress });
+};
+
+test("saved subtitles become text files after an upload: tagged ones at once, unknown ones after a short sample", async (t) => {
+  const world = createWorld(t);
+  world.cloud.set("Movie.en.srt", world.stamp(9));
+  capturing(world, [pgs(1, "eng"), pgs(2, "eng", { forced: true }), pgs(3), pgs(4), { ordinal: 5, codec: "ass", language: "dan" }]);
+  const asked = [];
+  // Track 3 turns out Swedish SDH, track 4 French.
+  world.behaviors.ocr = { ocrPgs: async ({ sup, ...request }) => {
+    assert.deepEqual(sup, SUP, "the service reads the same pictures the movie had");
+    asked.push(request);
+    const samples = asked.filter(({ maxCues }) => maxCues).length;
+    const lang = request.maxCues ? (samples === 1 ? "sv" : "fr") : request.langHint;
+    return { srt: srtOf(`Text in ${lang}`), lines: ["x"], cueCount: 900, detected: guessed(lang, true, { sdh: lang === "sv" }) };
+  } };
+  const job = await upload(world);
+  assert.equal(job.status, "done", job.log);
+  assert.match(job.log, /5 subtitle tracks are converted to text next/);
+  await converted(world);
+  assert.deepEqual(asked, [{ langHint: "en" }, { langHint: "en" }, { maxCues: 15 }, { langHint: "sv" }, { maxCues: 15 }], "French was dropped without reading all of it");
+  assert.deepEqual(sidecars(world), ["Movie.da.srt", "Movie.en.2.srt", "Movie.en.forced.srt", "Movie.en.srt", "Movie.sv.sdh.srt"]);
+  assert.equal(world.cloud.get("Movie.en.srt").Size, 9, "the user's own file is not replaced");
+  assert.equal(world.log.files.get("Movie.sv.sdh.srt").toString(), srtOf("Text in sv"));
+  assert.equal(world.log.files.get("Movie.da.srt").toString(), "1\n00:00:01,000 --> 00:00:03,000\nHej\nmed dig\n");
+  assert.deepEqual([savedFiles(world), world.stages(), reviewStore(world).subtitles], [[], [], []]);
+  assert.equal(world.log.remux.length, 1, "the movie was read once");
+});
+
+test("an unclear track waits for the user, whose answer converts it without a new clean", async (t) => {
+  const world = createWorld(t);
+  capturing(world, [pgs(1), pgs(2)]);
+  const asked = [];
+  world.behaviors.ocr = { ocrPgs: async ({ sup: _sup, ...request }) => {
+    asked.push(request);
+    return { srt: srtOf("Hej"), lines: ["Hej", "Hvad laver du?"], cueCount: 900, detected: guessed("da", false) };
+  } };
+  await upload(world);
+  await converted(world);
+  assert.match((await subtitleJobs(world))[0].log, /2 subtitle tracks need your review/);
+  assert.equal(savedFiles(world).length, 2);
+  const library = libraryFor(world);
+  const { review } = library.state().subtitles;
+  assert.deepEqual([review[0].title, review[0].label, review[0].badge, review[0].guesses, review[0].sampleLines],
+    ["Movie", "Subtitle #2", "PGS OCR", [{ name: "Danish", prob: 0.64 }, { name: "Norwegian", prob: 0.31 }], ["Hej", "Hvad laver du?"]]);
+  library.decideSubtitle(review[1].id, "delete");
+  assert.equal(savedFiles(world).length, 1, "deleting takes effect at once");
+  asked.length = 0;
+  library.decideSubtitle(review[0].id, "original");
+  assert.throws(() => library.decideSubtitle(review[0].id, "da"), /no longer in review/);
+  await until(() => sidecars(world).length === 1, "text file");
+  await converted(world);
+  assert.deepEqual([asked, sidecars(world)], [[{ langHint: "ja" }], ["Movie.ja.srt"]]);
+  assert.deepEqual([savedFiles(world), library.state().subtitles, world.log.remux.length], [[], { review: [], waiting: 0, running: undefined }, 1]);
+});
+
+test("without the service the subtitles stay saved, survive a restart, and are converted once it is back", async (t) => {
+  const { MediaAiError } = require(path.join(dist, "main/media-ai-client.js"));
+  const first = createWorld(t);
+  capturing(first, [pgs(1, "eng"), pgs(2, "swe")]);
+  // It goes away between its health check and the first track.
+  first.behaviors.ocr = { ocrPgs: async () => { throw new MediaAiError("gone", "offline"); } };
+  await upload(first);
+  await converted(first);
+  assert.match((await subtitleJobs(first))[0].log, /went offline/);
+  assert.deepEqual([savedFiles(first).length, sidecars(first), libraryFor(first).state().subtitles.waiting], [2, [], 2]);
+  first.jobs.stopAllJobs();
+
+  const second = createWorld(t, { cloud: first.cloud, dataDir: first.dataDir });
+  second.behaviors.ocr = { ocrPgs: async ({ langHint }) => {
+    if (langHint === "sv") throw new MediaAiError("too large", "rejected");
+    return { srt: srtOf("Hi"), lines: ["Hi"], cueCount: 3, detected: guessed(langHint, true) };
+  } };
+  second.jobs.startDeepCleanQueue();
+  await until(() => sidecars(second).length === 1, "resumed conversion");
+  await converted(second);
+  const { review, waiting } = libraryFor(second).state().subtitles;
+  assert.deepEqual([sidecars(second), waiting, review.map(({ error, guesses }) => [error, guesses[0].name])], [["Movie.en.srt"], 0, [["too large", "Swedish"]]]);
+  assert.equal(savedFiles(second).length, 1, "a track that failed is kept for another try");
+  second.jobs.dropDeepCleanMovie("Movie.mkv");
+  assert.deepEqual(savedFiles(second), [], "deleting the movie deletes it");
+});
+
+test("a trim never costs subtitles: it needs the service, and stops before replacing the movie when one cannot be saved", async (t) => {
+  const world = createWorld(t);
+  const { jobs, cloud } = world;
+  cloud.set("Movie.mkv", world.stamp(500));
+  const file = { path: "Movie.mkv", size: 500, modTime: "2026-01-01T00:00:00Z" };
+  const run = async () => {
+    const jobId = jobs.enqueueCleanMovieJob("Movie.mkv", false, undefined, { file, tracks: { originalLanguage: "en" }, needsOcr: true });
+    await world.finished(jobId);
+    return (await jobs.getMergedJobs())[jobId];
+  };
+  assert.match((await run()).log, /offline.*Nothing was changed/);
+  assert.equal(world.log.remux.length, 0);
+  world.behaviors.ocr = { ocrPgs: async () => ({ srt: srtOf("Hi"), lines: ["Hi"], cueCount: 3, detected: guessed("en", true) }) };
+  capturing(world, [pgs(1, "eng")], { complete: false });
+  assert.match((await run()).log, /Could not save.*Nothing was changed/);
+  assert.deepEqual([cloud.get("Movie.mkv").Size, savedFiles(world), world.stages()], [500, [], []]);
+  capturing(world, [pgs(1, "eng")]);
+  assert.equal((await run()).status, "done");
+  await until(() => sidecars(world).length === 1, "text file");
+  await converted(world);
+  assert.deepEqual([cloud.get("Movie.mkv").Size, sidecars(world), savedFiles(world)], [120, ["Movie.en.srt"], []]);
+});
+
+test("a source is deleted, or a movie replaced, only once every wanted subtitle is saved", async (t) => {
+  for (const complete of [true, false]) {
+    const world = createWorld(t);
+    capturing(world, [pgs(1, "eng")], { complete });
+    const file = path.join(world.dataDir, "Movie.mkv");
+    fs.writeFileSync(file, world.download);
+    const [jobId] = world.jobs.enqueueUploadFilesJobs({ paths: [file], move: true });
+    await world.finished(jobId);
+    const job = (await world.jobs.getMergedJobs())[jobId];
+    assert.equal(job.status, "done", job.log);
+    assert.equal(fs.existsSync(file), !complete, job.log);
+    if (!complete) assert.match(job.log, /could not be saved\. The original file was kept/);
+    assert.equal(savedFiles(world).length, complete ? 1 : 0);
+  }
+  // The same holds for trims that need no service, and when the list itself cannot be written.
+  for (const broken of [false, true]) {
+    const world = createWorld(t);
+    world.cloud.set("Movie.mkv", world.stamp(500));
+    capturing(world, [{ ordinal: 1, codec: "ass", language: "dan" }], { complete: broken });
+    if (broken) world.reviews().addSubtitles = () => { throw new Error("disk full"); };
+    const jobId = world.jobs.enqueueCleanMovieJob("Movie.mkv", false, undefined,
+      { file: { path: "Movie.mkv", size: 500, modTime: "2026-01-01T00:00:00Z" }, tracks: { originalLanguage: "en" } });
+    await world.finished(jobId);
+    assert.match((await world.jobs.getMergedJobs())[jobId].log, /Could not save.*Nothing was changed/);
+    assert.deepEqual([world.cloud.get("Movie.mkv").Size, savedFiles(world), world.stages()], [500, [], []]);
+  }
 });

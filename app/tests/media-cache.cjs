@@ -219,6 +219,7 @@ test("metadata reuses Railway and persists exact-version results without cloud m
       if (parent?.filename === path.join(dist, "main/jobs.js") || parent?.filename === path.join(dist, "main/jobs-clean-recovery.js")) {
         if (request === "electron") return { Notification: { isSupported: () => false } };
         if (request === "./tray") return { resolveIconPath: () => null };
+        if (request === "./media") return { ...media, findOriginalLanguage: async () => undefined };
         if (request === "./remux") return {
           async remuxToStream({ fileHandle }, consume, options) {
             steps.push(["remux"]);

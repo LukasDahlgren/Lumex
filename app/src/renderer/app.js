@@ -2882,6 +2882,7 @@ sharingCtl = window.LumexSharingPage?.init({
 }) || null;
 sharingCtl?.refreshNav();
 window.LumexRemoteHostSettings?.init({ $, lumex, showToast, loadLibrary });
+window.LumexTrackSettings?.init({ $, lumex, showToast });
 $("settingsOpenSharingBtn")?.addEventListener("click", () => {
   $("settingsDialog")?.close();
   openSharingPage();

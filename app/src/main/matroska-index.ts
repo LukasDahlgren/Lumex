@@ -39,7 +39,7 @@ const BLOCK_HEADER_BYTES = 16;
 const MAX_CUE_POINTS = 2_000_000;
 
 /** An EBML variable-length integer at `offset`: undefined when incomplete, null when invalid. */
-function readVint(data: Uint8Array, offset: number, keepMarker: boolean, maxLength: number):
+export function readVint(data: Uint8Array, offset: number, keepMarker: boolean, maxLength: number):
   { value: number; length: number; unknown: boolean } | undefined | null {
   if (offset >= data.length) return undefined;
   const first = data[offset];
@@ -61,14 +61,14 @@ function readVint(data: Uint8Array, offset: number, keepMarker: boolean, maxLeng
   return { value: unknown ? 0 : value, length, unknown };
 }
 
-function readUint(data: Uint8Array): number {
+export function readUint(data: Uint8Array): number {
   let value = 0;
   for (const byte of data) value = value * 256 + byte;
   return value;
 }
 
 /** Iterates the child elements of a fully buffered EBML body. */
-function* children(data: Uint8Array): Generator<{ id: number; body: Uint8Array }> {
+export function* children(data: Uint8Array): Generator<{ id: number; body: Uint8Array }> {
   for (let offset = 0; offset < data.length;) {
     const id = readVint(data, offset, true, 4);
     const size = id && readVint(data, offset + id.length, false, 8);
@@ -136,6 +136,8 @@ export class MatroskaStreamIndexer {
    * so a single line can be read without the rest of the file (matroska-subtitles.ts). */
   private subtitleTracks = new Set<number>();
   private firstTrack?: number;
+  private readonly mediaTracks = new Set<number>();
+  private readonly tracksWithData = new Set<number>();
   private cluster?: { position: number; dataStart: number; timestamp?: number; cued: Set<number> };
   private group?: { track?: number; time?: number; reference: boolean; start: number; duration?: number };
   private readonly cues: CuePoint[] = [];
@@ -205,6 +207,11 @@ export class MatroskaStreamIndexer {
       ])),
     ])));
     return ebmlElement(ID.Cues, Buffer.concat(points));
+  }
+
+  /** True when a video or audio track the header lists never got any data. */
+  hasEmptyMediaTrack(): boolean {
+    return !this.stopped && [...this.mediaTracks].some((track) => !this.tracksWithData.has(track));
   }
 
   private stop(reason: "failed" | "indexed"): void {
@@ -315,6 +322,7 @@ export class MatroskaStreamIndexer {
       if (number === undefined) continue;
       this.firstTrack ??= number;
       if (type === 1) this.videoTracks.add(number);
+      if (type === 1 || type === 2) this.mediaTracks.add(number);
       if (type === 0x11) this.subtitleTracks.add(number);
     }
   }
@@ -323,6 +331,7 @@ export class MatroskaStreamIndexer {
   private readBlock(body: Uint8Array): { track: number; time: number; flagsAt: number } | undefined {
     const track = readVint(body, 0, false, 8);
     if (!track || track.length + 3 > body.length || this.cluster?.timestamp === undefined) return undefined;
+    this.tracksWithData.add(track.value);
     const relative = Buffer.from(body.buffer, body.byteOffset, body.byteLength).readInt16BE(track.length);
     return { track: track.value, time: Math.max(0, this.cluster.timestamp + relative), flagsAt: track.length + 2 };
   }
@@ -355,8 +364,7 @@ export class MatroskaStreamIndexer {
 }
 
 /** Passes a streamed Matroska file through unchanged and appends the index it is missing. */
-export function appendMatroskaIndex(body: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> {
-  const indexer = new MatroskaStreamIndexer();
+export function appendMatroskaIndex(body: ReadableStream<Uint8Array>, indexer = new MatroskaStreamIndexer()): ReadableStream<Uint8Array> {
   return body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
     transform(chunk, controller) {
       indexer.push(chunk);
@@ -397,9 +405,9 @@ export function reserveMatroskaIndex(
   body: ReadableStream<Uint8Array>,
   cuesAt: number,
   onOutcome?: (outcome: ReservedIndexOutcome, fillerBytes: number) => void,
+  indexer = new MatroskaStreamIndexer(),
 ): ReadableStream<Uint8Array> {
   const reader = body.getReader();
-  const indexer = new MatroskaStreamIndexer();
   let head: Buffer | undefined = Buffer.alloc(0);
   let reserved = false;
   let emitted = 0;

@@ -12,6 +12,7 @@ import { registerLibraryIpcHandlers } from "./ipc/library";
 import { choosePlaybackStart, registerPlaybackIpcHandlers } from "./ipc/playback";
 import { registerRemoteHostIpcHandlers } from "./ipc/remote-host";
 import { registerSharingIpcHandlers, type SharingController } from "./ipc/sharing";
+import { registerTracksIpcHandlers } from "./ipc/tracks";
 import { registerTransfersIpcHandlers } from "./ipc/transfers";
 
 export function isAllowedRendererUrl(
@@ -125,5 +126,6 @@ export function registerIpcHandlers(
   registerDiscoverIpcHandlers(ctx);
   registerPlaybackIpcHandlers(ctx);
   registerTransfersIpcHandlers(ctx);
+  registerTracksIpcHandlers(ctx);
   return { sharing };
 }

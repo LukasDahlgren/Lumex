@@ -1,4 +1,5 @@
 const path = require("node:path");
+const zlib = require("node:zlib");
 
 const DEV_VIDEO_FIXTURE = path.resolve(__dirname, "../fixtures/development-60s.mp4");
 
@@ -62,7 +63,7 @@ const ASS_HEADER = [
 
 /**
  * Build a minimal valid Matroska container with subtitle tracks (S_TEXT/UTF8, S_TEXT/ASS, S_TEXT/WEBVTT)
- * so tests can mux subtitle fixtures with our minimal FFmpeg without srt/webvtt demuxers or ass encoder.
+ * and pictures (S_HDMV/PGS, whose cues carry `data`), so tests can mux subtitle fixtures with our minimal FFmpeg without srt/webvtt demuxers or ass encoder.
  */
 function buildSubtitleMkv(tracks) {
   const header = ebmlMaster(
@@ -90,6 +91,8 @@ function buildSubtitleMkv(tracks) {
       ebmlText("86", track.codecId),
     ];
     if (track.language) children.push(ebmlText("22b59c", track.language));
+    // zlib content compression, which mkvmerge applies to PGS by default.
+    if (track.compressed) children.push(ebmlMaster("6d80", ebmlMaster("6240", ebmlMaster("5034", ebmlUint("4254", 0)))));
     if (track.title) children.push(ebmlText("536e", track.title));
     if (track.codecId === "S_TEXT/ASS") {
       children.push(ebmlEl("63a2", Buffer.from(ASS_HEADER, "utf8")));
@@ -100,12 +103,12 @@ function buildSubtitleMkv(tracks) {
   const allCues = [];
   tracks.forEach((track, index) => {
     for (const cue of track.cues) {
-      allCues.push({ trackNum: index + 1, codecId: track.codecId, ...cue });
+      allCues.push({ trackNum: index + 1, codecId: track.codecId, compressed: track.compressed, ...cue });
     }
   });
   allCues.sort((a, b) => a.startMs - b.startMs);
   for (const cue of allCues) {
-    const payload = cue.codecId === "S_TEXT/ASS"
+    const payload = cue.data ? (cue.compressed ? zlib.deflateSync(cue.data) : cue.data) : cue.codecId === "S_TEXT/ASS"
       ? Buffer.from(`0,0,Default,,0,0,0,,${cue.text}`, "utf8")
       : cue.codecId === "D_WEBVTT/SUBTITLES"
         ? Buffer.from(`\n\n${cue.text}`, "utf8")
@@ -114,7 +117,7 @@ function buildSubtitleMkv(tracks) {
     const blockGroup = ebmlMaster(
       "a0",
       ebmlEl("a1", Buffer.concat([blockHeader, payload])),
-      ebmlUint("9b", cue.durationMs),
+      ...(cue.durationMs ? [ebmlUint("9b", cue.durationMs)] : []),
     );
     clusters.push(ebmlMaster("1f43b675", ebmlUint("e7", cue.startMs), blockGroup));
   }
@@ -152,6 +155,19 @@ function buildPcmMkv({ seconds, channels = 6, sampleRate = 48000, blockMs = 100 
   return Buffer.concat([header, ebmlMaster("18538067", info, ebmlMaster("1654ae6b", track), ...clusters)]);
 }
 
+/** The display sets of a `.sup` file, as a Matroska muxer stores them. */
+function supCues(sup) {
+  const cues = [];
+  let parts = [];
+  for (let at = 0; at + 13 <= sup.length;) {
+    const end = at + 13 + sup.readUInt16BE(at + 11);
+    parts.push(sup.subarray(at + 10, end));
+    if (sup[at + 10] === 0x80) { cues.push({ startMs: sup.readUInt32BE(at + 2) / 90, data: Buffer.concat(parts) }); parts = []; }
+    at = end;
+  }
+  return cues;
+}
+
 /** x265 options for a 10-bit HDR10 fixture with ST 2086 mastering display and content light level SEI. */
 const HDR10_X265_PARAMS = "hdr10=1:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:" +
   "master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,50):max-cll=1000,400";
@@ -163,4 +179,5 @@ module.exports = {
   VP8_BLACK_16X16_FRAME,
   TRAILING_MOOV_SUB_MP4,
   buildSubtitleMkv,
+  supCues,
 };

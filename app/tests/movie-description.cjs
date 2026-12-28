@@ -16,7 +16,7 @@ config.getDescriptionCachePath = () => path.join(root, `description-${cacheFile}
 test.beforeEach(() => { cacheFile++; });
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
 const { getMovieDescription, searchPosters } = require("../dist/main/media");
-const { getMovieAudioLanguage } = require("../dist/main/media-descriptions");
+const { findOriginalLanguage, getMovieAudioLanguage } = require("../dist/main/media-descriptions");
 const { ART_VERSION, sanitizeDescription } = require("../dist/main/description-cache");
 
 const sith = {
@@ -283,6 +283,12 @@ test("a fetched description is written to the on-disk cache", async (t) => {
 test("audio defaults to English when the movie has no original language metadata", async (t) => {
   mockProviders(t);
   assert.equal(await getMovieAudioLanguage("Unknown audio language", ""), "en");
+});
+
+test("choosing tracks to keep never guesses the original language", async (t) => {
+  mockProviders(t);
+  assert.equal(await findOriginalLanguage("Movies/Unknown original language.mkv"), undefined);
+  assert.equal(await findOriginalLanguage("Movies/Second Backdrop Film (2011).mkv"), "fr");
 });
 
 test("a shared Railway description skips TMDB, and a malformed one is ignored", async (t) => {

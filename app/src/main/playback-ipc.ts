@@ -23,6 +23,10 @@ export function parseMpvTrackList(raw: unknown): OverlayTrack[] {
     if (typeof rec.selected === "boolean") track.selected = rec.selected;
     if (typeof rec.default === "boolean") track.default = rec.default;
     if (typeof rec.forced === "boolean") track.forced = rec.forced;
+    if (typeof rec["codec-profile"] === "string" && rec["codec-profile"].trim()) track.profile = rec["codec-profile"].slice(0, 80);
+    if (rec.commentary === true) track.commentary = true;
+    if (rec["hearing-impaired"] === true) track.hearingImpaired = true;
+    if (rec["visual-impaired"] === true) track.visualImpaired = true;
     if (rec.external === true) track.external = true;
     out.push(track);
   }

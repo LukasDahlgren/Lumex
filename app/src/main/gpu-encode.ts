@@ -2,7 +2,7 @@ import { subtitleBurnInFilterGraph } from "./subtitle-burn";
 import { DOWNLOAD_PROGRESS_ARGS, watchDownloadProgress, type ConversionListener } from "./download-progress";
 import type { DownloadQuality, TransferJob } from "../shared/types";
 import {
-  canDecodeDownloadInHardware, downloadAudioArgs, downloadAudioLanguages, downloadDimensions, downloadFilter, MP4_CODEC_ARGS, MP4_PIPE_ARGS,
+  canDecodeDownloadInHardware, downloadAudioArgs, downloadAudioOutput, downloadDimensions, downloadFilter, MP4_CODEC_ARGS, MP4_PIPE_ARGS,
 } from "./download-quality";
 import { spawn, type ChildProcess } from "node:child_process";
 import { Readable, Transform, type Writable } from "node:stream";
@@ -12,6 +12,7 @@ import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { prepareWindowsMediaSandbox } from "./windows-media-sandbox";
 import { launchNvdecTool, launchRemuxTool, PROBE_PREFIX_BYTES, REMUX_ALLOCATION_ARGS, REMUX_FORMATS, type ValidatedRemuxStreams } from "./remux-input";
 import { inspectVideoStream, ENCODED_HEADER_TIMEOUT_MS } from "./media-safety";
+import { buildTrackRemuxArgs } from "./track-policy";
 import { pumpStreamWithRamBuffer } from "./url-pipe";
 import { REMUX_STALL_MS } from "./remux-resources";
 import { diagnosticLog } from "./diagnostic-log";
@@ -482,6 +483,7 @@ export function startGpuPipeline(spec: GpuPipelineSpec): GpuPipeline {
 
 export async function encodeWithGpu(opts: {
   bin: string; streams: ValidatedRemuxStreams; local?: FileHandle;
+  originalLanguage?: string;
   quality?: DownloadQuality;
   probePrefix?: Buffer;
   onDownloadDecoder?: (decoder: DownloadDecoder) => void;
@@ -529,8 +531,9 @@ async function runGpuPipeline(opts: Parameters<typeof encodeWithGpu>[0]): Promis
   const sidecar = streams.audio.length + streams.subtitles.length > 0;
   const v = streams.video[0];
   const { color, filter: colorFilter } = gpuColorArgs(v);
-  const languages = streams.subtitles.flatMap((s, i) => s.language ? [`-metadata:s:s:${i}`, `language=${s.language}`] : []);
-  if (opts.quality) languages.push(...downloadAudioLanguages(streams));
+  const { mapArgs, metadataArgs } = buildTrackRemuxArgs({
+    ...streams, originalLanguage: opts.originalLanguage, audioOutput: downloadAudioOutput(opts.quality),
+  });
   const maxFrames = Math.ceil((streams.duration! + 5) * fps);
   const sideCommon = ["-nostdin", "-v", "error", "-xerror", ...REMUX_ALLOCATION_ARGS, "-max_streams", "128", "-threads", "2"];
   let lastOutput = performance.now();
@@ -563,10 +566,9 @@ async function runGpuPipeline(opts: Parameters<typeof encodeWithGpu>[0]): Promis
       sourceArgs: nvdec ? [...windowsVideoDemuxArgs(streams, opts.quality), "pipe:1"]
         : [...windowsVideoDecodeArgs(streams, opts.quality, Boolean(opts.local), false), "pipe:1"],
       nvdecArgs: nvdec ? [...windowsVideoDecodeArgs(streams, opts.quality, false, true), "pipe:1"] : undefined,
-      sidecarArgs: sidecar ? [...streams.audio.flatMap(a => ["-map", `0:a:${a.ordinal}`]),
-        ...streams.subtitles.flatMap(s => ["-map", `0:s:${s.ordinal}`]),
+      sidecarArgs: sidecar ? [...mapArgs,
         ...downloadAudioArgs(streams, opts.quality), "-c:s", "srt",
-        "-map_metadata", "-1", "-map_chapters", "-1", ...languages,
+        "-map_metadata", "-1", "-map_chapters", "-1", ...metadataArgs,
         "-max_interleave_delta", "100000",
         "-cluster_time_limit", "100", "-flush_packets", "1", "-f", "matroska", "pipe:3"] : undefined,
       encoderArgs: [...sideCommon, "-protocol_whitelist", "pipe", "-format_whitelist", "rawvideo",
@@ -580,7 +582,7 @@ async function runGpuPipeline(opts: Parameters<typeof encodeWithGpu>[0]): Promis
       muxerArgs: [...sideCommon, ...inputArgs, "-i", "pipe:0",
         ...(sidecar ? [...sidecarInputArgs, "-i", "pipe:3"] : []), "-map", "0:v:0",
         ...(sidecar ? [...streams.audio.flatMap((_a, i) => ["-map", `1:a:${i}`]), ...streams.subtitles.flatMap((_s, i) => ["-map", `1:s:${i}`])] : []),
-        "-c", "copy", ...(opts.quality?.mp4 ? MP4_CODEC_ARGS : []), "-map_metadata", "-1", "-map_metadata:s", "-1", "-map_chapters", "-1", ...languages,
+        "-c", "copy", ...(opts.quality?.mp4 ? MP4_CODEC_ARGS : []), "-map_metadata", "-1", "-map_metadata:s", "-1", "-map_chapters", "-1", ...metadataArgs,
         "-metadata", `DURATION=${streams.duration!.toFixed(9)}`, "-max_interleave_delta", "100000",
         ...(opts.quality?.mp4 ? MP4_PIPE_ARGS : ["-cluster_time_limit", "1000", "-flush_packets", "1", "-f", "matroska"]), "pipe:1"],
     });

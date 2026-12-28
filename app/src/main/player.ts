@@ -29,6 +29,7 @@ import type { HelperStatus } from "./native-mac-player";
 import { createResumeAnchor, getResumePoint, getResumeStart } from "./resume-position";
 import { readSubtitleAppearance, saveSubtitleAppearance, SUBTITLE_STYLE_ARGS, type SubtitleAppearance } from "./subtitle-appearance";
 import { SUBTITLE_POSITION_MAX } from "./subtitle-position";
+import { selectDefaultAudioTrack, selectDefaultSubtitleTrack } from "./track-policy";
 import { readPlaybackVolume, savePlaybackVolume } from "./playback-volume";
 import { HIGH_QUALITY_OPTIONS, readHighQualityVideo, saveHighQualityVideo } from "./video-picture";
 import { debugLaunchArgs, readDebugOptions } from "./video-debug-options";
@@ -643,6 +644,9 @@ function trackPlayback(
   const sidecarByTitle = new Map(subtitles.map((sub) => [sub.title.toLowerCase(), sub.name]));
   const knownTracks = (): KnownTrack[] => tracks.map((t) => t.type === "sub" && t.external && t.title
     ? { ...t, externalName: sidecarByTitle.get(t.title.toLowerCase()) } : t);
+  const policyTracks = (type: OverlayTrack["type"]) => tracks.filter((t) => t.type === type)
+    // mpv reports every flag; only a raised one says more than the title.
+    .map((t) => ({ ...t, language: t.lang, forced: t.forced || undefined }));
   const setTracks = (list: OverlayTrack[]) => {
     tracks = list;
     for (const check of [...trackWaiters]) check();
@@ -692,6 +696,21 @@ function trackPlayback(
   // Track choices are remembered from this time on, compared with the last values seen.
   let trackMemoryFrom = Infinity;
   const seenTrack: { audio?: string; sub?: string } = {};
+  // Tracks Lumex picked itself, until the player reports them: they are not the viewer's choice.
+  // `from` is what the player had picked, which it may still report first.
+  const automaticTrack: Partial<Record<"audio" | "sub", { id: string; from: string }>> = {};
+  const selectAutomatically = async (type: "audio" | "sub", id: string) => {
+    const from = tracks.find((t) => t.type === type && t.selected)?.id.toString() ?? "no";
+    if (seenTrack[type] !== id) automaticTrack[type] = { id, from };
+    await setTrack(type, id);
+  };
+  // "auto" leaves mpv's own pick alone when the movie has no subtitles to choose from.
+  const defaultSubtitle = (): string => {
+    const subs = policyTracks("sub");
+    if (!subs.length) return "auto";
+    const choice = selectDefaultSubtitleTrack(subs, audioLanguage);
+    return choice === "no" ? "no" : String(choice.id);
+  };
   // The subtitle size and style the player shows; the viewer's changes in its menu are saved for every movie.
   let seenStyle: SubtitleAppearance | undefined;
   const setTrack = async (type: "audio" | "sub", id: string) => {
@@ -795,10 +814,15 @@ function trackPlayback(
       });
       if (!observing) return;
       // A remembered audio track that is gone leaves the language preference (alang) in charge.
-      const audio = resolveTrackChoice(knownTracks(), "audio", settings.audio);
+      // With nothing remembered, Lumex picks: mpv would follow the default flags set by whoever made the file.
+      const audio = settings.audio ? resolveTrackChoice(knownTracks(), "audio", settings.audio)
+        : selectDefaultAudioTrack(policyTracks("audio"), audioLanguage)?.id.toString();
       // Switching tracks drops the buffered media, so skip it when mpv already picked this track.
       const selectedAudio = tracks.find((t) => t.type === "audio" && t.selected);
-      if (audio !== undefined && (!selectedAudio || String(selectedAudio.id) !== audio)) await setTrack("audio", audio);
+      if (audio !== undefined && (!selectedAudio || String(selectedAudio.id) !== audio)) {
+        await (settings.audio ? setTrack : selectAutomatically)("audio", audio);
+      }
+      const automaticSubtitle = !settings.subtitle && !settings.subtitleTrack;
       // Windows: sidecars below may take seconds to download; they no longer hold the movie's start.
       // macOS keeps holding through the subtitle restore: its player reads sidecars directly from the
       // loopback stream, and switching to a subtitle track after the start refetches media while the
@@ -808,9 +832,9 @@ function trackPlayback(
       // hold; after the release it would freeze the picture that has just started (about 1 s on Drive).
       let restoredSid: string | undefined;
       if (!macHelper && !settings.subtitle?.external) {
-        const early = resolveTrackChoice(knownTracks(), "sub", settings.subtitle);
+        const early = automaticSubtitle ? defaultSubtitle() : resolveTrackChoice(knownTracks(), "sub", settings.subtitle);
         if (early !== undefined && early !== "auto") {
-          await setTrack("sub", early);
+          await (automaticSubtitle ? selectAutomatically : setTrack)("sub", early);
           restoredSid = early;
         }
         if (!observing) return;
@@ -825,10 +849,13 @@ function trackPlayback(
       }
       if (!observing) return;
       const legacy = settings.subtitleTrack;
-      const sid = resolveTrackChoice(knownTracks(), "sub", settings.subtitle)
+      // The movie may already be running while sidecars load; a subtitle picked meanwhile stays.
+      const viewerChose = !macHelper && automaticSubtitle && !automaticTrack.sub &&
+        seenTrack.sub !== undefined && seenTrack.sub !== (restoredSid ?? "no");
+      const sid = automaticSubtitle ? (viewerChose ? "auto" : defaultSubtitle()) : resolveTrackChoice(knownTracks(), "sub", settings.subtitle)
         ?? (!settings.subtitle && legacy && (legacy === "no" || tracks.some((t) => t.type === "sub" && String(t.id) === legacy)) ? legacy : "auto");
       // Setting sid also resets a choice a reused player carried over from the previous movie.
-      if (sid !== restoredSid) await setTrack("sub", sid);
+      if (sid !== restoredSid) await (automaticSubtitle && sid !== "auto" ? selectAutomatically : setTrack)("sub", sid);
       // Validate old settings against the actual track list once before trusting their
       // numbers at startup. Never bind a sidecar to an embedded slot.
       if (observing && relPath && version) {
@@ -873,6 +900,9 @@ function trackPlayback(
     for (const [type, id] of [["audio", status.audioTrack], ["sub", status.subtitleTrack]] as const) {
       if (id === undefined || id === seenTrack[type]) continue;
       seenTrack[type] = id;
+      const automatic = automaticTrack[type];
+      if (automatic && id !== automatic.from) automaticTrack[type] = undefined;
+      if (automatic?.id === id) continue;
       changed.push([type, id]);
     }
     const target = settingsPath();

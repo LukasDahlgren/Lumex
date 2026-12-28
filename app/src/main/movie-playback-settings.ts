@@ -5,6 +5,7 @@ import { getDataDir } from "./config";
 import { writeJsonAtomicOrThrow } from "./json-file";
 import { isSharedPath, queueSync, TRACK_NAMES_ENDPOINT } from "./sync-events";
 import type { OverlayTrack } from "../shared/types";
+import { isGeneratedTitle } from "./track-policy";
 import { SUBTITLE_POSITION_MAX, SUBTITLE_POSITION_MIN } from "./subtitle-position";
 
 /** A track from mpv's list; a sidecar subtitle also carries the name of the file it came from. */
@@ -204,6 +205,13 @@ export function resolveTrackChoice(tracks: readonly KnownTrack[], type: OverlayT
   if (exact) return String(exact.id);
   for (const key of ["title", "codec", "channels"] as const) {
     if (!choice[key]) continue;
+    // Deep Clean renames "English · TrueHD 7.1" to "English · AAC 7.1"; the format below tells such tracks apart.
+    if (key === "title" && type === "audio" && isGeneratedTitle(type, choice)) {
+      const plain = candidates.filter((t) => !t.title || isGeneratedTitle(type, t));
+      if (!plain.length) return undefined;
+      candidates = plain;
+      continue;
+    }
     const narrowed = candidates.filter((t) => t[key] === choice[key]);
     if (narrowed.length) candidates = narrowed;
     else if (key === "title") return undefined; // A differently titled track is a different track (e.g. commentary).
@@ -220,7 +228,7 @@ export function resolveTrackChoice(tracks: readonly KnownTrack[], type: OverlayT
  * Tracks with the same description are told apart by their order. External tracks that are not
  * Lumex's sidecars have no key.
  */
-function trackKeys(tracks: readonly KnownTrack[]): Map<KnownTrack, string> {
+function trackKeys(tracks: readonly KnownTrack[], ignoreGeneratedTitles = false): Map<KnownTrack, string> {
   const seen = new Map<string, number>();
   const keys = new Map<KnownTrack, string>();
   for (const track of tracks) {
@@ -230,7 +238,7 @@ function trackKeys(tracks: readonly KnownTrack[]): Map<KnownTrack, string> {
       track.type,
       ["und", "mul", "zxx"].includes(lang) ? "" : lang,
       // The players cut long titles at slightly different places.
-      (track.title ?? "").replace(/[\p{Cc}\s]+/gu, " ").trim().slice(0, 140),
+      (ignoreGeneratedTitles && isGeneratedTitle(track.type, { title: track.title, language: track.lang }) ? "" : track.title ?? "").replace(/[\p{Cc}\s]+/gu, " ").trim().slice(0, 140),
       track.codec ?? "",
       Boolean(track.forced),
     ]);
@@ -241,13 +249,21 @@ function trackKeys(tracks: readonly KnownTrack[]): Map<KnownTrack, string> {
   return keys;
 }
 
+/** Finds a track's name. One given before cleaning wrote a title to the track is found without that title. */
+function trackNameFinder(tracks: readonly KnownTrack[], names: readonly TrackName[]): (track: KnownTrack) => TrackName | undefined {
+  const byKey = new Map(names.map((entry) => [entry.key, entry]));
+  const keys = trackKeys(tracks);
+  const untitled = trackKeys(tracks, true);
+  return (track) => byKey.get(keys.get(track) ?? "") ?? byKey.get(untitled.get(track) ?? "");
+}
+
 /** The tracks of the open movie that have a name. */
 export function resolveTrackNames(tracks: readonly KnownTrack[], names: readonly TrackName[] | undefined): NamedTrack[] {
   if (!names?.length) return [];
-  const byKey = new Map(names.map((entry) => [entry.key, entry.name]));
+  const find = trackNameFinder(tracks, names);
   const out: NamedTrack[] = [];
-  for (const [track, key] of trackKeys(tracks)) {
-    const name = byKey.get(key);
+  for (const track of tracks) {
+    const name = find(track)?.name;
     if (name) out.push({ type: track.type, id: track.id, name });
   }
   return out;
@@ -321,7 +337,7 @@ export function saveTrackName(movie: string, tracks: readonly KnownTrack[], type
   const all = readAll();
   const previous = validMovieSettings(Object.hasOwn(all, movie) ? all[movie] : undefined);
   const names = previous.trackNames ?? [];
-  const old = names.find((entry) => entry.key === key);
+  const old = trackNameFinder(tracks, names)(track);
   if ((old?.name ?? "") === name) return;
   // The newest rename wins on every computer, also when another one's clock runs ahead of this one's.
   const updatedAt = new Date(Math.max(Date.now(), old ? Date.parse(old.updatedAt) + 1 : 0)).toISOString();
