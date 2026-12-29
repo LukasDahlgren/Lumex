@@ -1,5 +1,5 @@
 /** Turns live sharing activity into the menu bar panel's view. Pure, so it can be tested without Electron. */
-import type { DlnaState, SharingActivity, SharingActivityClient, TransferJob } from "../shared/types";
+import type { BrowserAccessMode, DlnaState, SharingActivity, SharingActivityClient, TransferJob } from "../shared/types";
 import type { WebShareState } from "../shared/web-share-protocol";
 import { WEB_SHARE_BROWSER_DEFAULTS } from "../shared/web-share-browser";
 import { normalizeMac } from "./lan-mac";
@@ -23,6 +23,8 @@ export interface SharingPanelInput {
   busy: ReadonlySet<SharingPanelSwitch>;
   movie: (relPath: string) => PanelMovie | null;
   limit: SharingLimit;
+  /** Who can reach browser access on this computer ("tailscale" or "public"), when known. */
+  accessMode?: BrowserAccessMode;
   /** What this computer is reading from the cloud drive right now. */
   driveBitsPerSecond: number;
 }
@@ -133,6 +135,7 @@ export function buildSharingPanelState(input: SharingPanelInput): HostSharing {
       conversions: activity.browser?.totals.activeTranscodes ?? 0,
       maxConversions: activity.browser?.limits.maxTranscodes ?? WEB_SHARE_BROWSER_DEFAULTS.maxTranscodes,
     },
+    ...(input.accessMode === "tailscale" || input.accessMode === "public" ? { accessMode: input.accessMode } : {}),
     ...(publicUrl ? { publicUrl } : {}),
   };
 }
@@ -180,10 +183,11 @@ function parseMacs(raw: unknown): string[] {
  * The parts of a report that came after its first version, within the sync server's limits. A host uses it
  * on what it sends too: the server refuses a whole report for one bad field.
  */
-export function parseHostDetails(raw: unknown): Pick<HostSharing, "pairingCode" | "pending" | "limit" | "health" | "publicUrl" | "macs"> {
+export function parseHostDetails(raw: unknown): Pick<HostSharing, "pairingCode" | "pending" | "limit" | "health" | "accessMode" | "publicUrl" | "macs"> {
   const state = record(raw);
   const limit = parseSharingLimit(state.limit);
   const health = parseHealth(state.health);
+  const accessMode = state.accessMode === "tailscale" || state.accessMode === "public" ? state.accessMode : undefined;
   const publicUrl = httpsUrl(state.publicUrl);
   const macs = parseMacs(state.macs);
   return {
@@ -193,6 +197,7 @@ export function parseHostDetails(raw: unknown): Pick<HostSharing, "pairingCode" 
       .map((d) => ({ ip: text(d.ip), name: [...text(d.name)].slice(0, 100).join("") || `TV at ${text(d.ip)}` })),
     ...(limit ? { limit } : {}),
     ...(health ? { health } : {}),
+    ...(accessMode ? { accessMode } : {}),
     ...(publicUrl ? { publicUrl } : {}),
     ...(macs.length ? { macs } : {}),
   };
@@ -321,7 +326,7 @@ export function buildPanelTransfers(jobs: Record<string, TransferJob>): SharingP
 /** Whether one computer may ask this of another. The rest is only for the panel's own Mac. */
 export function isHostAction(action: SharingPanelAction | null): action is HostAction {
   return action?.type === "switch" || action?.type === "stop-stream" || action?.type === "answer-tv" || action?.type === "set-limit" ||
-    action?.type === "wake";
+    action?.type === "set-access-mode" || action?.type === "wake";
 }
 
 /** The panel is its own page, so what it sends is checked before anything acts on it. */
@@ -346,6 +351,8 @@ export function parseSharingPanelAction(raw: unknown): SharingPanelAction | null
       const limit = parseSharingLimit(a);
       return limit && { type: "set-limit", ...limit };
     }
+    case "set-access-mode":
+      return a.mode === "tailscale" || a.mode === "public" ? { type: "set-access-mode", mode: a.mode } : null;
     case "choose-computer":
       return typeof a.id === "string" && (a.id === "" || DEVICE_ID_RE.test(a.id)) ? { type: "choose-computer", id: a.id } : null;
     case "forget-host":

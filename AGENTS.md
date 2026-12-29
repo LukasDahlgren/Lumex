@@ -20,6 +20,11 @@ When the user says one of these names (with or without the `@`), they mean that 
 
 - Read [design.md](design.md) before changing UI, styling, layout, or branding. Keep it short: update it only for theme-level changes (tokens, colors, global interaction rules), never to document individual features or screens.
 
+# Remote control and Fleet
+
+- Lumex decides what can be controlled remotely: the list is `HostAction` in `app/src/shared/sharing-panel.ts`. The macOS menu bar panel and Fleet (the user's home dashboard, a separate repo) are remotes for it. Everything else stays in Lumex.
+- Add an action only if the user would be stuck without it, away from this computer with only a phone. Lumex stores the setting and does the work; a remote only asks and shows the result.
+
 # Playback development
 
 - Run `npm run test:stream` from `app/` for streaming, range, and cache regression tests. Use a local media fixture for routine player and UI smoke tests.

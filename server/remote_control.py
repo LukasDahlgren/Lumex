@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS remote_commands (
 DeviceId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
 PlaybackId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{8,128}$")]
 SwitchName = Literal["browser", "tv", "dlna"]
+AccessMode = Literal["tailscale", "public"]
 Seconds = Annotated[float, Field(ge=0, le=10**7)]
 OCTET = r"(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])"
 LanIp = Annotated[str, Field(pattern=rf"^(?:10\.{OCTET}|172\.(?:1[6-9]|2[0-9]|3[01])|192\.168)\.{OCTET}\.{OCTET}$")]
@@ -96,6 +97,7 @@ class HostState(BaseModel):
     pending: list[PendingTv] | None = Field(default=None, max_length=20)
     limit: SharingLimit | None = None
     health: Health | None = None
+    accessMode: AccessMode | None = None
     publicUrl: str | None = Field(default=None, max_length=300, pattern=r"^https://\S+$")
     macs: list[Mac] | None = Field(default=None, max_length=4)
 
@@ -131,6 +133,12 @@ class SetLimitAction(SharingLimit):
     type: Literal["set-limit"]
 
 
+class SetAccessModeAction(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    type: Literal["set-access-mode"]
+    mode: AccessMode
+
+
 class WakeAction(BaseModel):
     """Asks a computer that is on to wake another one on its network."""
     model_config = ConfigDict(extra="forbid")
@@ -140,7 +148,10 @@ class WakeAction(BaseModel):
 
 class CommandRequest(BaseModel):
     deviceId: DeviceId
-    action: Annotated[SwitchAction | StopStreamAction | AnswerTvAction | SetLimitAction | WakeAction, Field(discriminator="type")]
+    action: Annotated[
+        SwitchAction | StopStreamAction | AnswerTvAction | SetLimitAction | SetAccessModeAction | WakeAction,
+        Field(discriminator="type"),
+    ]
 
 
 class HostRemoval(BaseModel):

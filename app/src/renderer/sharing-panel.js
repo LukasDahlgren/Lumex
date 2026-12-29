@@ -5,13 +5,14 @@
 const api = window.lumexPanel;
 const $ = (id) => document.getElementById(id);
 const switches = [...document.querySelectorAll("[data-switch]")];
-const serviceChips = Object.fromEntries([...document.querySelectorAll("[data-service]")].map((node) => [node.dataset.service, node]));
 const HINTS = Object.fromEntries(switches.map((el) => [el.dataset.switch, el.querySelector("[data-hint]").textContent]));
 const COPIED_MS = 1500;
 /** The arrow keys change a slider one step at a time, so wait for the last one before asking the host. */
 const SLIDER_SETTLE_MS = 400;
 const MAX_VISIBLE_TRANSFERS = 5;
 const LIMIT_RESOLUTIONS = [[0, "Same as the movie"], [1080, "1080p"], [720, "720p"]];
+const ACCESS_MODES = [["tailscale", "Tailscale only"], ["public", "Public"]];
+const ACCESS_HINTS = { tailscale: "Only devices on your Tailscale network", public: "Anyone with the viewer password" };
 /** The slider works like the one in the app's Sharing settings: the far right is the original, 0 here. */
 const SLIDER_ORIGINAL = 201;
 /** Whether the resolution was opened or closed by hand. Until then it is open only while one is set. */
@@ -353,7 +354,6 @@ $("limitResolutionToggle").addEventListener("click", () => {
 });
 
 function statusText(host) {
-  if (host.online) return "Online";
   if (!host.lastSeenAt) return "Not reachable";
   const seen = new Date(host.lastSeenAt);
   const date = seen.toDateString() === new Date().toDateString() ? "" : `${seen.toLocaleDateString(undefined, { month: "short", day: "numeric" })} `;
@@ -366,35 +366,25 @@ function healthText({ health, streams }) {
   return `Reading from Drive ${formatRate(health.driveBitsPerSecond)}${conversions}`;
 }
 
-function renderServices(state, shown) {
-  const showChips = Boolean(state.host?.online);
-  $("services").hidden = !showChips;
-  if (!showChips) return;
-  for (const name of ["browser", "tv", "dlna"]) {
-    const chip = serviceChips[name];
-    if (!chip) continue;
-    const sw = state.switches[name];
-    const busy = Boolean(pendingAction(`switch:${name}`)) || sw.busy;
-    chip.classList.toggle("is-on", Boolean(shown[name]) && !sw.error);
-    chip.classList.toggle("is-error", Boolean(sw.error));
-    chip.classList.toggle("is-busy", busy);
-  }
-  setText($("serviceTvLabel"), shown.tv && state.pairingCode ? `TV · ${state.pairingCode}` : "TV");
+/** What is active inside the folded TV section. The pairing code comes first so it is never cut off. */
+function tvSummary(state, shown) {
+  const { maxBitrateMbps, maxResolution } = pendingAction("set-limit") ?? state.limit ?? {};
+  return [
+    !shown.tv && !shown.dlna && "Off",
+    shown.tv && (state.pairingCode ? `TV on, code ${state.pairingCode}` : "TV on"),
+    shown.dlna && "DLNA on",
+    maxBitrateMbps && `${maxBitrateMbps} Mbps`,
+    maxResolution && `${maxResolution}p`,
+  ].filter(Boolean).join(" · ");
 }
 
-/** A host's controls fold away at the end of the panel. This Mac's own are always open, near the top. */
+/** Browser access is always in view. The TV and phone controls fold away at the end of the panel. */
 function renderSettings(state) {
-  const settings = $("settings");
   const local = !state.host;
-  settings.hidden = !local && !state.host.online;
-  if (settings.classList.contains("is-local") !== local) {
-    settings.classList.toggle("is-local", local);
-    (local ? $("pending") : $("bottom")).before(settings);
-  }
-  $("localSettingsHead").hidden = !local;
-  $("settingsToggle").hidden = local;
-  $("settingsBody").hidden = !local && $("settingsToggle").getAttribute("aria-expanded") !== "true";
+  $("browserSection").hidden = $("settings").hidden = !local && !state.host.online;
 
+  const pendingAccess = pendingAction("set-access-mode");
+  const accessMode = pendingAccess?.mode ?? state.accessMode;
   const shown = {};
   for (const node of switches) {
     const name = node.dataset.switch;
@@ -403,17 +393,27 @@ function renderSettings(state) {
     node.setAttribute("aria-checked", String(on));
     setBusy(node, Boolean(pending) || state.switches[name].busy);
     const code = name === "tv" && on && state.pairingCode;
-    setText(node.querySelector("[data-hint]"), code ? `Pairing code ${state.pairingCode}` : HINTS[name]);
+    const access = name === "browser" && ACCESS_HINTS[accessMode];
+    setText(node.querySelector("[data-hint]"), code ? `Pairing code ${state.pairingCode}` : access || HINTS[name]);
   }
-  const code = shown.tv && state.pairingCode ? `, code ${state.pairingCode}` : "";
-  setText($("settingsSummary"), `Browser ${shown.browser ? "on" : "off"}, TV ${shown.tv ? "on" : "off"}${code}`);
-  renderServices(state, shown);
+  setText($("settingsSummary"), tvSummary(state, shown));
 
-  $("limit").hidden = !state.limit;
-  $("limitMissing").hidden = local || Boolean(state.limit);
+  $("accessMode").hidden = !accessMode;
+  if (accessMode) {
+    renderRadios(
+      $("accessModeChoices"),
+      ACCESS_MODES.map(([value, label]) => ({ key: value, label, action: { type: "set-access-mode", mode: value } })),
+      accessMode,
+      pendingAccess,
+    );
+  }
+
+  const sendsToTv = shown.tv || shown.dlna;
+  $("limit").hidden = !state.limit || !sendsToTv;
+  $("limitMissing").hidden = local || Boolean(state.limit) || !sendsToTv;
   if (state.limit) renderLimit(state.limit);
   else dropDraft();
-  setText($("limitNote"), `Also for browsers set to Auto. ${local ? "This Mac" : "The host"} converts movies above it, one at a time.`);
+  setText($("limitNote"), `The TV app and browsers set to Auto follow it too. ${local ? "This Mac" : "The host"} converts movies above it, one at a time.`);
   $("copyLink").hidden = !state.publicUrl;
   setText($("copyLink"), copied ? "Copied" : "Copy browser link");
   setBusy($("copyLink"), Boolean(pendingAction("copy-link")));
@@ -445,11 +445,12 @@ function render(state) {
   const { host } = state;
   const offline = Boolean(host) && !host.online;
   const hasSwitcher = state.computers.length > 0;
-  setText($("title"), host?.name || (hasSwitcher ? "This Mac" : "Sharing"));
-  $("status").hidden = !host;
-  $("status").classList.toggle("is-online", !offline);
-  setText($("status"), host ? statusText(host) : "");
-  setText($("totalRate"), state.streams.length ? formatRate(state.bitsPerSecond) : "");
+  // The switcher already names the computer and shows whether it is online.
+  setText($("title"), host?.name || "Sharing");
+  $("title").hidden = hasSwitcher;
+  $("status").hidden = !offline;
+  setText($("status"), offline ? statusText(host) : "");
+  $("headRow").hidden = hasSwitcher && !offline;
 
   const choosing = pendingAction("choose-computer");
   $("computers").hidden = !hasSwitcher;
@@ -474,7 +475,7 @@ function render(state) {
   $("streamsSection").hidden = offline;
   $("streamsHead").hidden = offline || !state.streams.length;
   if (state.streams.length) {
-    setText($("streamsMeta"), state.streams.length === 1 ? "1 stream" : `${state.streams.length} streams`);
+    setText($("streamsMeta"), `${state.streams.length === 1 ? "1 stream" : `${state.streams.length} streams`} · ${formatRate(state.bitsPerSecond)}`);
     syncRows($("streams"), state.streams, (s) => s.id, createStreamRow, updateStreamRow);
   } else if (!$("streams").querySelector(".sp-empty")) {
     $("streams").replaceChildren(el("p", "sp-empty", "Nobody is watching right now."));
@@ -522,7 +523,7 @@ for (const node of document.querySelectorAll("[data-action]")) {
     else void act({ type });
   });
 }
-for (const id of ["computers", "limitResolutionChoices"]) initRadioGroup($(id));
+for (const id of ["computers", "accessModeChoices", "limitResolutionChoices"]) initRadioGroup($(id));
 
 $("settingsToggle").addEventListener("click", () => {
   const open = $("settingsToggle").getAttribute("aria-expanded") !== "true";

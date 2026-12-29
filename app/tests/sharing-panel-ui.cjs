@@ -120,13 +120,11 @@ async function open(state) {
   return { document, env, $, radio, checked, hidden, drag, release, slider };
 }
 
-test("an online host shows its name, service chips, streams with posters, health, and folded settings", async () => {
+test("an online host shows browser access, streams with posters, health, and folded TV settings", async () => {
   const { document, env, $, hidden } = await open(hosted({
     streams: [STREAM], bitsPerSecond: 8e6, health: { driveBitsPerSecond: 42e6, conversions: 1, maxConversions: 1 },
   }));
-  assert.deepEqual([$("title").textContent, $("status").textContent, $("totalRate").textContent], ["TEST-PC", "Online", "8.0 Mbps"]);
-  assert.equal($("services").hidden, false);
-  assert.equal($("serviceTvLabel").textContent, "TV · 123456");
+  assert.deepEqual([hidden("headRow"), $("streamsMeta").textContent], [[true], "1 stream · 8.0 Mbps"], "the switcher already names the host");
   assert.equal($("health").textContent, "Reading from Drive 42.0 Mbps · 1 of 1 conversions in use");
   const { poster } = $("streams").children[0]._parts;
   assert.equal(poster.hidden, true, "no empty frame while a poster loads");
@@ -134,10 +132,12 @@ test("an online host shows its name, service chips, streams with posters, health
   assert.deepEqual([poster.hidden, poster.src], [false, "data:image/jpeg;base64,AA"]);
   assert.equal($("openSharing").textContent, "This Mac's sharing");
   assert.deepEqual(
-    hidden("computers", "offline", "transfers", "pending", "streamsSection", "streamsHead", "settings", "settingsToggle", "settingsBody"),
-    [false, true, true, true, false, false, false, false, true],
+    hidden("computers", "offline", "transfers", "pending", "streamsSection", "streamsHead", "browserSection", "copyLink", "settings", "settingsBody"),
+    [false, true, true, true, false, false, false, false, false, true],
   );
-  assert.equal($("settingsSummary").textContent, "Browser on, TV on, code 123456");
+  assert.equal($("settingsSummary").textContent, "TV on, code 123456");
+  const inside = (id, name) => $(id).querySelectorAll("[data-switch]").some((n) => n.dataset.switch === name);
+  assert.deepEqual(["browser", "tv", "dlna"].map((name) => [inside("browserSection", name), inside("settingsBody", name)]), [[true, false], [false, true], [false, true]]);
 
   $("panel").scrollHeight = 600;
   $("settingsToggle").click();
@@ -167,7 +167,7 @@ test("an offline host keeps transfers visible and lets you switch to This Mac or
   }));
   assert.equal($("status").textContent, `Not reachable, last seen ${time(seen)}`);
   assert.equal($("offlineMessage").textContent, "Lumex isn't answering on TEST-PC. It may be off or asleep.");
-  assert.deepEqual(hidden("offline", "services", "transfers", "streamsSection", "health", "settings"), [false, true, false, true, true, true]);
+  assert.deepEqual(hidden("offline", "headRow", "status", "transfers", "browserSection", "streamsSection", "health", "settings"), [false, false, false, false, true, true, true, true]);
   assert.equal($("transfersMeta").textContent, "1 active · 10.0 MB/s");
   assert.equal($("transfersList").children[0]._parts.stat.textContent, "42%");
   assert.equal($("transfersList").children[0]._parts.meta.textContent, "Upload · 10.0 MB/s · 2m left");
@@ -181,14 +181,28 @@ test("an offline host keeps transfers visible and lets you switch to This Mac or
   assert.deepEqual(env.sent, [[{ type: "choose-computer", id: "" }, "pc"], [{ type: "forget-host" }, "pc"]]);
 });
 
-test("without a host the panel is about this Mac, with its switches open at the top", async () => {
+test("without a host the panel is about this Mac, with the same layout", async () => {
   const { env, $, hidden } = await open(local());
   assert.deepEqual([$("title").textContent, $("openSharing").textContent], ["Sharing", "Sharing settings"]);
-  assert.deepEqual(hidden("computers", "status", "services", "localSettingsHead", "settingsToggle", "settingsBody", "limit", "copyLink"), [true, true, true, false, true, false, true, true]);
-  const order = () => $("panel").children.map((n) => n.id).filter((id) => ["settings", "streamsSection", "bottom"].includes(id));
-  assert.deepEqual(order(), ["settings", "streamsSection", "bottom"]);
-  env.push(hosted());
-  assert.deepEqual([order(), $("settingsBody").hidden], [["streamsSection", "settings", "bottom"], true]);
+  assert.deepEqual(hidden("computers", "headRow", "title", "status", "browserSection", "settings", "settingsBody", "limit", "limitMissing", "copyLink"), [true, false, false, true, false, false, true, true, true, true]);
+  assert.equal($("settingsSummary").textContent, "Off");
+  env.push(local({ switches: { browser: OFF, tv: OFF, dlna: ON }, limit: { maxBitrateMbps: 20, maxResolution: 1080 } }));
+  assert.equal($("settingsSummary").textContent, "DLNA on · 20 Mbps · 1080p");
+  assert.equal($("limit").hidden, false);
+  env.push(local({ limit: { maxBitrateMbps: 20, maxResolution: 0 } }));
+  assert.deepEqual([$("limit").hidden, $("settingsSummary").textContent], [true, "Off · 20 Mbps"], "no slider without a TV service, but a set limit stays visible");
+});
+
+test("browser access says who can connect", async () => {
+  const { env, $, radio, checked, hidden } = await open(hosted());
+  const hint = () => $("browserSection").querySelector("[data-hint]").textContent;
+  assert.deepEqual([hidden("accessMode"), hint()], [[true], "Watch from any browser"], "a host that does not report it");
+  env.push(hosted({ accessMode: "tailscale" }));
+  assert.deepEqual([hidden("accessMode"), checked("accessModeChoices"), hint()], [[false], ["Tailscale only"], "Only devices on your Tailscale network"]);
+  radio("accessModeChoices", "Public").click();
+  assert.equal(hint(), "Anyone with the viewer password");
+  assert.deepEqual(env.sent, [[{ type: "set-access-mode", mode: "public" }, "pc"]]);
+  await settle();
 });
 
 test("transfers section formats paused, queued, remote device, and overflow count", async () => {
@@ -259,6 +273,8 @@ test("a host that cannot report its limit says what to update", async () => {
   env.push(hosted());
   assert.deepEqual(hidden("limit", "limitMissing"), [false, true]);
   assert.match($("limitNote").textContent, /browsers set to Auto/);
+  env.push(hosted({ limit: undefined, switches: { browser: ON, tv: OFF, dlna: OFF } }));
+  assert.deepEqual(hidden("limit", "limitMissing"), [true, true]);
 });
 
 test("the other controls send their action for the computer shown", async () => {
@@ -269,7 +285,7 @@ test("the other controls send their action for the computer shown", async () => 
   const take = async () => { await settle(); return env.sent.splice(0).map(([action, computer]) => { assert.equal(computer, "pc"); return action; }); };
   $("pending").children[0]._buttons[1].click();
   assert.deepEqual(await take(), [{ type: "answer-tv", ip: "192.0.2.7", decision: "remember" }]);
-  document.querySelectorAll("[data-switch]")[1].click();
+  document.querySelectorAll("[data-switch]").find((n) => n.dataset.switch === "tv").click();
   assert.deepEqual(await take(), [{ type: "switch", name: "tv", on: false }]);
   $("copyLink").click();
   assert.deepEqual(await take(), [{ type: "copy-link" }]);

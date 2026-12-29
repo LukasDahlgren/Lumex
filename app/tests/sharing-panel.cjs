@@ -79,6 +79,7 @@ test("only well-formed panel actions are accepted", () => {
     { type: "switch", name: "dlna", on: true }, { type: "stop-stream", playbackId: "playback-1" },
     { type: "answer-tv", ip: "192.168.1.9", decision: "block" }, { type: "quit" },
     { type: "set-limit", maxBitrateMbps: 0, maxResolution: 1080 }, { type: "set-limit", maxBitrateMbps: 8, maxResolution: 0 },
+    { type: "set-access-mode", mode: "tailscale" }, { type: "set-access-mode", mode: "public" },
     { type: "forget-host" }, { type: "copy-link" },
   ]) assert.deepEqual(parseSharingPanelAction({ ...ok, extra: 1 }), ok);
   for (const bad of [
@@ -86,6 +87,7 @@ test("only well-formed panel actions are accepted", () => {
     { type: "stop-stream", playbackId: "../x" }, { type: "answer-tv", ip: "192.168.1.9", decision: "remove" },
     { type: "answer-tv", ip: "8.8.8.8", decision: "block" },
     { type: "set-limit", maxBitrateMbps: 201, maxResolution: 0 }, { type: "set-limit", maxBitrateMbps: "20", maxResolution: 0 }, { type: "set-limit", maxBitrateMbps: 20 },
+    { type: "set-access-mode", mode: "lan" }, { type: "set-access-mode", mode: true }, { type: "set-access-mode" },
   ]) assert.equal(parseSharingPanelAction(bad), null);
 });
 

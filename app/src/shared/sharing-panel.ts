@@ -1,5 +1,5 @@
 /** What the macOS menu bar sharing panel shows, and the few things it may ask the main process to do. */
-import type { SharingDelivery } from "./types";
+import type { BrowserAccessMode, SharingDelivery } from "./types";
 
 export type SharingPanelSwitch = "browser" | "tv" | "dlna";
 
@@ -26,7 +26,7 @@ export interface SharingPanelStream {
   playbackId?: string;
 }
 
-/** The quality limit a host puts on converted streams: the TV app, DLNA and every browser left on Auto. 0 is no limit. */
+/** The quality limit a host puts on converted streams: DLNA, and every TV app and browser left on Auto. 0 is no limit. */
 export interface SharingLimit {
   maxBitrateMbps: number;
   maxResolution: 0 | 720 | 1080;
@@ -44,6 +44,8 @@ export interface HostSharing {
   /** Absent when the host runs an older Lumex, like the fields below. */
   limit?: SharingLimit;
   health?: { driveBitsPerSecond: number; conversions: number; maxConversions: number };
+  /** Who can reach browser access ("tailscale" or "public"), when the host's gateway reports it. */
+  accessMode?: BrowserAccessMode;
   /** The https address of browser access, while it is on. */
   publicUrl?: string;
   /** Network hardware addresses, so another computer at home can wake this one. */
@@ -96,6 +98,7 @@ export type HostAction =
   | { type: "stop-stream"; playbackId: string }
   | { type: "answer-tv"; ip: string; decision: "allow-once" | "remember" | "block" }
   | ({ type: "set-limit" } & SharingLimit)
+  | { type: "set-access-mode"; mode: BrowserAccessMode }
   /** Wake a sleeping computer on the host's network. */
   | { type: "wake"; macs: string[] };
 

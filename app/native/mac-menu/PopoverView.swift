@@ -32,6 +32,7 @@ struct SharingPopoverView: View {
     var onPreferredHeightChange: ((CGFloat) -> Void)? = nil
 
     @Namespace private var computerTabs
+    @Namespace private var accessModeTabs
     @Namespace private var resolutionTabs
     @ViewState private var bodyHeight: CGFloat = 0
     @ViewState private var footerHeight: CGFloat = 42
@@ -101,20 +102,14 @@ struct SharingPopoverView: View {
                 transfersSection
             }
 
-            if isLocal {
-                settingsSection(local: true)
-            }
-
             if !isOffline && !store.state.pending.isEmpty {
                 pendingSection
             }
 
             if !isOffline {
+                browserSection
                 streamsSection
-            }
-
-            if !isLocal && !isOffline {
-                settingsSection(local: false)
+                tvSection
             }
         }
     }
@@ -123,41 +118,28 @@ struct SharingPopoverView: View {
 
     private var headerSection: some View {
         let state = store.state
-        let title = state.host?.name ?? (state.computers.isEmpty ? "Sharing" : "This Mac")
         return VStack(alignment: .leading, spacing: 8) {
             if !state.computers.isEmpty {
                 computerSwitcher(state.computers)
             }
 
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(.system(size: 14, weight: .semibold))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    if let host = state.host {
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(host.online ? Theme.green : Theme.yellow)
-                                .frame(width: 6, height: 6)
-                            Text(PanelFormat.hostStatus(host))
-                                .font(Theme.sub)
-                                .foregroundStyle(Theme.text2)
-                                .lineLimit(1)
-                        }
-                    }
-                }
-                Spacer(minLength: 4)
-                if !state.streams.isEmpty {
-                    Text(PanelFormat.rate(state.bitsPerSecond))
-                        .font(Theme.mono)
-                        .monospacedDigit()
-                        .foregroundStyle(Theme.text2)
-                }
+            // The switcher already names the computer and shows whether it is online.
+            if state.computers.isEmpty {
+                Text(state.host?.name ?? "Sharing")
+                    .font(.system(size: 14, weight: .semibold))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
             }
-
-            if let host = state.host, host.online {
-                serviceChipsRow
+            if let host = state.host, !host.online {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(Theme.yellow)
+                        .frame(width: 6, height: 6)
+                    Text(PanelFormat.hostStatus(host))
+                        .font(Theme.sub)
+                        .foregroundStyle(Theme.text2)
+                        .lineLimit(1)
+                }
             }
         }
         .padding(.horizontal, 14)
@@ -205,45 +187,6 @@ struct SharingPopoverView: View {
         .padding(2)
         .background(Color.white.opacity(0.05), in: .capsule)
         .animation(.tabSwitch(reduceMotion: reduceMotion), value: selected)
-    }
-
-    private var serviceChipsRow: some View {
-        HStack(spacing: 6) {
-            serviceChip(.browser, label: "Browser")
-            let tvLabel: String = {
-                if store.isSwitchOn(.tv), let code = store.state.pairingCode, !code.isEmpty {
-                    return "TV · \(code)"
-                }
-                return "TV"
-            }()
-            serviceChip(.tv, label: tvLabel)
-            serviceChip(.dlna, label: "DLNA")
-        }
-    }
-
-    private func serviceChip(_ name: SharingSwitchName, label: String) -> some View {
-        let sw = store.state.switches[name]
-        let isOn = store.isSwitchOn(name) && sw.error == nil
-        let isError = sw.error != nil
-        let isBusy = store.isSwitchBusy(name)
-        let dotColor: Color = isError ? Theme.red : (isOn ? Theme.green : Theme.muted)
-        let textColor: Color = isError ? Theme.red : (isOn ? Theme.text : Theme.muted)
-
-        return HStack(spacing: 5) {
-            Circle()
-                .fill(dotColor)
-                .frame(width: 5, height: 5)
-            Text(label)
-                .font(Theme.mono)
-                .foregroundStyle(textColor)
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3)
-        .background(isOn ? Theme.fillHover : Color.white.opacity(0.03), in: .capsule)
-        .overlay {
-            Capsule().strokeBorder(isOn || isError ? Theme.border : Theme.separator, lineWidth: 0.75)
-        }
-        .opacity(isBusy ? 0.65 : 1)
     }
 
     // MARK: - Offline
@@ -402,7 +345,7 @@ struct SharingPopoverView: View {
             } else {
                 sectionHeader(
                     label: "Watching now",
-                    meta: streams.count == 1 ? "1 stream" : "\(streams.count) streams"
+                    meta: "\(streams.count == 1 ? "1 stream" : "\(streams.count) streams") · \(PanelFormat.rate(store.state.bitsPerSecond))"
                 )
                 ForEach(Array(streams.enumerated()), id: \.element.id) { index, stream in
                     if index > 0 { Separator().padding(.horizontal, 14) }
@@ -495,62 +438,132 @@ struct SharingPopoverView: View {
 
     // MARK: - Settings / Controls
 
-    private func settingsSection(local: Bool) -> some View {
-        let code = store.isSwitchOn(.tv) ? store.state.pairingCode : nil
-        let codeSuffix = (code?.isEmpty == false) ? ", code \(code!)" : ""
-        let summary = "Browser \(store.isSwitchOn(.browser) ? "on" : "off"), TV \(store.isSwitchOn(.tv) ? "on" : "off")\(codeSuffix)"
-        let expanded = local || store.hostSettingsExpanded
-
-        return VStack(alignment: .leading, spacing: 0) {
+    private var browserSection: some View {
+        let mode = store.effectiveAccessMode
+        let hint: String = {
+            switch mode {
+            case "tailscale": return "Only devices on your Tailscale network"
+            case "public": return "Anyone with the viewer password"
+            default: return "Watch from any browser"
+            }
+        }()
+        return VStack(alignment: .leading, spacing: 2) {
             Separator()
-            if local {
-                sectionHeader(label: "Sharing controls", meta: "")
-            } else {
-                DisclosureRow(
-                    title: "Host settings",
-                    summary: summary,
-                    expanded: store.hostSettingsExpanded
-                ) {
-                    withAnimation(.tabSwitch(reduceMotion: reduceMotion)) {
-                        store.hostSettingsExpanded.toggle()
-                    }
+                .padding(.bottom, 4)
+            switchRow(.browser, title: "Browser access", hint: hint)
+            if let mode {
+                accessModeControl(mode: mode)
+            }
+            if let url = store.state.publicUrl, !url.isEmpty {
+                Button(store.copied ? "Copied" : "Copy browser link") {
+                    store.simpleAction("copy-link")
+                }
+                .buttonStyle(LumexButtonStyle(kind: .secondary))
+                .disabled(store.pendingAction(for: "copy-link") != nil)
+                .padding(.horizontal, 14)
+                .padding(.top, 2)
+                .padding(.bottom, 6)
+            }
+        }
+        .padding(.bottom, 4)
+    }
+
+    private var sendsToTv: Bool { store.isSwitchOn(.tv) || store.isSwitchOn(.dlna) }
+
+    /// What is active inside the folded TV section. The pairing code comes first so it is never cut off.
+    private var tvSummary: String {
+        var parts: [String] = []
+        if !sendsToTv { parts.append("Off") }
+        if store.isSwitchOn(.tv) {
+            let code = store.state.pairingCode ?? ""
+            parts.append(code.isEmpty ? "TV on" : "TV on, code \(code)")
+        }
+        if store.isSwitchOn(.dlna) { parts.append("DLNA on") }
+        if let limit = store.effectiveLimit {
+            if limit.maxBitrateMbps > 0 { parts.append("\(limit.maxBitrateMbps) Mbps") }
+            if limit.maxResolution > 0 { parts.append("\(limit.maxResolution)p") }
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    /// The controls that are rarely needed, folded away at the end.
+    private var tvSection: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Separator()
+            DisclosureRow(title: "TV and phone", summary: tvSummary, expanded: store.tvSettingsExpanded) {
+                withAnimation(.tabSwitch(reduceMotion: reduceMotion)) {
+                    store.tvSettingsExpanded.toggle()
                 }
             }
 
-            if expanded {
+            if store.tvSettingsExpanded {
                 VStack(alignment: .leading, spacing: 2) {
-                    switchRow(.browser, title: "Browser access", hint: "Watch from any browser")
-                    let tvHint = (code?.isEmpty == false) ? "Pairing code \(code!)" : "On your home network"
-                    switchRow(.tv, title: "TV app and phone remotes", hint: tvHint)
+                    let code = store.isSwitchOn(.tv) ? (store.state.pairingCode ?? "") : ""
+                    switchRow(.tv, title: "TV app and phone remotes", hint: code.isEmpty ? "On your home network" : "Pairing code \(code)")
                     switchRow(.dlna, title: "TV (DLNA)", hint: "For TVs without the Lumex app")
 
-                    if let limit = store.effectiveLimit {
-                        limitControls(limit: limit, local: local)
-                    } else if !local {
+                    if sendsToTv, let limit = store.effectiveLimit {
+                        limitControls(limit: limit, local: isLocal)
+                    } else if sendsToTv && !isLocal {
                         Text("To set the bitrate for TVs from here, update Lumex on the host and your sync server.")
                             .font(Theme.sub)
                             .foregroundStyle(Theme.text2)
                             .fixedSize(horizontal: false, vertical: true)
                             .padding(.horizontal, 14)
-                            .padding(.top, 6)
-                            .padding(.bottom, 6)
-                    }
-
-                    if let url = store.state.publicUrl, !url.isEmpty {
-                        Button(store.copied ? "Copied" : "Copy browser link") {
-                            store.simpleAction("copy-link")
-                        }
-                        .buttonStyle(LumexButtonStyle(kind: .secondary))
-                        .disabled(store.pendingAction(for: "copy-link") != nil)
-                        .padding(.horizontal, 14)
-                        .padding(.top, 4)
-                        .padding(.bottom, 6)
+                            .padding(.vertical, 6)
                     }
                 }
                 .padding(.bottom, 6)
                 .transition(.opacity)
             }
         }
+    }
+
+    private func accessModeControl(mode: String) -> some View {
+        let pending = store.pendingAction(for: "set-access-mode") != nil
+        let options: [(id: String, label: String, icon: String)] = [
+            ("tailscale", "Tailscale only", "lock.shield"),
+            ("public", "Public", "globe"),
+        ]
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 2) {
+                ForEach(options, id: \.id) { opt in
+                    let active = mode == opt.id
+                    Button {
+                        withAnimation(.tabSwitch(reduceMotion: reduceMotion)) {
+                            store.setAccessMode(opt.id)
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: opt.icon)
+                                .font(.system(size: 10.5))
+                            Text(opt.label)
+                                .font(.system(size: 11.5, weight: active ? .medium : .regular))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(active ? Theme.text : Theme.text2)
+                        .padding(.horizontal, 8)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 24)
+                        .background {
+                            if active {
+                                GlassThumb(namespace: accessModeTabs, id: "accessMode")
+                            }
+                        }
+                        .contentShape(.capsule)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(pending)
+                    .opacity(pending ? (active ? 0.8 : 0.5) : 1)
+                }
+            }
+            .padding(2)
+            .background(Color.white.opacity(0.05), in: .capsule)
+            .animation(.tabSwitch(reduceMotion: reduceMotion), value: mode)
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 2)
+        .padding(.bottom, 6)
     }
 
     private func switchRow(_ name: SharingSwitchName, title: String, hint: String) -> some View {
@@ -672,7 +685,7 @@ struct SharingPopoverView: View {
                 .animation(.tabSwitch(reduceMotion: reduceMotion), value: limit.maxResolution)
             }
 
-            Text("Also for browsers set to Auto. \(local ? "This Mac" : "The host") converts movies above it, one at a time.")
+            Text("The TV app and browsers set to Auto follow it too. \(local ? "This Mac" : "The host") converts movies above it, one at a time.")
                 .font(Theme.sub)
                 .foregroundStyle(Theme.text2)
                 .fixedSize(horizontal: false, vertical: true)

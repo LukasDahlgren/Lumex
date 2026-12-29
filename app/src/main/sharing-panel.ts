@@ -105,7 +105,8 @@ function movieFor(relPath: string): PanelMovie | null {
 }
 
 /** Sharing on this computer. The remote control host reports it too. */
-export function getLocalSharing(): HostSharing {
+export function getLocalSharing(controller: SharingController | null | undefined = deps?.getController()): HostSharing {
+  controller?.refreshBrowserAccessMode?.();
   const { maxBitrateMbps = 0, maxResolution = 0 } = getDlnaSettings();
   const sharing = buildSharingPanelState({
     activity: getSharingActivity(),
@@ -115,6 +116,7 @@ export function getLocalSharing(): HostSharing {
     busy,
     movie: movieFor,
     limit: { maxBitrateMbps, maxResolution },
+    accessMode: controller?.getBrowserAccessMode?.(),
     driveBitsPerSecond: getDriveActivity().readPerSecond * 8,
   });
   return { ...sharing, macs: lanMacs() };
@@ -315,6 +317,10 @@ export async function runSharingAction(controller: SharingController, action: Ho
     case "set-limit":
       controller.setStreamLimit({ maxBitrateMbps: action.maxBitrateMbps, maxResolution: action.maxResolution });
       break;
+    case "set-access-mode": {
+      const result = await controller.setBrowserAccessMode(action.mode);
+      return { ok: result.ok, ...(result.message ? { message: result.message } : {}) };
+    }
     case "wake":
       if (!await sendMagicPackets(action.macs)) return { ok: false, message: "That computer is not on a home network right now." };
       break;
@@ -323,7 +329,10 @@ export async function runSharingAction(controller: SharingController, action: Ho
 }
 
 async function runRemoteAction(deviceId: string, action: HostAction): Promise<SharingPanelActionResult> {
-  const key = action.type === "switch" ? `${deviceId}:${action.name}` : action.type === "set-limit" ? `${deviceId}:limit` : "";
+  const key = action.type === "switch" ? `${deviceId}:${action.name}`
+    : action.type === "set-limit" ? `${deviceId}:limit`
+    : action.type === "set-access-mode" ? `${deviceId}:accessMode`
+    : "";
   if (key && remoteBusy.has(key)) return { ok: false, message: "Still working on the last change." };
   if (key) remoteBusy.add(key);
   pushState();

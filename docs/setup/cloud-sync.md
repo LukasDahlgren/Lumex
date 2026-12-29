@@ -26,7 +26,7 @@ Keep the token private. You can also set `LUMEX_SYNC_URL` and `LUMEX_SYNC_TOKEN`
 
 ## Control sharing on another computer
 
-On the computer that shares, open **Sharing** and choose **Allow control** under **Control from your Mac**. The Lumex menu bar panel on your Mac then lists that computer while Lumex runs there. From the panel you can turn its browser access, TV access and DLNA on or off, see or stop its streams, approve or block waiting TVs, and set the highest bitrate it sends to TVs (and to browsers left on Auto).
+On the computer that shares, open **Sharing** and choose **Allow control** under **Control from your Mac**. The Lumex menu bar panel on your Mac then lists that computer while Lumex runs there. From the panel you can turn its browser access, TV access and DLNA on or off, see or stop its streams, approve or block waiting TVs, and, while TV access or DLNA is on, set the highest bitrate it sends to TVs (the TV app and browsers follow it when set to Auto).
 
 The Sharing page on your other computers uses the same setting. When a service is off on the computer you are using but on at the other one, the page shows that computer's name and streams instead of an empty dashboard. Choose **Show this computer** to get its own settings back.
 

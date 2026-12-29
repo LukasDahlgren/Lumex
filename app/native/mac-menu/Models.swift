@@ -98,6 +98,7 @@ struct SharingPanelState: Codable, Equatable, Sendable {
     var pending: [PendingTv]
     var limit: SharingLimit?
     var health: SharingHealth?
+    var accessMode: String?
     var publicUrl: String?
     var macs: [String]?
     var computers: [SharingComputer]
@@ -113,6 +114,7 @@ struct SharingPanelState: Codable, Equatable, Sendable {
         pending: [],
         limit: nil,
         health: nil,
+        accessMode: nil,
         publicUrl: nil,
         macs: nil,
         computers: [],

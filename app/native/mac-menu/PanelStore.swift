@@ -9,6 +9,7 @@ struct InFlightAction: Equatable {
     var computerId: String?
     var tvDecision: String?
     var limit: SharingLimit?
+    var accessMode: String?
 }
 
 @MainActor
@@ -23,7 +24,7 @@ final class PanelStore: ObservableObject {
     @Published var actionError: (computer: String, text: String)? = nil
     @Published var copied = false
     @Published var draftBitrateMbps: Int? = nil
-    @Published var hostSettingsExpanded = false
+    @Published var tvSettingsExpanded = false
     @Published var resolutionExpandedOverride: Bool? = nil
 
     var onSendEvent: ((String) -> Void)?
@@ -109,6 +110,13 @@ final class PanelStore: ObservableObject {
         return state.limit
     }
 
+    var effectiveAccessMode: String? {
+        if let pending = pendingAction(for: "set-access-mode")?.accessMode {
+            return pending
+        }
+        return state.accessMode
+    }
+
     var displayedBitrateMbps: Int {
         if let draftBitrateMbps { return draftBitrateMbps }
         return effectiveLimit?.maxBitrateMbps ?? 0
@@ -174,6 +182,15 @@ final class PanelStore: ObservableObject {
         )
     }
 
+    func setAccessMode(_ mode: String) {
+        guard mode == "tailscale" || mode == "public", mode != effectiveAccessMode else { return }
+        sendAction(
+            controlKey: "set-access-mode",
+            payload: ["type": "set-access-mode", "mode": mode],
+            meta: InFlightAction(controlKey: "set-access-mode", computer: state.computer, accessMode: mode)
+        )
+    }
+
     func updateSliderDraft(_ rawValue: Int) {
         guard state.limit != nil else { return }
         draftSettleTask?.cancel()
@@ -210,6 +227,7 @@ final class PanelStore: ObservableObject {
     }
 
     func resetOnClose() {
+        tvSettingsExpanded = false
         clearCopied()
         dropDraft()
     }

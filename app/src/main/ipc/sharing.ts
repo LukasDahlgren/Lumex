@@ -43,6 +43,10 @@ export interface SharingIpcDependencies {
 export interface SharingController {
   setBrowserShareEnabled: (enabled: boolean) => Promise<WebShareManagementActionResult>;
   setBrowserAccessMode: (mode: BrowserAccessMode) => Promise<WebShareManagementActionResult>;
+  /** Last known gateway access mode ("tailscale" or "public"), or undefined when unreachable/unsupported. */
+  getBrowserAccessMode?: () => BrowserAccessMode | undefined;
+  /** Non-blocking background refresh of the cached gateway access mode. */
+  refreshBrowserAccessMode?: () => void;
   endAllBrowserSessions: () => Promise<boolean>;
   setTvAccessRunning: (running: boolean) => Promise<WebShareState>;
   /** Starts with the saved TV Sharing settings. */
@@ -98,13 +102,33 @@ export function registerSharingIpcHandlers(
     return !pendingEndAll;
   };
 
+  let lastAccessMode: BrowserAccessMode | undefined;
+  let lastAccessCheckAt = 0;
+  let accessRefreshInFlight: Promise<void> | null = null;
+  const ACCESS_MODE_CACHE_MS = 5_000;
+
+  const rememberAccessMode = (state: WebShareManagementState): WebShareManagementState => {
+    lastAccessCheckAt = Date.now();
+    lastAccessMode = state.gateway.reachable && (state.gateway.accessMode === "tailscale" || state.gateway.accessMode === "public")
+      ? state.gateway.accessMode
+      : undefined;
+    return state;
+  };
+
   const loadManagementState = async (): Promise<WebShareManagementState> => {
     const enabled = isViewerEnabled();
     const client = managementClient();
-    if (!client) return unavailableState(enabled, "Web Share management client is unavailable.");
+    if (!client) return rememberAccessMode(unavailableState(enabled, "Web Share management client is unavailable."));
     const state = await client.getManagementState(enabled);
-    if (!pendingEndAll || !state.gateway.reachable) return state;
-    return await flushPendingEnd(client) ? client.getManagementState(enabled) : state;
+    if (!pendingEndAll || !state.gateway.reachable) return rememberAccessMode(state);
+    return rememberAccessMode(await flushPendingEnd(client) ? await client.getManagementState(enabled) : state);
+  };
+
+  const refreshBrowserAccessMode = (): void => {
+    if (accessRefreshInFlight || Date.now() - lastAccessCheckAt < ACCESS_MODE_CACHE_MS) return;
+    accessRefreshInFlight = loadManagementState().then(() => undefined, () => undefined).finally(() => {
+      accessRefreshInFlight = null;
+    });
   };
 
   const syncAddress = deps.syncAddress ?? ((mode, host) => syncBrowserAccessAddress({
@@ -344,6 +368,8 @@ export function registerSharingIpcHandlers(
   return {
     setBrowserShareEnabled,
     setBrowserAccessMode,
+    getBrowserAccessMode: () => lastAccessMode,
+    refreshBrowserAccessMode,
     endAllBrowserSessions: async () => {
       pendingEndAll = true;
       return flushPendingEnd(managementClient());

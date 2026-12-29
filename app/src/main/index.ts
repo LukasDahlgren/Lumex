@@ -15,6 +15,7 @@ import {
 import { getDataDir, getWindowStatePath } from "./config";
 import { isAllowedRendererUrl, registerIpcHandlers, stopSharingPowerSaveBlocker } from "./ipc";
 import type { BrowserAccessMode } from "../shared/types";
+import type { HostAction } from "../shared/sharing-panel";
 import type { SharingController } from "./ipc/sharing";
 import { playMovieFromUpNext } from "./ipc/playback";
 import {
@@ -72,6 +73,7 @@ import { diagnosticLog } from "./diagnostic-log";
 import { writeJsonAtomic } from "./json-file";
 import { createTray, destroyTray, popupTrayContextMenu, refreshTrayMenu, resolveIconPath, updateTrayBrowserShare, updateTrayTooltip } from "./tray";
 import { registerRemoteControlHost } from "./remote-control";
+import { startLocalControl, stopLocalControl } from "./local-control";
 import { destroySharingPanel, getLocalSharing, initNativeSharingMenu, runSharingAction, setNativeSharingMenuTooltip, startSharingPanelWatch, toggleSharingPanel } from "./sharing-panel";
 import { destroySharedNativeMacPlayerHost } from "./native-mac-player-host";
 import { checkForUpdates, initAutoUpdater, stopAutoUpdater } from "./updater";
@@ -565,6 +567,7 @@ function cleanupBeforeQuit(): void {
   stopAllPlayers();
   destroySharedNativeMacPlayerHost();
   stopCloudSync();
+  stopLocalControl();
   if (saveBoundsTimer) {
     clearTimeout(saveBoundsTimer);
     saveBoundsTimer = null;
@@ -1183,7 +1186,11 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv) || browserAccessArg(proce
       startRemoteHostPicker(() => mainWindow);
       const controller = sharingController;
       if (pendingAccessMode) void controller.setBrowserAccessMode(pendingAccessMode);
-      registerRemoteControlHost({ getSharing: getLocalSharing, act: (action) => runSharingAction(controller, action) });
+      else controller.refreshBrowserAccessMode?.();
+      const sharingHost = { getSharing: () => getLocalSharing(controller), act: (action: HostAction) => runSharingAction(controller, action) };
+      registerRemoteControlHost(sharingHost);
+      // Fleet's agent only exists on Windows.
+      if (process.platform === "win32") void startLocalControl(sharingHost);
       const iconPath = resolveIconPath(false, process.platform === "darwin");
       if (iconPath) {
         app.setAboutPanelOptions({ iconPath });

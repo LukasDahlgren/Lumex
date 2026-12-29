@@ -424,6 +424,7 @@ class ConditionalReadTests(unittest.TestCase):
                        {"type": "answer-tv", "ip": "8.8.8.8", "decision": "block"}, {"type": "answer-tv", "ip": "10.0.0.2", "decision": "remove"},
                        {"type": "set-limit", "maxBitrateMbps": 7, "maxResolution": 0}, {"type": "set-limit", "maxBitrateMbps": 20, "maxResolution": 480},
                        {"type": "set-limit", "maxBitrateMbps": 20, "maxResolution": 0, "path": "/"},
+                       {"type": "set-access-mode", "mode": "lan"}, {"type": "set-access-mode", "mode": "public", "path": "/"},
                        {"type": "wake", "macs": []}, {"type": "wake", "macs": ["192.168.1.9"]}):
             response = self.client.post("/api/remote-control/command", headers=self.headers, json={"deviceId": "pc", "action": action})
             self.assertEqual(response.status_code, 422, response.text)
@@ -1165,12 +1166,13 @@ class SyncTests(unittest.TestCase):
             self.assertEqual(response.status_code, status, response.text)
             return response.json()
 
-        state = {"switches": {"browser": {"on": False}}, "streams": [], "results": []}
+        state = {"switches": {"browser": {"on": False}}, "streams": [], "accessMode": "tailscale", "results": []}
         report = {"deviceId": "windows-pc", "deviceName": "Windows PC", "state": state}
         turn_on = {"deviceId": "windows-pc", "action": {"type": "switch", "name": "browser", "on": True}}
         stop = {"deviceId": "windows-pc", "action": {"type": "stop-stream", "playbackId": "playback-1"}}
         answer = {"deviceId": "windows-pc", "action": {"type": "answer-tv", "ip": "192.168.1.9", "decision": "remember"}}
         limit = {"deviceId": "windows-pc", "action": {"type": "set-limit", "maxBitrateMbps": 20, "maxResolution": 1080}}
+        access = {"deviceId": "windows-pc", "action": {"type": "set-access-mode", "mode": "public"}}
         wake = {"deviceId": "windows-pc", "action": {"type": "wake", "macs": ["3c:22:fb:01:0a:ff"]}}
         try:
             call("POST", "command", turn_on, 409)  # The host does not allow control.
@@ -1181,10 +1183,11 @@ class SyncTests(unittest.TestCase):
             self.assertFalse(call("POST", "report", report)["watched"], "a quiet check does not watch")
             self.assertEqual([h["deviceName"] for h in call("GET", "hosts?excludeDevice=mac")["hosts"]], ["Windows PC"])
 
-            sent = [call("POST", "command", body)["id"] for body in (turn_on, stop, answer, limit, wake)]
+            actions = (turn_on, stop, answer, limit, access, wake)
+            sent = [call("POST", "command", body)["id"] for body in actions]
             collected = call("POST", "report", report)
             self.assertTrue(collected["watched"])
-            self.assertEqual([(c["id"], c["action"]) for c in collected["commands"]], list(zip(sent, (body["action"] for body in (turn_on, stop, answer, limit, wake)))))
+            self.assertEqual([(c["id"], c["action"]) for c in collected["commands"]], list(zip(sent, (body["action"] for body in actions))))
             self.assertEqual(call("POST", "report", report)["commands"], [], "a command is collected once")
 
             call("POST", "command", turn_on)
