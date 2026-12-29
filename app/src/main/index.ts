@@ -70,9 +70,9 @@ import { setPlaybackDiagnosticVersion } from "./playback-diagnostics";
 import { lastPlaybackRequestAt } from "./playback-trace";
 import { diagnosticLog } from "./diagnostic-log";
 import { writeJsonAtomic } from "./json-file";
-import { createTray, destroyTray, refreshTrayMenu, resolveIconPath, updateTrayBrowserShare, updateTrayTooltip } from "./tray";
+import { createTray, destroyTray, popupTrayContextMenu, refreshTrayMenu, resolveIconPath, updateTrayBrowserShare, updateTrayTooltip } from "./tray";
 import { registerRemoteControlHost } from "./remote-control";
-import { destroySharingPanel, getLocalSharing, runSharingAction, startSharingPanelWatch, toggleSharingPanel } from "./sharing-panel";
+import { destroySharingPanel, getLocalSharing, initNativeSharingMenu, runSharingAction, setNativeSharingMenuTooltip, startSharingPanelWatch, toggleSharingPanel } from "./sharing-panel";
 import { checkForUpdates, initAutoUpdater, stopAutoUpdater } from "./updater";
 import { sweepStaleWindowsWorkspaces } from "./windows-media-sandbox";
 import { protectWindowsStartupPaths } from "./windows-private-paths";
@@ -1200,7 +1200,9 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv) || browserAccessArg(proce
         openLumex: showMainWindow,
         openSharing: () => sendMenuAction("open-sharing"),
         quit: requestQuit,
+        onRightClick: () => popupTrayContextMenu(),
       };
+      const nativeMacMenuActive = process.platform === "darwin" && initNativeSharingMenu(panelDependencies);
       createTray({
         getMainWindow: () => mainWindow,
         onToggleWindow: toggleMainWindow,
@@ -1210,9 +1212,11 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv) || browserAccessArg(proce
         onToggleBrowserShare: () => {
           void toggleBrowserShareFromTray();
         },
-        ...(process.platform === "darwin"
-          ? { onOpenPanel: (iconBounds: Electron.Rectangle) => toggleSharingPanel(iconBounds, panelDependencies) }
-          : {}),
+        ...(nativeMacMenuActive
+          ? { nativeOwned: true, onTooltipChange: (tooltip: string) => setNativeSharingMenuTooltip(tooltip) }
+          : process.platform === "darwin"
+            ? { onOpenPanel: (iconBounds: Electron.Rectangle) => toggleSharingPanel(iconBounds, panelDependencies) }
+            : {}),
       });
       if (process.platform === "darwin") startSharingPanelWatch(panelDependencies);
       updateTrayBrowserShare(isWebShareViewerEnabled());

@@ -25,6 +25,7 @@ import { HostMemory, HostWatch } from "./sharing-panel-host";
 import { buildPanelTransfers, buildSharingPanelState, isHostAction, parseSharingPanelAction, type PanelMovie } from "./sharing-panel-state";
 import { getDriveLibraryEntry, getLocalLibraryItemsWithStatus, lookupMetaCached } from "./store";
 import { resolveIconPath } from "./tray";
+import { createNativeMacMenu, type NativeMacMenuEvent, type NativeMacMenuHandle } from "./native-mac-menu";
 import { fetchUpNextPosterBase64 } from "./up-next";
 import { lanMacs, sendMagicPackets } from "./wake-on-lan";
 import { getWebShareHostState, isWebShareViewerEnabled } from "./web-share-host";
@@ -47,10 +48,12 @@ export interface SharingPanelDependencies {
   openLumex: () => void;
   openSharing: () => void;
   quit: () => void;
+  onRightClick?: () => void;
 }
 
 let deps: SharingPanelDependencies | null = null;
 let panel: BrowserWindow | null = null;
+let nativeMenu: NativeMacMenuHandle | null = null;
 let refreshTimer: NodeJS.Timeout | null = null;
 let remoteTimer: NodeJS.Timeout | null = null;
 let watchTimer: NodeJS.Timeout | null = null;
@@ -201,7 +204,8 @@ async function refreshTransfers(): Promise<void> {
   }
 }
 
-const isPanelOpen = () => Boolean(panel) && !panel!.isDestroyed() && panel!.isVisible();
+const isPanelOpen = () =>
+  nativeMenu ? nativeMenu.isOpen() : Boolean(panel) && !panel!.isDestroyed() && panel!.isVisible();
 
 function notify(body: string): void {
   try {
@@ -240,7 +244,10 @@ async function refreshRemote(quiet = false): Promise<void> {
 }
 
 function pushState(): void {
-  if (!firstAnswer && isPanelOpen()) panel!.webContents.send("lumex-panel:state", currentState());
+  if (firstAnswer || !isPanelOpen()) return;
+  const state = currentState();
+  if (nativeMenu) nativeMenu.setState(state);
+  else panel!.webContents.send("lumex-panel:state", state);
 }
 
 /**
@@ -371,20 +378,40 @@ async function act(action: SharingPanelAction): Promise<SharingPanelActionResult
       break;
     }
     case "open-sharing":
-      panel?.hide();
+      hidePanel();
       deps.openSharing();
       break;
     case "open-lumex":
-      panel?.hide();
+      hidePanel();
       deps.openLumex();
       break;
     case "quit":
-      panel?.hide();
+      hidePanel();
       deps.quit();
       break;
   }
   pushState();
   return { ok: true };
+}
+
+function hidePanel(): void {
+  if (nativeMenu) nativeMenu.close();
+  else panel?.hide();
+}
+
+async function handlePanelAction(raw: unknown, shown: unknown): Promise<SharingPanelActionResult> {
+  const action = parseSharingPanelAction(raw);
+  if (!action) return { ok: false, message: "Unknown action." };
+  // The panel can move to another computer between drawing it and the click.
+  const aboutShown = isHostAction(action) || action.type === "copy-link" || action.type === "forget-host";
+  if (aboutShown && (hostMemory().activeHost?.hostId ?? "") !== shown) {
+    return { ok: false, message: "That computer is not available right now." };
+  }
+  try {
+    return await act(action);
+  } catch (err) {
+    return { ok: false, message: errorMessage(err) || "That did not work." };
+  }
 }
 
 function isPanelSender(event: IpcMainInvokeEvent | IpcMainEvent): boolean {
@@ -402,16 +429,7 @@ function registerChannels(): void {
   });
   ipcMain.handle("lumex-panel:act", async (event, raw: unknown, shown: unknown): Promise<SharingPanelActionResult> => {
     if (!isPanelSender(event)) throw new Error("Untrusted IPC sender");
-    const action = parseSharingPanelAction(raw);
-    if (!action) return { ok: false, message: "Unknown action." };
-    // The panel can move to another computer between drawing it and the click.
-    const aboutShown = isHostAction(action) || action.type === "copy-link" || action.type === "forget-host";
-    if (aboutShown && (hostMemory().activeHost?.hostId ?? "") !== shown) return { ok: false, message: "That computer is not available right now." };
-    try {
-      return await act(action);
-    } catch (err) {
-      return { ok: false, message: errorMessage(err) || "That did not work." };
-    }
+    return handlePanelAction(raw, shown);
   });
   ipcMain.on("lumex-panel:height", (event, height: unknown) => {
     if (!isPanelSender(event) || typeof height !== "number" || !Number.isFinite(height)) return;
@@ -485,15 +503,7 @@ export function toggleSharingPanel(icon: Rectangle, dependencies: SharingPanelDe
   openPanel();
 }
 
-/** Under the icon, or where the menu bar icons are when it has not been clicked yet (from a notification). */
-function openPanel(): void {
-  registerChannels();
-  if (!panel || panel.isDestroyed()) panel = createPanel();
-  const { x: left, y: top, width } = screen.getPrimaryDisplay().workArea;
-  const icon = lastIcon ?? { x: left + width, y: top, width: 0, height: 0 };
-  const { x, y } = panelPosition(icon, screen.getDisplayNearestPoint({ x: icon.x, y: icon.y }).workArea);
-  panel.setPosition(x, y);
-  panel.show();
+function startPanelRefresh(): void {
   stopRefreshing();
   awaitFirstAnswer(refreshRemote());
   void refreshTransfers();
@@ -504,6 +514,65 @@ function openPanel(): void {
     void refreshTransfers();
   }, REFRESH_MS);
   remoteTimer = setInterval(() => void refreshRemote(), REMOTE_REFRESH_MS);
+}
+
+function handleNativeMenuEvent(event: NativeMacMenuEvent): void {
+  if (event.type === "opened") {
+    startPanelRefresh();
+    return;
+  }
+  if (event.type === "closed") {
+    hiddenAt = Date.now();
+    stopRefreshing();
+    return;
+  }
+  if (event.type === "right-click") {
+    deps?.onRightClick?.();
+    return;
+  }
+  if (event.type === "action") {
+    void handlePanelAction(event.action, event.computer).then((result) => {
+      nativeMenu?.resolveAction(event.requestId, result);
+      pushState();
+    });
+  }
+}
+
+/**
+ * macOS: initializes the native SwiftUI Liquid Glass menu bar item & popover when the compiled
+ * addon is available. Returns true if the native menu owns the status item.
+ */
+export function initNativeSharingMenu(dependencies: SharingPanelDependencies): boolean {
+  deps = dependencies;
+  if (process.platform !== "darwin") return false;
+  if (nativeMenu) return true;
+  const iconPath = resolveIconPath(false) ?? "";
+  nativeMenu = createNativeMacMenu(iconPath, "Lumex", handleNativeMenuEvent);
+  if (!nativeMenu) return false;
+  // Seed initial state so the first open measures the real content height immediately.
+  nativeMenu.setState(currentState());
+  return true;
+}
+
+export function setNativeSharingMenuTooltip(tooltip: string): void {
+  nativeMenu?.setTooltip(tooltip);
+}
+
+/** Under the icon, or where the menu bar icons are when it has not been clicked yet (from a notification). */
+function openPanel(): void {
+  if (nativeMenu) {
+    nativeMenu.setState(currentState());
+    nativeMenu.open();
+    return;
+  }
+  registerChannels();
+  if (!panel || panel.isDestroyed()) panel = createPanel();
+  const { x: left, y: top, width } = screen.getPrimaryDisplay().workArea;
+  const icon = lastIcon ?? { x: left + width, y: top, width: 0, height: 0 };
+  const { x, y } = panelPosition(icon, screen.getDisplayNearestPoint({ x: icon.x, y: icon.y }).workArea);
+  panel.setPosition(x, y);
+  panel.show();
+  startPanelRefresh();
 }
 
 /** Notices while the panel is closed when a TV asks for approval on the host, or the host goes away. */
@@ -522,6 +591,10 @@ export function destroySharingPanel(): void {
   if (watchTimer) clearInterval(watchTimer);
   watchTimer = null;
   stopRefreshing();
+  if (nativeMenu) {
+    nativeMenu.destroy();
+    nativeMenu = null;
+  }
   if (panel && !panel.isDestroyed()) panel.destroy();
   panel = null;
 }

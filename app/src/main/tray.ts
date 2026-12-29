@@ -12,6 +12,9 @@ export interface TrayCallbacks {
   onToggleBrowserShare?: () => void;
   /** macOS: a click opens the sharing panel under the icon, and a right-click opens the menu. */
   onOpenPanel?: (iconBounds: Rectangle) => void;
+  /** macOS: the native SwiftUI menu owns the NSStatusItem; tray.ts only supplies tooltips and the right-click menu. */
+  nativeOwned?: boolean;
+  onTooltipChange?: (tooltip: string) => void;
 }
 
 let trayInstance: Tray | null = null;
@@ -144,12 +147,20 @@ function buildContextMenu(): Menu {
 export function refreshTrayMenu(): void {
   if (!trayInstance || trayInstance.isDestroyed()) return;
   // On macOS a set menu would open on every click and hide the panel's click event.
-  if (trayCallbacks?.onOpenPanel) return;
+  if (trayCallbacks?.onOpenPanel || trayCallbacks?.nativeOwned) return;
   trayInstance.setContextMenu(buildContextMenu());
 }
 
+export function popupTrayContextMenu(): void {
+  if (!trayCallbacks) return;
+  try {
+    buildContextMenu().popup();
+  } catch {
+    // Ignore menu popup failures during teardown.
+  }
+}
+
 function renderTrayTooltip(): void {
-  if (!trayInstance || trayInstance.isDestroyed()) return;
   const parts: string[] = [];
   if (lastActiveJobCount > 0) {
     const noun = lastActiveJobCount === 1 ? "active transfer" : "active transfers";
@@ -158,7 +169,13 @@ function renderTrayTooltip(): void {
   if (lastBrowserShareEnabled) {
     parts.push("Browser access on");
   }
-  trayInstance.setToolTip(parts.length ? `Lumex — ${parts.join(" · ")}` : "Lumex");
+  const tooltip = parts.length ? `Lumex — ${parts.join(" · ")}` : "Lumex";
+  if (trayCallbacks?.nativeOwned) {
+    trayCallbacks.onTooltipChange?.(tooltip);
+    return;
+  }
+  if (!trayInstance || trayInstance.isDestroyed()) return;
+  trayInstance.setToolTip(tooltip);
 }
 
 export function updateTrayTooltip(activeJobCount: number): void {
@@ -175,6 +192,11 @@ export function updateTrayBrowserShare(enabled: boolean): void {
 export function createTray(callbacks: TrayCallbacks): Tray | null {
   destroyTray();
   trayCallbacks = callbacks;
+
+  if (callbacks.nativeOwned) {
+    renderTrayTooltip();
+    return null;
+  }
 
   try {
     const icon = createTrayImage();
