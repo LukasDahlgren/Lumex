@@ -1,6 +1,8 @@
 * text=auto
 macos/** text eol=lf
 *.sh text eol=lf
+# codesign rejects entitlements with CRLF, and update:mac:remote streams this checkout as is.
+*.plist text eol=lf
 *.ps1 text eol=crlf
 *.cmd text eol=crlf
 *.bat text eol=crlf

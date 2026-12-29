@@ -11,6 +11,7 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { signMacAppBundle } from "./mac-local-sign.mjs";
 
 const require = createRequire(import.meta.url);
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -46,6 +47,7 @@ const macInputs = [
   "scripts/build-mac-player.mjs",
   "scripts/build-mac-player-host.mjs",
   "scripts/mac-helper-bundle.cjs",
+  "scripts/mac-local-sign.mjs",
   "scripts/mac-player-entitlements.plist",
   "scripts/verify-mac-signature.cjs",
 ];
@@ -217,9 +219,16 @@ export async function quickPackageMac(installedApp, outputApp, sourceRoot = appR
 
   execFileSync("/usr/bin/plutil", ["-replace", "ElectronAsarIntegrity.Resources/app\\.asar.hash", "-string", asarHash(outputApp),
     path.join(outputApp, "Contents", "Info.plist")]);
-  // Nested helpers are already sealed; renew the outer bundle signature.
-  execFileSync("/usr/bin/codesign", ["--force", "--sign", "-", "--options", "runtime",
-    "--preserve-metadata=identifier,entitlements", outputApp], { stdio: "pipe" });
+  // Nested helpers are already sealed; renew the outer bundle signature with a
+  // persistent local certificate so macOS Keychain ("Always Allow") survives updates.
+  const signed = signMacAppBundle(outputApp);
+  if (signed.mode === "local") {
+    console.log(
+      signed.created
+        ? `[mac-sign] Created persistent local signing certificate "${signed.commonName}" (${signed.identity.slice(0, 8)}) in ${signed.keychain}`
+        : `[mac-sign] Signed ${path.basename(outputApp)} with "${signed.commonName}" (${signed.identity.slice(0, 8)})`,
+    );
+  }
   await require("./verify-mac-signature.cjs")({
     electronPlatformName: "darwin",
     appOutDir: path.dirname(outputApp),

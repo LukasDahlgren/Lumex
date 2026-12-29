@@ -52,9 +52,11 @@ Install the certified package through the Store with an invited account and keep
 
 ### macOS signing
 
-Mac builds use a free ad-hoc signature to seal the entire app and its nested helpers. The `afterSign` hook runs `codesign --verify --deep --strict` before creating installers, so a broken bundle signature fails the build.
+Release builds (`npm run dist:mac`) use a free ad-hoc signature to seal the entire app and its nested helpers. The `afterSign` hook runs `codesign --verify --deep --strict` before creating installers, so a broken bundle signature fails the build.
 
-Run `node --test tests/mac-signature.cjs` from `app/` on a Mac to check that the hook accepts a signed fixture and rejects tampered resources.
+Local installs and patches (`npm run update:mac` and `npm run update:mac:remote`) automatically create and reuse a per-machine self-signed Code Signing certificate in `~/.config/lumex/signing/` to sign the outer `Lumex.app` bundle. Because the certificate identity stays identical across rebuilds, macOS Keychain keeps **"Always Allow"** for `"Lumex Safe Storage"` across updates without re-prompting for your login password, and signing works unattended over SSH. Set `LUMEX_MAC_SIGN_IDENTITY=-` to force ad-hoc signing, or set `LUMEX_MAC_SIGN_IDENTITY` (and optionally `LUMEX_MAC_SIGN_KEYCHAIN`) to use another signing identity.
+
+Run `node --test tests/mac-signature.cjs` from `app/` on a Mac to check that the hook accepts a signed fixture, rejects tampered resources, and preserves the Designated Requirement across local re-signs.
 
 These builds are not Apple-notarized. macOS can still block a fresh browser download and require a security override; ad-hoc signing does not guarantee approval carries over to future versions. A download that opens without a Gatekeeper override requires Developer ID signing and notarization. To enable that later, replace the ad-hoc identity and `notarize: false` settings with Developer ID signing and notarization credentials in the release workflow.
 

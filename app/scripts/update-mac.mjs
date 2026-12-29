@@ -1,9 +1,14 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { signMacAppBundle } from "./mac-local-sign.mjs";
 import { bundleFingerprint, canQuickPackage, checkPatchCompatibility, quickPackageMac, recordInstalled } from "./quick-package.mjs";
+
+const require = createRequire(import.meta.url);
+const verifyMacSignature = require("./verify-mac-signature.cjs");
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const appRoot = path.resolve(__dirname, "..");
@@ -119,7 +124,7 @@ function updateGatewayIfInstalled() {
   }
 }
 
-function buildFullApp() {
+async function buildFullApp() {
   console.log("[update:mac] Cleaning old builds, typechecking, and building Lumex.app...");
   run("npm", ["run", "clean"]);
   run("npm", ["run", "build"]);
@@ -133,7 +138,22 @@ function buildFullApp() {
     : [];
   for (const dir of macDirs) {
     const candidate = path.join(releaseDir, dir, "Lumex.app");
-    if (existsSync(candidate)) return candidate;
+    if (existsSync(candidate)) {
+      const signed = signMacAppBundle(candidate);
+      if (signed.mode === "local") {
+        console.log(
+          signed.created
+            ? `[mac-sign] Created persistent local signing certificate "${signed.commonName}" (${signed.identity.slice(0, 8)}) in ${signed.keychain}`
+            : `[mac-sign] Signed Lumex.app with "${signed.commonName}" (${signed.identity.slice(0, 8)})`,
+        );
+      }
+      await verifyMacSignature({
+        electronPlatformName: "darwin",
+        appOutDir: path.dirname(candidate),
+        packager: { appInfo: { productFilename: "Lumex" } },
+      });
+      return candidate;
+    }
   }
 
   console.error("[update:mac] Could not find Lumex.app in app/release/");
@@ -184,7 +204,7 @@ if (patchOnly) {
   // Taken before building, so a file edited during the build forces a full build next time.
   fingerprint = bundleFingerprint();
   if (!forceFull && canQuickPackage(targetApp, fingerprint)) builtApp = await buildQuickApp(targetApp);
-  builtApp ??= buildFullApp();
+  builtApp ??= await buildFullApp();
 }
 
 stopRunningLumex();
