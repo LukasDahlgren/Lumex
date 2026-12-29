@@ -121,6 +121,17 @@ async function rebuildAsar(installedApp, outputApp, sourceRoot) {
   }
 }
 
+/** Throws if the installed Lumex.app has different runtime dependencies than `sourceRoot`. */
+export function checkPatchCompatibility(installedApp, sourceRoot = appRoot) {
+  const asar = require("@electron/asar");
+  const installedPkg = JSON.parse(asar.extractFile(asarPath(installedApp), "package.json").toString("utf8"));
+  const sourcePkg = JSON.parse(readFileSync(path.join(sourceRoot, "package.json"), "utf8"));
+  const sortObj = (obj = {}) => JSON.stringify(Object.keys(obj).sort().map((k) => [k, obj[k]]));
+  if (sortObj(installedPkg.dependencies) !== sortObj(sourcePkg.dependencies)) {
+    throw new Error("Runtime dependencies changed since the installed Lumex.app was built; a full macOS build is required.");
+  }
+}
+
 /** Writes a complete `outputApp` (Lumex.app), ready to replace `installedApp`. */
 export async function quickPackageMac(installedApp, outputApp, sourceRoot = appRoot) {
   rmSync(outputApp, { recursive: true, force: true });

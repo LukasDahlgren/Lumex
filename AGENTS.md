@@ -47,6 +47,8 @@ When the user says one of these names (with or without the `@`), they mean that 
 
 # Updating Lumex on a Mac without a local repo
 
-- For TypeScript, renderer, CSS, or asset-only changes, you do not need a permanent Lumex checkout on the Mac (and do not need to recompile `libmpv`/`ffmpeg`).
-- Push the commit first, then delegate to the Mac's `No project` scratch workspace (`/Users/lukasdahlgren/.t3/scratch`), shallow-clone into `/tmp/lumex-update`, run `ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci` and `npm run update:mac -- --patch` inside `app/`, and remove `/tmp/lumex-update` afterward (even on failure).
-- `--patch` swaps `app.asar` inside the existing `/Applications/Lumex.app`, updates `ElectronAsarIntegrity`, re-signs, verifies signatures, and relaunches Lumex. Changes to `native/mac`, `package.json` dependencies, Electron, or `ffmpeg`/`libmpv` still require a full macOS build.
+- For TypeScript, renderer, CSS, or asset-only changes, update the Mac deterministically without an agent or a permanent checkout:
+  - From Windows/PC (after pushing): run `npm run update:mac:remote` in `app/` (supports `--host air`, `--ref main`, `--no-launch`, `--browser`, `--skip-gateway`).
+  - Directly on the Mac: run `patch-lumex` (`~/.local/bin/patch-lumex`, from `~/root/scripts/mac/patch-lumex`).
+- Both shallow-clone into a `mktemp` folder in `/tmp`, run `ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --prefer-offline` and `npm run update:mac -- --patch`, verify signatures, relaunch Lumex, and remove the temp clone on exit (even on failure).
+- `--patch` refuses to run if runtime `dependencies` changed; changes to `native/mac`, `package.json` dependencies, Electron, or `ffmpeg`/`libmpv` still require a full macOS build.

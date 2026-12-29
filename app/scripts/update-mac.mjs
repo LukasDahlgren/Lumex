@@ -3,7 +3,7 @@ import { existsSync, readdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { bundleFingerprint, canQuickPackage, quickPackageMac, recordInstalled } from "./quick-package.mjs";
+import { bundleFingerprint, canQuickPackage, checkPatchCompatibility, quickPackageMac, recordInstalled } from "./quick-package.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const appRoot = path.resolve(__dirname, "..");
@@ -171,6 +171,12 @@ let builtApp = null;
 if (patchOnly) {
   if (!existsSync(path.join(targetApp, "Contents", "Resources", "app.asar"))) {
     console.error(`[update:mac] --patch requires an existing Lumex.app install at ${targetApp}.`);
+    process.exit(1);
+  }
+  try {
+    checkPatchCompatibility(targetApp);
+  } catch (error) {
+    console.error(`[update:mac] ${error.message}`);
     process.exit(1);
   }
   builtApp = await buildQuickApp(targetApp, { allowFallback: false });
