@@ -380,7 +380,7 @@
 
   /** "direct": the original file via the TV's own decoder. "media": MP4 byte ranges. "live": continuous MPEG-TS. "hls": segmented fallback. */
   function chooseMode(info, track) {
-    // Over the host's TV Sharing cap, only the converted stream keeps the bitrate down.
+    // Over the chosen quality (the host's TV Sharing cap on Auto), only the converted stream keeps the bitrate down.
     if (isCapped(info)) return L.hasNativePlayer() ? "live" : "hls";
     var native = L.hasNativePlayer();
     if (native && api.pref("directPlay", true) && (!track || tvDecodes(track))) return "direct";
@@ -388,16 +388,25 @@
     return native ? "live" : "hls";
   }
 
-  function sourceUrl() {
-    var id = encodeURIComponent(s.movie.id);
-    if (s.mode === "direct") return api.streamUrl(s.token, "/file/" + id);
-    if (s.mode === "media") return api.streamUrl(s.token, "/media/" + id);
-    var q = s.audio ? "?audio=" + encodeURIComponent(s.audio.id) : "";
-    if (s.mode === "live") {
-      return api.streamUrl(s.token, "/live/" + id + ".ts" + q + (q ? "&" : "?") + "start=" + s.offset.toFixed(3) +
-        (s.burnId ? "&subtitle=" + encodeURIComponent(s.burnId) : ""));
+  /** The stream URL for a mode. The movie page prepares the same URL, so Play can claim that stream. */
+  function buildUrl(token, movieId, mode, info, audio, startSec, burnId) {
+    var id = encodeURIComponent(movieId);
+    var quality = info.quality && info.quality !== "auto" ? "quality=" + encodeURIComponent(info.quality) : "";
+    if (mode === "media") return api.streamUrl(token, "/media/" + id);
+    if (mode === "direct") return api.streamUrl(token, "/file/" + id + (quality ? "?" + quality : ""));
+    var params = [];
+    if (audio) params.push("audio=" + encodeURIComponent(audio.id));
+    if (mode === "live") {
+      params.push("start=" + Math.max(0, startSec).toFixed(3));
+      if (burnId) params.push("subtitle=" + encodeURIComponent(burnId));
     }
-    return api.streamUrl(s.token, "/hls/" + id + "/master.m3u8" + q);
+    if (quality) params.push(quality);
+    return api.streamUrl(token, (mode === "live" ? "/live/" + id + ".ts" : "/hls/" + id + "/master.m3u8") +
+      (params.length ? "?" + params.join("&") : ""));
+  }
+
+  function sourceUrl() {
+    return buildUrl(s.token, s.movie.id, s.mode, s.info, s.audio, s.offset, s.burnId);
   }
 
   function isCapped(info) {
@@ -805,8 +814,36 @@
     ];
   }
 
+  /** Values match WebShareQuality in app/src/shared/web-share-protocol.ts. */
+  var QUALITIES = [
+    { value: "auto", label: "Auto", note: "Follows the limit set in Lumex" },
+    { value: "original", label: "Original", note: "No limit" },
+    { value: "80mbps", label: "80 Mbps" },
+    { value: "60mbps", label: "60 Mbps" },
+    { value: "40mbps", label: "40 Mbps" },
+    { value: "30mbps", label: "30 Mbps" },
+    { value: "20mbps", label: "20 Mbps" },
+    { value: "1080p", label: "1080p", note: "Up to 15 Mbps" },
+    { value: "720p", label: "720p", note: "Up to 8 Mbps" },
+  ];
+
+  function qualityLabel(value) {
+    var hit = QUALITIES.filter(function (q) { return q.value === value; })[0];
+    return hit ? hit.label : value;
+  }
+
+  /** Older hosts do not report a quality, and MP4s always play as they are. */
+  function canPickQuality() {
+    return Boolean(s && s.info && s.info.quality && s.info.delivery === "hls");
+  }
+
   function trackItems(kind) {
     var items = [];
+    if (kind === "quality") {
+      return QUALITIES.map(function (q) {
+        return { label: q.label, note: q.note, on: s.info.quality === q.value, pick: function () { switchQuality(q.value); } };
+      });
+    }
     if (kind === "audio") {
       (s.info.audioTracks || []).forEach(function (t, i) {
         var note = s.mode === "direct" && !tvDecodes(t) ? "Converted by Lumex" : "";
@@ -827,9 +864,9 @@
     return items;
   }
 
-  /** kind is "audio", "subtitles" or "subtitle-settings"; focusIndex keeps focus on a setting while it changes. */
+  /** kind is "audio", "quality", "subtitles" or "subtitle-settings"; focusIndex keeps focus on a setting while it changes. */
   function openMenu(kind, focusIndex) {
-    if (!s || !s.info) return;
+    if (!s || !s.info || (kind === "quality" && !canPickQuality())) return;
     var settings = kind === "subtitle-settings";
     var items = settings ? subtitleSettingItems() : trackItems(kind);
     el.menu.innerHTML = "";
@@ -838,10 +875,10 @@
     var head = document.createElement("div");
     head.className = "menu-head";
     var title = document.createElement("h3");
-    title.textContent = kind === "audio" ? "Audio" : settings ? "Subtitle settings" : "Subtitles";
+    title.textContent = kind === "audio" ? "Audio" : kind === "quality" ? "Quality" : settings ? "Subtitle settings" : "Subtitles";
     head.appendChild(title);
     var headBtn = null;
-    if (kind !== "audio") {
+    if (kind !== "audio" && kind !== "quality") {
       headBtn = document.createElement("button");
       headBtn.className = "menu-head-btn";
       headBtn.setAttribute("data-focus", "");
@@ -902,7 +939,7 @@
     hideInfo();
     el.menu.appendChild(list);
     el.menu.hidden = false;
-    s.menuReturn = kind === "audio" ? el.audioBtn : el.subsBtn;
+    s.menuReturn = kind === "audio" ? el.audioBtn : kind === "quality" ? el.qualityBtn : el.subsBtn;
     nav.setScope(el.menu);
     showHud(true);
     nav.focus(focusEl || list.querySelector(".menu-item") || headBtn);
@@ -942,6 +979,44 @@
     start(at);
   }
 
+  /** Changes the quality for this TV and reloads at the same spot when that changes the stream. */
+  function switchQuality(quality) {
+    if (!canPickQuality() || api.pref("quality", "auto") === quality) return;
+    var mine = s;
+    var before = s.info.quality;
+    api.setQuality(quality);
+    api.movie(s.movie.id).then(
+      function (info) {
+        if (s === mine && api.pref("quality", "auto") === quality) applyQuality(info);
+      },
+      function () {
+        if (api.pref("quality", "auto") !== quality) return;
+        api.setQuality(before);
+        if (s === mine) L.toast("Could not change the quality.");
+      }
+    );
+  }
+
+  function applyQuality(info) {
+    var sent = function (i) { return isCapped(i) ? JSON.stringify(i.playback.capped || {}) : ""; };
+    var same = sent(info) === sent(s.info);
+    s.info = info;
+    if (same) return renderInfo();
+    var tracks = info.audioTracks || [];
+    s.audio = tracks.filter(function (t) { return s.audio && t.id === s.audio.id; })[0] || pickAudio(info, !isCapped(info));
+    s.audioPosition = Math.max(0, tracks.indexOf(s.audio));
+    s.mode = chooseMode(info, s.audio);
+    // The TV already failed to open this original once.
+    if (s.mode === "direct" && s.directFailed) s.mode = "hls";
+    var wanted = s.pendingSubtitleId || s.subtitleId;
+    var subtitle = (info.subtitleTracks || []).filter(function (t) { return t.id === wanted; })[0];
+    var keep = subtitle && canShowSubtitle(subtitle);
+    s.started = false; // One restart below, also when a drawn-in subtitle comes or goes.
+    loadSubtitle(keep ? subtitle.id : null);
+    if (wanted && !keep) L.toast("This subtitle only works on a lower quality. Subtitles are off.");
+    start(s.position);
+  }
+
   function switchSubtitle(track) {
     api.setPref("subtitleLang", track ? track.language || null : "off");
     if (s) api.saveTracks(s.movie.id, { subtitleTrackId: track ? track.id : null }).catch(function () {});
@@ -976,6 +1051,7 @@
       rows.push(["Audio", s.audio.label + (delivered && delivered !== "copy" ? " → " + delivered.toUpperCase() : "")]);
     }
     if (p.container) rows.push(["Container", p.container]);
+    if (canPickQuality()) rows.push(["Quality", qualityLabel(s.info.quality)]);
     if (p.bitrateKbps) {
       var bitrate = (p.bitrateKbps / 1000).toFixed(1) + " Mbps";
       if ((s.mode === "live" || s.mode === "hls") && p.capped && p.capped.maxBitrateMbps > 0 && p.bitrateKbps > p.capped.maxBitrateMbps * 1000) {
@@ -1475,6 +1551,7 @@
     el.title.textContent = movie.title + (movie.year ? " (" + movie.year + ")" : "");
     el.error.hidden = true;
     el.menu.hidden = true;
+    el.qualityBtn.hidden = true;
     hideInfo();
     el.subText.hidden = true;
     clearImageSubtitles();
@@ -1515,6 +1592,7 @@
       .then(function (out) {
         if (s !== mine) return;
         s.info = out[0];
+        el.qualityBtn.hidden = !canPickQuality();
         s.token = out[1].token;
         var directPossible = L.hasNativePlayer() && api.pref("directPlay", true) && !isCapped(s.info);
         s.audio = pickAudio(s.info, directPossible);
@@ -1606,6 +1684,7 @@
     el.controls = $("hudControls");
     el.audioBtn = $("hudAudio");
     el.subsBtn = $("hudSubs");
+    el.qualityBtn = $("hudQuality");
     el.menu = $("hudMenu");
     el.infoPanel = $("infoPanel");
     el.infoBody = $("infoBody");
@@ -1636,6 +1715,9 @@
     });
     el.subsBtn.addEventListener("click", function () {
       openMenu("subtitles");
+    });
+    el.qualityBtn.addEventListener("click", function () {
+      openMenu("quality");
     });
     $("hudInfo").addEventListener("click", toggleInfo);
     $("errRetry").addEventListener("click", function () {
@@ -1675,6 +1757,7 @@
     var out = { start: Math.max(0, start) };
     if (audio && audio.id) out.audio = audio.id;
     if (burnId) out.subtitle = burnId;
+    if (info.quality && info.quality !== "auto") out.quality = info.quality;
     return out;
   }
 
@@ -1691,20 +1774,7 @@
       var track = (info.subtitleTracks || []).filter(function (t) { return t.id === subId; })[0];
       if (track && !(track.available || track.pgsOverlay) && track.burnIn) burnId = track.id;
     }
-    var id = encodeURIComponent(movie.id);
-    var url;
-    if (mode === "direct") {
-      url = api.streamUrl(token, "/file/" + id);
-    } else if (mode === "media") {
-      url = api.streamUrl(token, "/media/" + id);
-    } else if (mode === "live") {
-      var q = audio ? "?audio=" + encodeURIComponent(audio.id) : "";
-      url = api.streamUrl(token, "/live/" + id + ".ts" + q + (q ? "&" : "?") + "start=" + Math.max(0, actualStart).toFixed(3) +
-        (burnId ? "&subtitle=" + encodeURIComponent(burnId) : ""));
-    } else {
-      var qh = audio ? "?audio=" + encodeURIComponent(audio.id) : "";
-      url = api.streamUrl(token, "/hls/" + id + "/master.m3u8" + qh);
-    }
+    var url = buildUrl(token, movie.id, mode, info, audio, actualStart, burnId);
     var p = info.playback;
     var uhd = Boolean(p && (p.width > 1920 || p.height > 1080));
     return {

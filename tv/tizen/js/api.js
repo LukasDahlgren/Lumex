@@ -682,7 +682,9 @@
       return entry.promise;
     }
     if (entry) evictMovieCacheEntry(id);
-    var p = request("/api/movie/" + encodeURIComponent(id), { timeoutMs: 60000 });
+    var quality = (config.prefs && config.prefs.quality) || "auto";
+    var query = quality === "auto" ? "" : "?quality=" + encodeURIComponent(quality);
+    var p = request("/api/movie/" + encodeURIComponent(id) + query, { timeoutMs: 60000 });
     var record = { promise: p, at: now };
     movieCache[id] = record;
     movieCacheOrder.push(id);
@@ -1009,6 +1011,12 @@
       config.prefs = config.prefs || {};
       config.prefs[key] = value;
       saveConfig();
+    },
+    /** The stream quality for every movie on this TV. Movie info depends on it, so what is cached goes. */
+    setQuality: function (quality) {
+      movieCache = Object.create(null);
+      movieCacheOrder = [];
+      this.setPref("quality", quality);
     },
     /** fn(server) runs when a host rejects this TV's credential; server is the host that did. */
     onUnpaired: function (fn) {

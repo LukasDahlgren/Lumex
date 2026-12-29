@@ -45,7 +45,7 @@ What belongs here, and when to delete it: [AGENTS.md](../../AGENTS.md#windows-an
 - [ ] **Install.** Run `npm run tv:package -- --profile <profile> --tv <ip>` twice: the second run reopens Lumex and keeps the pairing.
 - [ ] **Home network only.** After updating, a TV that was paired through the domain opens Setup and says why. It lists the Windows PC under **Found on your network** within about 15 seconds, with Windows Firewall allowing Lumex on private networks. Choosing it and typing the code pairs the TV, and so does typing the address. Titles with g, p or y are not cut off at the bottom.
 - [ ] **Direct play.** An HDR10 movie with E-AC-3 plays without conversion, holding Right seeks once, a TrueHD or DTS track switches stream, and progress reaches the desktop.
-- [ ] **Converted 4K HDR, from each host.** Cap the bitrate at 35 Mbps, and at 65 Mbps from Windows. It keeps real-time speed for a minute, and sound stays in sync after a seek and an audio switch.
+- [ ] **Converted 4K HDR, from each host.** Cap the bitrate at 35 Mbps, and at 65 Mbps from Windows. It keeps real-time speed for a minute, and sound stays in sync after a seek and an audio switch. With no cap set, pick **Quality** 20 Mbps, 720p and Original mid-movie: each continues from the same spot, and Original goes back to direct play when the TV can decode the audio track.
 - [ ] **Subtitles.** A text track stays in sync after a seek. A picture-based (PGS) track shows on a capped movie and turns off again. **Subtitle Appearance** settings apply after restarting the TV app.
 - [ ] **Dolby Vision.** A 4K profile 8 movie shows its HDR10 picture with a 20 Mbps cap, at full duration.
 

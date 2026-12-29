@@ -249,6 +249,29 @@ test("TV live HTTP paces a prebuffered stream and counts every delivered byte", 
   assert.equal(sharingActivity.snapshot().find(c => c.source === "web").bytesSent, data.length);
 });
 
+test("the TV's quality choice reaches movie info, the original file and the live prewarm", async () => {
+  const seen = [];
+  const { port } = await startServer({
+    readTrackMemory: () => null,
+    async openOriginal(id, quality) { seen.push(["file", quality]); return { size: MEDIA.length, contentType: "video/x-matroska", createStream: (a, b) => Readable.from([MEDIA.subarray(a, b + 1)]) }; },
+    prefetch(id, reason, live) { seen.push(["prefetch", live]); },
+    streaming: { async movieInfo(id, call) { seen.push(["info", call.quality]); return movieInfo; } },
+  });
+  const paired = await pairTv(port);
+  const headers = { ...TV_HEADERS, Authorization: `Bearer ${paired.json.credential}` };
+  const info = (query) => request(port, { reqPath: "/api/movie/movie1" + query, headers });
+  assert.equal((await info("")).json.quality, "auto");
+  assert.equal((await info("?quality=40mbps")).json.quality, "40mbps");
+  assert.equal((await info("?quality=4k")).status, 400);
+  const { token } = (await request(port, { reqPath: "/api/stream/movie1", headers })).json;
+  assert.equal((await request(port, { reqPath: `/s/${token}/file/movie1?quality=original` })).status, 200);
+  const prefetch = (live) => request(port, { reqPath: "/api/prefetch", method: "POST", headers, body: { movieId: "movie1", live } });
+  assert.equal((await prefetch({ start: 5, quality: "720p" })).status, 200);
+  assert.equal((await prefetch({ start: 5, quality: 720 })).status, 400);
+  assert.deepEqual(seen, [["info", "auto"], ["info", "40mbps"], ["file", "original"], ["prefetch", { start: 5, quality: "720p" }]]);
+  await ws.stopWebShare({ silent: true });
+});
+
 test("TV live TS accepts HEAD and chunked GET only for the paired movie", async (t) => {
   const { sharingActivity } = require(path.join(distMain, "sharing-activity.js"));
   const activity = () => sharingActivity.snapshot().find(c => c.source === "web");
@@ -1653,7 +1676,7 @@ function createMultiHostAppHarness(stored, hostAnswers, tvIp) {
   }
 
   const player = make("section", { id: "player", class: "screen", hidden: true });
-  for (const id of ["subImage", "subText", "spinner", "hudTitle", "hudClock", "seekBar", "seekFill", "seekThumb", "seekBubble", "timeNow", "timeLeft", "hudControls", "hudBack", "hudPlay", "hudForward", "hudAudio", "hudSubs", "hudInfo", "upNext", "upNextTitle", "upNextCount", "upNextBar", "upNextPlay", "upNextCancel", "hudMenu", "infoPanel", "infoBody", "playerError", "playerErrorText", "errRetry", "errBack"]) {
+  for (const id of ["subImage", "subText", "spinner", "hudTitle", "hudClock", "seekBar", "seekFill", "seekThumb", "seekBubble", "timeNow", "timeLeft", "hudControls", "hudBack", "hudPlay", "hudForward", "hudAudio", "hudSubs", "hudQuality", "hudInfo", "upNext", "upNextTitle", "upNextCount", "upNextBar", "upNextPlay", "upNextCancel", "hudMenu", "infoPanel", "infoBody", "playerError", "playerErrorText", "errRetry", "errBack"]) {
     make("div", { id }, player);
   }
   const phoneDialog = make("div", { id: "phoneDialog", hidden: true });
@@ -1889,6 +1912,102 @@ test("TV player: subtitle settings live under Settings in the Subtitles menu; po
   await app.advance(10);
   assert.equal(layer.style.bottom, "144px", "the position comes back for the same movie");
   assert.deepEqual(app.saved().prefs.subtitlePositions, { m1: 5 });
+});
+
+test("TV player: Quality reopens once at the same spot, is remembered, and needs a host that supports it", async () => {
+  const PC = "http://pc:47100";
+  let fail = false;
+  let supported = true;
+  const app = createMultiHostAppHarness(
+    { hosts: [{ server: PC, credential: "pc", lastUsedAt: 2 }], activeServer: PC },
+    {
+      [PC]: (p) => {
+        if (p === "/api/session") return { paired: true, role: "player", deviceName: "Samsung TV", hostName: "PC" };
+        if (p === "/api/library") return { movies: [], continueWatching: [], watchlist: [] };
+        if (p.startsWith("/api/movie/")) {
+          if (fail) throw new Error("down");
+          const quality = /quality=(\w+)/.exec(p)?.[1] ?? "auto";
+          const capped = { "20mbps": { maxBitrateMbps: 20 }, "720p": { maxBitrateMbps: 8, maxResolution: 720 } }[quality];
+          return {
+            movieId: "m1", delivery: "hls", ...(supported ? { quality } : {}),
+            audioTracks: [{ id: "a0", label: "English", codec: "AC-3", delivered: "copy", default: true }, { id: "a1", label: "Swedish", codec: "AC-3", delivered: "copy" }],
+            subtitleTracks: [{ id: "s0", label: "PGS", available: false, ...(capped ? { burnIn: true } : {}) }],
+            playback: { mode: capped ? "transcoded" : "compatible", container: "MKV", videoCodec: "HEVC", ...(capped ? { capped } : {}) },
+          };
+        }
+        if (p.startsWith("/api/stream/")) return { token: "tok" };
+        return { ok: true };
+      },
+    }
+  );
+  await app.advance(10);
+  const { L } = app;
+  const opens = [];
+  const toasts = [];
+  let events;
+  L.toast = (text) => toasts.push(text);
+  L.hasNativePlayer = () => true;
+  L.createEngine = (listener) => {
+    events = listener;
+    return {
+      open: (url, at) => { opens.push([url.replace(PC + "/s/tok", ""), at]); return Promise.resolve(); }, duration: () => 600, play() {}, pause() {},
+      seek: () => Promise.resolve(true), selectAudio: () => true, suspend() {}, restore: () => true, destroy() {},
+    };
+  };
+  const items = () => app.byId("hudMenu").querySelectorAll(".menu-item");
+  const label = (b) => b.children[0].textContent;
+  const pick = async (name) => {
+    app.byId("hudQuality").click();
+    items().find((b) => label(b) === name).click();
+    await app.advance(10);
+  };
+  const take = () => opens.splice(0);
+  const movie = { id: "m1", title: "One", durationSec: 600 };
+
+  L.player.open(movie);
+  await app.advance(10);
+  assert.deepEqual(take(), [["/file/m1", 0]]);
+  assert.equal(app.byId("hudQuality").hidden, false);
+  L.player.command({ type: "audio", trackId: "a1" });
+  events.time(100);
+
+  await pick("Original");
+  assert.deepEqual(take(), [], "the same stream keeps playing");
+  await pick("20 Mbps");
+  assert.deepEqual(take(), [["/live/m1.ts?audio=a1&start=100.000&quality=20mbps", 0]]);
+  app.byId("hudQuality").click();
+  assert.deepEqual(items().filter((b) => b.classList.contains("is-on")).map(label), ["20 Mbps"]);
+
+  L.player.command({ type: "subtitle", trackId: "s0" });
+  await app.advance(10);
+  assert.deepEqual(take(), [["/live/m1.ts?audio=a1&start=100.000&subtitle=s0&quality=20mbps", 0]]);
+  await pick("720p");
+  assert.deepEqual(take(), [["/live/m1.ts?audio=a1&start=100.000&subtitle=s0&quality=720p", 0]], "a drawn-in subtitle stays, in one restart");
+  await pick("Original");
+  assert.deepEqual(take(), [["/file/m1?quality=original", 100]]);
+  assert.match(toasts.pop(), /Subtitles are off/);
+
+  fail = true;
+  await pick("20 Mbps");
+  assert.deepEqual([take(), toasts.pop(), app.saved().prefs.quality], [[], "Could not change the quality.", "original"]);
+  fail = false;
+
+  await pick("20 Mbps");
+  take();
+  const info = await L.api.movie("m1");
+  const spec = L.player.preprepareSpec(movie, info, "tok", 0);
+  assert.equal(L.player.liveParams(movie, info, 0).quality, "20mbps");
+  L.player.open(movie);
+  await app.advance(10);
+  assert.deepEqual(take(), [[spec.url.replace(PC + "/s/tok", ""), 0]], "Play opens the stream the movie page prepared");
+
+  supported = false;
+  L.api.clearMovieCache();
+  L.player.open(movie);
+  await app.advance(10);
+  assert.equal(app.byId("hudQuality").hidden, true, "an older host");
+  assert.doesNotMatch(take()[0][0], /quality/);
+  L.player.close();
 });
 
 test("TV app: Home has the desktop's sections in the desktop's order", async () => {

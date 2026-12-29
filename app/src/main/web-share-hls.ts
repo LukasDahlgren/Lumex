@@ -358,6 +358,7 @@ export interface LivePrewarmParams {
   start?: number;
   audio?: string;
   subtitle?: string;
+  quality?: WebShareQuality;
 }
 
 /** A browser movie page's speculative HLS warm-up (see WebShareHls.prewarmHls). */
@@ -388,6 +389,7 @@ interface WebTiming {
 
 interface PrewarmedLive {
   maxMbps?: number;
+  quality: WebShareQuality;
   movieId: string;
   audio: string;
   subtitle: string;
@@ -479,13 +481,13 @@ export class WebShareHls implements WebShareStreaming {
 
   // ----- public API used by web-share.ts -----
 
-  /** True when the TV Sharing cap applies to this movie's HLS stream, so its original file must not be served. */
-  async overQualityCap(movieId: string): Promise<boolean> {
+  /** True when this quality ("auto" = the TV Sharing cap) converts the movie, so its original file must not be served. */
+  async overQualityCap(movieId: string, quality: WebShareQuality = "auto"): Promise<boolean> {
     const source = await this.opts.openSource(movieId);
     if (!source) return false;
     const plan = await this.entry(movieId, source).plan.join();
     const delivery = plan.classification.delivery ?? (plan.container === "MP4" || plan.container === "M4V" ? "original" : "hls");
-    return plan.classification.playable && delivery === "hls" && this.activeCapDecision(plan, "auto") !== null;
+    return plan.classification.playable && delivery === "hls" && this.activeCapDecision(plan, quality) !== null;
   }
 
   async movieInfo(movieId: string, call: HlsCallOptions = {}): Promise<WebShareMovieInfo | null> {
@@ -518,13 +520,14 @@ export class WebShareHls implements WebShareStreaming {
   private async inspectMovie(movieId: string, source: WebShareSource, call: HlsCallOptions, read?: InspectionRead): Promise<WebShareMovieInfo> {
     const entry = this.entry(movieId, source, read);
     const plan = await entry.plan.join(call.signal);
+    const quality = call.quality ?? "auto";
     const sidecars = await this.sidecars(movieId);
     const { text: readable, pgs: readablePgs } = await this.readableSubtitleOrdinals(entry, source, plan, call.signal, read);
     call.signal?.throwIfAborted();
     const delivery = plan.classification.delivery ?? (plan.container === "MP4" || plan.container === "M4V" ? "original" : "hls");
     const flac = delivery === "hls" && plan.audio.some((a) => a.lossless) && await this.flacSupported();
     const audio = delivery === "hls" && call.preferAac ? plan.audio.map(track => hlsAudioTrack(track, call)) : plan.audio;
-    const burnable = delivery === "hls" && plan.video?.width && plan.video.height && this.activeCapDecision(plan, "auto")
+    const burnable = delivery === "hls" && plan.video?.width && plan.video.height && this.activeCapDecision(plan, quality)
       && plan.subtitles.some(t => DLNA_IMAGE_SUBTITLE_DECODERS[t.codec])
       ? await liveBurnInCodecs(this.ffmpeg()) : undefined;
     const info: WebShareMovieInfo = {
@@ -572,7 +575,7 @@ export class WebShareHls implements WebShareStreaming {
       };
     }
     if (plan.classification.playable && delivery === "hls") {
-      const cap = this.activeCapDecision(plan, "auto");
+      const cap = this.activeCapDecision(plan, quality);
       if (cap) {
         const parts: string[] = [];
         if (cap.scale && cap.maxResolution > 0) parts.push(`${cap.maxResolution}p`);
@@ -620,7 +623,8 @@ export class WebShareHls implements WebShareStreaming {
       : 0;
     const audio = typeof params.audio === "string" ? params.audio : "";
     const subtitle = typeof params.subtitle === "string" ? params.subtitle : "";
-    const maxMbps = this.opts.getQualityCap?.().maxBitrateMbps;
+    const quality = params.quality ?? "auto";
+    const maxMbps = this.qualityCap(quality)?.maxBitrateMbps;
     const existing = this.prewarmedLive;
     const existingMatchesStart = existing
       ? Math.abs(existing.start - start) <= 0.5 ||
@@ -630,6 +634,7 @@ export class WebShareHls implements WebShareStreaming {
       existing &&
       !existing.taken &&
       existing.maxMbps === maxMbps &&
+      existing.quality === quality &&
       existing.movieId === movieId &&
       existing.audio === audio &&
       existing.subtitle === subtitle &&
@@ -648,6 +653,7 @@ export class WebShareHls implements WebShareStreaming {
     const abort = new AbortController();
     const pw: PrewarmedLive = {
       maxMbps,
+      quality,
       movieId,
       audio,
       subtitle,
@@ -667,6 +673,7 @@ export class WebShareHls implements WebShareStreaming {
     query.set("start", start.toFixed(3));
     if (audio) query.set("audio", audio);
     if (subtitle) query.set("subtitle", subtitle);
+    if (quality !== "auto") query.set("quality", quality);
 
     pw.ready = this.spawnLiveStream(movieId, query, { signal: abort.signal, client }, {
       highWaterMark: PREWARM_LIVE_BUFFER_BYTES,
@@ -1071,7 +1078,8 @@ export class WebShareHls implements WebShareStreaming {
   /** One chunked MPEG-TS response for AVPlay. Reuse the DLNA encoder and the Web Sharing source. */
   async live(movieId: string, query: URLSearchParams, head: boolean, call: HlsCallOptions): Promise<WebShareStreamResult | null> {
     const start = Number(query.get("start") ?? 0);
-    if (!Number.isFinite(start) || start < 0 || start > 86400) return null;
+    const quality = parseQuality(query.get("quality"));
+    if (!quality || !Number.isFinite(start) || start < 0 || start > 86400) return null;
     const contentType = "video/mpeg";
     if (head) {
       const source = await this.opts.openSource(movieId);
@@ -1086,9 +1094,9 @@ export class WebShareHls implements WebShareStreaming {
       if (id && !track) return null;
       const subId = query.get("subtitle");
       const sub = subId ? plan.subtitles.find(t => t.id === subId) : undefined;
-      if (subId && (!this.activeCapDecision(plan, "auto") || !sub || !v.width || !v.height || !(await liveBurnInCodecs(this.ffmpeg())).has(sub.codec))) return null;
+      if (subId && (!this.activeCapDecision(plan, quality) || !sub || !v.width || !v.height || !(await liveBurnInCodecs(this.ffmpeg())).has(sub.codec))) return null;
       let actualStart = start;
-      if (start > 0 && !this.activeCapDecision(plan, "auto")) {
+      if (start > 0 && !this.activeCapDecision(plan, quality)) {
         const layout = await this.layout(entry, source, plan, call.signal, movieId);
         const seg = layout.segments.reduce((prev, next) => next.start <= start ? next : prev);
         actualStart = seg?.start ?? 0;
@@ -1117,7 +1125,7 @@ export class WebShareHls implements WebShareStreaming {
       if (liveSignal.aborted) throw abortError();
       const audio = query.get("audio") ?? "";
       const subtitle = query.get("subtitle") ?? "";
-      const liveMaxMbps = this.opts.getQualityCap?.().maxBitrateMbps;
+      const liveMaxMbps = this.qualityCap(quality)?.maxBitrateMbps;
       const pw = this.prewarmedLive;
       const pwMatchesStart = pw
         ? Math.abs(pw.start - start) <= 0.5 ||
@@ -1127,6 +1135,7 @@ export class WebShareHls implements WebShareStreaming {
         pw &&
         !pw.taken &&
         pw.maxMbps === liveMaxMbps &&
+        pw.quality === quality &&
         pw.movieId === movieId &&
         pw.audio === audio &&
         pw.subtitle === subtitle &&
@@ -1188,7 +1197,8 @@ export class WebShareHls implements WebShareStreaming {
     streamOpts: { highWaterMark?: number; trackAsActive: boolean; onStartSec?: (startSec: number) => void },
   ): Promise<{ output: PassThrough; startSec: number; paced: boolean } | null> {
     const start = Number(query.get("start") ?? 0);
-    if (!Number.isFinite(start) || start < 0 || start > 86400) return null;
+    const quality = parseQuality(query.get("quality"));
+    if (!quality || !Number.isFinite(start) || start < 0 || start > 86400) return null;
     const source = await this.opts.openSource(movieId);
     if (!source) return null;
     const entry = this.entry(movieId, source);
@@ -1201,7 +1211,7 @@ export class WebShareHls implements WebShareStreaming {
     if (id && !track) return null;
     const subId = query.get("subtitle");
     const sub = subId ? plan.subtitles.find(t => t.id === subId) : undefined;
-    const tc = await this.resolveTranscode(entry, plan, { quality: "auto", video: "auto" });
+    const tc = await this.resolveTranscode(entry, plan, { quality, video: "auto" });
     if (tc?.options.encoder === "libx264") return null;
     if (subId && (!tc || !sub || !v.width || !v.height || !(await liveBurnInCodecs(this.ffmpeg())).has(sub.codec))) return null;
     const burnSubtitle = sub ? { ordinal: sub.ordinal, codec: sub.codec, forced: !!sub.forced, default: !!sub.default,
@@ -1900,18 +1910,22 @@ export class WebShareHls implements WebShareStreaming {
     return waitWithSignal(entry.layout, signal);
   }
 
+  /** The limits behind a quality choice: "auto" is the host's TV Sharing cap, "original" has none. */
+  private qualityCap(quality: WebShareQuality): WebShareQualityCap | undefined {
+    if (quality === "original") return undefined;
+    if (quality === "auto") return this.opts.getQualityCap?.();
+    const customMbps = parseCustomBitrateMbps(quality);
+    return customMbps !== null
+      ? { maxBitrateMbps: customMbps, maxResolution: 0 }
+      : QUALITY_PRESETS[quality as "1080p" | "720p"];
+  }
+
   /** Decide whether the active quality cap requires transcoding this movie's video stream. */
   private activeCapDecision(
     plan: MoviePlan,
     quality: WebShareQuality,
   ): { maxBitrateMbps: number; configuredBitrateMbps: number; overBitrate: boolean; maxResolution: number; scale: boolean; capKey: string } | null {
-    if (quality === "original") return null;
-    const customMbps = parseCustomBitrateMbps(quality);
-    const raw: WebShareQualityCap | undefined = quality === "auto"
-      ? this.opts.getQualityCap?.()
-      : customMbps !== null
-        ? { maxBitrateMbps: customMbps, maxResolution: 0 }
-        : QUALITY_PRESETS[quality as "1080p" | "720p"];
+    const raw = this.qualityCap(quality);
     if (!raw) return null;
     const configuredBitrateMbps = typeof raw.maxBitrateMbps === "number" && Number.isFinite(raw.maxBitrateMbps) && raw.maxBitrateMbps > 0
       ? raw.maxBitrateMbps

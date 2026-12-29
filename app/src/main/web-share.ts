@@ -100,7 +100,7 @@ export interface WebShareDependencies {
    * Optional: the untouched source file in any video container (MKV included) for app clients that
    * decode it natively, such as the Samsung TV app. Served at /s/:token/file/:movieId. Absent = 404.
    */
-  openOriginal?(movieId: string): Promise<WebShareMediaSource | null>;
+  openOriginal?(movieId: string, quality?: WebShareQuality): Promise<WebShareMediaSource | null>;
   /** Optional: serves GET /api/poster/:movieId (any paired role). */
   openPoster?(movieId: string): Promise<WebSharePoster | null>;
   /** Optional: serves GET /api/art/:movieId/:kind (backdrop | card-backdrop | logo | cast-N, any paired role). */
@@ -129,7 +129,7 @@ export interface WebShareDependencies {
   prefetch?(
     movieId: string,
     reason: "page" | "hover" | "episode",
-    live?: { start?: number; audio?: string; subtitle?: string },
+    live?: { start?: number; audio?: string; subtitle?: string; quality?: WebShareQuality },
     client?: string,
     hls?: HlsPrewarmParams,
   ): void | boolean | Promise<boolean>;
@@ -167,6 +167,8 @@ export interface HlsPrewarmParams {
 export interface WebShareStreamCall {
   /** Native app playback (AVPlay) prefers a single AAC rendition for HLS. */
   preferAac?: boolean;
+  /** Movie info only: describe the stream at this `?quality=`; omitted = "auto". */
+  quality?: WebShareQuality;
   subtitlePage?: number;
   subtitleFormat?: "vtt" | "pgs";
   /** Aborted when the browser abandons the request. */
@@ -829,9 +831,10 @@ class WebShareServer {
     // HLS, whose container our sandboxed FFmpeg wrote.
     if (ctx.credential !== undefined && !ctx.bearer) throw new HttpError(403, { error: "forbidden" });
     // Access is rechecked on every request: the integrator decides whether the movie is still shared.
-    const open = original ? this.opts.openOriginal : this.opts.openMedia;
-    if (!open) return sendJson(res, 404, { error: "not_found" });
-    const source = await open.call(this.opts, movieId);
+    if (original && !this.opts.openOriginal) return sendJson(res, 404, { error: "not_found" });
+    const quality = parseQuality(ctx.search.get("quality"));
+    if (!quality) return sendJson(res, 400, { error: "bad_request" });
+    const source = original ? await this.opts.openOriginal!(movieId, quality) : await this.opts.openMedia(movieId);
     if (this.closed || !this.pairing.getDevice(device.deviceId)) throw new HttpError(401, { error: "unpaired" });
     if (!source) return sendJson(res, 404, { error: "not_found" });
     const contentType = String(source.contentType || "").toLowerCase();
@@ -1034,15 +1037,18 @@ class WebShareServer {
   private async serveMovieInfo(ctx: RequestContext, movieId: string): Promise<void> {
     const device = this.requireDevice(ctx);
     if (!MOVIE_ID_RE.test(movieId) || !this.opts.streaming) return sendJson(ctx.res, 404, { error: "not_found" });
+    const quality = parseQuality(ctx.search.get("quality"));
+    if (!quality) return sendJson(ctx.res, 400, { error: "bad_request" });
     let info: WebShareMovieInfo | null;
     try {
-      info = await this.opts.streaming.movieInfo(movieId, { signal: this.requestSignal(ctx), client: device.deviceId, preferAac: ctx.bearer });
+      info = await this.opts.streaming.movieInfo(movieId, { signal: this.requestSignal(ctx), client: device.deviceId, preferAac: ctx.bearer, quality });
     } catch (err) {
       return this.streamFailure(ctx, err);
     }
     if (this.closed || !this.pairing.getDevice(device.deviceId)) throw new HttpError(401, { error: "unpaired" });
     const clean = info && sanitizeMovieInfo(info, movieId);
     if (!clean) return sendJson(ctx.res, 404, { error: "not_found" });
+    clean.quality = quality;
     const memory = this.opts.readTrackMemory?.(movieId);
     if (memory) {
       const audioTrackId = resolveWebTrack(clean.audioTracks, "audio", memory.audio);
@@ -1539,7 +1545,7 @@ class WebShareServer {
     if (reason === "episode" && (b.live !== undefined || b.hls !== undefined)) {
       return sendJson(ctx.res, 400, { error: "invalid_request" });
     }
-    let live: { start?: number; audio?: string; subtitle?: string } | undefined;
+    let live: { start?: number; audio?: string; subtitle?: string; quality?: WebShareQuality } | undefined;
     if (b.live !== undefined) {
       if (!b.live || typeof b.live !== "object" || Array.isArray(b.live)) {
         return sendJson(ctx.res, 400, { error: "invalid_request" });
@@ -1555,10 +1561,13 @@ class WebShareServer {
       if (l.subtitle !== undefined && l.subtitle !== null && !idOk(l.subtitle)) {
         return sendJson(ctx.res, 400, { error: "invalid_request" });
       }
+      const quality = l.quality === undefined ? "auto" : typeof l.quality === "string" ? parseQuality(l.quality) : null;
+      if (!quality) return sendJson(ctx.res, 400, { error: "invalid_request" });
       live = {
         ...(typeof l.start === "number" ? { start: l.start } : {}),
         ...(typeof l.audio === "string" ? { audio: l.audio } : {}),
         ...(typeof l.subtitle === "string" ? { subtitle: l.subtitle } : {}),
+        ...(quality !== "auto" ? { quality } : {}),
       };
     }
     let hls: HlsPrewarmParams | undefined;

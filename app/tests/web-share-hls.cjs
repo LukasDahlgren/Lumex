@@ -2049,6 +2049,24 @@ describe("FFmpeg integration", { skip: canIntegrate ? false : "ffmpeg/ffprobe or
       assert.deepEqual(await decodeHeight("original"), { codec_name: "h264", height: 1080 });
       assert.deepEqual(await decodeHeight("720p"), { codec_name: "hevc", height: 720 });
 
+      // The TV app's own choice replaces the host cap, in the info, the original file and the live stream.
+      assert.deepEqual((await host.movieInfo("q", { quality: "720p" })).playback.capped, { maxBitrateMbps: 8, maxResolution: 720 });
+      assert.equal((await host.movieInfo("q", { quality: "original" })).playback.capped, undefined);
+      assert.equal(await host.overQualityCap("q", "original"), false);
+      const tvLive = async (query) => {
+        const res = await host.live("q", new URLSearchParams(query), false, { client: "tv-quality" });
+        const file = path.join(tmpRoot, "tv-quality.ts");
+        fs.writeFileSync(file, await readAll(res));
+        const out = spawnSync(ffprobe, ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name,height", "-of", "json", file], { encoding: "utf8" });
+        const { codec_name, height } = JSON.parse(out.stdout).streams[0];
+        return [codec_name, height, res.liveMaxMbps];
+      };
+      assert.deepEqual(await tvLive("start=0&quality=original"), ["h264", 1080, undefined], "Original ignores the host cap");
+      cap = { maxBitrateMbps: 0, maxResolution: 0 };
+      host.prewarmLive("q", { start: 0 }, "tv-quality");
+      assert.deepEqual(await tvLive("start=0&quality=720p"), ["hevc", 720, 8], "720p converts and paces without a host cap or its prewarm");
+      assert.equal(await host.live("q", new URLSearchParams("quality=4k"), true, {}), null);
+
       cap = { maxBitrateMbps: movie.playback.bitrateKbps / 1000 * 0.99, maxResolution: 0 };
       assert.equal(await host.overQualityCap("q"), true, "even a 1% excess triggers conversion");
 

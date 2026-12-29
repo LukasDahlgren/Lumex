@@ -74,6 +74,8 @@ export type WebShareRole = "player" | "remote";
 // arrives in the `X-Lumex-Credential` response header. Stream tokens they get are standalone: the
 // native player fetches /s/:token/... without any credential.
 // GET  /s/:token/file/:movieId      the original file in any video container (MKV too), byte ranges
+// /api/movie/:movieId, /s/:token/file/ and /s/:token/live/ take ?quality=<WebShareQuality> too. The movie
+//        info then describes the stream at that quality and repeats it as WebShareMovieInfo.quality.
 // POST /api/tracks  WebShareTrackChoice -> { ok: true }  (player role; shares the desktop player's
 //        per-movie track memory, read back as WebShareMovieInfo.remembered)
 //
@@ -222,7 +224,7 @@ export interface WebShareEpisode {
 
 export type WebShareDelivery = "original" | "hls";
 /**
- * HLS `?quality=`: "auto" follows the host's TV Sharing cap (if any), "original" skips any cap
+ * `?quality=`: "auto" follows the host's TV Sharing cap (if any), "original" skips any cap
  * (video copied), "1080p" (15 Mbps) / "720p" (8 Mbps) cap resolution and bitrate, and "<N>mbps"
  * (integer 2-100) caps bitrate while keeping the source resolution (e.g. 4K at 40 Mbps).
  */
@@ -291,7 +293,7 @@ export interface WebSharePlaybackInfo {
   hdr?: "SDR" | "HDR10" | "HDR10+" | "HLG" | "Dolby Vision";
   bitrateKbps?: number;
   deliveredVideoCodec?: string;
-  /** The host's TV Sharing quality cap applies: only the converted stream respects it, so clients skip the original file. */
+  /** The chosen quality (the host's TV Sharing cap on "auto") applies: only the converted stream respects it, so clients skip the original file. */
   capped?: { maxBitrateMbps: number; maxResolution?: number };
 }
 
@@ -301,6 +303,8 @@ export interface WebShareMovieInfo {
   audioTracks: WebShareAudioTrack[];
   subtitleTracks: WebShareSubtitleTrack[];
   playback: WebSharePlaybackInfo;
+  /** The `?quality=` this info describes. Absent from hosts that cannot change it per TV. */
+  quality?: WebShareQuality;
   /** Present for HLS delivery: lets the player request `?video=h264` before it hits a decode error. */
   sourceVideo?: WebShareSourceVideo;
   /**

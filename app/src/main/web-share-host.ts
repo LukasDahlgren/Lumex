@@ -16,6 +16,7 @@ import {
   type WebShareLibrary,
   type WebShareMovie,
   type WebShareMovieProgressUpdate,
+  type WebShareQuality,
   type WebShareState,
 } from "../shared/web-share-protocol";
 import { qrSvgFor } from "./qr-code";
@@ -788,9 +789,9 @@ function openMedia(movieId: string): Promise<WebShareMediaSource | null> {
   return openSharedFile(movieId, playableType);
 }
 
-async function openOriginal(movieId: string): Promise<WebShareMediaSource | null> {
-  // Over the TV Sharing cap, the TV must take the capped HLS stream; a 404 makes its player fall back to it.
-  if (activeHls && await activeHls.overQualityCap(movieId).catch(() => false)) return null;
+async function openOriginal(movieId: string, quality?: WebShareQuality): Promise<WebShareMediaSource | null> {
+  // Over the TV's own quality choice (or the TV Sharing cap on Auto), the TV must take the capped HLS stream; a 404 makes its player fall back to it.
+  if (activeHls && await activeHls.overQualityCap(movieId, quality).catch(() => false)) return null;
   return openSharedFile(movieId, originalType);
 }
 
