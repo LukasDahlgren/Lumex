@@ -23,17 +23,23 @@ const noLaunch = args.has("--no-launch");
 const skipGateway = args.has("--skip-gateway");
 // --full repackages and re-signs everything even when only app code changed.
 const forceFull = args.has("--full");
+// --patch updates an existing Lumex.app's app.asar without a cache stamp (for temp clones or JS/UI-only edits).
+const patchOnly = args.has("--patch");
 // --browser relaunches with Browser access on even if the running app was not started that way.
 const forceBrowserShare = args.has("--browser");
 const BROWSER_SHARE_ARG = "--browser-share";
 // Keep accepting the legacy flag. The emitting build already checks types.
 // --fast is accepted for parity with update:win; macOS picks the quick path on its own.
 for (const arg of args) {
-  if (!["--no-launch", "--skip-typecheck", "--fast", "--skip-gateway", "--browser", "--full"].includes(arg)) {
+  if (!["--no-launch", "--skip-typecheck", "--fast", "--skip-gateway", "--browser", "--full", "--patch"].includes(arg)) {
     console.error(`Unknown option: ${arg}`);
-    console.error("Use: npm run update:mac -- [--full] [--no-launch] [--browser] [--skip-gateway] [--skip-typecheck]");
+    console.error("Use: npm run update:mac -- [--full | --patch] [--no-launch] [--browser] [--skip-gateway] [--skip-typecheck]");
     process.exit(1);
   }
+}
+if (forceFull && patchOnly) {
+  console.error("Cannot combine --full and --patch.");
+  process.exit(1);
 }
 
 function run(cmd, cmdArgs, extraEnv = {}) {
@@ -134,9 +140,13 @@ function buildFullApp() {
   process.exit(1);
 }
 
-/** Returns null when quick packaging fails, so the caller can fall back to a full build. */
-async function buildQuickApp(installedApp) {
-  console.log("[update:mac] Only app code changed: rebuilding app.asar (use --full to repackage everything)...");
+/** Returns null when quick packaging fails (and fallback is allowed), so the caller can fall back to a full build. */
+async function buildQuickApp(installedApp, { allowFallback = true } = {}) {
+  console.log(
+    patchOnly
+      ? "[update:mac] Patching existing Lumex.app app.asar (--patch)..."
+      : "[update:mac] Only app code changed: rebuilding app.asar (use --full to repackage everything)...",
+  );
   run("npm", ["run", "clean"]);
   run("npm", ["run", "build"], { LUMEX_SKIP_NATIVE_PLAYER: "1" });
   const output = path.join(appRoot, "release", "mac-quick", "Lumex.app");
@@ -144,6 +154,10 @@ async function buildQuickApp(installedApp) {
     await quickPackageMac(installedApp, output);
     return output;
   } catch (error) {
+    if (!allowFallback) {
+      console.error(`[update:mac] Patch failed: ${error.message}`);
+      process.exit(1);
+    }
     console.warn(`[update:mac] Quick packaging failed (${error.message}); doing a full build instead.`);
     return null;
   }
@@ -152,18 +166,27 @@ async function buildQuickApp(installedApp) {
 const targetDir = existsSync("/Applications") ? "/Applications" : path.join(os.homedir(), "Applications");
 const targetApp = path.join(targetDir, "Lumex.app");
 
-// Taken before building, so a file edited during the build forces a full build next time.
-const fingerprint = bundleFingerprint();
+let fingerprint = null;
 let builtApp = null;
-if (!forceFull && canQuickPackage(targetApp, fingerprint)) builtApp = await buildQuickApp(targetApp);
-builtApp ??= buildFullApp();
+if (patchOnly) {
+  if (!existsSync(path.join(targetApp, "Contents", "Resources", "app.asar"))) {
+    console.error(`[update:mac] --patch requires an existing Lumex.app install at ${targetApp}.`);
+    process.exit(1);
+  }
+  builtApp = await buildQuickApp(targetApp, { allowFallback: false });
+} else {
+  // Taken before building, so a file edited during the build forces a full build next time.
+  fingerprint = bundleFingerprint();
+  if (!forceFull && canQuickPackage(targetApp, fingerprint)) builtApp = await buildQuickApp(targetApp);
+  builtApp ??= buildFullApp();
+}
 
 stopRunningLumex();
 
 console.log(`[update:mac] Replacing ${targetApp}...`);
 run("rm", ["-rf", targetApp]);
 run("ditto", [builtApp, targetApp]);
-recordInstalled(builtApp, fingerprint);
+if (fingerprint) recordInstalled(builtApp, fingerprint);
 
 // Remove stale ~/Applications/Lumex.app wrapper if we installed into /Applications
 const homeApp = path.join(os.homedir(), "Applications", "Lumex.app");

@@ -44,3 +44,9 @@ When the user says one of these names (with or without the `@`), they mean that 
 
 - The shell on the Mac is zsh: quote globs (`--include='*.ts'`) or use `rg -g '*.ts'`. An unquoted glob that matches nothing cancels the command, which can look like "no hits".
 - Send suite output to a log file, print the exit code, and search the log. Don't rerun a suite to see more of its output.
+
+# Updating Lumex on a Mac without a local repo
+
+- For TypeScript, renderer, CSS, or asset-only changes, you do not need a permanent Lumex checkout on the Mac (and do not need to recompile `libmpv`/`ffmpeg`).
+- Push the commit first, then delegate to the Mac's `No project` scratch workspace (`/Users/lukasdahlgren/.t3/scratch`), shallow-clone into `/tmp/lumex-update`, run `ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci` and `npm run update:mac -- --patch` inside `app/`, and remove `/tmp/lumex-update` afterward (even on failure).
+- `--patch` swaps `app.asar` inside the existing `/Applications/Lumex.app`, updates `ElectronAsarIntegrity`, re-signs, verifies signatures, and relaunches Lumex. Changes to `native/mac`, `package.json` dependencies, Electron, or `ffmpeg`/`libmpv` still require a full macOS build.
