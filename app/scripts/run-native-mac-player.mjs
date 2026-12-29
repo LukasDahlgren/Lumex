@@ -3,7 +3,6 @@ import path from 'node:path';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { resolveLibmpvPrefix } from './build-mac-player.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 if (process.platform !== 'darwin') throw new Error('This integration test requires macOS.');
 const env = { ...process.env };
@@ -13,13 +12,12 @@ if (!existsSync(path.join(root, 'fixtures/development-60s.mp4')))
   execFileSync('npm', ['run', 'fixture:video'], { cwd: root, stdio: 'inherit' });
 const hudTest = mkdtempSync(path.join(os.tmpdir(), 'lumex-hud-test-'));
 try {
-  const { prefix } = resolveLibmpvPrefix();
   const bufferTest = path.join(hudTest, 'buffer-test');
   execFileSync('xcrun', ['clang', '-Wall', '-Wextra', '-Werror', path.join(root, 'tests/startup-buffer.c'), '-o', bufferTest], { stdio: 'inherit' });
   execFileSync(bufferTest, [], { stdio: 'inherit' });
   const binary = path.join(hudTest, 'hud-test');
   execFileSync('xcrun', ['clang', '-fobjc-arc', '-fblocks', '-Wno-deprecated-declarations',
-    '-framework', 'Cocoa', '-framework', 'QuartzCore', `-I${prefix}/include`, `-L${prefix}/lib`, '-lmpv',
+    '-framework', 'Cocoa', '-framework', 'QuartzCore',
     path.join(root, 'tests/native-mac-hud.m'), '-o', binary], { stdio: 'inherit' });
   execFileSync(binary, [], { stdio: 'inherit', env, timeout: 10000 });
 } finally { rmSync(hudTest, { recursive: true, force: true }); }

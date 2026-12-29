@@ -43,8 +43,8 @@ int main(int argc, char **argv) {
             [player handleRpcLine:rpc];
             require(!player.reply && player.statsPending > 0, "Stats RPC blocked for a synchronous result");
             NSUInteger pending = player.statsPending;
-            [player currentStatsDictionary];
-            require(player.statsPending == pending, "Inspector started a second batch");
+            [player requestStats];
+            require(player.statsPending == pending, "Second stats call started a duplicate batch");
             for (int i = 0; i < 1000 && !player.reply; i++) { [player pump]; usleep(1000); }
             require(player.reply && !player.statsPending, "Stats did not drain");
             require([player.reply[@"video-format"] length] && [player.reply[@"video-params/w"] doubleValue] > 0,

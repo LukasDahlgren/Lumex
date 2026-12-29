@@ -1932,6 +1932,8 @@ test("Seatbelt pins loopback TCP to the exact proxy port and blocks other localh
     "com.apple.SecurityServer",
     "com.apple.dock.server",
     "com.apple.CoreServices.coreservicesd",
+    "com.apple.coreservices.launchservicesd",
+    "com.apple.windowmanager.server",
     "com.apple.PowerManagement.control",
     "com.apple.cfprefsd.daemon",
     "com.apple.distributed_notifications@Uv3",

@@ -1,9 +1,8 @@
 // Exercise actual AppKit target/action dispatch; replacing a cell clears both.
-#define main lumexHelperMain
-#import "../native/mac/main.m"
-#undef main
+#define LUMEX_PLAYER_HOST_NO_C_API 1
+#import "../native/mac-player-host/PlayerHostWindow.m"
 
-@interface RecordingPlayer : Prototype
+@interface RecordingPlayer : PlayerHostController
 @property NSArray<NSString *> *lastCommand;
 @property NSMutableArray<NSArray<NSString *> *> *commands;
 @property NSDictionary *mockStats;
@@ -12,8 +11,8 @@
 @implementation RecordingPlayer
 - (void)command:(NSArray<NSString *> *)arguments { self.lastCommand = arguments; if (!self.commands) self.commands = [NSMutableArray new]; [self.commands addObject:arguments]; }
 - (void)selectSubtitle:(NSString *)trackId { [self command:@[@"lumex-select-sub", trackId]]; }
-- (void)sendNotification:(NSString *)method params:(NSDictionary *)params {
-    if ([params[@"type"] isEqual:@"rename-track"]) self.lastRename = params;
+- (void)emitEvent:(NSDictionary *)payload {
+    if ([payload[@"type"] isEqual:@"rename-track"]) self.lastRename = payload;
 }
 - (NSDictionary *)currentStatsDictionary { return self.mockStats ?: @{}; }
 @end
@@ -33,17 +32,12 @@ int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         RecordingPlayer *player = [RecordingPlayer new];
-        NSWindow *chromeWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,640,360)
+        PlayerHostNSWindow *chromeWindow = [[PlayerHostNSWindow alloc] initWithContentRect:NSMakeRect(0,0,640,360)
             styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:NO];
-        NSVisualEffectView *mpvTitlebar = [[NSVisualEffectView alloc] initWithFrame:NSMakeRect(0,332,640,28)];
-        [chromeWindow.contentView addSubview:mpvTitlebar];
-        [player styleWindow:chromeWindow];
-        require(mpvTitlebar.superview == nil, @"mpv content titlebar remains visible");
+        player.window = chromeWindow;
+        [player styleWindowChrome];
         require(chromeWindow.toolbar == nil, @"Native toolbar returned");
-        // mpv can reveal its titlebar again on pointer activity.
-        mpvTitlebar.hidden = NO; mpvTitlebar.alphaValue = 1;
-        [player styleWindow:chromeWindow];
-        require(mpvTitlebar.superview == nil, @"mpv titlebar reappeared after activity");
+        require(chromeWindow.titleVisibility == NSWindowTitleHidden && chromeWindow.titlebarAppearsTransparent, @"Window chrome must stay transparent");
 
         player.duration = 100; player.position = 10; player.volume = 10;
         player.mediaTitle = @"Dune Part Two"; player.mpvFullscreen = YES;
@@ -395,7 +389,7 @@ int main(void) {
         require(!isClosePlayerShortcut(keyEvent(@"w", NSEventModifierFlagCommand | NSEventModifierFlagShift)), @"Cmd+Shift+W must not match close shortcut");
         require(!isClosePlayerShortcut(keyEvent(@"w", NSEventModifierFlagCommand | NSEventModifierFlagOption)), @"Cmd+Opt+W must not match close shortcut");
         require(!isClosePlayerShortcut(keyEvent(@"q", NSEventModifierFlagCommand)), @"Cmd+Q must not match close shortcut");
-        require([player respondsToSelector:@selector(closePlayer:)], @"Player must implement closePlayer:");
+        require([player respondsToSelector:@selector(requestCloseFromUser)], @"Player must implement requestCloseFromUser");
         puts("PASS: native HUD seek/volume dispatch, drag feedback protection and fullscreen button removal");
     }
     return 0;

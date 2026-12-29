@@ -9,6 +9,40 @@ const os = require('node:os');
 const Module = require('node:module');
 const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, '../dist');
 
+function createMockHost() {
+  const calls = [];
+  let listener = null;
+  const host = {
+    calls,
+    emit(event) { listener?.(event); },
+    setEventListener(fn) { listener = fn; },
+    clearEventListener(fn) { if (listener === fn) listener = null; },
+    openWindow(options) {
+      calls.push(['openWindow', options]);
+      listener?.({ type: 'geometry-changed', width: 1440, height: 900, scale: 2, screenX: 0, screenY: 0, fullscreen: Boolean(options.fullscreen) });
+    },
+    closeWindow() { calls.push(['closeWindow']); },
+    attachSurface(contextId, width, height, scale) { calls.push(['attachSurface', contextId, width, height, scale]); },
+    detachSurface() { calls.push(['detachSurface']); },
+    focusWindow() { calls.push(['focusWindow']); },
+    setFullscreen(fullscreen) { calls.push(['setFullscreen', fullscreen]); },
+    getWindowState() {
+      calls.push(['getWindowState']);
+      return { visible: true, fullscreen: true, surfaceAttached: true, contextId: 42 };
+    },
+    updateStatus(status) { calls.push(['updateStatus', status]); },
+    updateStats(stats) { calls.push(['updateStats', stats]); },
+    setTrackNames(names) { calls.push(['setTrackNames', names]); },
+    setSkipPrompt(kind, label) { calls.push(['setSkipPrompt', kind, label]); },
+    setUpNext(payload) { calls.push(['setUpNext', payload]); },
+    setUpNextPoster(id, buf) { calls.push(['setUpNextPoster', id, buf]); },
+    setRemoteQuality(enabled, quality) { calls.push(['setRemoteQuality', enabled, quality]); },
+    setRemoteConnection(params) { calls.push(['setRemoteConnection', params]); },
+    destroy() { calls.push(['destroy']); },
+  };
+  return host;
+}
+
 function loadModule(overrides = {}) {
   const filename = path.join(dist, 'main/native-mac-player.js');
   const instance = new Module(filename, module);
@@ -49,7 +83,7 @@ test('macOS always uses native playback; Windows and Linux stay external', () =>
   assert.equal(check('darwin', true, true), true);
 });
 
-test('native helper spawns out-of-process with sandbox, sanitized env, and JSON-RPC over 0700 socket', {
+test('native helper spawns out-of-process with sandbox, sanitized env, CAContext attach, and host/worker split', {
   skip: process.platform === 'win32' && 'Requires the Unix domain socket transport',
 }, async (t) => {
   const socketDir = fs.mkdtempSync(path.join(process.platform === 'win32' ? os.tmpdir() : '/tmp', 'gw-sess-'));
@@ -59,6 +93,7 @@ test('native helper spawns out-of-process with sandbox, sanitized env, and JSON-
 
   const spawned = [];
   const receivedRequests = [];
+  const mockHost = createMockHost();
   let clientSocket = null;
   let fakeProc = null;
 
@@ -78,6 +113,7 @@ test('native helper spawns out-of-process with sandbox, sanitized env, and JSON-
     mocks: {
       './sandbox': require(path.join(dist, 'main/sandbox.js')),
       './playback-trace': { tracePlayback() {} },
+      './native-mac-player-host': { getSharedNativeMacPlayerHost: () => mockHost },
       'node:child_process': {
         spawn(command, args, options) {
           spawned.push({ command, args, options });
@@ -101,6 +137,7 @@ test('native helper spawns out-of-process with sandbox, sanitized env, and JSON-
             const targetSock = args[ipcFlagIdx + 1];
             clientSocket = net.createConnection(targetSock, () => {
               clientSocket.write(JSON.stringify({ jsonrpc: '2.0', method: 'ready', params: { pid: proc.pid } }) + '\n');
+              clientSocket.write(JSON.stringify({ jsonrpc: '2.0', method: 'surface-ready', params: { contextId: 123456, width: 1440, height: 900, scale: 2 } }) + '\n');
             });
             let buf = '';
             clientSocket.setEncoding('utf8');
@@ -137,6 +174,8 @@ test('native helper spawns out-of-process with sandbox, sanitized env, and JSON-
     assert.match(mac.profile, /\(remote tcp "localhost:41234"\)/);
     assert.equal(mac.bin, helper);
     assert.match(mac.profile, /Helpers\/Lumex Player\.app\/Contents/);
+    assert.ok(!mac.profile.includes('com.apple.coreservices.launchservicesd'));
+    assert.ok(!mac.profile.includes('com.apple.windowmanager.server'));
     if (mac.form === 'launcher') {
       assert.equal(spawned[0].command, path.join(path.dirname(helper), 'lumex-sandbox'), 'launcher must be the helper bundle sibling');
       assert.deepEqual(mac.limits, { '--mem-mib': '8192' }, 'the player gets a memory cap and no CPU-time cap');
@@ -154,16 +193,24 @@ test('native helper spawns out-of-process with sandbox, sanitized env, and JSON-
   await session.setRemoteConnection({ hostLabel: 'lumex\n.example.com', status: 'connected', bitsPerSecond: 84e6 + 0.4, latencyMs: null });
   await session.setRemoteConnection(null);
 
+  // Worker only receives playback/surface RPCs; focus and remote connection go to the in-process host.
   const methods = receivedRequests.map((r) => r.method);
-  assert.deepEqual(methods, ['load', 'focus', 'setAudioTrack', 'setSubtitleTrack', 'seek', 'setRemoteConnection', 'setRemoteConnection']);
-  assert.deepEqual(receivedRequests[5].params, { visible: true, host: 'lumex.example.com', status: 'connected', bitsPerSecond: 84e6 });
-  assert.deepEqual(receivedRequests[6].params, { visible: false });
-  assert.equal(receivedRequests[0].params.start, 12.5);
-  assert.equal(receivedRequests[0].params.aid, '2');
-  assert.equal(receivedRequests[0].params.sid, '3');
-  assert.equal(receivedRequests[0].params.audioLanguage, 'en');
-  assert.equal(receivedRequests[0].params.title, 'Movie');
-  assert.equal(receivedRequests[0].params.url, 'http://127.0.0.1:41234/stream/tok/movie.mp4');
+  assert.deepEqual(methods, ['setSurfaceGeometry', 'load', 'setAudioTrack', 'setSubtitleTrack', 'seek']);
+  assert.equal(receivedRequests[1].params.start, 12.5);
+  assert.equal(receivedRequests[1].params.aid, '2');
+  assert.equal(receivedRequests[1].params.sid, '3');
+  assert.equal(receivedRequests[1].params.audioLanguage, 'en');
+  assert.equal(receivedRequests[1].params.title, 'Movie');
+  assert.equal(receivedRequests[1].params.url, 'http://127.0.0.1:41234/stream/tok/movie.mp4');
+
+  assert.ok(mockHost.calls.some(([name]) => name === 'openWindow'));
+  assert.ok(mockHost.calls.some(([name, id]) => name === 'attachSurface' && id === 123456));
+  assert.ok(mockHost.calls.some(([name]) => name === 'focusWindow'));
+  const remoteCalls = mockHost.calls.filter(([name]) => name === 'setRemoteConnection').map(([, p]) => p);
+  assert.deepEqual(remoteCalls, [
+    { visible: true, host: 'lumex.example.com', status: 'connected', bitsPerSecond: 84e6 },
+    { visible: false },
+  ]);
 
   let exited = 0;
   session.on('exit', (code) => { assert.equal(code, 0); exited++; });
@@ -171,19 +218,27 @@ test('native helper spawns out-of-process with sandbox, sanitized env, and JSON-
   assert.equal(exited, 1);
   assert.equal(session.exitCode, 0);
   assert.equal(session.kill(), false);
+  assert.ok(mockHost.calls.some(([name]) => name === 'closeWindow'));
   assert.ok(fakeProc);
 });
 
-test('helper quit request is distinct from playback ending', () => {
-  const { validateHelperMessage, NativePlayerSession } = loadModule();
-  const message = validateHelperMessage(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'quit-requested' } }));
-  assert.deepEqual(message, { kind: 'event', type: 'quit-requested' });
-  const session = Object.create(NativePlayerSession.prototype);
-  EventEmitter.call(session);
-  let requests = 0;
-  session.on('quit-requested', () => requests++);
-  session.dispatchValidatedMessage(message);
-  assert.equal(requests, 1);
+test('surface-ready validates contextId bounds and rejects worker-originated UI/window events', () => {
+  const { validateHelperMessage } = loadModule();
+  const notif = (method, params) => validateHelperMessage(JSON.stringify({ jsonrpc: '2.0', method, params }));
+  assert.deepEqual(notif('surface-ready', { contextId: 42, width: 1920, height: 1080, scale: 2 }), {
+    kind: 'surface-ready', contextId: 42, width: 1920, height: 1080, scale: 2,
+  });
+  for (const badId of [0, -1, 1.5, 0x100000000, '42', null]) {
+    assert.equal(notif('surface-ready', { contextId: badId, width: 1920, height: 1080, scale: 2 }), null);
+  }
+  assert.equal(notif('surface-ready', { contextId: 1, width: 0, height: 1080, scale: 2 }), null);
+  assert.equal(notif('surface-ready', { contextId: 1, width: 1920, height: 1080, scale: 10 }), null);
+
+  // Untrusted media worker can no longer emit window-state or HUD interaction events.
+  assert.equal(notif('window-state', { visible: true, boundsX: 0, boundsY: 0, boundsWidth: 100, boundsHeight: 100 }), null);
+  for (const type of ['skip', 'mark', 'up-next-select', 'up-next-dismiss', 'up-next-close', 'select-quality', 'rename-track', 'quit-requested']) {
+    assert.equal(notif('event', { type }), null);
+  }
 });
 
 test('helper trace lines are bounded strings and never end playback', () => {
@@ -200,32 +255,34 @@ test('helper trace lines are bounded strings and never end playback', () => {
   assert.equal(session.ended, false);
 });
 
-test('skip, marker and Up Next events are validated and reach the observer', () => {
+test('in-process host events (skip, mark, Up Next, rename) are parsed and reach the observer', () => {
+  const { parseNativeMacPlayerHostEvent } = require(path.join(dist, 'main/native-mac-player-host.js'));
   const { validateHelperMessage, NativePlayerSession } = loadModule();
-  const event = (params) => validateHelperMessage(JSON.stringify({ jsonrpc: '2.0', method: 'event', params }));
-  assert.deepEqual(event({ type: 'skip', kind: 'intro' }), { kind: 'event', type: 'skip', skip: 'intro' });
-  assert.equal(event({ type: 'skip', kind: 'outro' }), null);
-  assert.equal(event({ type: 'skip' }), null);
-  assert.deepEqual(event({ type: 'mark', kind: 'credits-start' }), { kind: 'event', type: 'mark', mark: 'credits-start' });
-  assert.equal(event({ type: 'mark', kind: 'credits-start; rm' }), null);
-  assert.deepEqual(event({ type: 'up-next-select', id: '0' }), { kind: 'event', type: 'up-next-select', id: '0' });
-  assert.equal(event({ type: 'up-next-select', id: '../secret.mkv' }), null);
-  assert.equal(event({ type: 'up-next-select', id: '123' }), null);
-  assert.equal(event({ type: 'up-next-select', id: 0 }), null);
-  assert.deepEqual(event({ type: 'up-next-dismiss', extra: 'x' }), { kind: 'event', type: 'up-next-dismiss' });
-  assert.deepEqual(event({ type: 'up-next-close' }), { kind: 'event', type: 'up-next-close' });
+  const parse = (obj) => parseNativeMacPlayerHostEvent(JSON.stringify(obj));
+
+  assert.deepEqual(parse({ type: 'skip', kind: 'intro' }), { type: 'skip', kind: 'intro' });
+  assert.equal(parse({ type: 'skip', kind: 'outro' }), null);
+  assert.deepEqual(parse({ type: 'mark', kind: 'credits-start' }), { type: 'mark', kind: 'credits-start' });
+  assert.equal(parse({ type: 'mark', kind: 'credits-start; rm' }), null);
+  assert.deepEqual(parse({ type: 'up-next-select', id: '0' }), { type: 'up-next-select', id: '0' });
+  assert.equal(parse({ type: 'up-next-select', id: '../secret.mkv' }), null);
+  assert.equal(parse({ type: 'up-next-select', id: '123' }), null);
+  assert.deepEqual(parse({ type: 'up-next-dismiss' }), { type: 'up-next-dismiss' });
+  assert.deepEqual(parse({ type: 'up-next-close' }), { type: 'up-next-close' });
   const rename = { type: 'rename-track', track: 'sub', id: '3', name: 'Commentary' };
-  assert.deepEqual(event(rename), { kind: 'event', ...rename });
-  assert.equal(event({ ...rename, name: '' }).name, '');
-  for (const bad of [{ track: 'video' }, { id: 'no' }, { id: 3 }, { name: null }]) assert.equal(event({ ...rename, ...bad }), null);
-  assert.equal(event({ type: 'compact-expand' }), null);
-  assert.equal(event({ type: 'compact-close' }), null);
+  assert.deepEqual(parse(rename), rename);
+  assert.equal(parse({ ...rename, name: '' }).name, '');
+  for (const bad of [{ track: 'video' }, { id: 'no' }, { id: 3 }, { name: null }]) assert.equal(parse({ ...rename, ...bad }), null);
+
   const status = validateHelperMessage(JSON.stringify({ jsonrpc: '2.0', method: 'status', params: {
     chapters: [{ title: 'Credits', time: 50 }, { title: 'Intro', time: 0 }, { title: 'bad', time: -1 }, { time: 'x' }, 'junk'],
   } }));
   assert.deepEqual(status.status.chapters, [{ title: 'Intro', time: 0 }, { title: 'Credits', time: 50 }]);
+
   const session = Object.create(NativePlayerSession.prototype);
   EventEmitter.call(session);
+  session.ownsHostWindow = true;
+  session.cleanedUp = false;
   const seen = [];
   session.observer = {
     loaded() {}, progress() {}, chapters: (list) => seen.push(['chapters', list.length]),
@@ -235,37 +292,15 @@ test('skip, marker and Up Next events are validated and reach the observer', () 
     upNextClose: () => seen.push(['close']),
     renameTrack: (...args) => seen.push(['rename', ...args]),
   };
-  session.tracks = [];
-  session.dispatchValidatedMessage(event({ type: 'skip', kind: 'credits' }));
-  session.dispatchValidatedMessage(event({ type: 'mark', kind: 'intro-end' }));
-  session.dispatchValidatedMessage(event({ type: 'up-next-select', id: '2' }));
-  session.dispatchValidatedMessage(event({ type: 'up-next-dismiss' }));
-  session.dispatchValidatedMessage(event({ type: 'up-next-close' }));
+  session.handleHostEvent(parse({ type: 'skip', kind: 'credits' }));
+  session.handleHostEvent(parse({ type: 'mark', kind: 'intro-end' }));
+  session.handleHostEvent(parse({ type: 'up-next-select', id: '2' }));
+  session.handleHostEvent(parse({ type: 'up-next-dismiss' }));
+  session.handleHostEvent(parse({ type: 'up-next-close' }));
   session.dispatchValidatedMessage(status);
-  session.dispatchValidatedMessage(event(rename));
+  session.handleHostEvent(parse(rename));
   assert.deepEqual(seen, [['skip', 'credits'], ['mark', 'intro-end'], ['select', '2'], ['dismiss'], ['close'], ['chapters', 2],
     ['rename', 'sub', '3', 'Commentary']]);
-});
-
-test('opening playback hands focus from the library to the ready fullscreen helper once', () => {
-  const activations = [];
-  const { NativePlayerSession } = loadModule({ mocks: {
-    './player-focus': { focusPlayerWindow: pid => activations.push(pid) },
-  } });
-  const session = Object.create(NativePlayerSession.prototype);
-  EventEmitter.call(session);
-  session.pid = 123;
-  session.openingFocusPending = true;
-  let focusRequests = 0;
-  session.focus = async () => { focusRequests++; };
-  const send = patch => session.dispatchValidatedMessage({ kind: 'window-state', state: {
-    visible: true, fullscreen: true, transitioning: false, ...patch,
-  } });
-  send({ visible: false }); send({ fullscreen: false }); send({ transitioning: true });
-  assert.deepEqual(activations, []);
-  send({}); send({});
-  assert.deepEqual(activations, [123]);
-  assert.equal(focusRequests, 1);
 });
 
 test('the startup hold reports the movie as starting, not paused, until it plays', () => {
@@ -287,7 +322,7 @@ test('the startup hold reports the movie as starting, not paused, until it plays
   ]);
 });
 
-test('prewarmed native player pauses watchdog polling until playback load starts', {
+test('prewarmed native player stays headless and pauses watchdog polling until playback load starts', {
   skip: process.platform === 'win32' && 'Requires the Unix domain socket transport',
 }, async (t) => {
   const socketDir = fs.mkdtempSync(path.join('/tmp', 'gw-prewarm-'));
@@ -297,6 +332,7 @@ test('prewarmed native player pauses watchdog polling until playback load starts
 
   const watchCalls = [];
   const idleTransitions = [];
+  const mockHost = createMockHost();
   let disposed = 0;
   let clientSocket = null;
   t.after(() => clientSocket?.destroy());
@@ -307,7 +343,7 @@ test('prewarmed native player pauses watchdog polling until playback load starts
     mocks: {
       './sandbox': require(path.join(dist, 'main/sandbox.js')),
       './playback-trace': { tracePlayback() {} },
-      './player-focus': { focusPlayerWindow() {} },
+      './native-mac-player-host': { getSharedNativeMacPlayerHost: () => mockHost },
       './mac-worker-limits': {
         ...realLimits,
         watchMacWorkerMemory(_proc, memMiB, cpuPct, options) {
@@ -363,9 +399,11 @@ test('prewarmed native player pauses watchdog polling until playback load starts
   assert.equal(watchCalls.length, 1);
   assert.deepEqual(watchCalls[0].options, { idle: true });
   assert.deepEqual(idleTransitions, []);
+  assert.equal(mockHost.calls.length, 0, 'prewarmed helper must not open a host window');
 
   await session.load('http://127.0.0.1:41234/stream/tok/movie.mp4', 'Movie', 0);
   assert.deepEqual(idleTransitions, [false]);
+  assert.ok(mockHost.calls.some(([name]) => name === 'openWindow'), 'load must open the host window');
 
   session.kill();
   assert.ok(disposed >= 1);

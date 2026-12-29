@@ -74,10 +74,12 @@ app.whenReady().then(async () => {
     await until(async () => { const s = await windowState(); return Boolean(s?.fullscreen && !s.transitioning); }, 'Movie did not start fullscreen');
     await until(async () => { const s = await windowState(); return s?.keyWindow && s.applicationActive; }, 'Playback never acquired focus without a click');
     const fsState = await windowState();
-    assert.equal(fsState.nativeHUD, true, 'HUD must belong to the helper window');
+    assert.equal(fsState.nativeHUD, true, 'HUD must belong to the in-process player host window');
     assert.equal(fsState.keyWindow, true, 'Playback must become key without clicking the movie');
-    assert.equal(fsState.applicationActive, true, 'Native helper must activate at startup');
-    assert.equal(fsState.activationPolicyRegular, true, 'Playback must own the macOS menu bar while open');
+    assert.equal(fsState.applicationActive, true, 'Lumex must activate at startup');
+    assert.equal(fsState.activationPolicyRegular, true, 'Lumex must own the macOS menu bar while open');
+    assert.equal(fsState.surfaceAttached, true, 'CALayerHost must attach the worker CAContext surface');
+    assert.ok(fsState.contextId > 0, 'Worker CAContext ID must be non-zero');
     assert.equal(fsState.nativeHUDMatchesContent, true, 'HUD must match the video bounds');
     assert.equal(fsState.fullscreenToolbarAutoHides, true, 'Fullscreen toolbar must auto-hide');
     assert.ok(Math.abs(fsState.contentTopInset) < 1, 'Fullscreen toolbar reserves space above the movie');
@@ -129,6 +131,8 @@ app.whenReady().then(async () => {
     await until(() => holdReleases.length > releasesBeforeReuse, 'Reused core skipped the startup hold');
     await until(async () => { const s = await windowState(); return Boolean(s?.fullscreen && !s.transitioning); }, 'Switching movies did not reenter fullscreen');
     const fsState2 = await windowState();
+    assert.equal(fsState2.surfaceAttached, true, 'CALayerHost must stay attached after switching movies');
+    assert.ok(fsState2.contextId > 0, 'Worker CAContext ID must stay non-zero after core reuse');
     assert.equal(fsState2.fullscreenToolbarAutoHides, true, 'Toolbar must auto-hide after switching movies');
     assert.ok(Math.abs(fsState2.contentTopInset) < 1, 'Switching movies restores a persistent fullscreen toolbar');
 

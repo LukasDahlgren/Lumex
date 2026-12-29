@@ -1,4 +1,4 @@
-#import "../native/mac/track-labels.h"
+#import "../native/mac-player-host/track-labels.h"
 static void expect(NSDictionary *track, NSString *label) {
     NSString *actual = TrackLabel(track);
     if (![actual isEqual:label]) { fprintf(stderr, "Expected %s, got %s\n", label.UTF8String, actual.UTF8String); exit(1); }

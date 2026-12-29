@@ -77,4 +77,14 @@ test("signature hook accepts a sealed app and rejects modified resources", {
   sign(player, allowed);
   sign(launcher, allowed);
   assert.throws(() => verifyMacSignature.verifyPlayerSignature(appPath), /lumex-sandbox has unexpected entitlement/);
+
+  const hostAddon = path.join(contents, "Resources", "app.asar.unpacked", "assets", "mac-player-host", "lumex-mac-player-host.node");
+  fs.mkdirSync(path.dirname(hostAddon), { recursive: true });
+  fs.copyFileSync("/usr/bin/true", hostAddon);
+  sign(hostAddon, extra);
+  assert.throws(() => verifyMacSignature.verifyPlayerHostAddonSignature(appPath), /unexpected entitlement/);
+  execFileSync("/usr/bin/codesign", ["--force", "--sign", "-", hostAddon], { stdio: "pipe" });
+  assert.throws(() => verifyMacSignature.verifyPlayerHostAddonSignature(appPath), /hardened runtime/);
+  sign(hostAddon);
+  verifyMacSignature.verifyPlayerHostAddonSignature(appPath);
 });

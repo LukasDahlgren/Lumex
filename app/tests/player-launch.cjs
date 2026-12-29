@@ -576,7 +576,7 @@ test("Windows: a remote movie always starts in original", async t => {
   assert.deepEqual(f.loads(f.players[0]), [url]);
 });
 
-test("macOS: restoring an active player hands foreground activation to the player PID", async (t) => {
+test("macOS: restoring an active player focuses the in-process player host without external PID activation", async (t) => {
   const focusedPids = [];
   let focusRpcs = 0;
   let activeSession = null;
@@ -618,6 +618,6 @@ test("macOS: restoring an active player hands foreground activation to the playe
     positionSec: 10, durationSec: 100, paused: false, starting: false, connected: true, loaded: true, ended: false,
   });
   await player.restoreActivePlayerWindows();
-  assert.deepEqual(focusedPids, [888]);
+  assert.deepEqual(focusedPids, []);
   assert.equal(focusRpcs, 1);
 });

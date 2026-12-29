@@ -13,12 +13,10 @@ function fixture(platform) {
   });
   return { calls, focus: exports.focusPlayerWindow };
 }
-test('Mac focus activates the accessory player by PID through AppKit', () => {
+test('Mac focus is handled in-process inside Lumex.app without spawning osascript', () => {
   const f = fixture('darwin');
   f.focus(123);
-  assert.equal(f.calls[0][0], '/usr/bin/osascript');
-  assert.match(f.calls[0][1][3], /runningApplicationWithProcessIdentifier\(123\)/);
-  assert.match(f.calls[0][1][3], /activateWithOptions\(3\)/);
+  assert.equal(f.calls.length, 0);
 });
 test('Windows keeps its existing PowerShell focus path; invalid PIDs do nothing', () => {
   const f = fixture('win32');
