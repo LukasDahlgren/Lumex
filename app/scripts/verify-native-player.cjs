@@ -40,10 +40,13 @@ module.exports = async function verifyNativePlayer(context) {
   if (ffmpegDylibs.length || !fs.existsSync(path.join(nativeDir, 'Resources', 'MPV-PROVENANCE.txt'))) {
     throw new Error(`Lumex Player was not built against the pinned libmpv${ffmpegDylibs.length ? ` (bundles ${ffmpegDylibs.join(', ')})` : ''}; run npm run build:mac-libmpv, then npm run build`);
   }
-  // Packaged builds include the native SwiftUI macOS menu bar popover addon.
+  // Packaged builds include the native SwiftUI macOS menu bar popover addon and player host addon.
   const menuAddon = path.join(context.packager.projectDir, 'assets/mac-menu/lumex-mac-menu.node');
   if (!fs.existsSync(menuAddon)) throw new Error('The macOS native menu addon (lumex-mac-menu.node) is missing; run npm run build:mac-menu');
   execFileSync('/usr/bin/lipo', [menuAddon, '-verify_arch', architecture]);
+  const playerHostAddon = path.join(context.packager.projectDir, 'assets/mac-player-host/lumex-mac-player-host.node');
+  if (!fs.existsSync(playerHostAddon)) throw new Error('The macOS native player host addon (lumex-mac-player-host.node) is missing; run npm run build:mac-player-host');
+  execFileSync('/usr/bin/lipo', [playerHostAddon, '-verify_arch', architecture]);
   // Packaged builds use only the bundled minimal FFmpeg (scripts/build-mac-ffmpeg.sh).
   for (const tool of ['ffmpeg', 'ffprobe']) {
     const bin = path.join(context.packager.projectDir, 'resources-bin', tool);

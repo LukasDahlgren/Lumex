@@ -39,9 +39,12 @@ const windowsInputs = [
 ];
 const macInputs = [
   "native/mac",
+  "native/mac-player-host",
   "resources-libmpv-mac",
   "scripts/brand-mac-helpers.cjs",
+  "scripts/build-mac-menu.mjs",
   "scripts/build-mac-player.mjs",
+  "scripts/build-mac-player-host.mjs",
   "scripts/mac-helper-bundle.cjs",
   "scripts/mac-player-entitlements.plist",
   "scripts/verify-mac-signature.cjs",
@@ -161,10 +164,15 @@ function rebuildMacPlayerInBundle(outputApp, sourceRoot) {
     throw new Error("Could not find mpv/client.h (install Homebrew mpv or set MPV_PREFIX) to rebuild Lumex Player.");
   }
   const run = (command, args) => execFileSync(command, args, { stdio: "pipe", encoding: "utf8" });
+  const playerPlist = path.join(contents, "Info.plist");
+  if (existsSync(playerPlist)) {
+    try { run("/usr/bin/plutil", ["-remove", "LSUIElement", playerPlist]); } catch { /* Already removed. */ }
+    run("/usr/bin/plutil", ["-replace", "LSBackgroundOnly", "-bool", "YES", playerPlist]);
+  }
   run("xcrun", [
     "clang", "-fobjc-arc", "-fblocks",
     "-Wall", "-Wextra", "-Wno-unused-parameter",
-    "-framework", "Cocoa", "-framework", "QuartzCore",
+    "-framework", "Cocoa", "-framework", "QuartzCore", "-framework", "CoreVideo",
     "-Wl,-headerpad_max_install_names",
     `-I${includeDir}`,
     path.join(sourceRoot, "native", "mac", "main.m"),

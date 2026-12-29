@@ -1,5 +1,6 @@
 import { buildMacMenu } from "./build-mac-menu.mjs";
 import { buildMacPlayer } from "./build-mac-player.mjs";
+import { buildMacPlayerHost } from "./build-mac-player-host.mjs";
 import { cpSync, mkdirSync, rmSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -61,4 +62,7 @@ mkdirSync(resourcesBinDir, { recursive: true });
 
 // update:mac sets this when it reuses the installed app's unchanged Lumex Player.
 if (process.platform === "darwin" && process.env.LUMEX_SKIP_NATIVE_PLAYER !== "1") buildMacPlayer({ reuse: true });
-if (process.platform === "darwin") buildMacMenu({ reuse: true });
+if (process.platform === "darwin") {
+  buildMacMenu({ reuse: true });
+  buildMacPlayerHost({ reuse: true });
+}

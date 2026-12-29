@@ -70,6 +70,21 @@ function verifyMediaToolSignatures(appPath) {
   }
 }
 
+/** In-process native N-API addons unpacked beside app.asar must use hardened runtime with no entitlements. */
+function verifyPlayerHostAddonSignature(appPath) {
+  const unpacked = path.join(appPath, "Contents", "Resources", "app.asar.unpacked", "assets");
+  const addons = [
+    path.join(unpacked, "mac-player-host", "lumex-mac-player-host.node"),
+    path.join(unpacked, "mac-menu", "lumex-mac-menu.node"),
+  ].filter((file) => fs.existsSync(file));
+  for (const file of addons) {
+    const { flags, entitlements } = codesignDetails(file);
+    if (!flags.includes("runtime")) throw new Error(`${file} must use the hardened runtime`);
+    const [key] = Object.keys(entitlements.trim() ? plist.parse(entitlements) : {});
+    if (key) throw new Error(`${file} has unexpected entitlement ${key}`);
+  }
+}
+
 module.exports = async function verifyMacSignature(context) {
   if (context.electronPlatformName !== "darwin") return;
   const appPath = path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`);
@@ -80,7 +95,9 @@ module.exports = async function verifyMacSignature(context) {
   verifyNoMediaCapture(appPath);
   verifyPlayerSignature(appPath);
   verifyMediaToolSignatures(appPath);
+  verifyPlayerHostAddonSignature(appPath);
 };
 module.exports.verifyNoMediaCapture = verifyNoMediaCapture;
 module.exports.verifyPlayerSignature = verifyPlayerSignature;
 module.exports.verifyMediaToolSignatures = verifyMediaToolSignatures;
+module.exports.verifyPlayerHostAddonSignature = verifyPlayerHostAddonSignature;

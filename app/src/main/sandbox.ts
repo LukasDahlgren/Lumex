@@ -341,16 +341,14 @@ export function buildPlayerSandboxProfile(options: PlayerSandboxOptions): string
     lines.push(`(allow network-outbound (remote tcp "localhost:${port}"))`);
   }
 
-  // Minimal allowlist of macOS GUI, Metal/MoltenVK, VideoToolbox, CoreAudio, and font Mach services.
-  // Excludes wildcard prefixes, Pasteboard (clipboard), Keychain/SecurityServer, Finder/AppleEvents,
-  // Dock, cfprefsd, PowerManagement (handled by Electron main via powerSaveBlocker), and lsd.modifydb/mapdb.
-  // launchservicesd remains solely for NSApplication foreground activation/focus; high-level app/URL
-  // launching fails without lsd.modifydb, lsd.mapdb, and quarantine-resolver.
+  // Minimal allowlist of macOS CoreAnimation/DisplayLink, Metal/MoltenVK, VideoToolbox, CoreAudio,
+  // and font Mach services. Excludes wildcard prefixes, Pasteboard (clipboard), Keychain/SecurityServer,
+  // Finder/AppleEvents, Dock, cfprefsd, PowerManagement (handled by Electron main via powerSaveBlocker),
+  // LaunchServices (the worker is LSBackgroundOnly / Prohibited; Lumex.app owns the player NSWindow),
+  // and WindowManager (video frames cross to Lumex.app via CAContext / CALayerHost).
   const allowedMachGlobalNames = [
+    // Required for NSScreen enumeration and CVDisplayLink 120/144 Hz refresh pacing.
     "com.apple.windowserver.active",
-    // Required: without WindowManager the player window is ordered in but never put
-    // on screen (audio plays, no window). Verified on macOS 27.3.
-    "com.apple.windowmanager.server",
     "com.apple.CARenderServer",
     "com.apple.MTLCompilerService",
     // Allows confstr(_CS_DARWIN_USER_CACHE_DIR) so Metal persists compiled GPU shader binaries
@@ -360,7 +358,6 @@ export function buildPlayerSandboxProfile(options: PlayerSandboxOptions): string
     "com.apple.audio.audiohald",
     "com.apple.audio.AudioComponentRegistrar",
     "com.apple.fonts",
-    "com.apple.coreservices.launchservicesd",
   ];
 
   // Minimal Apple Silicon Metal/MoltenVK and VideoToolbox IOKit user-client classes.

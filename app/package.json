@@ -54,6 +54,7 @@
     "test:mac-player": "node scripts/run-native-mac-player.mjs",
     "build:mac-sandbox": "node scripts/build-mac-player.mjs --launcher-only",
     "build:mac-menu": "node scripts/build-mac-menu.mjs",
+    "build:mac-player-host": "node scripts/build-mac-player-host.mjs",
     "build:mac-ffmpeg": "bash scripts/build-mac-ffmpeg.sh",
     "build:mac-libmpv": "bash scripts/build-mac-libmpv.sh",
     "test:headless:built": "node --test tests/local-library.cjs tests/episodes.cjs tests/shows-renderer.cjs tests/movie-page-back.cjs tests/movie-page-perf.cjs tests/library-commit.cjs tests/setup-wizard.cjs tests/direct-stream.cjs tests/shared-cache.cjs tests/playback-prefetch.cjs tests/stream-errors.cjs tests/drive-request-trace.cjs tests/drive-throughput.cjs tests/matroska-index.cjs tests/matroska-dolby-vision.cjs tests/matroska-subtitles.cjs tests/updater.cjs tests/movie-description.cjs tests/imdb-ratings.cjs tests/home-shelves.cjs tests/discover-watchlist.cjs tests/renderer-format.cjs tests/hdr-dialog.cjs tests/movie-playback-settings.cjs",
