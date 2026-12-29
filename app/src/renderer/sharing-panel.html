@@ -11,24 +11,54 @@
 <body class="sharing-panel-body">
   <main class="sp" id="panel">
     <header class="sp-head">
-      <h1 id="title">Sharing</h1>
-      <span class="sp-rate" id="totalRate"></span>
-      <p class="sp-status" id="status" hidden></p>
+      <div class="sp-switcher" id="computers" role="radiogroup" aria-label="Computer" hidden></div>
+      <div class="sp-head-row">
+        <div class="sp-head-title">
+          <h1 id="title">Sharing</h1>
+          <p class="sp-status" id="status" hidden></p>
+        </div>
+        <span class="sp-rate" id="totalRate"></span>
+      </div>
+      <div class="sp-services" id="services" hidden>
+        <span class="sp-service" data-service="browser"><span class="sp-dot" aria-hidden="true"></span><span>Browser</span></span>
+        <span class="sp-service" data-service="tv"><span class="sp-dot" aria-hidden="true"></span><span id="serviceTvLabel">TV</span></span>
+        <span class="sp-service" data-service="dlna"><span class="sp-dot" aria-hidden="true"></span><span>DLNA</span></span>
+      </div>
     </header>
 
-    <section class="sp-choices" id="computers" role="radiogroup" aria-label="Computer" hidden></section>
-
     <section class="sp-offline" id="offline" hidden>
-      <p>Lumex isn't answering on that computer. It may be off or asleep.</p>
-      <button class="sp-action" id="forgetHost" type="button" data-action="forget-host">Show this Mac instead</button>
+      <p id="offlineMessage">Lumex isn't answering on that computer. It may be off or asleep.</p>
+      <div class="sp-offline-actions">
+        <button class="sp-action sp-btn" id="switchLocal" type="button" data-action="choose-local">Switch to This Mac</button>
+        <button class="sp-action" id="forgetHost" type="button" data-action="forget-host">Forget</button>
+      </div>
+    </section>
+
+    <section class="sp-list" id="transfers" aria-label="Transfers" hidden>
+      <div class="sp-section-head">
+        <span class="sp-section-label">Transfers</span>
+        <span class="sp-section-meta" id="transfersMeta"></span>
+      </div>
+      <div id="transfersList"></div>
+      <p class="sp-more-note" id="transfersMore" hidden></p>
     </section>
 
     <section class="sp-list" id="pending" aria-label="TVs asking to connect" hidden></section>
-    <section class="sp-list" id="streams" aria-label="Watching now"></section>
+
+    <section class="sp-list" id="streamsSection" aria-label="Watching now">
+      <div class="sp-section-head" id="streamsHead" hidden>
+        <span class="sp-section-label">Watching now</span>
+        <span class="sp-section-meta" id="streamsMeta"></span>
+      </div>
+      <div id="streams"></div>
+    </section>
     <p class="sp-health" id="health" hidden></p>
 
     <!-- The sharing controls of the computer shown: folded away for a host, open and near the top for this Mac. -->
     <section class="sp-list" id="settings" aria-label="Sharing controls">
+      <div class="sp-section-head" id="localSettingsHead" hidden>
+        <span class="sp-section-label">Sharing controls</span>
+      </div>
       <button class="sp-disclosure" id="settingsToggle" type="button" aria-expanded="false" aria-controls="settingsBody">
         <span class="sp-name">Host settings</span>
         <span class="sp-summary" id="settingsSummary"></span>
@@ -69,7 +99,7 @@
           <p class="sp-note" id="limitNote"></p>
         </div>
         <p class="sp-note" id="limitMissing" hidden>To set the bitrate for TVs from here, update Lumex on the host and your sync server.</p>
-        <button class="sp-action sp-copy" id="copyLink" type="button" data-action="copy-link" hidden>Copy browser link</button>
+        <button class="sp-action sp-btn sp-copy" id="copyLink" type="button" data-action="copy-link" hidden>Copy browser link</button>
       </div>
     </section>
 

@@ -58,13 +58,36 @@ export interface RemoteHostSharing extends HostSharing {
   results: Array<{ id: string; ok: boolean; message?: string }>;
 }
 
+export interface SharingPanelComputer {
+  /** Remote device ID, or "" for this Mac. */
+  id: string;
+  name: string;
+  /** Set for remote computers; omitted for this Mac. */
+  online?: boolean;
+}
+
+export interface SharingPanelTransfer {
+  id: string;
+  title: string;
+  kind: string;
+  status: "queued" | "running" | "paused";
+  /** 0..100 when known. */
+  percent?: number;
+  bytesPerSecond?: number;
+  etaSec?: number;
+  /** Set when the transfer runs on another synced computer. */
+  deviceName?: string;
+}
+
 export interface SharingPanelState extends HostSharing {
-  /** The hosts to pick between. Empty when the only one is already shown. */
-  computers: Array<{ id: string; name: string }>;
-  /** The host shown; "" is this Mac, which is only shown when no host is known. */
+  /** The computers to pick between (including this Mac when a remote host is known). Empty when only this Mac exists. */
+  computers: SharingPanelComputer[];
+  /** The computer shown; "" is this Mac. */
   computer: string;
-  /** Set when `computer` is a host. While it is offline the sharing fields are empty and off. */
+  /** Set when `computer` is a remote host. While it is offline the sharing fields are empty and off. */
   host?: { name: string; online: boolean; lastSeenAt?: number };
+  /** Active local and synced transfers (queued, running, paused), excluding background Deep Clean queue entries. */
+  transfers: SharingPanelTransfer[];
 }
 
 /** What the panel may ask of the computer it shows. A remote computer accepts only these. */

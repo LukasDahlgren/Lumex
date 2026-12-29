@@ -12,6 +12,13 @@ export interface SavedHost {
 
 type ListedHost = { deviceId: string; deviceName: string };
 
+interface StoredMemory {
+  hostId?: unknown;
+  hostName?: unknown;
+  lastSeenAt?: unknown;
+  preferLocal?: unknown;
+}
+
 const SAVE_SEEN_MS = 60_000;
 /**
  * How long the last answer from the sync server counts as current. Long enough for the 20 s background
@@ -20,21 +27,34 @@ const SAVE_SEEN_MS = 60_000;
  */
 const FRESH_MS = 30_000;
 
-/** Remembers one host across restarts, so the panel stays about it while it is offline. */
+/** Remembers one host across restarts, and whether the user explicitly switched the panel to this Mac. */
 export class HostMemory {
   private saved: SavedHost | null;
+  private localPreferred: boolean;
   private savedAt = 0;
   private refreshedAt = -Infinity;
 
   constructor(private readonly file: string, private readonly now: () => number = Date.now) {
-    const raw = readJsonFile<Partial<Record<keyof SavedHost, unknown>>>(file);
+    const raw = readJsonFile<StoredMemory>(file);
     this.saved = typeof raw?.hostId === "string" && raw.hostId && typeof raw.hostName === "string"
       ? { hostId: raw.hostId, hostName: raw.hostName, ...(typeof raw.lastSeenAt === "number" ? { lastSeenAt: raw.lastSeenAt } : {}) }
       : null;
+    this.localPreferred = raw?.preferLocal === true;
   }
 
+  /** The remembered remote host, even while the panel is viewing this Mac. */
   get host(): SavedHost | null {
     return this.saved;
+  }
+
+  /** True when the user explicitly chose to view this Mac instead of a remote host. */
+  get preferLocal(): boolean {
+    return this.localPreferred;
+  }
+
+  /** The remote host the panel should currently display, or null when viewing this Mac. */
+  get activeHost(): SavedHost | null {
+    return this.localPreferred ? null : this.saved;
   }
 
   /** Whether the list of hosts is recent enough to show as it is. */
@@ -46,7 +66,7 @@ export class HostMemory {
   noteRefresh(listed: ListedHost[], mayAdopt: boolean): void {
     this.refreshedAt = this.now();
     if (!this.saved) {
-      if (mayAdopt && listed[0]) this.choose(listed[0]);
+      if (mayAdopt && !this.localPreferred && listed[0]) this.choose(listed[0]);
       return;
     }
     const seen = listed.find((h) => h.deviceId === this.saved!.hostId);
@@ -56,20 +76,39 @@ export class HostMemory {
     if (renamed || this.now() - this.savedAt >= SAVE_SEEN_MS) this.save();
   }
 
-  /** Only for a host that is listed right now. */
+  /** Select a listed remote host and view it. */
   choose(host: ListedHost): void {
     this.saved = { hostId: host.deviceId, hostName: host.deviceName, lastSeenAt: this.now() };
+    this.localPreferred = false;
     this.save();
   }
 
+  /** Switch back to the remembered host (even while it is offline). */
+  selectSaved(): void {
+    if (!this.saved || !this.localPreferred) return;
+    this.localPreferred = false;
+    this.save();
+  }
+
+  /** View this Mac without forgetting the remote host or snapping back on the next refresh. */
+  chooseLocal(): void {
+    if (this.localPreferred) return;
+    this.localPreferred = true;
+    this.save();
+  }
+
+  /** Forget the remembered remote host and return to viewing this Mac. */
   forget(): void {
     this.saved = null;
+    this.localPreferred = false;
     this.save();
   }
 
   private save(): void {
     this.savedAt = this.now();
-    writeJsonAtomic(this.file, this.saved ?? {});
+    const data: Record<string, unknown> = { ...(this.saved ?? {}) };
+    if (this.localPreferred) data.preferLocal = true;
+    writeJsonAtomic(this.file, data);
   }
 }
 

@@ -1,9 +1,11 @@
 /** Turns live sharing activity into the menu bar panel's view. Pure, so it can be tested without Electron. */
-import type { DlnaState, SharingActivity, SharingActivityClient } from "../shared/types";
+import type { DlnaState, SharingActivity, SharingActivityClient, TransferJob } from "../shared/types";
 import type { WebShareState } from "../shared/web-share-protocol";
 import { WEB_SHARE_BROWSER_DEFAULTS } from "../shared/web-share-browser";
 import { normalizeMac } from "./lan-mac";
-import type { HostAction, HostSharing, RemoteHostSharing, SharingLimit, SharingPanelAction, SharingPanelStream, SharingPanelSwitch } from "../shared/sharing-panel";
+import type {
+  HostAction, HostSharing, RemoteHostSharing, SharingLimit, SharingPanelAction, SharingPanelStream, SharingPanelSwitch, SharingPanelTransfer,
+} from "../shared/sharing-panel";
 
 export interface PanelMovie {
   title: string;
@@ -240,6 +242,80 @@ export function parseRemoteHosts(raw: unknown): RemoteHostSharing[] {
         .map((r) => ({ id: text(r.id), ok: r.ok === true, ...(text(r.message) ? { message: text(r.message) } : {}) })),
     }];
   });
+}
+
+const TRANSFER_KIND_LABEL: Record<string, string> = {
+  copyurl: "URL download",
+  copy: "Upload",
+  upload: "Upload",
+  move: "Move",
+  "import-cloud": "Cloud import",
+  download: "Download",
+  clean: "Clean",
+  subtitles: "Subtitles",
+};
+
+const TRANSFER_STATUS_RANK: Record<SharingPanelTransfer["status"], number> = {
+  running: 0,
+  paused: 1,
+  queued: 2,
+};
+
+function transferTitle(filename: string | undefined): string {
+  const base = String(filename || "").split(/[\\/]/).pop()?.trim() ?? "";
+  const stripped = base.replace(/\.[a-z0-9]{2,4}$/i, "").trim();
+  return (stripped || base || "Transfer").slice(0, 140);
+}
+
+function transferPercent(job: TransferJob): number | undefined {
+  if (job.conversion && typeof job.conversion.fraction === "number" && Number.isFinite(job.conversion.fraction)) {
+    return Math.round(Math.min(1, Math.max(0, job.conversion.fraction)) * 100);
+  }
+  const raw = job.stats?.percentage ?? job.stats?.percent;
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    return Math.round(Math.min(100, Math.max(0, raw)));
+  }
+  const bytes = job.stats?.bytes ?? 0;
+  const total = job.stats?.totalBytes ?? 0;
+  if (bytes > 0 && total > 0 && Number.isFinite(bytes) && Number.isFinite(total)) {
+    return Math.round(Math.min(100, Math.max(0, (bytes / total) * 100)));
+  }
+  return undefined;
+}
+
+/** Active user-facing transfers for the menu bar panel (running, paused, queued; excludes Deep Clean queue). */
+export function buildPanelTransfers(jobs: Record<string, TransferJob>): SharingPanelTransfer[] {
+  const active: Array<{ item: SharingPanelTransfer; startedAt: number }> = [];
+  for (const [id, job] of Object.entries(jobs || {})) {
+    if (!job || job.queueId) continue;
+    if (job.status !== "running" && job.status !== "paused" && job.status !== "queued") continue;
+    const percent = transferPercent(job);
+    const speed = job.status === "running"
+      ? (amount(job.stats?.speed) || amount(job.sourceStats?.speed))
+      : 0;
+    const rawEta = job.status === "running" ? (job.conversion?.eta ?? job.stats?.eta) : null;
+    const etaSec = typeof rawEta === "number" && Number.isFinite(rawEta) && rawEta > 0 ? Math.round(rawEta) : undefined;
+    const deviceName = job.remote && typeof job.deviceName === "string" && job.deviceName.trim()
+      ? job.deviceName.trim().slice(0, 80)
+      : undefined;
+    active.push({
+      startedAt: typeof job.startedAt === "number" && Number.isFinite(job.startedAt) ? job.startedAt : Number.MAX_SAFE_INTEGER,
+      item: {
+        id: job.id || id,
+        title: transferTitle(job.filename || job.stats?.name || undefined),
+        kind: (job.kind && TRANSFER_KIND_LABEL[job.kind]) || "Transfer",
+        status: job.status,
+        ...(percent !== undefined ? { percent } : {}),
+        ...(speed > 0 ? { bytesPerSecond: speed } : {}),
+        ...(etaSec !== undefined ? { etaSec } : {}),
+        ...(deviceName ? { deviceName } : {}),
+      },
+    });
+  }
+  active.sort((a, b) => TRANSFER_STATUS_RANK[a.item.status] - TRANSFER_STATUS_RANK[b.item.status]
+    || a.startedAt - b.startedAt
+    || a.item.title.localeCompare(b.item.title));
+  return active.map((entry) => entry.item);
 }
 
 /** Whether one computer may ask this of another. The rest is only for the panel's own Mac. */

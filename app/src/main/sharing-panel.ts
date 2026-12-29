@@ -6,7 +6,8 @@
 import path from "node:path";
 import { BrowserWindow, clipboard, ipcMain, Notification, screen, type IpcMainEvent, type IpcMainInvokeEvent, type Rectangle } from "electron";
 import type {
-  HostAction, HostSharing, SharingPanelAction, SharingPanelActionResult, SharingPanelState, SharingPanelSwitch,
+  HostAction, HostSharing, SharingPanelAction, SharingPanelActionResult, SharingPanelComputer, SharingPanelState,
+  SharingPanelSwitch, SharingPanelTransfer,
 } from "../shared/sharing-panel";
 import { getDataDir } from "./config";
 import { getDlnaSettings, getDlnaState } from "./dlna";
@@ -15,12 +16,13 @@ import { movieHdr } from "./hdr";
 import { isAllowedRendererUrl } from "./ipc";
 import type { SharingController } from "./ipc/sharing";
 import { errorMessage } from "./ipc/shared";
+import { getMergedJobs, onJobsChanged } from "./jobs";
 import { resolveMoviePoster } from "./media";
 import { resolveDisplay } from "./media-title";
 import { getRemoteControlStatus, getRemoteHosts, refreshRemoteHosts, sendRemoteAction } from "./remote-control";
 import { getSharingActivity } from "./sharing-dashboard";
 import { HostMemory, HostWatch } from "./sharing-panel-host";
-import { buildSharingPanelState, isHostAction, parseSharingPanelAction, type PanelMovie } from "./sharing-panel-state";
+import { buildPanelTransfers, buildSharingPanelState, isHostAction, parseSharingPanelAction, type PanelMovie } from "./sharing-panel-state";
 import { getDriveLibraryEntry, getLocalLibraryItemsWithStatus, lookupMetaCached } from "./store";
 import { resolveIconPath } from "./tray";
 import { fetchUpNextPosterBase64 } from "./up-next";
@@ -63,6 +65,10 @@ const remoteBusy = new Set<string>();
 let hiddenAt = 0;
 let lastIcon: Rectangle | null = null;
 let channelsReady = false;
+let activeTransfers: SharingPanelTransfer[] = [];
+let activeTransfersSig = "[]";
+let refreshingTransfers = false;
+let stopJobsListener: (() => void) | null = null;
 const busy = new Set<SharingPanelSwitch>();
 const movies = new Map<string, { at: number; movie: PanelMovie | null }>();
 /** Posters by address. null is one still loading, or one that failed, which is not tried again until the panel reopens. */
@@ -146,23 +152,53 @@ function posterFor(url: string): string | null {
 
 function currentState(): SharingPanelState {
   const saved = hostMemory().host;
-  const computers = getRemoteHosts().map((h) => ({ id: h.deviceId, name: h.deviceName }));
-  if (saved && !computers.some((c) => c.id === saved.hostId)) computers.unshift({ id: saved.hostId, name: saved.hostName });
-  const sharing = saved ? hostSharing(saved.hostId) : getLocalSharing();
+  const active = hostMemory().activeHost;
+  const fresh = hostMemory().isFresh();
+  const remoteComputers: SharingPanelComputer[] = getRemoteHosts().map((h) => ({
+    id: h.deviceId,
+    name: h.deviceName,
+    online: fresh,
+  }));
+  if (saved && !remoteComputers.some((c) => c.id === saved.hostId)) {
+    remoteComputers.unshift({ id: saved.hostId, name: saved.hostName, online: false });
+  }
+  const computers: SharingPanelComputer[] = remoteComputers.length
+    ? [...remoteComputers, { id: "", name: "This Mac" }]
+    : [];
+  const sharing = active ? hostSharing(active.hostId) : getLocalSharing();
   return {
     ...sharing,
     streams: sharing.streams.map((s) => {
       const poster = s.posterUrl && posterFor(s.posterUrl);
       return poster ? { ...s, poster } : s;
     }),
-    computers: saved && computers.length === 1 ? [] : computers,
-    computer: saved?.hostId ?? "",
-    ...(saved ? { host: {
-      name: saved.hostName,
-      online: Boolean(onlineHost(saved.hostId)),
-      ...(saved.lastSeenAt !== undefined ? { lastSeenAt: saved.lastSeenAt } : {}),
+    computers,
+    computer: active?.hostId ?? "",
+    transfers: activeTransfers,
+    ...(active ? { host: {
+      name: active.hostName,
+      online: Boolean(onlineHost(active.hostId)),
+      ...(active.lastSeenAt !== undefined ? { lastSeenAt: active.lastSeenAt } : {}),
     } } : {}),
   };
+}
+
+async function refreshTransfers(): Promise<void> {
+  if (refreshingTransfers) return;
+  refreshingTransfers = true;
+  try {
+    const next = buildPanelTransfers(await getMergedJobs());
+    const sig = JSON.stringify(next);
+    if (sig !== activeTransfersSig) {
+      activeTransfers = next;
+      activeTransfersSig = sig;
+      pushState();
+    }
+  } catch {
+    // Keep the last snapshot until the next refresh.
+  } finally {
+    refreshingTransfers = false;
+  }
 }
 
 const isPanelOpen = () => Boolean(panel) && !panel!.isDestroyed() && panel!.isVisible();
@@ -212,7 +248,7 @@ function pushState(): void {
  * waits briefly for the first answer.
  */
 function awaitFirstAnswer(answer: Promise<void>): void {
-  if (!hostMemory().host || hostMemory().isFresh()) return;
+  if (!hostMemory().activeHost || hostMemory().isFresh()) return;
   let timeout: NodeJS.Timeout | undefined;
   const wait = Promise.race([answer, new Promise<void>((resolve) => { timeout = setTimeout(resolve, FIRST_ANSWER_MS); })]).then(() => {
     clearTimeout(timeout);
@@ -228,6 +264,8 @@ function stopRefreshing(): void {
   refreshTimer = null;
   if (remoteTimer) clearInterval(remoteTimer);
   remoteTimer = null;
+  if (stopJobsListener) stopJobsListener();
+  stopJobsListener = null;
   firstAnswer = null;
   movies.clear();
   posters.clear();
@@ -294,25 +332,36 @@ async function act(action: SharingPanelAction): Promise<SharingPanelActionResult
   const controller = deps?.getController();
   if (!deps || !controller) return { ok: false, message: "Lumex is still starting." };
   const saved = hostMemory().host;
+  const active = hostMemory().activeHost;
   if (isHostAction(action)) {
-    if (!saved) {
+    if (!active) {
       const result = await runSharingAction(controller, action);
       pushState();
       return result;
     }
-    if (!onlineHost(saved.hostId)) return { ok: false, message: `${saved.hostName} is not reachable right now.` };
-    return runRemoteAction(saved.hostId, action);
+    if (!onlineHost(active.hostId)) return { ok: false, message: `${active.hostName} is not reachable right now.` };
+    return runRemoteAction(active.hostId, action);
   }
   switch (action.type) {
     case "choose-computer": {
+      if (action.id === "") {
+        hostMemory().chooseLocal();
+        break;
+      }
       const chosen = getRemoteHosts().find((h) => h.deviceId === action.id);
-      if (!chosen && action.id !== saved?.hostId) return { ok: false, message: "That computer is not available right now." };
-      if (chosen) hostMemory().choose(chosen);
-      break;
+      if (chosen) {
+        hostMemory().choose(chosen);
+        break;
+      }
+      if (action.id === saved?.hostId) {
+        hostMemory().selectSaved();
+        break;
+      }
+      return { ok: false, message: "That computer is not available right now." };
     }
     case "forget-host":
       // An online host would be picked again by the next refresh.
-      if (saved && onlineHost(saved.hostId)) return { ok: false, message: `${saved.hostName} is online.` };
+      if (active && onlineHost(active.hostId)) return { ok: false, message: `${active.hostName} is online.` };
       hostMemory().forget();
       break;
     case "copy-link": {
@@ -357,7 +406,7 @@ function registerChannels(): void {
     if (!action) return { ok: false, message: "Unknown action." };
     // The panel can move to another computer between drawing it and the click.
     const aboutShown = isHostAction(action) || action.type === "copy-link" || action.type === "forget-host";
-    if (aboutShown && (hostMemory().host?.hostId ?? "") !== shown) return { ok: false, message: "That computer is not available right now." };
+    if (aboutShown && (hostMemory().activeHost?.hostId ?? "") !== shown) return { ok: false, message: "That computer is not available right now." };
     try {
       return await act(action);
     } catch (err) {
@@ -447,8 +496,13 @@ function openPanel(): void {
   panel.show();
   stopRefreshing();
   awaitFirstAnswer(refreshRemote());
+  void refreshTransfers();
   pushState();
-  refreshTimer = setInterval(pushState, REFRESH_MS);
+  stopJobsListener = onJobsChanged(() => void refreshTransfers());
+  refreshTimer = setInterval(() => {
+    pushState();
+    void refreshTransfers();
+  }, REFRESH_MS);
   remoteTimer = setInterval(() => void refreshRemote(), REMOTE_REFRESH_MS);
 }
 

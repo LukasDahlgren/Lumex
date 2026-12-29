@@ -1,14 +1,16 @@
-/** The macOS menu bar panel: the host this Mac streams from (or this Mac when there is none), and who is watching what. */
+/** The macOS menu bar panel: the host this Mac streams from (or this Mac), active transfers, and who is watching what. */
 (() => {
 "use strict";
 
 const api = window.lumexPanel;
 const $ = (id) => document.getElementById(id);
 const switches = [...document.querySelectorAll("[data-switch]")];
+const serviceChips = Object.fromEntries([...document.querySelectorAll("[data-service]")].map((node) => [node.dataset.service, node]));
 const HINTS = Object.fromEntries(switches.map((el) => [el.dataset.switch, el.querySelector("[data-hint]").textContent]));
 const COPIED_MS = 1500;
 /** The arrow keys change a slider one step at a time, so wait for the last one before asking the host. */
 const SLIDER_SETTLE_MS = 400;
+const MAX_VISIBLE_TRANSFERS = 5;
 const LIMIT_RESOLUTIONS = [[0, "Same as the movie"], [1080, "1080p"], [720, "720p"]];
 /** The slider works like the one in the app's Sharing settings: the far right is the original, 0 here. */
 const SLIDER_ORIGINAL = 201;
@@ -38,6 +40,24 @@ function formatRate(bitsPerSecond) {
   const mbps = (Number(bitsPerSecond) || 0) / 1e6;
   if (mbps <= 0) return "0 Mbps";
   return mbps < 1 ? `${Math.round(mbps * 1000)} kbps` : `${mbps >= 100 ? Math.round(mbps) : mbps.toFixed(1)} Mbps`;
+}
+
+function formatBytesPerSecond(bytesPerSecond) {
+  const bps = Number(bytesPerSecond) || 0;
+  if (bps <= 0) return "";
+  const mb = bps / (1024 * 1024);
+  if (mb >= 1) return `${mb >= 100 ? Math.round(mb) : mb.toFixed(1)} MB/s`;
+  return `${Math.max(1, Math.round(bps / 1024))} KB/s`;
+}
+
+function formatEta(sec) {
+  const s = Math.max(0, Math.round(sec));
+  if (s < 60) return `${s}s left`;
+  const mins = Math.floor(s / 60);
+  if (mins < 60) return `${mins}m left`;
+  const hours = Math.floor(mins / 60);
+  const rem = mins % 60;
+  return rem ? `${hours}h ${rem}m left` : `${hours}h left`;
 }
 
 function formatClock(sec) {
@@ -92,6 +112,60 @@ function button(label, action, name) {
   if (name) btn.setAttribute("aria-label", `${label} ${name}`);
   btn.addEventListener("click", () => void act(action));
   return btn;
+}
+
+function createTransferRow() {
+  const row = el("article", "sp-row sp-transfer");
+  const top = el("div", "sp-transfer-top");
+  const title = el("div", "sp-title");
+  const stat = el("span", "sp-transfer-stat");
+  top.append(title, stat);
+  const meta = el("div", "sp-transfer-meta");
+  const progress = el("div", "sp-progress");
+  const fill = el("span");
+  progress.append(fill);
+  row.append(top, meta, progress);
+  row._parts = { title, stat, meta, progress, fill };
+  return row;
+}
+
+function updateTransferRow(row, t) {
+  const p = row._parts;
+  const hasPct = typeof t.percent === "number";
+  setText(p.title, t.title);
+  const statText = t.status === "paused"
+    ? (hasPct ? `Paused · ${t.percent}%` : "Paused")
+    : t.status === "queued"
+      ? "Queued"
+      : (hasPct ? `${t.percent}%` : "Running");
+  setText(p.stat, statText);
+  p.stat.classList.toggle("is-paused", t.status === "paused");
+  const speed = t.bytesPerSecond ? formatBytesPerSecond(t.bytesPerSecond) : "";
+  const eta = t.etaSec ? formatEta(t.etaSec) : "";
+  setText(p.meta, [t.kind, t.deviceName, speed, eta].filter(Boolean).join(" · "));
+  const showBar = hasPct || t.status === "running";
+  p.progress.hidden = !showBar;
+  p.progress.classList.toggle("is-paused", t.status === "paused");
+  p.progress.classList.toggle("is-indeterminate", !hasPct && t.status === "running");
+  p.fill.style.width = hasPct ? `${Math.min(100, Math.max(0, t.percent))}%` : "";
+}
+
+function renderTransfers(transfers = []) {
+  const section = $("transfers");
+  section.hidden = !transfers.length;
+  if (!transfers.length) {
+    $("transfersList").replaceChildren();
+    $("transfersMore").hidden = true;
+    return;
+  }
+  const totalSpeed = transfers.reduce((sum, t) => sum + (t.bytesPerSecond || 0), 0);
+  const countLabel = transfers.length === 1 ? "1 active" : `${transfers.length} active`;
+  setText($("transfersMeta"), [countLabel, totalSpeed ? formatBytesPerSecond(totalSpeed) : ""].filter(Boolean).join(" · "));
+  const visible = transfers.slice(0, MAX_VISIBLE_TRANSFERS);
+  syncRows($("transfersList"), visible, (t) => t.id, createTransferRow, updateTransferRow);
+  const extra = transfers.length - visible.length;
+  $("transfersMore").hidden = extra <= 0;
+  if (extra > 0) setText($("transfersMore"), `+${extra} more in Lumex`);
 }
 
 function createStreamRow(s) {
@@ -177,11 +251,21 @@ function initRadioGroup(group) {
 }
 
 /** Choices are { key, label, action }, or { key, label, pick } when picking does more than send an action. */
-function renderRadios(group, choices, selected, pending) {
+function renderRadios(group, choices, selected, pending, options = {}) {
+  const className = options.className || "sp-choice";
   syncRows(group, choices, (c) => c.key, (choice) => {
-    const btn = el("button", "sp-choice", choice.label);
+    const btn = el("button", className);
     btn.type = "button";
     btn.setAttribute("role", "radio");
+    if (options.withDot) {
+      const dot = el("span", "sp-dot");
+      dot.setAttribute("aria-hidden", "true");
+      const label = el("span", "sp-tab-label", choice.label);
+      btn.append(dot, label);
+      btn._parts = { dot, label };
+    } else {
+      btn.textContent = choice.label;
+    }
     btn.addEventListener("click", () => {
       if (btn.getAttribute("aria-disabled") === "true") return;
       const { pick, action } = btn._choice;
@@ -191,6 +275,14 @@ function renderRadios(group, choices, selected, pending) {
     return btn;
   }, (btn, choice) => {
     btn._choice = choice; // A limit's action carries the other half of the current limit, which can change.
+    if (btn._parts) {
+      setText(btn._parts.label, choice.label);
+      btn._parts.dot.hidden = choice.online === undefined;
+      btn._parts.dot.classList.toggle("is-online", choice.online === true);
+      btn._parts.dot.classList.toggle("is-offline", choice.online === false);
+    } else {
+      setText(btn, choice.label);
+    }
     btn.setAttribute("aria-checked", String(choice.key === selected));
     setBusy(btn, Boolean(pending), Boolean(pending) && choice.key === selected);
   });
@@ -274,7 +366,23 @@ function healthText({ health, streams }) {
   return `Reading from Drive ${formatRate(health.driveBitsPerSecond)}${conversions}`;
 }
 
-/** A host's controls fold away at the end of the panel. This Mac's own are always open, at the top. */
+function renderServices(state, shown) {
+  const showChips = Boolean(state.host?.online);
+  $("services").hidden = !showChips;
+  if (!showChips) return;
+  for (const name of ["browser", "tv", "dlna"]) {
+    const chip = serviceChips[name];
+    if (!chip) continue;
+    const sw = state.switches[name];
+    const busy = Boolean(pendingAction(`switch:${name}`)) || sw.busy;
+    chip.classList.toggle("is-on", Boolean(shown[name]) && !sw.error);
+    chip.classList.toggle("is-error", Boolean(sw.error));
+    chip.classList.toggle("is-busy", busy);
+  }
+  setText($("serviceTvLabel"), shown.tv && state.pairingCode ? `TV · ${state.pairingCode}` : "TV");
+}
+
+/** A host's controls fold away at the end of the panel. This Mac's own are always open, near the top. */
 function renderSettings(state) {
   const settings = $("settings");
   const local = !state.host;
@@ -283,6 +391,7 @@ function renderSettings(state) {
     settings.classList.toggle("is-local", local);
     (local ? $("pending") : $("bottom")).before(settings);
   }
+  $("localSettingsHead").hidden = !local;
   $("settingsToggle").hidden = local;
   $("settingsBody").hidden = !local && $("settingsToggle").getAttribute("aria-expanded") !== "true";
 
@@ -298,6 +407,7 @@ function renderSettings(state) {
   }
   const code = shown.tv && state.pairingCode ? `, code ${state.pairingCode}` : "";
   setText($("settingsSummary"), `Browser ${shown.browser ? "on" : "off"}, TV ${shown.tv ? "on" : "off"}${code}`);
+  renderServices(state, shown);
 
   $("limit").hidden = !state.limit;
   $("limitMissing").hidden = local || Boolean(state.limit);
@@ -311,7 +421,7 @@ function renderSettings(state) {
 
 /** Keeps existing rows in place, so a refresh never drops focus or a click. */
 function syncRows(list, items, keyOf, create, update) {
-  const old = new Map([...list.children].filter((n) => n.dataset.key).map((n) => [n.dataset.key, n]));
+  const old = new Map([...list.children].filter((n) => "key" in n.dataset).map((n) => [n.dataset.key, n]));
   const rows = items.map((item) => {
     const key = keyOf(item);
     const row = old.get(key) || create(item);
@@ -334,24 +444,37 @@ function render(state) {
   lastState = state;
   const { host } = state;
   const offline = Boolean(host) && !host.online;
-  setText($("title"), host?.name || "Sharing");
+  const hasSwitcher = state.computers.length > 0;
+  setText($("title"), host?.name || (hasSwitcher ? "This Mac" : "Sharing"));
   $("status").hidden = !host;
   $("status").classList.toggle("is-online", !offline);
   setText($("status"), host ? statusText(host) : "");
   setText($("totalRate"), state.streams.length ? formatRate(state.bitsPerSecond) : "");
 
   const choosing = pendingAction("choose-computer");
-  $("computers").hidden = !state.computers.length;
-  renderRadios($("computers"), state.computers.map((c) => ({ key: c.id, label: c.name, action: { type: "choose-computer", id: c.id } })),
-    choosing?.id ?? state.computer, choosing);
+  $("computers").hidden = !hasSwitcher;
+  renderRadios(
+    $("computers"),
+    state.computers.map((c) => ({ key: c.id, label: c.name, online: c.online, action: { type: "choose-computer", id: c.id } })),
+    choosing ? choosing.id : state.computer,
+    choosing,
+    { className: "sp-tab", withDot: true },
+  );
 
   $("offline").hidden = !offline;
+  if (offline) setText($("offlineMessage"), `Lumex isn't answering on ${host.name}. It may be off or asleep.`);
+  setBusy($("switchLocal"), Boolean(choosing));
   setBusy($("forgetHost"), Boolean(pendingAction("forget-host")));
+
+  renderTransfers(state.transfers);
 
   $("pending").hidden = offline || !state.pending.length;
   syncRows($("pending"), state.pending, (tv) => tv.ip, createPendingRow, updatePendingRow);
-  $("streams").hidden = offline;
+
+  $("streamsSection").hidden = offline;
+  $("streamsHead").hidden = offline || !state.streams.length;
   if (state.streams.length) {
+    setText($("streamsMeta"), state.streams.length === 1 ? "1 stream" : `${state.streams.length} streams`);
     syncRows($("streams"), state.streams, (s) => s.id, createStreamRow, updateStreamRow);
   } else if (!$("streams").querySelector(".sp-empty")) {
     $("streams").replaceChildren(el("p", "sp-empty", "Nobody is watching right now."));
@@ -393,7 +516,11 @@ for (const node of switches) {
 }
 for (const node of document.querySelectorAll("[data-action]")) {
   const type = node.dataset.action;
-  node.addEventListener("click", () => void (type === "copy-link" ? copyLink() : act({ type })));
+  node.addEventListener("click", () => {
+    if (type === "copy-link") void copyLink();
+    else if (type === "choose-local") void act({ type: "choose-computer", id: "" });
+    else void act({ type });
+  });
 }
 for (const id of ["computers", "limitResolutionChoices"]) initRadioGroup($(id));
 

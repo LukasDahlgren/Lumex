@@ -90,8 +90,9 @@ function makeDocument() {
 const OFF = { on: false, busy: false };
 const ON = { on: true, busy: false };
 const STREAM = { id: "s1", source: "browser", title: "Test Movie", device: "Browser", status: "Playing", delivery: "direct", bitsPerSecond: 8e6, playbackId: "p1" };
-const local = (over) => ({ computers: [], computer: "", switches: { browser: OFF, tv: OFF, dlna: OFF }, pending: [], streams: [], bitsPerSecond: 0, ...over });
+const local = (over) => ({ computers: [], computer: "", switches: { browser: OFF, tv: OFF, dlna: OFF }, pending: [], streams: [], transfers: [], bitsPerSecond: 0, ...over });
 const hosted = (over) => local({
+  computers: [{ id: "pc", name: "TEST-PC", online: true }, { id: "", name: "This Mac" }],
   computer: "pc", host: { name: "TEST-PC", online: true }, switches: { browser: ON, tv: ON, dlna: OFF }, pairingCode: "123456",
   limit: { maxBitrateMbps: 0, maxResolution: 0 }, publicUrl: "https://example.invalid", ...over,
 });
@@ -119,18 +120,23 @@ async function open(state) {
   return { document, env, $, radio, checked, hidden, drag, release, slider };
 }
 
-test("an online host shows its name, streams with posters, health, and folded settings", async () => {
+test("an online host shows its name, service chips, streams with posters, health, and folded settings", async () => {
   const { document, env, $, hidden } = await open(hosted({
     streams: [STREAM], bitsPerSecond: 8e6, health: { driveBitsPerSecond: 42e6, conversions: 1, maxConversions: 1 },
   }));
   assert.deepEqual([$("title").textContent, $("status").textContent, $("totalRate").textContent], ["TEST-PC", "Online", "8.0 Mbps"]);
+  assert.equal($("services").hidden, false);
+  assert.equal($("serviceTvLabel").textContent, "TV · 123456");
   assert.equal($("health").textContent, "Reading from Drive 42.0 Mbps · 1 of 1 conversions in use");
   const { poster } = $("streams").children[0]._parts;
   assert.equal(poster.hidden, true, "no empty frame while a poster loads");
   env.push({ ...env.state, streams: [{ ...STREAM, poster: "data:image/jpeg;base64,AA" }] });
   assert.deepEqual([poster.hidden, poster.src], [false, "data:image/jpeg;base64,AA"]);
   assert.equal($("openSharing").textContent, "This Mac's sharing");
-  assert.deepEqual(hidden("computers", "offline", "pending", "streams", "settings", "settingsToggle", "settingsBody"), [true, true, true, false, false, false, true]);
+  assert.deepEqual(
+    hidden("computers", "offline", "transfers", "pending", "streamsSection", "streamsHead", "settings", "settingsToggle", "settingsBody"),
+    [false, true, true, true, false, false, false, false, true],
+  );
   assert.equal($("settingsSummary").textContent, "Browser on, TV on, code 123456");
 
   $("panel").scrollHeight = 600;
@@ -143,32 +149,65 @@ test("an online host shows its name, streams with posters, health, and folded se
   assert.equal(document.activeElement, stop, "a new stream does not move focus");
   assert.equal($("health").textContent, "Reading from Drive 0 Mbps");
   env.push(hosted({ health: { driveBitsPerSecond: 0, conversions: 0, maxConversions: 1 } }));
-  assert.deepEqual([$("health").hidden, $("streams").textContent, $("settingsBody").hidden], [true, "Nobody is watching right now.", false]);
+  assert.deepEqual([$("health").hidden, $("streamsHead").hidden, $("streams").textContent, $("settingsBody").hidden], [true, true, "Nobody is watching right now.", false]);
 });
 
-test("an offline host keeps what works without it, and can be swapped for this Mac", async () => {
+test("an offline host keeps transfers visible and lets you switch to This Mac or forget it", async () => {
   const seen = new Date();
   const time = (d) => d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
-  const offline = (lastSeenAt) => hosted({ host: { name: "TEST-PC", online: false, lastSeenAt }, switches: local().switches, limit: undefined });
-  const { env, $, hidden } = await open(offline(seen.getTime()));
+  const offline = (lastSeenAt, over = {}) => hosted({
+    computers: [{ id: "pc", name: "TEST-PC", online: false }, { id: "", name: "This Mac" }],
+    host: { name: "TEST-PC", online: false, lastSeenAt },
+    switches: local().switches,
+    limit: undefined,
+    ...over,
+  });
+  const { env, $, hidden } = await open(offline(seen.getTime(), {
+    transfers: [{ id: "t1", title: "Dune", kind: "Upload", status: "running", percent: 42, bytesPerSecond: 10 * 1024 * 1024, etaSec: 125 }],
+  }));
   assert.equal($("status").textContent, `Not reachable, last seen ${time(seen)}`);
-  assert.deepEqual(hidden("offline", "streams", "health", "settings"), [false, true, true, true]);
+  assert.equal($("offlineMessage").textContent, "Lumex isn't answering on TEST-PC. It may be off or asleep.");
+  assert.deepEqual(hidden("offline", "services", "transfers", "streamsSection", "health", "settings"), [false, true, false, true, true, true]);
+  assert.equal($("transfersMeta").textContent, "1 active · 10.0 MB/s");
+  assert.equal($("transfersList").children[0]._parts.stat.textContent, "42%");
+  assert.equal($("transfersList").children[0]._parts.meta.textContent, "Upload · 10.0 MB/s · 2m left");
   env.push(offline(new Date(2020, 0, 5, 14, 32).getTime()));
   assert.match($("status").textContent, /last seen .*5.* /);
   env.push(offline());
   assert.equal($("status").textContent, "Not reachable");
+  $("switchLocal").click();
+  await settle();
   $("forgetHost").click();
-  assert.deepEqual(env.sent, [[{ type: "forget-host" }, "pc"]]);
+  assert.deepEqual(env.sent, [[{ type: "choose-computer", id: "" }, "pc"], [{ type: "forget-host" }, "pc"]]);
 });
 
 test("without a host the panel is about this Mac, with its switches open at the top", async () => {
   const { env, $, hidden } = await open(local());
   assert.deepEqual([$("title").textContent, $("openSharing").textContent], ["Sharing", "Sharing settings"]);
-  assert.deepEqual(hidden("status", "settingsToggle", "settingsBody", "limit", "copyLink"), [true, true, false, true, true]);
-  const order = () => $("panel").children.map((n) => n.id).filter((id) => ["settings", "streams", "bottom"].includes(id));
-  assert.deepEqual(order(), ["settings", "streams", "bottom"]);
+  assert.deepEqual(hidden("computers", "status", "services", "localSettingsHead", "settingsToggle", "settingsBody", "limit", "copyLink"), [true, true, true, false, true, false, true, true]);
+  const order = () => $("panel").children.map((n) => n.id).filter((id) => ["settings", "streamsSection", "bottom"].includes(id));
+  assert.deepEqual(order(), ["settings", "streamsSection", "bottom"]);
   env.push(hosted());
-  assert.deepEqual([order(), $("settingsBody").hidden], [["streams", "settings", "bottom"], true]);
+  assert.deepEqual([order(), $("settingsBody").hidden], [["streamsSection", "settings", "bottom"], true]);
+});
+
+test("transfers section formats paused, queued, remote device, and overflow count", async () => {
+  const many = Array.from({ length: 6 }, (_, i) => ({
+    id: `t${i}`,
+    title: `Movie ${i}`,
+    kind: i === 0 ? "URL download" : "Upload",
+    status: i === 0 ? "running" : i === 1 ? "paused" : "queued",
+    ...(i === 0 ? { percent: 80, bytesPerSecond: 512 * 1024, etaSec: 30, deviceName: "TEST-PC" } : {}),
+    ...(i === 1 ? { percent: 25 } : {}),
+  }));
+  const { $, hidden } = await open(local({ transfers: many }));
+  assert.deepEqual(hidden("transfers", "transfersMore"), [false, false]);
+  assert.equal($("transfersMeta").textContent, "6 active · 512 KB/s");
+  assert.equal($("transfersList").children.length, 5);
+  assert.equal($("transfersMore").textContent, "+1 more in Lumex");
+  assert.equal($("transfersList").children[0]._parts.meta.textContent, "URL download · TEST-PC · 512 KB/s · 30s left");
+  assert.equal($("transfersList").children[1]._parts.stat.textContent, "Paused · 25%");
+  assert.equal($("transfersList").children[2]._parts.stat.textContent, "Queued");
 });
 
 test("the limit slider matches the app's, and a change keeps the resolution and waits for the host", async () => {
@@ -223,7 +262,10 @@ test("a host that cannot report its limit says what to update", async () => {
 });
 
 test("the other controls send their action for the computer shown", async () => {
-  const { document, env, $, radio } = await open(hosted({ computers: [{ id: "pc", name: "TEST-PC" }, { id: "nas", name: "TEST-NAS" }], pending: [{ ip: "192.0.2.7", name: "Test TV" }] }));
+  const { document, env, $, radio } = await open(hosted({
+    computers: [{ id: "pc", name: "TEST-PC", online: true }, { id: "nas", name: "TEST-NAS", online: true }, { id: "", name: "This Mac" }],
+    pending: [{ ip: "192.0.2.7", name: "Test TV" }],
+  }));
   const take = async () => { await settle(); return env.sent.splice(0).map(([action, computer]) => { assert.equal(computer, "pc"); return action; }); };
   $("pending").children[0]._buttons[1].click();
   assert.deepEqual(await take(), [{ type: "answer-tv", ip: "192.0.2.7", decision: "remember" }]);
@@ -235,8 +277,11 @@ test("the other controls send their action for the computer shown", async () => 
   env.timers.pop()();
   assert.equal($("copyLink").textContent, "Copy browser link");
 
-  const [pc, nas] = $("computers").children;
-  assert.deepEqual([pc.tabIndex, nas.tabIndex], [0, -1]);
+  const [pc, nas, mac] = $("computers").children;
+  assert.deepEqual([pc.tabIndex, nas.tabIndex, mac.tabIndex], [0, -1, -1]);
+  mac.focus();
+  env.push(env.state);
+  assert.equal(document.activeElement, mac, "refresh preserves focus on This Mac tab");
   pc.focus();
   pc.fire("keydown", { key: "ArrowRight" });
   env.push(env.state);

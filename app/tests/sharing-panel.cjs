@@ -7,7 +7,7 @@ const path = require("node:path");
 const { test } = require("node:test");
 
 const distMain = path.resolve(__dirname, "../dist/main");
-const { buildSharingPanelState, parseSharingPanelAction } = require(path.join(distMain, "sharing-panel-state.js"));
+const { buildPanelTransfers, buildSharingPanelState, parseSharingPanelAction } = require(path.join(distMain, "sharing-panel-state.js"));
 
 const DUNE = "Movies/Dune.2021.mkv";
 const activity = (over = {}) => ({
@@ -136,6 +136,13 @@ function loadPanel(controller, remote = {}, dir = fs.mkdtempSync(path.join(os.tm
     "./drive-activity": { getDriveActivity: () => ({ readPerSecond: 1000 }) },
     "./hdr": { movieHdr: () => null },
     "./ipc": { isAllowedRendererUrl: (url, file) => url.startsWith("file:") && url.endsWith(path.basename(file)) },
+    "./jobs": {
+      getMergedJobs: async () => remote.jobs ?? {},
+      onJobsChanged: (cb) => {
+        remote.notifyJobs = cb;
+        return () => { if (remote.notifyJobs === cb) remote.notifyJobs = null; };
+      },
+    },
     "./media": {}, "./media-title": {}, "./up-next": { fetchUpNextPosterBase64: async (url) => { calls.posters.push(url); return url.includes("dune") ? "AA" : null; } }, "./store": {},
     "./remote-control": {
       getRemoteHosts: () => listed,
@@ -211,14 +218,17 @@ const pc = (over = {}) => ({
 });
 const turnOn = { type: "switch", name: "dlna", on: true };
 
-test("the host is shown by default, and stays shown while offline and after a restart", async () => {
+test("the host is shown by default, stays shown while offline, and can be switched to This Mac without snapping back", async () => {
   const local = [];
   const controller = { setDlnaRunning: (on) => local.push(on) };
   const remote = { hosts: [pc({ publicUrl: "https://lumex.example/" })] };
   const p = loadPanel(controller, remote);
   await p.open();
   try {
-    assert.deepEqual([p.shown().computer, p.shown().host.online, p.shown().switches.browser.on, p.shown().computers], ["pc", true, true, []]);
+    assert.deepEqual(
+      [p.shown().computer, p.shown().host.online, p.shown().switches.browser.on, p.shown().computers],
+      ["pc", true, true, [{ id: "pc", name: "Windows PC", online: true }, { id: "", name: "This Mac" }]],
+    );
     await p.act({ type: "copy-link" }, "pc");
     assert.deepEqual(p.copied, ["https://lumex.example/"]);
     assert.equal((await p.act({ type: "forget-host" }, "pc")).ok, false, "an online host would come straight back");
@@ -235,13 +245,24 @@ test("the host is shown by default, and stays shown while offline and after a re
   const later = loadPanel(controller, remote, p.dir);
   await later.open();
   try {
-    const { computer, host, switches, publicUrl } = later.shown();
+    const { computer, host, switches, publicUrl, computers } = later.shown();
     assert.deepEqual([computer, host.name, host.online, typeof host.lastSeenAt, switches.browser.on, publicUrl], ["pc", "Windows PC", false, "number", false, undefined]);
+    assert.deepEqual(computers, [{ id: "pc", name: "Windows PC", online: false }, { id: "", name: "This Mac" }]);
     assert.deepEqual(await later.act(turnOn, "pc"), { ok: false, message: "Windows PC is not reachable right now." });
     assert.deepEqual([later.sent, local], [[], []], "never this Mac in its place");
-    assert.equal((await later.act({ type: "choose-computer", id: "pc" }, "")).ok, true, "local actions still work");
-    assert.equal((await later.act({ type: "forget-host" }, "pc")).ok, true);
+
+    // Switching to This Mac keeps Windows PC in the switcher and lets local controls work.
+    assert.equal((await later.act({ type: "choose-computer", id: "" }, "pc")).ok, true);
     assert.deepEqual([later.shown().computer, later.shown().host], ["", undefined]);
+    assert.deepEqual(later.shown().computers, [{ id: "pc", name: "Windows PC", online: false }, { id: "", name: "This Mac" }]);
+    assert.equal((await later.act(turnOn, "")).ok, true);
+    assert.deepEqual(local, [true]);
+
+    // Switching back to the offline saved host works, and forgetting removes it.
+    assert.equal((await later.act({ type: "choose-computer", id: "pc" }, "")).ok, true);
+    assert.equal(later.shown().computer, "pc");
+    assert.equal((await later.act({ type: "forget-host" }, "pc")).ok, true);
+    assert.deepEqual([later.shown().computer, later.shown().host, later.shown().computers], ["", undefined, []]);
   } finally {
     later.destroySharingPanel();
   }
@@ -267,7 +288,7 @@ test("a computer that allows control does not pick a host on its own, but can be
   const p = loadPanel({}, { allowed: true, hosts: [pc(), pc({ deviceId: "nas", deviceName: "NAS" })] });
   await p.open();
   try {
-    assert.deepEqual([p.shown().computer, p.shown().computers.map((c) => c.id)], ["", ["pc", "nas"]]);
+    assert.deepEqual([p.shown().computer, p.shown().computers.map((c) => c.id)], ["", ["pc", "nas", ""]]);
     assert.equal((await p.act({ type: "choose-computer", id: "gone" }, "")).ok, false);
     await p.act({ type: "choose-computer", id: "nas" }, "");
     assert.equal(p.shown().host.name, "NAS");
@@ -306,13 +327,49 @@ test("a playing movie's poster is fetched once and given to the page as an image
   }
 });
 
-test("a Mac that allows control can still pick the only host by hand", async () => {
+test("a Mac that allows control can still pick the only host by hand and switch back", async () => {
   const p = loadPanel({}, { allowed: true, hosts: [pc()] });
   try {
     await p.open();
-    assert.deepEqual([p.shown().computer, p.shown().computers], ["", [{ id: "pc", name: "Windows PC" }]]);
+    assert.deepEqual([p.shown().computer, p.shown().computers], ["", [{ id: "pc", name: "Windows PC", online: true }, { id: "", name: "This Mac" }]]);
     await p.act({ type: "choose-computer", id: "pc" }, "");
-    assert.deepEqual([p.shown().computer, p.shown().computers], ["pc", []]);
+    assert.deepEqual([p.shown().computer, p.shown().computers], ["pc", [{ id: "pc", name: "Windows PC", online: true }, { id: "", name: "This Mac" }]]);
+    await p.act({ type: "choose-computer", id: "" }, "pc");
+    assert.equal(p.shown().computer, "");
+  } finally {
+    p.destroySharingPanel();
+  }
+});
+
+test("active local and synced transfers appear in panel state and update when jobs change", async () => {
+  const built = buildPanelTransfers({
+    done: { id: "done", url: "", filename: "Old.mkv", status: "done", log: "" },
+    bg: { id: "bg", url: "", filename: "Clean.mkv", status: "running", queueId: "q1", log: "" },
+    q: { id: "q", url: "", filename: "Queued.mkv", kind: "upload", status: "queued", startedAt: 10, log: "" },
+    p: { id: "p", url: "", filename: "Paused.mkv", kind: "download", status: "paused", startedAt: 5, stats: { bytes: 50, totalBytes: 100, percentage: 50, speed: 999, eta: 10, name: null }, log: "" },
+    r: { id: "r", url: "", filename: "Movies/Dune.2021.mkv", kind: "copyurl", status: "running", startedAt: 20, remote: true, deviceName: "Windows PC", stats: { bytes: 200, totalBytes: 1000, percentage: 20, speed: 12_500_000, eta: 185, name: null }, log: "" },
+  });
+  assert.deepEqual(built, [
+    { id: "r", title: "Dune.2021", kind: "URL download", status: "running", percent: 20, bytesPerSecond: 12_500_000, etaSec: 185, deviceName: "Windows PC" },
+    { id: "p", title: "Paused", kind: "Download", status: "paused", percent: 50 },
+    { id: "q", title: "Queued", kind: "Upload", status: "queued" },
+  ]);
+
+  const remote = {
+    jobs: {
+      j1: { id: "j1", url: "", filename: "Arrival.2016.mkv", kind: "upload", status: "running", stats: { bytes: 1, totalBytes: 2, percentage: 50, speed: 10_485_760, eta: 45, name: null }, log: "" },
+    },
+  };
+  const p = loadPanel({}, remote);
+  try {
+    await p.open();
+    assert.deepEqual(p.shown().transfers, [
+      { id: "j1", title: "Arrival.2016", kind: "Upload", status: "running", percent: 50, bytesPerSecond: 10_485_760, etaSec: 45 },
+    ]);
+    remote.jobs = {};
+    remote.notifyJobs();
+    await settle();
+    assert.deepEqual(p.shown().transfers, []);
   } finally {
     p.destroySharingPanel();
   }

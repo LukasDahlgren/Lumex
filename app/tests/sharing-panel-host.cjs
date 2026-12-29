@@ -29,6 +29,30 @@ test("the first host is adopted and then kept over any other", () => {
   assert.equal(memory.host, null);
 });
 
+test("switching to This Mac persists across refreshes and restarts without forgetting the host", () => {
+  const { file, memory } = memoryAt();
+  memory.noteRefresh([PC], true);
+  assert.equal(memory.activeHost.hostId, "pc");
+
+  memory.chooseLocal();
+  assert.equal(memory.preferLocal, true);
+  assert.equal(memory.activeHost, null);
+  assert.equal(memory.host.hostId, "pc", "remote host stays remembered for the switcher");
+
+  // Coming back online or restarting must not snap back to the remote host.
+  memory.noteRefresh([PC], true);
+  assert.equal(memory.activeHost, null);
+  const reloaded = memoryAt(file).memory;
+  assert.equal(reloaded.preferLocal, true);
+  assert.equal(reloaded.activeHost, null);
+  assert.equal(reloaded.host.hostId, "pc");
+
+  // Selecting the saved host again restores it (even when offline).
+  reloaded.selectSaved();
+  assert.equal(reloaded.preferLocal, false);
+  assert.equal(reloaded.activeHost.hostId, "pc");
+});
+
 test("last seen is current in memory and written about once a minute", () => {
   const { clock, memory, onDisk } = memoryAt();
   memory.noteRefresh([PC], true);
