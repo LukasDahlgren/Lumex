@@ -17,10 +17,13 @@
 #import "startup-buffer.h"
 #import "../skip-join.h"
 
+extern NSString * const kCAContextIgnoresHitTest;
+
 @interface CAContext : NSObject
 + (CAContext *)remoteContextWithOptions:(NSDictionary *)options;
 @property (readonly) uint32_t contextId;
 @property (strong) CALayer *layer;
+@property BOOL colorMatchUntaggedContent;
 @end
 
 static CAMetalLayer *findMetalLayerInLayer(CALayer *layer) {
@@ -307,6 +310,10 @@ static void mpvWakeup(void *ctx);
     if (self.metalLayer && self.rootLayer) {
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
+        if (self.metalLayer.superlayer != self.rootLayer) {
+            [self.metalLayer removeFromSuperlayer];
+            [self.rootLayer addSublayer:self.metalLayer];
+        }
         self.rootLayer.bounds = CGRectMake(0, 0, w, h);
         self.rootLayer.contentsScale = s;
         self.metalLayer.frame = CGRectMake(0, 0, w, h);
@@ -327,46 +334,86 @@ static void mpvWakeup(void *ctx);
     }];
 }
 
+- (void)detachMetalLayerFromView:(CAMetalLayer *)ml {
+    // mpv's swift.View owns ml via view.layer = ml and ml.delegate = view. If we leave
+    // view.layer pointing at ml, AppKit reclaims ml back into the hidden mpvWindow's
+    // NSViewBackingLayer on the next layout/setFrame pass, emptying our CAContext.
+    NSView *ownerView = [ml.delegate isKindOfClass:NSView.class] ? (NSView *)ml.delegate : nil;
+    ml.delegate = nil;
+    if (ownerView && ownerView.layer == ml) {
+        ownerView.layer = [CALayer layer];
+    }
+}
+
 - (void)scanForMetalLayer {
-    if (self.surfaceExported && self.metalLayer != nil && self.remoteContext.contextId > 0) return;
+    // Always scan NSApp.windows for a newly created CAMetalLayer (e.g. when mpv recreates its
+    // VO for a subsequent movie on a reused worker) before assuming the existing layer is current.
+    CAMetalLayer *foundMl = nil;
+    NSWindow *foundWin = nil;
     for (NSWindow *win in NSApp.windows) {
         CAMetalLayer *ml = findMetalLayerInView(win.contentView);
-        if (!ml) continue;
-        self.mpvWindow = win;
-        self.metalLayer = ml;
-        [win orderOut:nil];
+        if (ml) {
+            foundMl = ml;
+            foundWin = win;
+            break;
+        }
+    }
 
-        if (!self.remoteContext) {
-            self.remoteContext = [CAContext remoteContextWithOptions:@{
-                @"colorMatchUntaggedContent": @YES,
-            }];
+    if (!foundMl) {
+        // Still holding our detached current layer on a live mpvWindow: verify it stays attached.
+        if (self.surfaceExported && self.metalLayer && self.remoteContext.contextId > 0 &&
+            self.mpvWindow && [NSApp.windows containsObject:self.mpvWindow]) {
+            if (self.metalLayer.superlayer != self.rootLayer && self.rootLayer) {
+                [self applySurfaceGeometry];
+            }
         }
-        if (!self.rootLayer) {
-            self.rootLayer = [CALayer layer];
-            self.rootLayer.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
-            self.rootLayer.geometryFlipped = NO;
-            self.rootLayer.anchorPoint = CGPointMake(0, 0);
-            self.rootLayer.position = CGPointMake(0, 0);
-        }
-
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        if (ml.superlayer != self.rootLayer) {
-            [ml removeFromSuperlayer];
-            ml.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
-            [self.rootLayer addSublayer:ml];
-        }
-        if (self.remoteContext.layer != self.rootLayer) {
-            self.remoteContext.layer = self.rootLayer;
-        }
-        [CATransaction commit];
-        [CATransaction flush];
-
-        self.surfaceExported = (self.remoteContext.contextId > 0);
-        [self applySurfaceGeometry];
-        [self emitSurfaceReady];
         return;
     }
+
+    if (foundMl == self.metalLayer && self.surfaceExported && self.remoteContext.contextId > 0) {
+        [self detachMetalLayerFromView:foundMl];
+        if (foundMl.superlayer != self.rootLayer) [self applySurfaceGeometry];
+        return;
+    }
+
+    self.mpvWindow = foundWin;
+    [foundWin orderOut:nil];
+    [self detachMetalLayerFromView:foundMl];
+
+    if (!self.remoteContext) {
+        self.remoteContext = [CAContext remoteContextWithOptions:@{
+            kCAContextIgnoresHitTest: @YES,
+        }];
+        self.remoteContext.colorMatchUntaggedContent = YES;
+    }
+    if (!self.rootLayer) {
+        self.rootLayer = [CALayer layer];
+        self.rootLayer.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
+        self.rootLayer.geometryFlipped = NO;
+        self.rootLayer.anchorPoint = CGPointMake(0, 0);
+        self.rootLayer.position = CGPointMake(0, 0);
+    }
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    for (CALayer *stale in [self.rootLayer.sublayers copy]) {
+        if (stale != foundMl) [stale removeFromSuperlayer];
+    }
+    if (foundMl.superlayer != self.rootLayer) {
+        [foundMl removeFromSuperlayer];
+        foundMl.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
+        [self.rootLayer addSublayer:foundMl];
+    }
+    if (self.remoteContext.layer != self.rootLayer) {
+        self.remoteContext.layer = self.rootLayer;
+    }
+    [CATransaction commit];
+    [CATransaction flush];
+
+    self.metalLayer = foundMl;
+    self.surfaceExported = (self.remoteContext.contextId > 0);
+    [self applySurfaceGeometry];
+    [self emitSurfaceReady];
 }
 
 - (void)rearmStartupHold {
@@ -2125,6 +2172,16 @@ static void mpvWakeup(void *ctx);
             self.subSlotsKnown = NO;
             self.subSlotReads = 0;
             self.startupLoadedAt = 0;
+            // Release any sublayer from a torn-down VO so a reused worker picks up the next VO's layer cleanly.
+            if (self.rootLayer && (!self.mpvWindow || ![NSApp.windows containsObject:self.mpvWindow])) {
+                [CATransaction begin];
+                [CATransaction setDisableActions:YES];
+                for (CALayer *sub in [self.rootLayer.sublayers copy]) [sub removeFromSuperlayer];
+                [CATransaction commit];
+                [CATransaction flush];
+                self.metalLayer = nil;
+                self.mpvWindow = nil;
+            }
             if (self.hosted) {
                 NSString *reason = @"unknown";
                 switch (end->reason) {

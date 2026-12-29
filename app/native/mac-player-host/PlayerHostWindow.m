@@ -339,7 +339,9 @@ static NSDictionary *parseJsonObject(const char *json) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     self.videoContainer.frame = self.window.contentView.bounds;
-    self.layerHost.frame = self.videoContainer.bounds;
+    self.layerHost.anchorPoint = CGPointZero;
+    self.layerHost.position = CGPointZero;
+    self.layerHost.bounds = self.videoContainer.bounds;
     self.layerHost.contentsScale = scale;
     [CATransaction commit];
 }
@@ -447,17 +449,20 @@ static NSDictionary *parseJsonObject(const char *json) {
     win.movable = !fullscreen;
     win.movableByWindowBackground = NO;
     if (fullscreen) {
-        NSWindowStyleMask fsMask = NSWindowStyleMaskBorderless | NSWindowStyleMaskFullSizeContentView;
-        if (win.styleMask != fsMask) win.styleMask = fsMask;
+        // Pure borderless with hasShadow=NO avoids the macOS 26/27 Liquid Glass grey perimeter rim.
+        if (win.styleMask != NSWindowStyleMaskBorderless) win.styleMask = NSWindowStyleMaskBorderless;
+        win.hasShadow = NO;
     } else {
         NSWindowStyleMask windowedMask = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
             NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable | NSWindowStyleMaskFullSizeContentView;
         if (win.styleMask != windowedMask) win.styleMask = windowedMask;
+        win.hasShadow = YES;
         win.titleVisibility = NSWindowTitleHidden;
         win.titlebarAppearsTransparent = YES;
         win.titlebarSeparatorStyle = NSTitlebarSeparatorStyleNone;
         win.toolbar = nil;
     }
+    win.opaque = YES;
     win.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
     win.backgroundColor = NSColor.blackColor;
     if (win.contentView.superview) [self hideTitlebarBackdropIn:win.contentView.superview];
@@ -590,12 +595,14 @@ static NSDictionary *parseJsonObject(const char *json) {
     NSRect initialFrame = screen ? screen.frame : NSMakeRect(100, 100, 1280, 720);
     self.window = [[PlayerHostNSWindow alloc]
         initWithContentRect:initialFrame
-        styleMask:(NSWindowStyleMaskBorderless | NSWindowStyleMaskFullSizeContentView)
+        styleMask:NSWindowStyleMaskBorderless
         backing:NSBackingStoreBuffered
         defer:NO];
     self.window.delegate = self;
     self.window.releasedWhenClosed = NO;
     self.window.restorable = NO;
+    self.window.hasShadow = NO;
+    self.window.opaque = YES;
     self.window.acceptsMouseMovedEvents = YES;
     self.window.title = @" ";
     self.window.titleVisibility = NSWindowTitleHidden;
@@ -609,18 +616,23 @@ static NSDictionary *parseJsonObject(const char *json) {
     root.wantsLayer = YES;
     root.layer.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
 
+    // Layer-hosting container so AppKit never resets or re-lays-out the CALayerHost sublayer.
     self.videoContainer = [[NSView alloc] initWithFrame:root.bounds];
     self.videoContainer.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    CALayer *containerLayer = [CALayer layer];
+    containerLayer.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
+    self.videoContainer.layer = containerLayer;
     self.videoContainer.wantsLayer = YES;
-    self.videoContainer.layer.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
     [root addSubview:self.videoContainer];
 
     self.layerHost = [CALayerHost layer];
-    self.layerHost.frame = self.videoContainer.bounds;
+    self.layerHost.anchorPoint = CGPointZero;
+    self.layerHost.position = CGPointZero;
+    self.layerHost.bounds = self.videoContainer.bounds;
     self.layerHost.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
     self.layerHost.geometryFlipped = NO;
     self.layerHost.contentsScale = self.window.backingScaleFactor > 0 ? self.window.backingScaleFactor : 2.0;
-    [self.videoContainer.layer addSublayer:self.layerHost];
+    [containerLayer addSublayer:self.layerHost];
 
     self.hud = [[NativeHUD alloc] initWithFrame:root.bounds];
     self.hud.player = self;
@@ -823,11 +835,30 @@ static NSDictionary *parseJsonObject(const char *json) {
 
 - (void)attachSurface:(uint32_t)contextId width:(double)width height:(double)height scale:(double)scale {
     if (!self.window) [self ensureWindow];
+    CGFloat backingScale = self.window.backingScaleFactor > 0 ? self.window.backingScaleFactor : 2.0;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    self.layerHost.contextId = contextId;
-    self.layerHost.frame = self.videoContainer.bounds;
-    self.layerHost.contentsScale = self.window.backingScaleFactor > 0 ? self.window.backingScaleFactor : 2.0;
+    self.videoContainer.frame = self.window.contentView.bounds;
+    // Recreate CALayerHost on context change (matches Chromium's DisplayCALayerTree::GotCAContextFrame)
+    // so CoreAnimation always binds cleanly to the new remote CAContext.
+    if (self.layerHost.contextId != contextId) {
+        [self.layerHost removeFromSuperlayer];
+        CALayerHost *fresh = [CALayerHost layer];
+        fresh.anchorPoint = CGPointZero;
+        fresh.position = CGPointZero;
+        fresh.bounds = self.videoContainer.bounds;
+        fresh.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
+        fresh.geometryFlipped = NO;
+        fresh.contentsScale = backingScale;
+        fresh.contextId = contextId;
+        [self.videoContainer.layer addSublayer:fresh];
+        self.layerHost = fresh;
+    } else {
+        self.layerHost.anchorPoint = CGPointZero;
+        self.layerHost.position = CGPointZero;
+        self.layerHost.bounds = self.videoContainer.bounds;
+        self.layerHost.contentsScale = backingScale;
+    }
     [CATransaction commit];
     [CATransaction flush];
     // Push current window geometry so worker immediately matches the live host window.
