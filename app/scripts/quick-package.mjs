@@ -132,16 +132,84 @@ export function checkPatchCompatibility(installedApp, sourceRoot = appRoot) {
   }
 }
 
+function findMacMpvIncludeDir(sourceRoot) {
+  const candidates = [
+    process.env.MPV_PREFIX ? path.join(path.resolve(process.env.MPV_PREFIX), "include") : null,
+    path.join(sourceRoot, "resources-libmpv-mac", "include"),
+    "/opt/homebrew/include",
+    "/usr/local/include",
+  ].filter(Boolean);
+  return candidates.find((dir) => existsSync(path.join(dir, "mpv", "client.h"))) ?? null;
+}
+
+/**
+ * Recompiles Lumex Player (`native/mac/main.m`) and `lumex-sandbox` (`native/mac/sandbox-launcher.c`)
+ * directly into `outputApp`'s existing `Lumex Player.app`, linking against the installed bundle's
+ * pinned `libmpv.2.dylib` so `--patch` updates native player edits without a full libmpv/FFmpeg build.
+ */
+function rebuildMacPlayerInBundle(outputApp, sourceRoot) {
+  const playerApp = path.join(outputApp, "Contents", "Helpers", "Lumex Player.app");
+  const contents = path.join(playerApp, "Contents");
+  const libmpv = path.join(contents, "Frameworks", "libmpv.2.dylib");
+  const binary = path.join(contents, "MacOS", "Lumex Player");
+  const launcher = path.join(contents, "MacOS", "lumex-sandbox");
+  if (!existsSync(libmpv)) {
+    throw new Error(`Installed Lumex Player is missing ${libmpv}; a full macOS build is required.`);
+  }
+  const includeDir = findMacMpvIncludeDir(sourceRoot);
+  if (!includeDir) {
+    throw new Error("Could not find mpv/client.h (install Homebrew mpv or set MPV_PREFIX) to rebuild Lumex Player.");
+  }
+  const run = (command, args) => execFileSync(command, args, { stdio: "pipe", encoding: "utf8" });
+  run("xcrun", [
+    "clang", "-fobjc-arc", "-fblocks",
+    "-Wall", "-Wextra", "-Wno-unused-parameter",
+    "-framework", "Cocoa", "-framework", "QuartzCore",
+    "-Wl,-headerpad_max_install_names",
+    `-I${includeDir}`,
+    path.join(sourceRoot, "native", "mac", "main.m"),
+    libmpv,
+    "-o", binary,
+  ]);
+  const deps = run("/usr/bin/otool", ["-L", binary])
+    .split("\n")
+    .slice(1)
+    .map((line) => line.trim().split(" (")[0])
+    .filter((dep) => dep && !dep.startsWith("/System/") && !dep.startsWith("/usr/lib/"));
+  for (const dep of deps) {
+    const target = `@executable_path/../Frameworks/${path.basename(dep)}`;
+    if (dep !== target) {
+      run("/usr/bin/install_name_tool", ["-change", dep, target, binary]);
+    }
+  }
+  run("xcrun", [
+    "clang", "-O2", "-Wall", "-Wextra", "-Werror",
+    "-fstack-protector-strong", "-D_FORTIFY_SOURCE=2",
+    path.join(sourceRoot, "native", "mac", "sandbox-launcher.c"),
+    "-o", launcher,
+  ]);
+  run("/usr/bin/codesign", ["--force", "--sign", "-", "--options", "runtime", launcher]);
+  run("/usr/bin/codesign", [
+    "--force", "--sign", "-", "--options", "runtime",
+    "--entitlements", path.join(sourceRoot, "scripts", "mac-player-entitlements.plist"),
+    playerApp,
+  ]);
+  run("/usr/bin/codesign", ["--verify", "--deep", "--strict", playerApp]);
+}
+
 /** Writes a complete `outputApp` (Lumex.app), ready to replace `installedApp`. */
-export async function quickPackageMac(installedApp, outputApp, sourceRoot = appRoot) {
+export async function quickPackageMac(installedApp, outputApp, sourceRoot = appRoot, { rebuildNative = false } = {}) {
   rmSync(outputApp, { recursive: true, force: true });
   mkdirSync(path.dirname(outputApp), { recursive: true });
   execFileSync("/usr/bin/ditto", [installedApp, outputApp]);
   await rebuildAsar(installedApp, outputApp, sourceRoot);
+  if (rebuildNative) {
+    rebuildMacPlayerInBundle(outputApp, sourceRoot);
+  }
 
   execFileSync("/usr/bin/plutil", ["-replace", "ElectronAsarIntegrity.Resources/app\\.asar.hash", "-string", asarHash(outputApp),
     path.join(outputApp, "Contents", "Info.plist")]);
-  // Nested code is unchanged and keeps its own signatures, so only the outer seal is renewed.
+  // Nested helpers are already sealed; renew the outer bundle signature.
   execFileSync("/usr/bin/codesign", ["--force", "--sign", "-", "--options", "runtime",
     "--preserve-metadata=identifier,entitlements", outputApp], { stdio: "pipe" });
   await require("./verify-mac-signature.cjs")({

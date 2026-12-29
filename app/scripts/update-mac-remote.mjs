@@ -1,6 +1,6 @@
-// Deterministically patches /Applications/Lumex.app on a remote Mac over SSH without keeping a repo there.
-// Uses a temporary shallow clone, skips downloading the Electron binary, swaps app.asar via `update:mac -- --patch`,
-// verifies signatures, relaunches Lumex, and always cleans up /tmp on exit.
+// Deterministically updates /Applications/Lumex.app on a remote Mac over SSH without keeping a repo there.
+// Uses a temporary shallow clone, skips downloading the Electron binary, rebuilds app.asar and Lumex Player
+// via `update:mac -- --patch`, verifies signatures, relaunches Lumex, and always cleans up /tmp on exit.
 import { execFileSync, spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";

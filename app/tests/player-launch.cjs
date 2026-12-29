@@ -51,7 +51,7 @@ function fixture(t, options = {}) {
     } } : {}),
     ...(options.native ? { "./native-mac-player": options.native } : {}),
     "./windows-player": options.native ? { usesWindowsPlayerSandbox: () => false } : windowsPlayer.module,
-    "./player-focus": { focusPlayerWindow() {} },
+    "./player-focus": { focusPlayerWindow: (pid) => { options.onFocus?.(pid); } },
     "./cloud-sync": {
       getProgress: () => options.previous || null,
       recordPlayback: (...args) => { records.push(args); return "session"; },
@@ -574,4 +574,50 @@ test("Windows: a remote movie always starts in original", async t => {
     { startQuality: "720p", urlForQuality: () => "http://127.0.0.1:41234/stream/720p", checkQuality: () => assert.fail("not asked") });
   assert.ok(res.ok, res.error);
   assert.deepEqual(f.loads(f.players[0]), [url]);
+});
+
+test("macOS: restoring an active player hands foreground activation to the player PID", async (t) => {
+  const focusedPids = [];
+  let focusRpcs = 0;
+  let activeSession = null;
+  class Session extends require("node:events").EventEmitter {
+    exitCode = null;
+    signalCode = null;
+    highQuality = false;
+    constructor() {
+      super();
+      this.pid = 888;
+      activeSession = this;
+      queueMicrotask(() => this.emit("spawn"));
+    }
+    unref() {}
+    observe(observer) { this.observer = observer; observer.ready(); return () => {}; }
+    async focus() { focusRpcs++; }
+    async setVideoQuality() {}
+    async setSkipPrompt() {}
+    async setUpNext() {}
+    async setUpNextPoster() {}
+    async setSubtitleAppearance() {}
+    async setSubScale() {}
+    async setSubPos() {}
+    async setSubBrightness() {}
+    async getStatus() { return { tracks: [] }; }
+    async setSubtitleTrack() {}
+    async startupSettingsReady() {}
+    kill() { this.exitCode = 0; this.emit("exit", 0, null); }
+  }
+  const { player } = fixture(t, {
+    onFocus: (pid) => focusedPids.push(pid),
+    native: {
+      usesNativeMacPlayer: () => true, nativeMacPlayerPath: () => process.execPath, NativePlayerSession: Session,
+    },
+  });
+  assert.ok((await player.launchPlayer("http://127.0.0.1:41234/stream/tok/movie.mkv", "movie", "Movie")).ok);
+  await until(() => Boolean(activeSession?.observer));
+  activeSession.observer.state({
+    positionSec: 10, durationSec: 100, paused: false, starting: false, connected: true, loaded: true, ended: false,
+  });
+  await player.restoreActivePlayerWindows();
+  assert.deepEqual(focusedPids, [888]);
+  assert.equal(focusRpcs, 1);
 });

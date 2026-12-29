@@ -77,6 +77,7 @@ app.whenReady().then(async () => {
     assert.equal(fsState.nativeHUD, true, 'HUD must belong to the helper window');
     assert.equal(fsState.keyWindow, true, 'Playback must become key without clicking the movie');
     assert.equal(fsState.applicationActive, true, 'Native helper must activate at startup');
+    assert.equal(fsState.activationPolicyRegular, true, 'Playback must own the macOS menu bar while open');
     assert.equal(fsState.nativeHUDMatchesContent, true, 'HUD must match the video bounds');
     assert.equal(fsState.fullscreenToolbarAutoHides, true, 'Fullscreen toolbar must auto-hide');
     assert.ok(Math.abs(fsState.contentTopInset) < 1, 'Fullscreen toolbar reserves space above the movie');

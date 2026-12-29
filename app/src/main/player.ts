@@ -1685,6 +1685,7 @@ export async function controlPlayback(id: string, action: PlaybackAction, positi
   if (player.proc instanceof NativePlayerSession) {
     try {
       if (action === "focus") {
+        focusPlayerWindow(playerPid(player));
         await player.proc.focus(player.abort.signal);
         return { ok: true };
       }

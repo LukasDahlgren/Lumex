@@ -258,6 +258,7 @@ static void disableScriptOption(mpv_handle *mpv, const char *option, const char 
 @property NSTimeInterval lastFrameReportAt;
 @property BOOL windowMoving;
 @property (weak) NSWindow *observedWindow;
+@property NSMenu *playerMenu;
 @property BOOL remoteQualityEnabled;
 @property NSString *remoteQuality;
 // Set only while a movie streams from another Lumex machine; shown in Playback info.
@@ -709,6 +710,7 @@ static void mpvWakeup(void *ctx);
         @"nativeHUD": (self.hud.window == win) ? @YES : @NO,
         @"keyWindow": @(win.isKeyWindow),
         @"applicationActive": @(NSApp.isActive),
+        @"activationPolicyRegular": @(NSApp.activationPolicy == NSApplicationActivationPolicyRegular),
         @"hudHidden": @(self.hud.bottom.hidden),
         @"cursorHiddenByHUD": @(self.hud.ownsHiddenCursor),
         @"nativeHUDMatchesContent": (self.hud && NSEqualRects(self.hud.frame, win.contentView.bounds)) ? @YES : @NO,
@@ -1158,6 +1160,9 @@ static void mpvWakeup(void *ctx);
         // Pause before loading so no audio/video can escape the startup gate.
         int flag = 1;
         mpv_set_property_async(self.mpv, 0, "pause", MPV_FORMAT_FLAG, &flag);
+        // Own the macOS menu bar while a movie is open so clicking the player moves top-left focus
+        // off Safari or the Lumex library and moving to the top bar stays on the player.
+        [self setRegularActivationPolicy:YES];
         const char *loadArgs[] = { "loadfile", url.UTF8String, "replace", NULL };
         int loadRes = mpv_command_async(self.mpv, 0, loadArgs);
         if (loadRes < 0) {
@@ -1351,7 +1356,9 @@ static void mpvWakeup(void *ctx);
         [self.hud setUpNextItems:sanitized ended:ended autoplaySec:autoplaySec];
         NSWindow *win = [self activeWindow];
         if (win && !win.isVisible) {
+            [self setRegularActivationPolicy:YES];
             [win makeKeyAndOrderFront:nil];
+            [NSApp activateIgnoringOtherApps:YES];
             [self sendWindowStateForce:YES];
         }
         [self sendRpcResult:requestId result:@{ @"ok": @YES }];
@@ -1861,6 +1868,23 @@ static SEL editingShortcut(NSEvent *event) {
 - (void)quitLumex:(id)sender {
     [self sendNotification:@"event" params:@{ @"type": @"quit-requested" }];
 }
+// Prewarmed and idle helpers stay Accessory (no stray Dock icon). While a playback window is open,
+// Regular policy lets Lumex Player own the macOS menu bar instead of Safari or the Lumex library.
+- (void)setRegularActivationPolicy:(BOOL)regular {
+    NSApplicationActivationPolicy target = regular
+        ? NSApplicationActivationPolicyRegular
+        : NSApplicationActivationPolicyAccessory;
+    BOOL changed = NSApp.activationPolicy != target;
+    if (changed) {
+        [NSApp setActivationPolicy:target];
+    }
+    if (regular && self.playerMenu && (changed || NSApp.mainMenu != self.playerMenu)) {
+        NSApp.mainMenu = self.playerMenu;
+    }
+    if (self.mpv && !self.stopping) {
+        setStringPropertyAsync(self.mpv, "options/macos-app-activation-policy", regular ? "regular" : "accessory");
+    }
+}
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     NSArray *args = NSProcessInfo.processInfo.arguments;
     for (NSUInteger i = 1; i < args.count; i++) {
@@ -1881,10 +1905,13 @@ static SEL editingShortcut(NSEvent *event) {
     dispatch_source_set_event_handler(self.termSignalSource, ^{ [weakSelf finish]; });
     dispatch_resume(self.termSignalSource);
     NSMenu *menu = [NSMenu new];
-    NSMenuItem *appItem = [menu addItemWithTitle:@"Lumex" action:nil keyEquivalent:@""];
+    NSMenuItem *appItem = [menu addItemWithTitle:@"Lumex Player" action:nil keyEquivalent:@""];
     appItem.submenu = [NSMenu new];
+    [appItem.submenu addItemWithTitle:@"Hide Lumex Player" action:@selector(hide:) keyEquivalent:@"h"];
+    [appItem.submenu addItem:[NSMenuItem separatorItem]];
     [appItem.submenu addItemWithTitle:@"Close Player" action:@selector(closePlayer:) keyEquivalent:@"w"].target = self;
     [appItem.submenu addItemWithTitle:@"Quit Lumex" action:@selector(quitLumex:) keyEquivalent:@"q"].target = self;
+    self.playerMenu = menu;
     NSApp.mainMenu = menu;
 
     self.mpv = mpv_create();
@@ -1906,7 +1933,8 @@ static SEL editingShortcut(NSEvent *event) {
     if (shaderCache && shaderCache[0]) {
         check(mpv_set_option_string(self.mpv, "gpu-shader-cache-dir", shaderCache), "set GPU shader cache dir");
     }
-    check(mpv_set_option_string(self.mpv, "macos-app-activation-policy", "accessory"), "keep accessory policy");
+    // Stay Accessory while prewarmed/idle; load promotes to Regular before opening the window.
+    check(mpv_set_option_string(self.mpv, "macos-app-activation-policy", "accessory"), "keep initial accessory policy");
     // Borderless fullscreen keeps the video on the current macOS Space so
     // the native HUD stays in the same window above HDR video.
     check(mpv_set_option_string(self.mpv, "native-fs", "no"), "enable borderless fullscreen");
@@ -2127,6 +2155,7 @@ static SEL editingShortcut(NSEvent *event) {
 
 - (BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)visible {
     NSWindow *win = [self activeWindow];
+    if (win) [self setRegularActivationPolicy:YES];
     [self styleWindow:win];
     [win deminiaturize:nil];
     [win makeKeyAndOrderFront:nil];
@@ -2527,6 +2556,7 @@ static SEL editingShortcut(NSEvent *event) {
             }
             if (self.hosted && end->reason == MPV_END_FILE_REASON_EOF && !self.hud.upNextVisible && !self.upNextArmedForEof) {
                 [[self activeWindow] orderOut:nil];
+                [self setRegularActivationPolicy:NO];
                 [self sendWindowStateForce:YES];
             }
             if (end->error < 0) {

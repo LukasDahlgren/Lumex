@@ -141,17 +141,17 @@ function buildFullApp() {
 }
 
 /** Returns null when quick packaging fails (and fallback is allowed), so the caller can fall back to a full build. */
-async function buildQuickApp(installedApp, { allowFallback = true } = {}) {
+async function buildQuickApp(installedApp, { allowFallback = true, rebuildNative = false } = {}) {
   console.log(
     patchOnly
-      ? "[update:mac] Patching existing Lumex.app app.asar (--patch)..."
+      ? "[update:mac] Patching existing Lumex.app (app.asar + Lumex Player) (--patch)..."
       : "[update:mac] Only app code changed: rebuilding app.asar (use --full to repackage everything)...",
   );
   run("npm", ["run", "clean"]);
   run("npm", ["run", "build"], { LUMEX_SKIP_NATIVE_PLAYER: "1" });
   const output = path.join(appRoot, "release", "mac-quick", "Lumex.app");
   try {
-    await quickPackageMac(installedApp, output);
+    await quickPackageMac(installedApp, output, appRoot, { rebuildNative });
     return output;
   } catch (error) {
     if (!allowFallback) {
@@ -179,7 +179,7 @@ if (patchOnly) {
     console.error(`[update:mac] ${error.message}`);
     process.exit(1);
   }
-  builtApp = await buildQuickApp(targetApp, { allowFallback: false });
+  builtApp = await buildQuickApp(targetApp, { allowFallback: false, rebuildNative: true });
 } else {
   // Taken before building, so a file edited during the build forces a full build next time.
   fingerprint = bundleFingerprint();

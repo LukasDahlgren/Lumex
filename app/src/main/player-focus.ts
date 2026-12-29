@@ -5,8 +5,8 @@ import { windowsPowerShell } from "./windows-tools";
 export function focusPlayerWindow(pid: number | undefined): void {
   if (!pid || !Number.isSafeInteger(pid)) return;
   if (process.platform === "darwin") {
-    // mpv is an accessory app: changing ontop does not activate it or switch Spaces.
-    // AppKit activation targets our child PID and requires no Accessibility permission.
+    // Hand foreground activation from the library to the sandboxed player PID via AppKit
+    // without requiring Accessibility permissions.
     const script = `ObjC.import('AppKit');
 const player = $.NSRunningApplication.runningApplicationWithProcessIdentifier(${pid});
 if (!player.isNil()) player.activateWithOptions(3);`;
