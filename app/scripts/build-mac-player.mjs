@@ -58,7 +58,7 @@ function playerInputs(prefix, pinned) {
     }
   };
   addTree(path.join(appRoot, 'native/mac'));
-  for (const file of ['native/remote-connection.h', 'native/skip-join.h', 'build/icons/icon-mac.png', 'scripts/build-mac-player.mjs',
+  for (const file of ['native/skip-join.h', 'build/icons/icon-mac.png', 'scripts/build-mac-player.mjs',
     'scripts/mac-helper-bundle.cjs', 'scripts/mac-player-entitlements.plist']) add(path.join(appRoot, file));
   addTree(prefix);
   // MoltenVK may come from Homebrew.
@@ -95,12 +95,12 @@ export function buildMacPlayer({ reuse = false } = {}) {
   header.writeUInt32BE(png.length + 16, 4);
   header.writeUInt32BE(png.length + 8, 12);
   bundles.createMacHelperBundle(contents, 'Lumex Player', 'com.lukasdahlgren.lumex.player',
-    Buffer.concat([header, png]), 'LSUIElement');
+    Buffer.concat([header, png]), 'LSBackgroundOnly');
   mkdirSync(libraries, { recursive: true });
   const binary = path.join(contents, 'MacOS', 'Lumex Player');
   const run = (command, args) => execFileSync(command, args, { stdio: 'pipe', encoding: 'utf8' });
   run('xcrun', ['clang', '-fobjc-arc', '-fblocks',
-    '-Wall', '-Wextra', '-Wno-unused-parameter', '-framework', 'Cocoa', '-framework', 'QuartzCore',
+    '-Wall', '-Wextra', '-Wno-unused-parameter', '-framework', 'Cocoa', '-framework', 'QuartzCore', '-framework', 'CoreVideo',
     '-Wl,-headerpad_max_install_names', `-I${prefix}/include`, `-L${prefix}/lib`, '-lmpv',
     path.join(appRoot, 'native/mac/main.m'), '-o', binary]);
   // Bundle the complete non-system dependency graph, so normal app launches do

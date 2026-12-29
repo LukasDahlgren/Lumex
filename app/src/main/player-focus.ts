@@ -4,17 +4,8 @@ import { windowsPowerShell } from "./windows-tools";
 /** Activate only the player that this Play action opened. Never move the pointer. */
 export function focusPlayerWindow(pid: number | undefined): void {
   if (!pid || !Number.isSafeInteger(pid)) return;
-  if (process.platform === "darwin") {
-    // Hand foreground activation from the library to the sandboxed player PID via AppKit
-    // without requiring Accessibility permissions.
-    const script = `ObjC.import('AppKit');
-const player = $.NSRunningApplication.runningApplicationWithProcessIdentifier(${pid});
-if (!player.isNil()) player.activateWithOptions(3);`;
-    execFile("/usr/bin/osascript", ["-l", "JavaScript", "-e", script], { timeout: 5000 }, (error) => {
-      if (error) console.info("[playback] Mac player focus handoff unavailable:", error.message);
-    });
-    return;
-  }
+  // On macOS the playback NSWindow lives inside Lumex.app (native-mac-player-host.ts),
+  // so focusing happens directly in-process via host.focusWindow() without osascript.
   if (process.platform !== "win32") return;
   const script = `
 $ErrorActionPreference = 'Stop'

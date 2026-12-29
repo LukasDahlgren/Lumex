@@ -73,6 +73,7 @@ import { writeJsonAtomic } from "./json-file";
 import { createTray, destroyTray, popupTrayContextMenu, refreshTrayMenu, resolveIconPath, updateTrayBrowserShare, updateTrayTooltip } from "./tray";
 import { registerRemoteControlHost } from "./remote-control";
 import { destroySharingPanel, getLocalSharing, initNativeSharingMenu, runSharingAction, setNativeSharingMenuTooltip, startSharingPanelWatch, toggleSharingPanel } from "./sharing-panel";
+import { destroySharedNativeMacPlayerHost } from "./native-mac-player-host";
 import { checkForUpdates, initAutoUpdater, stopAutoUpdater } from "./updater";
 import { sweepStaleWindowsWorkspaces } from "./windows-media-sandbox";
 import { protectWindowsStartupPaths } from "./windows-private-paths";
@@ -562,6 +563,7 @@ function cleanupBeforeQuit(): void {
   flushDriveActivity();
   flushDiscoverCache();
   stopAllPlayers();
+  destroySharedNativeMacPlayerHost();
   stopCloudSync();
   if (saveBoundsTimer) {
     clearTimeout(saveBoundsTimer);

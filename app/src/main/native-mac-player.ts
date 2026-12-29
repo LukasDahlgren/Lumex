@@ -25,7 +25,13 @@ import {
   sbplQuote,
   wrapMacSandbox,
 } from "./sandbox";
-import { focusPlayerWindow } from "./player-focus";
+import {
+  getSharedNativeMacPlayerHost,
+  type HostGeometry,
+  type NativeMacPlayerHostEvent,
+  type NativeMacPlayerHostEventListener,
+  type NativeMacPlayerHostHandle,
+} from "./native-mac-player-host";
 import { tracePlayback } from "./playback-trace";
 import { playbackMemoryPlan } from "./playback-memory";
 import { sanitizeChapters, type ChapterEntry } from "./skip-markers";
@@ -99,11 +105,7 @@ function resolveDarwinMetalCacheDir(): string | undefined {
   );
 }
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-const ALLOWED_EVENT_TYPES = new Set(["start-file", "file-loaded", "end-file", "quit-requested", "trace",
-  "skip", "mark", "up-next-select", "up-next-dismiss", "up-next-close", "select-quality", "rename-track"]);
-const ALLOWED_SKIP_KINDS = new Set(["intro", "credits", "up-next"]);
-const ALLOWED_MARK_KINDS = new Set(["intro-end", "credits-start"]);
-const UP_NEXT_ID_RE = /^[0-9]{1,2}$/;
+const ALLOWED_EVENT_TYPES = new Set(["start-file", "file-loaded", "end-file", "trace"]);
 const ALLOWED_END_REASONS = new Set(["eof", "stop", "quit", "error", "redirect", "unknown"]);
 
 export interface HelperStatus {
@@ -117,6 +119,13 @@ export interface HelperStatus {
   mute?: boolean;
   seekable?: boolean;
   fullscreen?: boolean;
+  fullscreenTransition?: boolean;
+  videoCovered?: boolean;
+  seekLoading?: boolean;
+  seekPending?: boolean;
+  seekTarget?: number;
+  videoAspect?: number;
+  contextId?: number;
   mediaTitle?: string;
   subScale?: number;
   subBrightness?: number;
@@ -148,26 +157,18 @@ export interface HelperWindowState {
   boundsY: number;
   boundsWidth: number;
   boundsHeight: number;
+  surfaceAttached?: boolean;
+  contextId?: number;
 }
 
 export type ValidatedHelperMessage =
   | { kind: "response"; id: number; result?: Record<string, unknown>; error?: { code: number; message: string } }
   | { kind: "ready"; pid: number }
-  | { kind: "event"; type: "start-file" | "file-loaded" | "end-file" | "quit-requested"; reason?: string; error?: string }
+  | { kind: "surface-ready"; contextId: number; width: number; height: number; scale: number }
+  | { kind: "event"; type: "start-file" | "file-loaded" | "end-file"; reason?: string; error?: string }
   /** A line for --trace-playback: the player's hold timings and dropped frames. */
   | { kind: "event"; type: "trace"; detail: string }
-  /** The viewer pressed Skip Intro / Skip Credits / Up Next (button or key). */
-  | { kind: "event"; type: "skip"; skip: "intro" | "credits" | "up-next" }
-  /** The viewer asked to set a marker at the current position. */
-  | { kind: "event"; type: "mark"; mark: "intro-end" | "credits-start" }
-  /** The viewer selected an item, dismissed (Esc), or clicked Close in the in-player Up Next row. */
-  | { kind: "event"; type: "up-next-select"; id: string }
-  | { kind: "event"; type: "up-next-dismiss" | "up-next-close" }
-  | { kind: "event"; type: "select-quality"; quality: string }
-  /** The viewer renamed an audio or subtitle track; an empty name restores the original label. */
-  | { kind: "event"; type: "rename-track"; track: "audio" | "sub"; id: string; name: string }
-  | { kind: "status"; status: HelperStatus }
-  | { kind: "window-state"; state: HelperWindowState };
+  | { kind: "status"; status: HelperStatus };
 
 export interface NativeObserveCallbacks {
   buffering?: (waiting: boolean) => void;
@@ -277,6 +278,19 @@ function sanitizeStatus(raw: unknown): HelperStatus | null {
   if (typeof raw.fullscreen === "boolean") {
     status.fullscreen = raw.fullscreen;
   }
+  if (typeof raw.fullscreenTransition === "boolean") status.fullscreenTransition = raw.fullscreenTransition;
+  if (typeof raw.videoCovered === "boolean") status.videoCovered = raw.videoCovered;
+  if (typeof raw.seekLoading === "boolean") status.seekLoading = raw.seekLoading;
+  if (typeof raw.seekPending === "boolean") status.seekPending = raw.seekPending;
+  if (typeof raw.seekTarget === "number" && Number.isFinite(raw.seekTarget) && raw.seekTarget >= 0 && raw.seekTarget <= 1e9) {
+    status.seekTarget = raw.seekTarget;
+  }
+  if (typeof raw.videoAspect === "number" && Number.isFinite(raw.videoAspect) && raw.videoAspect >= 0.1 && raw.videoAspect <= 10) {
+    status.videoAspect = raw.videoAspect;
+  }
+  if (typeof raw.contextId === "number" && Number.isSafeInteger(raw.contextId) && raw.contextId >= 1 && raw.contextId <= 0xffffffff) {
+    status.contextId = raw.contextId;
+  }
   if (typeof raw.mediaTitle === "string") status.mediaTitle = raw.mediaTitle.slice(0, MAX_STRING_BYTES);
   if (typeof raw.subScale === "number" && Number.isFinite(raw.subScale) && raw.subScale >= 0.25 && raw.subScale <= 4) {
     status.subScale = raw.subScale;
@@ -301,31 +315,6 @@ function sanitizeStatus(raw: unknown): HelperStatus | null {
   if (tracks !== undefined) status.tracks = tracks;
   if (Array.isArray(raw.chapters)) status.chapters = sanitizeChapters(raw.chapters).slice(0, 256);
   return status;
-}
-
-function sanitizeWindowState(raw: unknown): HelperWindowState | null {
-  if (!isPlainObject(raw)) return null;
-  if (
-    typeof raw.boundsX !== "number" || !Number.isFinite(raw.boundsX) ||
-    typeof raw.boundsY !== "number" || !Number.isFinite(raw.boundsY) ||
-    typeof raw.boundsWidth !== "number" || !Number.isFinite(raw.boundsWidth) ||
-    typeof raw.boundsHeight !== "number" || !Number.isFinite(raw.boundsHeight)
-  ) {
-    return null;
-  }
-  return {
-    visible: Boolean(raw.visible),
-    miniaturized: Boolean(raw.miniaturized),
-    focused: Boolean(raw.focused),
-    fullscreen: Boolean(raw.fullscreen),
-    borderlessFullscreen: Boolean(raw.borderlessFullscreen),
-    transitioning: Boolean(raw.transitioning),
-    moving: Boolean(raw.moving),
-    boundsX: Math.round(raw.boundsX),
-    boundsY: Math.round(raw.boundsY),
-    boundsWidth: Math.max(0, Math.round(raw.boundsWidth)),
-    boundsHeight: Math.max(0, Math.round(raw.boundsHeight)),
-  };
 }
 
 function sanitizePlainResult(raw: Record<string, unknown>): Record<string, unknown> {
@@ -381,6 +370,19 @@ export function validateHelperMessage(rawLine: string): ValidatedHelperMessage |
     return { kind: "ready", pid: params.pid };
   }
 
+  if (method === "surface-ready") {
+    const { contextId, width, height, scale } = params;
+    if (
+      typeof contextId !== "number" || !Number.isSafeInteger(contextId) || contextId < 1 || contextId > 0xffffffff ||
+      typeof width !== "number" || !Number.isFinite(width) || width < 1 || width > 16384 ||
+      typeof height !== "number" || !Number.isFinite(height) || height < 1 || height > 16384 ||
+      typeof scale !== "number" || !Number.isFinite(scale) || scale < 0.5 || scale > 4
+    ) {
+      return null;
+    }
+    return { kind: "surface-ready", contextId, width, height, scale };
+  }
+
   if (method === "event") {
     const type = params.type;
     if (typeof type !== "string" || !ALLOWED_EVENT_TYPES.has(type)) return null;
@@ -395,41 +397,13 @@ export function validateHelperMessage(rawLine: string): ValidatedHelperMessage |
       if (typeof params.detail !== "string") return null;
       return { kind: "event", type: "trace", detail: params.detail.slice(0, MAX_STRING_BYTES) };
     }
-    if (type === "skip") {
-      if (typeof params.kind !== "string" || !ALLOWED_SKIP_KINDS.has(params.kind)) return null;
-      return { kind: "event", type: "skip", skip: params.kind as "intro" | "credits" | "up-next" };
-    }
-    if (type === "mark") {
-      if (typeof params.kind !== "string" || !ALLOWED_MARK_KINDS.has(params.kind)) return null;
-      return { kind: "event", type: "mark", mark: params.kind as "intro-end" | "credits-start" };
-    }
-    if (type === "up-next-select") {
-      if (typeof params.id !== "string" || !UP_NEXT_ID_RE.test(params.id)) return null;
-      return { kind: "event", type: "up-next-select", id: params.id };
-    }
-    if (type === "up-next-dismiss" || type === "up-next-close") return { kind: "event", type };
-    if (type === "select-quality") {
-      if (!isValidRemoteStreamQuality(params.quality)) return null;
-      return { kind: "event", type: "select-quality", quality: params.quality };
-    }
-    if (type === "rename-track") {
-      const { track, id, name } = params;
-      if ((track !== "audio" && track !== "sub") || typeof id !== "string" || !/^[0-9]{1,6}$/.test(id) || typeof name !== "string") return null;
-      return { kind: "event", type: "rename-track", track, id, name: name.slice(0, MAX_STRING_BYTES) };
-    }
-    return { kind: "event", type: type as "start-file" | "file-loaded" | "quit-requested" };
+    return { kind: "event", type: type as "start-file" | "file-loaded" };
   }
 
   if (method === "status") {
     const status = sanitizeStatus(params);
     if (!status) return null;
     return { kind: "status", status };
-  }
-
-  if (method === "window-state") {
-    const state = sanitizeWindowState(params);
-    if (!state) return null;
-    return { kind: "window-state", state };
   }
 
   return null;
@@ -453,6 +427,7 @@ export function nativeMacPlayerPath(): string {
 }
 
 let activeSession: NativePlayerSession | null = null;
+let hostOwnerSession: NativePlayerSession | null = null;
 
 export function getActiveNativeSession(): NativePlayerSession | null {
   if (!activeSession || activeSession.exitCode !== null || activeSession.killed) return null;
@@ -520,11 +495,19 @@ export class NativePlayerSession extends EventEmitter {
   private nextRequestId = 1;
   private readonly pending = new Map<number, PendingRpc>();
   private ready = false;
-  private openingFocusPending = false;
   private readyResolvers: Array<() => void> = [];
   private readyRejectors: Array<(err: Error) => void> = [];
   private cleanedUp = false;
   private unrefRequested = false;
+
+  // In-process macOS player host window (NSWindow + CALayerHost + NativeHUD inside Lumex.app).
+  private readonly host: NativeMacPlayerHostHandle | null;
+  private readonly hostListener: NativeMacPlayerHostEventListener;
+  private ownsHostWindow = false;
+  private latestGeometry: HostGeometry | null = null;
+  private surfaceContextId = 0;
+  private upNextArmedForEof = false;
+  private statsInFlight = false;
 
   // Tracked playback state for observers.
   private connected = false;
@@ -540,12 +523,25 @@ export class NativePlayerSession extends EventEmitter {
   private lastSave = 0;
   private observer: NativeObserveCallbacks | null = null;
 
-  constructor(socketPath: string, url: string, title: string, start: number, options?: { prewarm?: boolean; audioLanguage?: string; tracks?: InitialTracks }) {
+  constructor(
+    socketPath: string,
+    url: string,
+    title: string,
+    start: number,
+    options?: {
+      prewarm?: boolean;
+      audioLanguage?: string;
+      tracks?: InitialTracks;
+      host?: NativeMacPlayerHostHandle | null;
+    },
+  ) {
     super();
     this.socketPath = socketPath;
     this.initialLoad = { url, title, start, audioLanguage: options?.audioLanguage ?? "en", ...options?.tracks };
     this.prewarmOnly = Boolean(options?.prewarm);
     this.watchIdle = this.prewarmOnly;
+    this.host = options && "host" in options ? (options.host ?? null) : getSharedNativeMacPlayerHost();
+    this.hostListener = (event) => this.handleHostEvent(event);
     const isLoopback = isLoopbackHttpUrl(url);
     const loopbackPort = extractLoopbackPort(url);
     if (isLoopback && !loopbackPort) throw new Error("Invalid playback proxy port");
@@ -644,6 +640,10 @@ export class NativePlayerSession extends EventEmitter {
       this.cleanup(1, null);
       this.emit("error", err);
     });
+
+    if (!this.prewarmOnly) {
+      this.openHostWindow(title, this.initialLoad.audioLanguage);
+    }
 
     this.server.listen(socketPath, () => {
       if (this.cleanedUp) return;
@@ -745,10 +745,12 @@ export class NativePlayerSession extends EventEmitter {
     if (msg.kind === "ready") {
       if (!this.ready) {
         this.ready = true;
-        // Dispatch the initial load before waking queued RPC callers so load always goes first.
+        // Dispatch geometry and the initial load before waking queued RPC callers so load always goes first.
         if (!this.prewarmOnly) {
-          this.openingFocusPending = true;
-          void this.sendRpcDirect("load", this.initialLoad, 5000).then(() => this.focusOpeningWindow(), () => {
+          if (this.latestGeometry) {
+            void this.sendRpcDirect("setSurfaceGeometry", { ...this.latestGeometry }, 3000).catch(() => {});
+          }
+          void this.sendRpcDirect("load", this.initialLoad, 5000).catch(() => {
             if (!this.cleanedUp) this.kill();
           });
         }
@@ -761,31 +763,24 @@ export class NativePlayerSession extends EventEmitter {
       return;
     }
 
+    if (msg.kind === "surface-ready") {
+      this.surfaceContextId = msg.contextId;
+      if (this.ownsHostWindow && this.host) {
+        this.host.attachSurface(msg.contextId, msg.width, msg.height, msg.scale);
+      }
+      return;
+    }
+
     if (msg.kind === "event") {
       if (msg.type === "trace") {
         tracePlayback(msg.detail);
         return;
       }
       tracePlayback(`helper ${msg.type}${"reason" in msg && msg.reason ? ` (${msg.reason})` : ""}`);
-      if (msg.type === "quit-requested") {
-        this.emit("quit-requested");
-      } else if (msg.type === "skip") {
-        try { this.observer?.skip?.(msg.skip); } catch { /* UI must not interrupt playback. */ }
-      } else if (msg.type === "mark") {
-        try { this.observer?.mark?.(msg.mark); } catch { /* UI must not interrupt playback. */ }
-      } else if (msg.type === "up-next-select") {
-        try { this.observer?.upNextSelect?.(msg.id); } catch { /* UI must not interrupt playback. */ }
-      } else if (msg.type === "up-next-dismiss") {
-        try { this.observer?.upNextDismiss?.(); } catch { /* UI must not interrupt playback. */ }
-      } else if (msg.type === "up-next-close") {
-        try { this.observer?.upNextClose?.(); } catch { /* UI must not interrupt playback. */ }
-      } else if (msg.type === "select-quality") {
-        try { this.observer?.selectQuality?.(msg.quality); } catch { /* UI must not interrupt playback. */ }
-      } else if (msg.type === "rename-track") {
-        try { this.observer?.renameTrack?.(msg.track, msg.id, msg.name); } catch { /* UI must not interrupt playback. */ }
-      } else if (msg.type === "start-file") {
+      if (msg.type === "start-file") {
         this.setWatchIdle(false);
         this.awaitingStartFile = false;
+        this.upNextArmedForEof = false;
         this.ended = false;
         this.eof = false;
         this.loaded = false;
@@ -802,25 +797,21 @@ export class NativePlayerSession extends EventEmitter {
         this.ended = true;
         this.eof = msg.reason === "eof";
         this.saveObserverProgress(true, this.eof, true);
+        if (this.eof && !this.upNextArmedForEof && this.ownsHostWindow && this.host) {
+          this.host.detachSurface();
+          this.host.closeWindow();
+        }
         this.notifyObserverState();
       }
-      return;
-    }
-
-    if (msg.kind === "window-state") {
-      if (this.openingFocusPending && msg.state.visible && msg.state.fullscreen && !msg.state.transitioning) {
-        this.openingFocusPending = false;
-        // Activation must originate in the foreground library, outside Seatbelt.
-        focusPlayerWindow(this.pid);
-        void this.focus().catch(() => {});
-      }
-      this.emit("window-state", msg.state);
       return;
     }
 
     if (msg.kind === "status") {
       if (this.awaitingStartFile) return;
       const s = msg.status;
+      if (this.ownsHostWindow && this.host) {
+        this.host.updateStatus(s as Record<string, unknown>);
+      }
       if (s.chapters) {
         try { this.observer?.chapters?.(s.chapters); } catch { /* UI must not interrupt playback. */ }
       }
@@ -843,6 +834,125 @@ export class NativePlayerSession extends EventEmitter {
       this.observer?.cache?.(s.cacheSeconds, s.cacheEof === true);
       this.emit("status", s);
       this.notifyObserverState();
+    }
+  }
+
+  private openHostWindow(title: string, audioLanguage: string): void {
+    if (!this.host || this.cleanedUp) return;
+    if (hostOwnerSession && hostOwnerSession !== this) {
+      hostOwnerSession.ownsHostWindow = false;
+    }
+    hostOwnerSession = this;
+    this.ownsHostWindow = true;
+    this.host.setEventListener(this.hostListener);
+    this.host.openWindow({ title, fullscreen: true, audioLanguage });
+  }
+
+  private releaseHostWindow(): void {
+    if (!this.ownsHostWindow) return;
+    this.ownsHostWindow = false;
+    if (hostOwnerSession === this) hostOwnerSession = null;
+    if (!this.host) return;
+    this.host.clearEventListener(this.hostListener);
+    this.host.detachSurface();
+    this.host.closeWindow();
+  }
+
+  private handleHostEvent(event: NativeMacPlayerHostEvent): void {
+    if (this.cleanedUp || !this.ownsHostWindow) return;
+    switch (event.type) {
+      case "geometry-changed":
+        this.latestGeometry = {
+          width: event.width,
+          height: event.height,
+          scale: event.scale,
+          screenX: event.screenX,
+          screenY: event.screenY,
+          fullscreen: event.fullscreen,
+        };
+        if (this.ready) {
+          void this.sendRpcDirect("setSurfaceGeometry", { ...this.latestGeometry }, 3000).catch(() => {});
+        }
+        break;
+      case "window-state":
+        this.emit("window-state", event.state);
+        break;
+      case "close-requested":
+        if (!this.ended) this.saveObserverProgress(true, false, true);
+        this.releaseHostWindow();
+        void this.quit().catch(() => { this.kill(); });
+        break;
+      case "request-stats":
+        if (this.ready && !this.statsInFlight) {
+          this.statsInFlight = true;
+          void this.getStats()
+            .then((stats) => {
+              if (stats && this.ownsHostWindow && this.host) this.host.updateStats(stats);
+            })
+            .catch(() => {})
+            .finally(() => { this.statsInFlight = false; });
+        }
+        break;
+      case "toggle-pause":
+        void this.togglePause().catch(() => {});
+        break;
+      case "seek-relative":
+        if (this.ready) void this.sendRpcDirect("seekRelative", { deltaSec: event.deltaSec }).catch(() => {});
+        break;
+      case "seek-keyframes":
+        if (this.ready) void this.sendRpcDirect("seekKeyframes", { positionSec: event.positionSec }).catch(() => {});
+        break;
+      case "set-volume":
+        if (this.ready) void this.sendRpcDirect("setVolume", { volume: event.volume }).catch(() => {});
+        break;
+      case "add-volume":
+        if (this.ready) void this.sendRpcDirect("addVolume", { delta: event.delta }).catch(() => {});
+        break;
+      case "toggle-mute":
+        if (this.ready) void this.sendRpcDirect("toggleMute", {}).catch(() => {});
+        break;
+      case "set-audio-track":
+        void this.setAudioTrack(event.trackId).catch(() => {});
+        break;
+      case "set-subtitle-track":
+        void this.setSubtitleTrack(event.trackId).catch(() => {});
+        break;
+      case "set-subtitle-appearance":
+        void this.setSubtitleAppearance(event.yellow, event.background).catch(() => {});
+        break;
+      case "set-sub-scale":
+        void this.setSubScale(event.scale).catch(() => {});
+        break;
+      case "set-sub-pos":
+        void this.setSubPos(event.position).catch(() => {});
+        break;
+      case "set-sub-brightness":
+        void this.setSubBrightness(event.brightness).catch(() => {});
+        break;
+      case "keypress":
+        if (this.ready) void this.sendRpcDirect("keypress", { key: event.key }).catch(() => {});
+        break;
+      case "skip":
+        try { this.observer?.skip?.(event.kind); } catch { /* UI must not interrupt playback. */ }
+        break;
+      case "mark":
+        try { this.observer?.mark?.(event.kind); } catch { /* UI must not interrupt playback. */ }
+        break;
+      case "up-next-select":
+        try { this.observer?.upNextSelect?.(event.id); } catch { /* UI must not interrupt playback. */ }
+        break;
+      case "up-next-dismiss":
+        try { this.observer?.upNextDismiss?.(); } catch { /* UI must not interrupt playback. */ }
+        break;
+      case "up-next-close":
+        try { this.observer?.upNextClose?.(); } catch { /* UI must not interrupt playback. */ }
+        break;
+      case "select-quality":
+        try { this.observer?.selectQuality?.(event.quality); } catch { /* UI must not interrupt playback. */ }
+        break;
+      case "rename-track":
+        try { this.observer?.renameTrack?.(event.track, event.id, event.name); } catch { /* UI must not interrupt playback. */ }
+        break;
     }
   }
 
@@ -980,7 +1090,7 @@ export class NativePlayerSession extends EventEmitter {
 
   async load(url: string, title: string, start: number, signal?: AbortSignal, audioLanguage = "en", tracks?: InitialTracks): Promise<void> {
     this.setWatchIdle(false);
-    this.openingFocusPending = true;
+    this.upNextArmedForEof = false;
     this.awaitingStartFile = true;
     this.loaded = false;
     this.ended = false;
@@ -988,18 +1098,23 @@ export class NativePlayerSession extends EventEmitter {
     this.finished = false;
     this.position = null;
     this.duration = null;
+    this.openHostWindow(title, audioLanguage);
+    if (this.latestGeometry) {
+      try {
+        await this.callRpc("setSurfaceGeometry", { ...this.latestGeometry }, 3000, signal);
+      } catch {
+        // load below will report any fatal IPC error.
+      }
+    }
     await this.callRpc("load", { url, title, start, audioLanguage, ...tracks }, 5000, signal);
-    this.focusOpeningWindow();
-  }
-
-  /**
-   * A prewarmed helper may otherwise open behind the library, for example after the HDR prompt.
-   * Activation must originate in the foreground library, outside Seatbelt, so Lumex does it as soon
-   * as the helper accepts the movie. The window is activated again once it reaches fullscreen.
-   */
-  private focusOpeningWindow(): void {
-    if (this.cleanedUp || this.killed) return;
-    focusPlayerWindow(this.pid);
+    if (this.surfaceContextId > 0 && this.ownsHostWindow && this.host && this.latestGeometry) {
+      this.host.attachSurface(
+        this.surfaceContextId,
+        this.latestGeometry.width,
+        this.latestGeometry.height,
+        this.latestGeometry.scale,
+      );
+    }
   }
 
   async play(signal?: AbortSignal): Promise<void> {
@@ -1053,8 +1168,8 @@ export class NativePlayerSession extends EventEmitter {
   }
 
   /** The tracks shown under a name the viewer gave them; every other track shows its own label. */
-  async setTrackNames(names: readonly NamedTrack[], signal?: AbortSignal): Promise<void> {
-    await this.callRpc("setTrackNames", { names: names.map(({ type, id, name }) => ({ type, id, name })) }, 3000, signal);
+  async setTrackNames(names: readonly NamedTrack[], _signal?: AbortSignal): Promise<void> {
+    if (this.ownsHostWindow) this.host?.setTrackNames(names);
   }
 
   /** Lets the startup hold end: the remembered tracks for this movie are restored. */
@@ -1068,8 +1183,8 @@ export class NativePlayerSession extends EventEmitter {
   }
 
   /** Shows Skip Intro / Skip Credits / Up Next or a short notice; "none" hides it. */
-  async setSkipPrompt(kind: "intro" | "credits" | "up-next" | "notice" | "none", label = "", signal?: AbortSignal): Promise<void> {
-    await this.callRpc("setSkipPrompt", { kind, label: label.slice(0, 80) }, 3000, signal);
+  async setSkipPrompt(kind: "intro" | "credits" | "up-next" | "notice" | "none", label = "", _signal?: AbortSignal): Promise<void> {
+    if (this.ownsHostWindow) this.host?.setSkipPrompt(kind, label.slice(0, 80));
   }
 
   /** Shows or hides the in-player Up Next row (and optionally arms EOF stay-open). */
@@ -1081,36 +1196,49 @@ export class NativePlayerSession extends EventEmitter {
       armEof?: boolean;
       items?: UpNextPlayerCard[];
     },
-    signal?: AbortSignal,
+    _signal?: AbortSignal,
   ): Promise<void> {
-    const params: Record<string, unknown> = { visible: payload.visible };
-    if (payload.ended !== undefined) params.ended = payload.ended;
-    if (payload.autoplaySec !== undefined) params.autoplaySec = Math.max(0, Math.min(30, Math.round(payload.autoplaySec)));
-    if (payload.armEof !== undefined) params.armEof = payload.armEof;
+    if (payload.armEof !== undefined) this.upNextArmedForEof = payload.armEof;
+    if (payload.visible) this.upNextArmedForEof = true;
+    const sanitized: {
+      visible: boolean;
+      ended?: boolean;
+      autoplaySec?: number;
+      armEof?: boolean;
+      items?: UpNextPlayerCard[];
+    } = { visible: payload.visible };
+    if (payload.ended !== undefined) sanitized.ended = payload.ended;
+    if (payload.autoplaySec !== undefined) sanitized.autoplaySec = Math.max(0, Math.min(30, Math.round(payload.autoplaySec)));
+    if (payload.armEof !== undefined) sanitized.armEof = payload.armEof;
     if (payload.items !== undefined) {
-      params.items = payload.items.slice(0, 6).map((item) => ({
+      sanitized.items = payload.items.slice(0, 6).map((item) => ({
         id: item.id.slice(0, 16),
         kind: item.kind,
         title: item.title.slice(0, 100),
         subtitle: item.subtitle.slice(0, 80),
       }));
     }
-    await this.callRpc("setUpNext", params, 3000, signal);
+    if (this.ownsHostWindow) this.host?.setUpNext(sanitized);
   }
 
   /** Sends one bounded base64 JPEG/PNG poster thumbnail for an Up Next item. */
-  async setUpNextPoster(id: string, data: string, signal?: AbortSignal): Promise<void> {
-    await this.callRpc("setUpNextPoster", { id: id.slice(0, 16), data }, 3000, signal);
+  async setUpNextPoster(id: string, data: string, _signal?: AbortSignal): Promise<void> {
+    if (!this.ownsHostWindow || !this.host || !data) return;
+    const bytes = Buffer.from(data, "base64");
+    if (bytes.length > 0 && bytes.length <= 64 * 1024) {
+      this.host.setUpNextPoster(id.slice(0, 16), bytes);
+    }
   }
 
   /** Enables or disables the in-player remote quality menu and sets the active quality value. */
-  async setRemoteQuality(enabled: boolean, quality = "original", signal?: AbortSignal): Promise<void> {
+  async setRemoteQuality(enabled: boolean, quality = "original", _signal?: AbortSignal): Promise<void> {
     const safeQuality = isValidRemoteStreamQuality(quality) ? quality : "original";
-    await this.callRpc("setRemoteQuality", { enabled, quality: safeQuality }, 3000, signal);
+    if (this.ownsHostWindow) this.host?.setRemoteQuality(enabled, safeQuality);
   }
 
   /** Shows the remote host's connection in Playback info; null removes it. Unknown numbers are left out. */
-  async setRemoteConnection(state: RemotePlaybackConnection | null, signal?: AbortSignal): Promise<void> {
+  async setRemoteConnection(state: RemotePlaybackConnection | null, _signal?: AbortSignal): Promise<void> {
+    if (!this.ownsHostWindow || !this.host) return;
     const params: Record<string, unknown> = { visible: state !== null };
     if (state) {
       const { hostLabel, status, bitsPerSecond, latencyMs } = sanitizeRemoteConnection(state);
@@ -1118,11 +1246,11 @@ export class NativePlayerSession extends EventEmitter {
       if (bitsPerSecond !== null) params.bitsPerSecond = bitsPerSecond;
       if (latencyMs !== null) params.latencyMs = latencyMs;
     }
-    await this.callRpc("setRemoteConnection", params, 3000, signal);
+    this.host.setRemoteConnection(params);
   }
 
-  async setFullscreen(fullscreen: boolean, signal?: AbortSignal): Promise<void> {
-    await this.callRpc("setFullscreen", { fullscreen }, 3000, signal);
+  async setFullscreen(fullscreen: boolean, _signal?: AbortSignal): Promise<void> {
+    if (this.ownsHostWindow) this.host?.setFullscreen(fullscreen);
   }
 
   async stop(signal?: AbortSignal): Promise<void> {
@@ -1130,6 +1258,7 @@ export class NativePlayerSession extends EventEmitter {
   }
 
   async quit(signal?: AbortSignal): Promise<void> {
+    this.releaseHostWindow();
     await this.callRpc("quit", {}, 3000, signal);
   }
 
@@ -1139,13 +1268,14 @@ export class NativePlayerSession extends EventEmitter {
     return sanitizeStatus(res) || {};
   }
 
-  async getWindowState(signal?: AbortSignal): Promise<Record<string, unknown> | null> {
-    return await this.callRpc("getWindowState", {}, 3000, signal);
+  async getWindowState(_signal?: AbortSignal): Promise<Record<string, unknown> | null> {
+    if (!this.ownsHostWindow || !this.host) return null;
+    return this.host.getWindowState();
   }
 
-  async focus(signal?: AbortSignal): Promise<void> {
+  async focus(_signal?: AbortSignal): Promise<void> {
     if (this.exitCode !== null || this.killed) return;
-    await this.callRpc("focus", {}, 3000, signal);
+    if (this.ownsHostWindow) this.host?.focusWindow();
   }
 
   unref(): void {
@@ -1158,6 +1288,7 @@ export class NativePlayerSession extends EventEmitter {
   kill(): boolean {
     if (this.exitCode !== null || this.killed) return false;
     this.killed = true;
+    this.releaseHostWindow();
     const proc = this.child;
     if (proc && proc.exitCode === null && proc.signalCode === null) {
       try {
@@ -1193,6 +1324,7 @@ export class NativePlayerSession extends EventEmitter {
   private cleanup(_code: number | null, _signal: NodeJS.Signals | null): void {
     if (this.cleanedUp) return;
     this.cleanedUp = true;
+    this.releaseHostWindow();
     this.workerWatch?.();
     this.workerWatch = null;
     if (activeSession === this) activeSession = null;
