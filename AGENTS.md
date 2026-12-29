@@ -48,7 +48,7 @@ When the user says one of these names (with or without the `@`), they mean that 
 # Updating Lumex on a Mac without a local repo
 
 - For TypeScript, renderer, CSS, or asset-only changes, update the Mac deterministically without an agent or a permanent checkout:
-  - From Windows/PC (after pushing): run `npm run update:mac:remote` in `app/` (supports `--host air`, `--ref main`, `--no-launch`, `--browser`, `--skip-gateway`).
-  - Directly on the Mac: run `patch-lumex` (`~/.local/bin/patch-lumex`, from `~/root/scripts/mac/patch-lumex`).
+  - From any machine (PC, WSL, or Mac): run `update-app lumex --on air` (from `~/root/scripts/update-app`, or Raycast **Update Lumex**).
+  - Or directly from `app/`: run `npm run update:mac:remote` (supports `--host air`, `--ref main`, `--no-launch`, `--browser`, `--skip-gateway`).
 - Both shallow-clone into a `mktemp` folder in `/tmp`, run `ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --prefer-offline` and `npm run update:mac -- --patch`, verify signatures, relaunch Lumex, and remove the temp clone on exit (even on failure).
 - `--patch` refuses to run if runtime `dependencies` changed; changes to `native/mac`, `package.json` dependencies, Electron, or `ffmpeg`/`libmpv` still require a full macOS build.
