@@ -23,7 +23,7 @@ function handlers() {
       cancel: note("cancel"), apply: note("apply"), cleanReady: note("cleanReady", 2), convertSubtitles: note("convertSubtitles"), decideSubtitle: note("decideSubtitle"), state: () => ({}) }) },
     "../track-service": { getTrackReviews: () => ({ snippet: note("snippet", Buffer.from("RIFF")), decide: note("decide", true), dismiss: note("dismiss", true) }) },
     "../title-fixer": { getTitleFixer: () => ({ scan: async (...args) => { calls.push(["titleScan", ...args]); },
-      cancel: note("titleCancel"), apply: note("titleApply"), applyAllVerified: note("titleApplyAll", 3), dismiss: note("titleDismiss", true), state: () => ({ scan: { running: false, done: 0, total: 0 }, review: [] }) }) },
+      cancel: note("titleCancel"), apply: note("titleApply"), applyAllVerified: note("titleApplyAll", { applied: 3, failed: 0, errors: [] }), dismiss: note("titleDismiss", true), state: () => ({ scan: { running: false, done: 0, total: 0 }, apply: { running: false, done: 0, total: 0 }, review: [] }) }) },
     "../diagnostic-log": { diagnosticLog() {} },
     "./shared": { errorMessage: (error) => error.message, sanitizeRelPath: (raw) => typeof raw === "string" && raw && !raw.split(/[\\/]/).includes("..") ? raw : null },
   };
@@ -47,10 +47,10 @@ test("track requests from the window are validated before anything runs", async 
     assert.equal(ipc.cleanReadyTracks(raw).ok, false);
   }
   for (const raw of [undefined, "x", 3]) assert.deepEqual([ipc.applyTrackReview(raw).ok, ipc.dismissTrackReview(raw).ok], [false, false]);
-  for (const raw of ["../x.mkv", 7, {}]) assert.equal((await ipc.scanMessyTitles(raw)).ok, false);
-  for (const raw of [undefined, "x", 3]) assert.deepEqual([ipc.applyTitleReview(raw).ok, ipc.dismissTitleReview(raw).ok], [false, false]);
-  assert.equal(ipc.applyTitleReview(ID, -5).ok, false);
-  assert.equal(ipc.applyTitleReview(ID, "603").ok, false);
+  for (const raw of ["../x.mkv", 7, {}, [], ["../x.mkv"]]) assert.equal((await ipc.scanMessyTitles(raw)).ok, false);
+  for (const raw of [undefined, "x", 3]) assert.deepEqual([(await ipc.applyTitleReview(raw)).ok, ipc.dismissTitleReview(raw).ok], [false, false]);
+  assert.equal((await ipc.applyTitleReview(ID, -5)).ok, false);
+  assert.equal((await ipc.applyTitleReview(ID, "603")).ok, false);
   assert.deepEqual(calls, []);
 
   assert.equal(ipc.getTrackSnippet(ID, "audio", 0, 2).toString(), "RIFF");
@@ -58,9 +58,9 @@ test("track requests from the window are validated before anything runs", async 
   assert.deepEqual([await ipc.scanTracks(), await ipc.scanTracks("Busy.mkv"), ipc.cleanReadyTracks("A.mkv")],
     [{ ok: true }, { ok: false, error: "already running" }, { ok: true, queued: 2 }]);
   assert.deepEqual(ipc.decideSubtitle(ID, "da"), { ok: true });
-  assert.deepEqual([await ipc.scanMessyTitles(), await ipc.scanMessyTitles("@local/1/clip.mkv"), ipc.applyTitleReview(ID, 603), ipc.applyAllVerifiedTitles(), ipc.dismissTitleReview(ID)],
-    [{ ok: true }, { ok: true }, { ok: true }, { ok: true, applied: 3 }, { ok: true }]);
-  assert.equal(calls.length, 12);
+  assert.deepEqual([await ipc.scanMessyTitles(), await ipc.scanMessyTitles("@local/1/clip.mkv"), await ipc.scanMessyTitles(["a.mkv", "b.mkv"]), await ipc.applyTitleReview(ID, 603), await ipc.applyAllVerifiedTitles(), ipc.dismissTitleReview(ID)],
+    [{ ok: true }, { ok: true }, { ok: true }, { ok: true }, { ok: true, applied: 3 }, { ok: true }]);
+  assert.equal(calls.length, 13);
 });
 
 test("a refused service address is shown and never contacted", async () => {

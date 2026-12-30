@@ -1,6 +1,7 @@
 import { posix } from "node:path";
 import { diagnosticLog } from "../diagnostic-log";
 import { addMovieCopy, forgetMovieCopy, getMovieCopies, isMovieCopyPath, movieCopyPath, sameMovieKey, setMovieCopies } from "../movie-copies";
+import { findSidecarSubtitles, type SidecarSubtitle } from "../sidecar-subtitles";
 import { queueSync } from "../sync-events";
 import {
   LibraryCacheFile,
@@ -268,13 +269,45 @@ export async function renameRemoteMovie(
     return { ok: false, error: errMsg };
   }
 
+  const sidecars = findSidecarSubtitles(cleanOld, snapshot.files);
+
   renameLibraryItem(cleanOld, targetPath);
   markStreamDirty(cleanOld);
   migrateMetaCachePath(cleanOld, targetPath);
   renameOverridePath(cleanOld, targetPath);
   await renameMovieCopies(rcloneBin, cleanOld, targetPath);
+  await renameSidecarSubtitles(rcloneBin, cleanOld, targetPath, sidecars);
 
   return { ok: true, targetPath, targetName: trimmedNew };
+}
+
+/** Sidecar subtitles follow their movie's stem. One that cannot follow is only logged. */
+async function renameSidecarSubtitles(
+  rcloneBin: string,
+  oldPath: string,
+  newPath: string,
+  sidecars: readonly SidecarSubtitle[],
+): Promise<void> {
+  if (!sidecars.length || sameMovieKey(oldPath, newPath) || copiesStillUsed(oldPath)) return;
+  const oldBase = posix.basename(oldPath);
+  const newBase = posix.basename(newPath);
+  const oldStem = oldBase.slice(0, oldBase.length - posix.extname(oldBase).length);
+  const newStem = newBase.slice(0, newBase.length - posix.extname(newBase).length);
+  if (!oldStem || !newStem || oldStem.toLowerCase() === newStem.toLowerCase()) return;
+  const dir = posix.dirname(newPath);
+  for (const sub of sidecars) {
+    const suffix = sub.name.slice(oldStem.length);
+    const targetSubName = `${newStem}${suffix}`;
+    const targetSubPath = dir && dir !== "." ? `${dir}/${targetSubName}` : targetSubName;
+    if (targetSubPath === sub.relPath) continue;
+    const res = await runProcess(rcloneBin, ["moveto", `${REMOTE}${sub.relPath}`, `${REMOTE}${targetSubPath}`], 60_000).catch(() => null);
+    if (!res || res.timedOut || res.code !== 0) {
+      diagnosticLog("app", `Could not rename sidecar subtitle ${sub.relPath} to ${targetSubPath}`);
+      continue;
+    }
+    renameLibraryItem(sub.relPath, targetSubPath);
+    markStreamDirty(sub.relPath);
+  }
 }
 
 /** True while another file has the movie's name with a different extension, and so uses the same copies. */

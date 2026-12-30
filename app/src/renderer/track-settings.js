@@ -7,7 +7,7 @@
 
 const DECISIONS = [["original", "Original"], ["en", "English"], ["sv", "Swedish"], ["da", "Danish"], ["delete", "Delete"]];
 const IDLE_HINT = "Checks every cloud movie. Nothing changes until you choose to trim.";
-const TITLE_IDLE_HINT = "Uses the local LLM and TMDB to rescue raw filenames and editions. Nothing changes until you confirm.";
+const TITLE_IDLE_HINT = "Standardizes messy filenames on Drive using TMDB and the local LLM, then clears manual overrides. Nothing changes until you confirm.";
 
 const count = (number, one, many = `${one}s`) => `${number} ${number === 1 ? one : many}`;
 const percent = (prob) => `${Math.round(prob * 100)}%`;
@@ -50,11 +50,20 @@ function init({ $, lumex, showToast }) {
   const dialog = $("settingsDialog");
   const reviewList = $("trackReviewList");
   const cards = new Map();
+  const busyTitleIds = new Set();
+  const selectedTitlePaths = new Set();
+  const TITLE_PREVIEW_LIMIT = 5;
+  let pickerFiles = [];
+  let pickerOpen = false;
+  let titleExpanded = false;
+  let lastRenderState = null;
+  let lastTitleState = null;
   let readyKey = "";
   let summaryKey = "";
   let titleSummaryKey = "";
   let running = false;
   let titleRunning = false;
+  let titleApplying = false;
   let timer;
   let turn = 0;
 
@@ -296,35 +305,94 @@ function init({ $, lumex, showToast }) {
   /** A messy filename parsed by the local LLM and verified against TMDB. */
   function makeTitleCard(item) {
     const root = make("div", "settings-card");
-    const row = make("div", "settings-card-row track-entry");
-    const head = make("div", "track-entry-head");
+    const row = make("div", "settings-card-row title-review-card");
     const s = item.suggestion;
+
+    if (typeof s.posterUrl === "string" && /^https?:\/\//i.test(s.posterUrl)) {
+      const poster = make("img", "title-review-poster");
+      poster.src = s.posterUrl;
+      poster.alt = "";
+      poster.loading = "lazy";
+      poster.decoding = "async";
+      poster.addEventListener("error", () => { poster.hidden = true; });
+      row.append(poster);
+    }
+
+    const body = make("div", "title-review-body");
+    const head = make("div", "track-entry-head");
     const confidence = s.confidence > 0 ? percent(s.confidence) : "";
     const meta = [s.verified ? "Verified" : "Needs check", confidence].filter(Boolean).join(" · ");
     head.append(make("strong", "", formatSuggestionLabel(s, s)), make("span", "", meta));
-    const fileInfo = [
-      `File: ${item.filename}`,
+    body.append(head);
+
+    // Clear old -> new filename diff.
+    const diff = make("div", "title-rename-diff");
+    const oldRow = make("div", "title-rename-row is-old");
+    oldRow.append(make("span", "title-rename-tag", "Old"), make("span", "title-rename-name", item.filename));
+    diff.append(oldRow);
+    if (s.proposedFilename) {
+      const newRow = make("div", "title-rename-row is-new");
+      newRow.append(make("span", "title-rename-tag", "New"), make("span", "title-rename-name", s.proposedFilename));
+      diff.append(newRow);
+    }
+    body.append(diff);
+
+    const runtimeInfo = [
       item.runtimeMin ? `File ${item.runtimeMin} min` : "",
       s.tmdbRuntimeMin ? `TMDB ${s.tmdbRuntimeMin} min` : "",
     ].filter(Boolean).join(" · ");
-    row.append(head, make("span", "folder-hint", fileInfo));
+    if (runtimeInfo) body.append(make("span", "folder-hint", runtimeInfo));
     if (s.runtimeMatch === "mismatch") {
-      row.append(make("p", "track-warning", "File runtime differs from TMDB — double-check before confirming."));
+      body.append(make("p", "track-warning", "File runtime differs from TMDB — double-check before renaming."));
     }
-    if (s.reason) row.append(make("span", "folder-hint", s.reason));
+    if (s.reason) body.append(make("span", "folder-hint", s.reason));
+
     const actions = make("div", "track-buttons");
+    const setCardBusy = (busy, activeBtn) => {
+      for (const node of actions.children) {
+        node.disabled = busy || titleApplying;
+      }
+      if (activeBtn) {
+        if (busy) {
+          activeBtn.dataset.origText = activeBtn.textContent;
+          activeBtn.textContent = "Renaming…";
+        } else if (activeBtn.dataset.origText) {
+          activeBtn.textContent = activeBtn.dataset.origText;
+        }
+      }
+    };
+    const runRename = async (btn, tmdbId, label) => {
+      if (busyTitleIds.has(item.id) || titleApplying) return;
+      busyTitleIds.add(item.id);
+      setCardBusy(true, btn);
+      try {
+        await send(() => lumex.applyTitleReview(item.id, tmdbId), () => `Renamed to ${label}`);
+      } finally {
+        busyTitleIds.delete(item.id);
+        if (root.isConnected) setCardBusy(false, btn);
+      }
+    };
+
+    const primaryBtn = button("btn btn-primary", "Rename", (btn) => runRename(btn, undefined, s.proposedFilename || s.title));
     actions.append(
-      button("btn btn-primary", "Confirm", () =>
-        send(() => lumex.applyTitleReview(item.id), () => `Updated ${s.title}`)),
+      primaryBtn,
       ...item.alternatives.slice(0, 3).map((alt) =>
-        button("btn", formatSuggestionLabel(alt), () =>
-          send(() => lumex.applyTitleReview(item.id, alt.tmdbId), () => `Updated ${alt.title}`))),
+        button("btn", formatSuggestionLabel(alt), (btn) => runRename(btn, alt.tmdbId, alt.proposedFilename || alt.title))),
       button("btn btn-ghost", "Keep as it is", () =>
         send(() => lumex.dismissTitleReview(item.id), () => `${item.currentTitle} stays as it is`)),
     );
-    row.append(actions);
+    if (busyTitleIds.has(item.id) || titleApplying) setCardBusy(true, busyTitleIds.has(item.id) ? primaryBtn : null);
+    body.append(actions);
+    row.append(body);
     root.append(row);
-    return { root, release() {}, update() {} };
+    return {
+      root,
+      release() {},
+      update() {
+        const busy = busyTitleIds.has(item.id) || titleApplying;
+        for (const node of actions.children) node.disabled = busy;
+      },
+    };
   }
 
   /** Decisions and progress only update the card, so a playing clip keeps playing. */
@@ -346,14 +414,46 @@ function init({ $, lumex, showToast }) {
       const index = movies.length + position;
       if (reviewList.children[index] !== card.root) reviewList.insertBefore(card.root, reviewList.children[index] ?? null);
     });
-    titles.forEach((item, position) => {
+
+    if (titles.length <= TITLE_PREVIEW_LIMIT) titleExpanded = false;
+    const visibleTitles = titleExpanded ? titles : titles.slice(0, TITLE_PREVIEW_LIMIT);
+    visibleTitles.forEach((item, position) => {
       const key = `title:${JSON.stringify(item)}`;
       seen.add(key);
       let card = cards.get(key);
       if (!card) cards.set(key, card = makeTitleCard(item));
+      else card.update(item);
       const index = movies.length + subtitles.length + position;
       if (reviewList.children[index] !== card.root) reviewList.insertBefore(card.root, reviewList.children[index] ?? null);
     });
+
+    if (titles.length > TITLE_PREVIEW_LIMIT) {
+      const expandKey = "title:expand";
+      seen.add(expandKey);
+      let expandCard = cards.get(expandKey);
+      if (!expandCard) {
+        const root = make("div", "title-expand-row");
+        const btn = button("btn btn-ghost", "", () => {
+          titleExpanded = !titleExpanded;
+          if (lastRenderState) render(lastRenderState, lastTitleState);
+        });
+        root.append(btn);
+        expandCard = {
+          root,
+          release() {},
+          update(countAll) {
+            setText(btn, titleExpanded
+              ? "Show fewer"
+              : `Show all ${countAll} (${countAll - TITLE_PREVIEW_LIMIT} more)`);
+          },
+        };
+        cards.set(expandKey, expandCard);
+      }
+      expandCard.update(titles.length);
+      const index = movies.length + subtitles.length + visibleTitles.length;
+      if (reviewList.children[index] !== expandCard.root) reviewList.insertBefore(expandCard.root, reviewList.children[index] ?? null);
+    }
+
     for (const [key, card] of cards) {
       if (seen.has(key)) continue;
       card.release();
@@ -455,21 +555,114 @@ function init({ $, lumex, showToast }) {
 
   function renderTitles(titleState) {
     if (!titleState || !$("titleScanTitle")) return;
-    const { scan, review } = titleState;
+    const { scan, apply, review } = titleState;
     titleRunning = scan.running;
+    titleApplying = Boolean(apply?.running);
     setText($("titleScanTitle"), titleRunning ? "Scanning messy titles" : "Fix messy titles");
     setText($("titleScanHint"), describeTitleScan(scan));
     setText($("titleScanBtn"), titleRunning ? "Stop" : scan.summary ? "Scan again" : "Scan titles");
+    if ($("titleSelectBtn")) $("titleSelectBtn").disabled = titleRunning || titleApplying;
     $("titleScanProgressRow").hidden = !titleRunning;
     $("titleScanProgress").max = Math.max(1, scan.total);
     $("titleScanProgress").value = scan.done;
     renderTitleSummary(titleRunning ? undefined : scan.summary);
+
     const verifiedCount = review.filter((item) => item.suggestion?.verified).length;
-    $("titleApplyVerifiedRow").hidden = !verifiedCount;
-    if (verifiedCount) setText($("titleApplyVerifiedTitle"), `${count(verifiedCount, "verified title match")} ready`);
+    const showApplyRow = verifiedCount > 0 || titleApplying;
+    $("titleApplyVerifiedRow").hidden = !showApplyRow;
+    const applyBtn = $("titleApplyVerifiedBtn");
+    const applyHint = $("titleApplyVerifiedHint");
+    const applyProgressRow = $("titleApplyProgressRow");
+    if (titleApplying && apply) {
+      setText($("titleApplyVerifiedTitle"), `Renaming ${apply.done} of ${apply.total} verified files`);
+      if (applyHint) setText(applyHint, apply.current || "Updating filenames on Drive…");
+      if (applyBtn) {
+        applyBtn.disabled = true;
+        setText(applyBtn, "Renaming…");
+      }
+      if (applyProgressRow) {
+        applyProgressRow.hidden = false;
+        $("titleApplyProgress").max = Math.max(1, apply.total);
+        $("titleApplyProgress").value = apply.done;
+      }
+    } else {
+      if (verifiedCount) setText($("titleApplyVerifiedTitle"), `${count(verifiedCount, "verified title match")} ready`);
+      if (applyHint) setText(applyHint, "Verified against TMDB and runtime. Renames files on Drive and clears redundant overrides.");
+      if (applyBtn) {
+        applyBtn.disabled = false;
+        setText(applyBtn, "Rename verified");
+      }
+      if (applyProgressRow) applyProgressRow.hidden = true;
+    }
+  }
+
+  function updatePickerSelectionUi() {
+    const scanSelBtn = $("titleScanSelectedBtn");
+    if (!scanSelBtn) return;
+    const n = selectedTitlePaths.size;
+    scanSelBtn.disabled = n === 0 || titleRunning || titleApplying;
+    setText(scanSelBtn, n ? `Scan selected (${n})` : "Scan selected");
+  }
+
+  function renderTitlePickerList() {
+    const list = $("titlePickerList");
+    if (!list) return;
+    const query = ($("titlePickerSearch")?.value || "").trim().toLowerCase();
+    const filtered = query
+      ? pickerFiles.filter((f) => f.title.toLowerCase().includes(query) || f.name.toLowerCase().includes(query))
+      : pickerFiles;
+    if (!filtered.length) {
+      list.replaceChildren(make("div", "title-picker-empty", pickerFiles.length ? "No matching movies." : "No movies found in library."));
+      updatePickerSelectionUi();
+      return;
+    }
+    list.replaceChildren(...filtered.map((file) => {
+      const label = make("label", "title-picker-item");
+      const box = make("input");
+      box.type = "checkbox";
+      box.checked = selectedTitlePaths.has(file.path);
+      box.addEventListener("change", () => {
+        if (box.checked) selectedTitlePaths.add(file.path);
+        else selectedTitlePaths.delete(file.path);
+        updatePickerSelectionUi();
+      });
+      const text = make("span", "title-picker-item-text");
+      text.append(make("span", "title-picker-item-name", file.title || file.name));
+      if (file.title && file.title !== file.name) {
+        text.append(make("span", "title-picker-item-file", file.name));
+      }
+      label.append(box, text);
+      return label;
+    }));
+    updatePickerSelectionUi();
+  }
+
+  async function toggleTitlePicker() {
+    const row = $("titlePickerRow");
+    if (!row) return;
+    pickerOpen = !pickerOpen;
+    row.hidden = !pickerOpen;
+    setText($("titleSelectBtn"), pickerOpen ? "Hide list" : "Select movies");
+    if (!pickerOpen) return;
+    if (typeof lumex.getLibrary === "function") {
+      try {
+        const res = await lumex.getLibrary();
+        const rawFiles = Array.isArray(res?.files) ? res.files : [];
+        pickerFiles = rawFiles
+          .filter((f) => typeof f?.path === "string" && typeof f?.name === "string")
+          .map((f) => ({ path: f.path, name: f.name, title: f.title || f.name }))
+          .sort((a, b) => a.title.localeCompare(b.title));
+      } catch {
+        pickerFiles = [];
+      }
+    }
+    renderTitlePickerList();
+    $("titlePickerSearch")?.focus();
   }
 
   function render({ scan, review, ready, subtitles }, titleState) {
+    lastRenderState = { scan, review, ready, subtitles };
+    lastTitleState = titleState;
     running = scan.running;
     setText($("trackScanTitle"), running ? "Scanning tracks" : "Scan library tracks");
     setText($("trackScanHint"), describeScan(scan));
@@ -478,10 +671,10 @@ function init({ $, lumex, showToast }) {
     $("trackScanProgress").max = Math.max(1, scan.total);
     $("trackScanProgress").value = scan.done;
     renderSummary(running ? undefined : scan.summary);
+    renderTitles(titleState);
     renderReview(review, subtitles.review, titleState?.review ?? []);
     renderSubtitles(subtitles);
     renderReady(ready);
-    renderTitles(titleState);
   }
 
   const visible = () => Boolean(dialog?.open) && !pane.hidden;
@@ -500,16 +693,57 @@ function init({ $, lumex, showToast }) {
     // A newer refresh has the newer answers.
     if (mine !== turn) return;
     if (state) render(state, titleState);
-    if (visible()) timer = setTimeout(refresh, running || titleRunning ? 1000 : 3000);
+    if (visible()) timer = setTimeout(refresh, titleApplying ? 500 : running || titleRunning ? 1000 : 3000);
   }
 
   $("trackScanBtn").addEventListener("click", () => void send(() => running ? lumex.cancelTrackScan() : lumex.scanTracks()));
   if ($("titleScanBtn") && typeof lumex.scanMessyTitles === "function") {
     $("titleScanBtn").addEventListener("click", () => void send(() => titleRunning ? lumex.cancelTitleScan() : lumex.scanMessyTitles()));
   }
+  if ($("titleSelectBtn")) {
+    $("titleSelectBtn").addEventListener("click", () => void toggleTitlePicker());
+  }
+  if ($("titlePickerSearch")) {
+    $("titlePickerSearch").addEventListener("input", () => renderTitlePickerList());
+    $("titlePickerSearch").addEventListener("keydown", (event) => {
+      if (event.key !== "Enter") return;
+      event.preventDefault();
+      event.stopPropagation();
+    });
+  }
+  if ($("titlePickerClearBtn")) {
+    $("titlePickerClearBtn").addEventListener("click", () => {
+      selectedTitlePaths.clear();
+      renderTitlePickerList();
+    });
+  }
+  if ($("titleScanSelectedBtn") && typeof lumex.scanMessyTitles === "function") {
+    $("titleScanSelectedBtn").addEventListener("click", () => {
+      const paths = [...selectedTitlePaths];
+      if (!paths.length) return;
+      pickerOpen = false;
+      if ($("titlePickerRow")) $("titlePickerRow").hidden = true;
+      if ($("titleSelectBtn")) setText($("titleSelectBtn"), "Select movies");
+      selectedTitlePaths.clear();
+      void send(() => lumex.scanMessyTitles(paths));
+    });
+  }
   if ($("titleApplyVerifiedBtn") && typeof lumex.applyAllVerifiedTitles === "function") {
-    $("titleApplyVerifiedBtn").addEventListener("click", () => void send(() => lumex.applyAllVerifiedTitles(),
-      ({ applied }) => `Applied ${count(applied, "title fix")}`));
+    $("titleApplyVerifiedBtn").addEventListener("click", async () => {
+      const btn = $("titleApplyVerifiedBtn");
+      if (btn.disabled || titleApplying) return;
+      btn.disabled = true;
+      setText(btn, "Renaming…");
+      // Kick off faster polling immediately so live progress updates while the IPC runs.
+      clearTimeout(timer);
+      timer = setTimeout(refresh, 250);
+      await send(
+        () => lumex.applyAllVerifiedTitles(),
+        ({ applied, failed }) => failed
+          ? `Renamed ${count(applied, "file")} (${failed} failed)`
+          : `Renamed ${count(applied, "file")}`,
+      );
+    });
   }
   confirmFirst($("trackCleanReadyBtn"), "", () => send(() => lumex.cleanReadyTracks(),
     ({ queued }) => `${count(queued, "movie")} queued for trimming`));

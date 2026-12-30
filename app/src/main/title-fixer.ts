@@ -1,10 +1,12 @@
 /**
- * Uses the optional local text LLM (via `media-ai`) to rescue raw/unparseable filenames and messy
- * editions, verifies every match against TMDB (including runtime sanity checks), and writes confirmed
- * fixes into synced `media-overrides.json`.
+ * Standardizes messy filenames on Google Drive (and local libraries) using TMDB + the optional
+ * local text LLM (via `media-ai`), verifies every match against TMDB (including runtime sanity
+ * checks), renames files into a clean standardized format, and clears redundant manual overrides.
  */
 import { randomUUID } from "node:crypto";
+import fs from "node:fs";
 import path from "node:path";
+import { resolveEpisode } from "../shared/episodes";
 import type {
   MediaClassification,
   MovieOverride,
@@ -14,7 +16,9 @@ import type {
   TitleReviewSuggestion,
   TitleScanSummary,
 } from "../shared/types";
+import { renamePlayback } from "./cloud-sync";
 import { getTitleReviewPath } from "./config";
+import { followDeepCleanRename } from "./jobs";
 import { readJsonFile, writeJsonAtomic } from "./json-file";
 import {
   createMediaAiClient,
@@ -22,19 +26,44 @@ import {
   type LlmTitleCandidate,
   type MediaAiClient,
 } from "./media-ai-client";
-import { makePosterKey, parseTitle } from "./media-title";
 import { probeTitleHeader, type TitleHeaderHint } from "./media-probe";
+import { makePosterKey, parseTitle } from "./media-title";
+import { renameActivePlayback } from "./player";
+import { renameRemoteMovie } from "./rclone";
 import {
   getLibrarySnapshot,
+  getLocalLibraryEntry,
   getLocalLibraryItemsWithStatus,
   getOverride,
   getPosterEntry,
   isLumexTempPath,
   isVideoItem,
   lookupMetaCached,
+  migrateMetaCachePath,
+  renameLocalLibraryItem,
+  renameOverridePath,
   updateOverride,
 } from "./store";
 import { bestMovieTitleMatches, getTmdbJson, tmdbImagePath, tmdbNumber, tmdbRecords } from "./tmdb-client";
+
+const EDITION_PATTERNS: ReadonlyArray<[RegExp, string]> = [
+  [/\b(?:director'?s?\s*cut|dc)\b/i, "Director's Cut"],
+  [/\bfinal\s*cut\b/i, "Final Cut"],
+  [/\bextended(?:\s+cut|\s+edition)?\b/i, "Extended"],
+  [/\b(?:theatrical(?:\s+cut)?|tc)\b/i, "Theatrical"],
+  [/\bopen\s*matte\b/i, "Open Matte"],
+  [/\bunrated\b/i, "Unrated"],
+  [/\bspecial\s*edition\b/i, "Special Edition"],
+  [/\bcollector'?s?\s*edition\b/i, "Collector's Edition"],
+  [/\bultimate\s*edition\b/i, "Ultimate Edition"],
+  [/\bcriterion\b/i, "Criterion"],
+  [/\bremaster(?:ed)?\b/i, "Remastered"],
+  [/\buncut\b/i, "Uncut"],
+  [/\bredux\b/i, "Redux"],
+  [/\bimax\b/i, "IMAX"],
+  [/\bworkprint\b/i, "Workprint"],
+  [/\bassembly\s*cut\b/i, "Assembly Cut"],
+];
 
 const EDITION_RE =
   /\b(?:director'?s?\s*cut|final\s*cut|extended(?:\s+cut|\s+edition)?|theatrical(?:\s+cut)?|open\s*matte|unrated|special\s*edition|collector'?s?\s*edition|ultimate\s*edition|criterion|remaster(?:ed)?|uncut|redux|imax|tc|dc|workprint|assembly\s*cut)\b/i;
@@ -42,9 +71,13 @@ const EDITION_RE =
 const NOISY_TITLE_RE =
   /(?:\b(?:rip|xvid|divx|cam|ts|hdcam|telesync|dvdscr|web|bluray|bdrip|remux|internal|readnfo|sample)\b|[\[\]{}()])/i;
 
+const VIDEO_EXT_RE = /\.(mkv|mp4|avi|mov|m4v|webm|ts|m2ts|wmv)$/i;
+
 const MAX_LISTED_FAILURES = 50;
 const VERIFIED_CONFIDENCE = 0.85;
 const THINKING_THRESHOLD = 0.75;
+const SCAN_CONCURRENCY = 4;
+const RENAME_CONCURRENCY = 5;
 
 export interface TitleLibraryFile {
   path: string;
@@ -52,6 +85,18 @@ export interface TitleLibraryFile {
   size: number;
   modTime: string;
   localPath?: string;
+}
+
+export interface TitleMediaMetaHint {
+  height?: number | null;
+  resolution?: string | null;
+  hdr?: string | null;
+}
+
+export interface TitleOverrideHint {
+  title?: string;
+  year?: string;
+  media?: MediaClassification;
 }
 
 export interface TmdbLookupCandidate {
@@ -76,13 +121,18 @@ export interface TitleFixerDeps {
   store(): TitleReviewStore;
   files(): TitleLibraryFile[];
   hasOverrideTitle(relPath: string): boolean;
+  overrideHint?(relPath: string): TitleOverrideHint | undefined;
   hasPosterMatch(title: string, year: string): boolean;
   runtimeSec(file: TitleLibraryFile): number | undefined;
+  mediaMeta?(file: TitleLibraryFile): TitleMediaMetaHint | undefined;
   audioLanguages?(file: TitleLibraryFile): string[] | undefined;
   probeHeader?(file: TitleLibraryFile, signal: AbortSignal): Promise<TitleHeaderHint | null>;
   client(): LlmClient;
   tmdb: TitleTmdbApi;
-  applyOverride(relPath: string, choice: TitleReviewCandidate & { season?: number; episode?: number }): void;
+  applyOverride(
+    relPath: string,
+    choice: TitleReviewCandidate & { season?: number; episode?: number },
+  ): Promise<void> | void;
 }
 
 // ---------- helpers ----------
@@ -105,6 +155,136 @@ export function stripEditionWords(title: string): string {
     .trim();
 }
 
+/** Normalizes an edition string (from filename or LLM) into clean canonical casing. */
+export function normalizeEdition(raw: string | undefined): string | undefined {
+  if (!raw || !raw.trim()) return undefined;
+  const spaced = raw.replace(/[._]+/g, " ").replace(/\s+/g, " ").trim();
+  for (const [pattern, label] of EDITION_PATTERNS) {
+    if (pattern.test(spaced)) return label;
+  }
+  return spaced.replace(/[\\/?*<>|":\p{Cc}]+/gu, " ").replace(/\s+/g, " ").trim().slice(0, 60) || undefined;
+}
+
+/** Extracts a recognized edition tag (Director's Cut, IMAX, Final Cut, etc.) from a filename. */
+export function extractEditionFromFilename(filename: string): string | undefined {
+  const base = (filename || "").replace(VIDEO_EXT_RE, "").replace(/[._]+/g, " ");
+  for (const [pattern, label] of EDITION_PATTERNS) {
+    if (pattern.test(base)) return label;
+  }
+  return undefined;
+}
+
+/** Extracts ordered resolution, HDR/DV, and source/format tags from media metadata and filename. */
+export function extractMediaTags(filename: string, meta?: TitleMediaMetaHint): string[] {
+  const base = (filename || "").replace(VIDEO_EXT_RE, "");
+  const spaced = base.replace(/[._]+/g, " ");
+  const tags: string[] = [];
+
+  // 1. Resolution (prefer probed metadata, fall back to filename)
+  let res = "";
+  const height = typeof meta?.height === "number" && meta.height > 0 ? meta.height : 0;
+  const metaRes = (meta?.resolution || "").toLowerCase();
+  if (height >= 2000 || /2160|4k|uhd/.test(metaRes)) res = "2160p";
+  else if (height >= 1000 || /1080/.test(metaRes)) res = "1080p";
+  else if (height >= 700 || /720/.test(metaRes)) res = "720p";
+  else if (height >= 450 || /480/.test(metaRes)) res = "480p";
+  else if (/\b(?:2160p|4k|uhd)\b/i.test(spaced)) res = "2160p";
+  else if (/\b1080[pi]\b/i.test(spaced)) res = "1080p";
+  else if (/\b720p\b/i.test(spaced)) res = "720p";
+  else if (/\b480p\b/i.test(spaced)) res = "480p";
+  if (res) tags.push(res);
+
+  // 2. HDR / Dolby Vision (combine metadata + filename)
+  const hdrCombined = `${meta?.hdr || ""} ${spaced}`;
+  const hasDv = /\b(?:dv|dovi|dolby[\s-]*vision)\b/i.test(hdrCombined);
+  const hasHdr10Plus = /\bhdr10(?:\+|plus|p\b)/i.test(hdrCombined);
+  const hasHdr10 = !hasHdr10Plus && /\bhdr10\b/i.test(hdrCombined);
+  const hasHdr = !hasHdr10Plus && !hasHdr10 && /\bhdr\b/i.test(hdrCombined);
+  if (hasDv) tags.push("DV");
+  if (hasHdr10Plus) tags.push("HDR10+");
+  else if (hasHdr10) tags.push("HDR10");
+  else if (hasHdr) tags.push("HDR");
+
+  // 3. Source / format (from filename)
+  const hasBluRay = /\b(?:blu-?ray|bdrip|brrip)\b/i.test(spaced) || /\buhd[\s._-]+br\b/i.test(base);
+  const hasRemux = /\bremux\b/i.test(spaced);
+  if (hasBluRay && hasRemux) tags.push("BluRay REMUX");
+  else if (hasRemux) tags.push("REMUX");
+  else if (hasBluRay) tags.push("BluRay");
+  else if (/\bweb[\s-]?dl\b/i.test(spaced)) tags.push("WEB-DL");
+  else if (/\bwebrip\b/i.test(spaced)) tags.push("WEBRip");
+  else if (/\bhdtv\b/i.test(spaced)) tags.push("HDTV");
+  else if (/\bdvdrip\b/i.test(spaced)) tags.push("DVDRip");
+
+  return tags;
+}
+
+/** Sanitizes a TMDB title into a safe cross-platform filename stem. */
+function sanitizeTitleForFilename(title: string): string {
+  return title
+    .replace(/:\s+/g, " - ")
+    .replace(/[:\\/?*<>|"\p{Cc}]+/gu, " ")
+    .replace(/\s+/g, " ")
+    .replace(/[\s.]+$/g, "")
+    .trim();
+}
+
+/**
+ * Formats a standardized, cross-platform filename that `parseTitle` and `resolveEpisode` parse
+ * cleanly without needing manual overrides:
+ *   Movie: `Title (2023) - Director's Cut [2160p DV BluRay REMUX].mkv`
+ *   TV:    `Show (2022) - S02E08 [2160p DV WEB-DL].mkv`
+ */
+export function formatStandardFilename(input: {
+  kind: "movie" | "tv";
+  title: string;
+  year?: string;
+  edition?: string;
+  season?: number;
+  episode?: number;
+  tags?: readonly string[];
+  originalFilename: string;
+}): string {
+  const extMatch = VIDEO_EXT_RE.exec(input.originalFilename || "");
+  const ext = extMatch ? extMatch[0].toLowerCase() : ".mkv";
+  const safeTitle = sanitizeTitleForFilename(input.title);
+  if (!safeTitle) return input.originalFilename;
+
+  const yearPart = input.year && /^(?:19|20)\d{2}$/.test(input.year) ? ` (${input.year})` : "";
+  let stem = `${safeTitle}${yearPart}`;
+
+  if (input.kind === "tv" && input.season !== undefined && input.episode !== undefined) {
+    const ep = `S${String(input.season).padStart(2, "0")}E${String(input.episode).padStart(2, "0")}`;
+    stem = `${stem} - ${ep}`;
+  }
+
+  const edition = normalizeEdition(input.edition);
+  if (edition && !safeTitle.toLowerCase().includes(edition.toLowerCase())) {
+    stem = `${stem} - ${edition}`;
+  }
+
+  const cleanTags = (input.tags ?? []).map((t) => t.trim()).filter(Boolean);
+  if (cleanTags.length) {
+    stem = `${stem} [${cleanTags.join(" ")}]`;
+  }
+
+  return `${stem}${ext}`;
+}
+
+/** True when a filename already follows the standardized `Title (YYYY)... [Tags].ext` convention. */
+export function isStandardizedFilename(filename: string): boolean {
+  const match = VIDEO_EXT_RE.exec(filename || "");
+  if (!match) return false;
+  const stem = filename.slice(0, -match[0].length);
+  // Release-dot style names (e.g. `Oppenheimer.2023.UHD...`) are never standardized.
+  if (/\.[A-Za-z0-9]{2,}\.[A-Za-z0-9]{2,}/.test(stem) || /_/.test(stem)) return false;
+  // Movie: `Title (2023)`, optional ` - Edition`, optional ` [Tags]`
+  const movieRe = /^[^[\]]+\s+\((?:19|20)\d{2}\)(?:\s+-\s+[^[\]]+)?(?:\s+\[[A-Za-z0-9+ -]+\])?$/;
+  // TV: `Show (2022) - S02E08` (year optional), optional ` [Tags]`
+  const tvRe = /^[^[\]]+(?:\s+\((?:19|20)\d{2}\))?\s+-\s+S\d{2,}E\d{2,}(?:\s+\[[A-Za-z0-9+ -]+\])?$/;
+  return movieRe.test(stem) || tvRe.test(stem);
+}
+
 export function evaluateRuntimeMatch(
   kind: "movie" | "tv",
   fileRuntimeSec: number | undefined,
@@ -125,7 +305,7 @@ export function evaluateRuntimeMatch(
   return "mismatch";
 }
 
-/** Decides whether a file's parsed title looks clean or needs the local LLM to disambiguate it. */
+/** Decides whether a file's parsed title needs the local LLM to disambiguate it. */
 export function needsLlmTitleFix(input: {
   filename: string;
   parsedTitle: string;
@@ -134,7 +314,7 @@ export function needsLlmTitleFix(input: {
   hasPosterMatch: boolean;
   tmdbHits: readonly TmdbLookupCandidate[];
 }): { needed: boolean; reason?: string } {
-  if (input.hasOverrideTitle) return { needed: false };
+  if (input.hasOverrideTitle && isStandardizedFilename(input.filename)) return { needed: false };
   const title = input.parsedTitle.trim();
   if (!title) return { needed: true, reason: "empty title" };
   if (EDITION_RE.test(title)) return { needed: true, reason: "edition tag in title" };
@@ -143,7 +323,6 @@ export function needsLlmTitleFix(input: {
     return { needed: true, reason: "short cryptic filename" };
   }
   if (!input.tmdbHits.length) return { needed: true, reason: "no TMDB match" };
-  if (input.hasPosterMatch) return { needed: false };
   const exact = bestMovieTitleMatches([...input.tmdbHits], title, (c) => [c.title, c.originalTitle]);
   if (exact.length === 1 && (!input.parsedYear || exact[0].year === input.parsedYear)) {
     return { needed: false };
@@ -325,13 +504,17 @@ const emptySummary = (): TitleScanSummary => ({
   cancelled: false,
 });
 
-const toReviewCandidate = (c: TmdbLookupCandidate): TitleReviewCandidate => ({
+const toReviewCandidate = (
+  c: TmdbLookupCandidate,
+  proposedFilename?: string,
+): TitleReviewCandidate => ({
   kind: c.kind,
   title: c.title,
   year: c.year,
   tmdbId: c.tmdbId,
   posterUrl: c.posterUrl,
   ...(c.runtimeMin ? { tmdbRuntimeMin: c.runtimeMin } : {}),
+  ...(proposedFilename ? { proposedFilename } : {}),
 });
 
 const toLlmCandidate = (c: TmdbLookupCandidate): LlmTitleCandidate => ({
@@ -345,6 +528,7 @@ const toLlmCandidate = (c: TmdbLookupCandidate): LlmTitleCandidate => ({
 
 export class TitleFixer {
   private scanState: TitleReviewState["scan"] = { running: false, done: 0, total: 0 };
+  private applyState: NonNullable<TitleReviewState["apply"]> = { running: false, done: 0, total: 0 };
   private abort: AbortController | undefined;
 
   constructor(private readonly deps: TitleFixerDeps) {}
@@ -352,6 +536,7 @@ export class TitleFixer {
   state(): TitleReviewState {
     return {
       scan: { ...this.scanState },
+      apply: { ...this.applyState },
       review: [...this.deps.store().review],
     };
   }
@@ -360,12 +545,18 @@ export class TitleFixer {
     this.abort?.abort();
   }
 
-  async scan(relPath?: string): Promise<void> {
+  async scan(relPaths?: string | readonly string[]): Promise<void> {
     if (this.scanState.running) throw new Error("A title scan is already running.");
     const all = this.deps.files();
-    const files = relPath === undefined ? all : all.filter((f) => f.path === relPath);
+    const explicit = relPaths !== undefined;
+    const wanted = typeof relPaths === "string"
+      ? new Set([relPaths])
+      : Array.isArray(relPaths)
+        ? new Set(relPaths)
+        : undefined;
+    const files = wanted ? all.filter((f) => wanted.has(f.path)) : all;
     if (!files.length) {
-      throw new Error(relPath === undefined ? "There are no videos to scan." : "This file is not in your library.");
+      throw new Error(!explicit ? "There are no videos to scan." : "Selected files were not found in your library.");
     }
     const store = this.deps.store();
     store.prune(new Set(all.map((f) => f.path)));
@@ -374,28 +565,49 @@ export class TitleFixer {
     this.scanState = { running: true, done: 0, total: files.length };
     try {
       let llmClientPromise: Promise<LlmClient | undefined> | undefined;
-      const getLlm = () => (llmClientPromise ??= this.connectLlm(signal));
-      for (const file of files) {
-        signal.throwIfAborted();
-        const parsed = parseTitle(file.name);
-        this.scanState.current = parsed.title || file.name;
-        try {
-          await this.scanFile(file, parsed, getLlm, summary, relPath !== undefined, signal);
-        } catch (error) {
+      // Serialize local LLM calls so concurrent TMDB workers never contend for GPU VRAM.
+      let llmChain: Promise<unknown> = Promise.resolve();
+      const serializeLlm = <T>(run: () => Promise<T>): Promise<T> => {
+        const next = llmChain.then(run, run);
+        llmChain = next.catch(() => {});
+        return next;
+      };
+      const getLlm = (): Promise<LlmClient | undefined> =>
+        (llmClientPromise ??= this.connectLlm(signal)).then((client) => {
+          if (!client) return undefined;
+          return {
+            health: (s) => client.health(s),
+            parseTitleWithLlm: (req, s) => serializeLlm(() => client.parseTitleWithLlm(req, s)),
+          };
+        });
+
+      let cursor = 0;
+      const workerCount = Math.min(SCAN_CONCURRENCY, files.length);
+      const worker = async () => {
+        while (cursor < files.length) {
           signal.throwIfAborted();
-          if (error instanceof MediaAiError) {
-            llmClientPromise = undefined;
-            summary.waiting++;
-          } else if (summary.failed.length < MAX_LISTED_FAILURES) {
-            summary.failed.push({
-              title: parsed.title || file.name,
-              error: (error instanceof Error ? error.message : String(error)).slice(0, 300),
-            });
+          const file = files[cursor++];
+          const parsed = parseTitle(file.name);
+          this.scanState.current = parsed.title || file.name;
+          try {
+            await this.scanFile(file, parsed, getLlm, summary, explicit, signal);
+          } catch (error) {
+            signal.throwIfAborted();
+            if (error instanceof MediaAiError) {
+              llmClientPromise = undefined;
+              summary.waiting++;
+            } else if (summary.failed.length < MAX_LISTED_FAILURES) {
+              summary.failed.push({
+                title: parsed.title || file.name,
+                error: (error instanceof Error ? error.message : String(error)).slice(0, 300),
+              });
+            }
           }
+          summary.checked++;
+          this.scanState.done++;
         }
-        summary.checked++;
-        this.scanState.done++;
-      }
+      };
+      await Promise.all(Array.from({ length: workerCount }, () => worker()));
     } catch (error) {
       if (!signal.aborted) throw error;
       summary.cancelled = true;
@@ -417,19 +629,22 @@ export class TitleFixer {
   }
 
   private async gatherInitialCandidates(
-    parsedTitle: string,
-    parsedYear: string,
+    queries: readonly { query: string; year?: string; kind?: "movie" | "tv" }[],
     signal: AbortSignal,
   ): Promise<TmdbLookupCandidate[]> {
-    const queries = new Set<string>();
-    if (parsedTitle) queries.add(parsedTitle);
-    const stripped = stripEditionWords(parsedTitle);
-    if (stripped && stripped !== parsedTitle) queries.add(stripped);
-
     const seen = new Map<string, TmdbLookupCandidate>();
-    for (const q of queries) {
+    const tried = new Set<string>();
+    for (const entry of queries) {
+      const q = entry.query.trim();
+      if (!q) continue;
+      const kind = entry.kind ?? "movie";
+      const sig = `${kind}:${q.toLowerCase()}:${entry.year || ""}`;
+      if (tried.has(sig)) continue;
+      tried.add(sig);
       signal.throwIfAborted();
-      const hits = await this.deps.tmdb.searchMovies(q, parsedYear);
+      const hits = kind === "tv"
+        ? await this.deps.tmdb.searchTv(q, entry.year)
+        : await this.deps.tmdb.searchMovies(q, entry.year);
       for (const hit of hits) {
         const key = `${hit.kind}:${hit.tmdbId}`;
         if (!seen.has(key)) seen.set(key, hit);
@@ -437,16 +652,15 @@ export class TitleFixer {
       if (seen.size >= 6) break;
     }
 
-    // Fetch exact runtimes for the top candidates so Qwen can disambiguate cryptic filenames by length.
+    // Fetch exact runtimes for the top candidates so Qwen and runtime checks can disambiguate.
     const top = [...seen.values()].slice(0, 5);
-    const enriched = await Promise.all(
+    return Promise.all(
       top.map(async (cand) => {
         if (cand.runtimeMin) return cand;
         const details = await this.deps.tmdb.getDetails(cand.kind, cand.tmdbId);
         return details ?? cand;
       }),
     );
-    return enriched;
   }
 
   private async scanFile(
@@ -458,48 +672,127 @@ export class TitleFixer {
     signal: AbortSignal,
   ): Promise<void> {
     const store = this.deps.store();
+    const hasOverride = this.deps.hasOverrideTitle(file.path);
+    const alreadyStandard = isStandardizedFilename(file.name);
+
     if (!explicit) {
       if (store.findByPath(file.path)) {
         summary.review++;
         return;
       }
-      if (store.isDismissed(file.path) || this.deps.hasOverrideTitle(file.path)) {
+      if (store.isDismissed(file.path)) {
+        summary.clean++;
+        return;
+      }
+      // Already in standardized format and has no redundant manual override -> nothing to do.
+      if (alreadyStandard && !hasOverride) {
         summary.clean++;
         return;
       }
     }
 
-    const hasPosterMatch = this.deps.hasPosterMatch(parsed.title, parsed.year);
-    if (!explicit && hasPosterMatch && !EDITION_RE.test(parsed.title) && !NOISY_TITLE_RE.test(parsed.title)) {
-      summary.clean++;
+    const overrideHint = this.deps.overrideHint?.(file.path);
+    const episodeInfo = resolveEpisode(file.localPath || file.path, overrideHint?.media);
+    let runtimeSec = this.deps.runtimeSec(file);
+    let metaHint = this.deps.mediaMeta?.(file);
+    const filenameEdition = extractEditionFromFilename(file.name);
+
+    // Build initial TMDB search queries from episode detection, existing override hint, and parsed title.
+    const searchQueries: { query: string; year?: string; kind?: "movie" | "tv" }[] = [];
+    if (episodeInfo) {
+      searchQueries.push({ query: episodeInfo.show, year: episodeInfo.showYear, kind: "tv" });
+    } else {
+      if (overrideHint?.title) {
+        searchQueries.push({ query: overrideHint.title, year: overrideHint.year || parsed.year, kind: "movie" });
+      }
+      if (parsed.title) {
+        searchQueries.push({ query: parsed.title, year: parsed.year, kind: "movie" });
+        const stripped = stripEditionWords(parsed.title);
+        if (stripped && stripped !== parsed.title) {
+          searchQueries.push({ query: stripped, year: parsed.year, kind: "movie" });
+        }
+      }
+    }
+
+    const initialCandidates = await this.gatherInitialCandidates(searchQueries, signal);
+    signal.throwIfAborted();
+
+    // Fast path: if TMDB already gave a single unambiguous exact match, standardize without needing the LLM.
+    const lookupTitle = episodeInfo?.show || overrideHint?.title || stripEditionWords(parsed.title) || parsed.title;
+    const lookupYear = episodeInfo?.showYear || overrideHint?.year || parsed.year;
+    const fastMatch = this.pickUnambiguousCandidate(initialCandidates, {
+      kind: episodeInfo ? "tv" : "movie",
+      title: lookupTitle,
+      year: lookupYear,
+      runtimeSec,
+      edition: filenameEdition,
+    });
+
+    if (fastMatch) {
+      const tags = extractMediaTags(file.name, metaHint);
+      const proposedFilename = formatStandardFilename({
+        kind: fastMatch.kind,
+        title: fastMatch.title,
+        year: fastMatch.year,
+        edition: fastMatch.kind === "movie" ? filenameEdition : undefined,
+        season: episodeInfo?.season,
+        episode: episodeInfo?.episode,
+        tags,
+        originalFilename: file.name,
+      });
+
+      if (!explicit && proposedFilename === file.name && !hasOverride) {
+        summary.clean++;
+        return;
+      }
+
+      const runtimeMatch = evaluateRuntimeMatch(fastMatch.kind, runtimeSec, fastMatch.runtimeMin, filenameEdition);
+      const suggestion: TitleReviewSuggestion = {
+        ...toReviewCandidate(fastMatch, proposedFilename),
+        ...(fastMatch.kind === "movie" && filenameEdition ? { edition: filenameEdition } : {}),
+        ...(episodeInfo ? { season: episodeInfo.season, episode: episodeInfo.episode } : {}),
+        confidence: 0.98,
+        ...(runtimeMatch ? { runtimeMatch } : {}),
+        verified: runtimeMatch !== "mismatch",
+        reason: hasOverride
+          ? "Matched on TMDB; will standardize filename and clear manual override."
+          : "Exact TMDB match; will standardize filename.",
+      };
+      const alternatives = initialCandidates
+        .filter((c) => !(c.kind === fastMatch.kind && c.tmdbId === fastMatch.tmdbId))
+        .slice(0, 4)
+        .map((alt) => toReviewCandidate(alt, formatStandardFilename({
+          kind: alt.kind,
+          title: alt.title,
+          year: alt.year,
+          edition: alt.kind === "movie" ? filenameEdition : undefined,
+          season: episodeInfo?.season,
+          episode: episodeInfo?.episode,
+          tags,
+          originalFilename: file.name,
+        })));
+
+      store.upsert({
+        id: randomUUID(),
+        path: file.path,
+        filename: file.name,
+        currentTitle: overrideHint?.title || parsed.title || file.name,
+        currentYear: overrideHint?.year || parsed.year,
+        ...(runtimeSec ? { runtimeMin: Math.round(runtimeSec / 60) } : {}),
+        suggestion,
+        alternatives,
+      });
+      summary.review++;
       return;
     }
 
-    const initialCandidates = await this.gatherInitialCandidates(parsed.title, parsed.year, signal);
-    signal.throwIfAborted();
-
-    if (!explicit) {
-      const check = needsLlmTitleFix({
-        filename: file.name,
-        parsedTitle: parsed.title,
-        parsedYear: parsed.year,
-        hasOverrideTitle: this.deps.hasOverrideTitle(file.path),
-        hasPosterMatch,
-        tmdbHits: initialCandidates,
-      });
-      if (!check.needed) {
-        summary.clean++;
-        return;
-      }
-    }
-
+    // Ambiguous or cryptic filename -> use the local text LLM.
     const llm = await getLlm();
     if (!llm) {
       summary.waiting++;
       return;
     }
 
-    let runtimeSec = this.deps.runtimeSec(file);
     let audioLanguages = this.deps.audioLanguages?.(file);
     let containerTitle: string | undefined;
     if (this.deps.probeHeader) {
@@ -510,6 +803,13 @@ export class TitleFixer {
           containerTitle = hint.containerTitle;
           runtimeSec ??= hint.runtimeSec;
           if (!audioLanguages?.length && hint.audioLanguages?.length) audioLanguages = hint.audioLanguages;
+          if (hint.resolution || hint.hdr) {
+            metaHint = {
+              ...metaHint,
+              resolution: metaHint?.resolution || hint.resolution,
+              hdr: metaHint?.hdr || hint.hdr,
+            };
+          }
         }
       } catch (error) {
         if (signal.aborted) throw error;
@@ -519,7 +819,7 @@ export class TitleFixer {
     // If a cryptic filename (e.g. `into.mkv`) yielded few TMDB hits, use the container title tag to find candidates.
     let candidates = initialCandidates;
     if (containerTitle && candidates.length < 3) {
-      const fromContainer = await this.gatherInitialCandidates(containerTitle, parsed.year, signal);
+      const fromContainer = await this.gatherInitialCandidates([{ query: containerTitle, year: parsed.year }], signal);
       signal.throwIfAborted();
       const merged = new Map(candidates.map((c) => [`${c.kind}:${c.tmdbId}`, c]));
       for (const c of fromContainer) {
@@ -533,7 +833,7 @@ export class TitleFixer {
     const request = {
       filename: file.name,
       ...(parentFolders.length ? { parentFolders } : {}),
-      ...(containerTitle ? { containerTitle } : {}),
+      ...(containerTitle || overrideHint?.title ? { containerTitle: containerTitle || overrideHint?.title } : {}),
       ...(runtimeSec ? { runtimeSec } : {}),
       ...(audioLanguages?.length ? { audioLanguages } : {}),
       ...(candidates.length ? { candidates: candidates.map(toLlmCandidate) } : {}),
@@ -560,15 +860,33 @@ export class TitleFixer {
       throw new Error(`Could not verify "${result.title}" on TMDB.`);
     }
 
-    const runtimeMatch = evaluateRuntimeMatch(verified.kind, runtimeSec, verified.runtimeMin, result.edition);
+    const edition = normalizeEdition(result.edition) || filenameEdition;
+    const tags = extractMediaTags(file.name, metaHint);
+    const proposedFilename = formatStandardFilename({
+      kind: verified.kind,
+      title: verified.title,
+      year: verified.year,
+      edition: verified.kind === "movie" ? edition : undefined,
+      season: result.season ?? episodeInfo?.season,
+      episode: result.episode ?? episodeInfo?.episode,
+      tags,
+      originalFilename: file.name,
+    });
+
+    if (!explicit && proposedFilename === file.name && !hasOverride) {
+      summary.clean++;
+      return;
+    }
+
+    const runtimeMatch = evaluateRuntimeMatch(verified.kind, runtimeSec, verified.runtimeMin, edition);
     const isVerified =
       result.confident &&
       result.confidence >= VERIFIED_CONFIDENCE &&
       runtimeMatch !== "mismatch";
 
     const suggestion: TitleReviewSuggestion = {
-      ...toReviewCandidate(verified),
-      ...(result.edition ? { edition: result.edition } : {}),
+      ...toReviewCandidate(verified, proposedFilename),
+      ...(verified.kind === "movie" && edition ? { edition } : {}),
       ...(result.season !== undefined ? { season: result.season } : {}),
       ...(result.episode !== undefined ? { episode: result.episode } : {}),
       confidence: result.confidence,
@@ -580,19 +898,56 @@ export class TitleFixer {
     const alternatives = candidates
       .filter((c) => !(c.kind === verified.kind && c.tmdbId === verified.tmdbId))
       .slice(0, 4)
-      .map(toReviewCandidate);
+      .map((alt) => toReviewCandidate(alt, formatStandardFilename({
+        kind: alt.kind,
+        title: alt.title,
+        year: alt.year,
+        edition: alt.kind === "movie" ? edition : undefined,
+        season: result.season ?? episodeInfo?.season,
+        episode: result.episode ?? episodeInfo?.episode,
+        tags,
+        originalFilename: file.name,
+      })));
 
     store.upsert({
       id: randomUUID(),
       path: file.path,
       filename: file.name,
-      currentTitle: parsed.title || file.name,
-      currentYear: parsed.year,
+      currentTitle: overrideHint?.title || parsed.title || file.name,
+      currentYear: overrideHint?.year || parsed.year,
       ...(runtimeSec ? { runtimeMin: Math.round(runtimeSec / 60) } : {}),
       suggestion,
       alternatives,
     });
     summary.review++;
+  }
+
+  private pickUnambiguousCandidate(
+    candidates: readonly TmdbLookupCandidate[],
+    input: {
+      kind: "movie" | "tv";
+      title: string;
+      year: string;
+      runtimeSec?: number;
+      edition?: string;
+    },
+  ): TmdbLookupCandidate | null {
+    const title = input.title.trim();
+    if (!title || title.length <= 4 && !input.year) return null;
+    const sameKind = candidates.filter((c) => c.kind === input.kind);
+    if (!sameKind.length) return null;
+    const exact = bestMovieTitleMatches(sameKind, title, (c) => [c.title, c.originalTitle]);
+    if (!exact.length) return null;
+    const narrowed = input.year ? exact.filter((c) => c.year === input.year) : exact;
+    if (narrowed.length !== 1) return null;
+    const best = narrowed[0];
+    // For movies, require either a matching year or a good runtime check so remakes aren't auto-picked blindly.
+    if (input.kind === "movie" && !input.year) {
+      const rt = evaluateRuntimeMatch("movie", input.runtimeSec, best.runtimeMin, input.edition);
+      if (rt === "mismatch") return null;
+      if (exact.length > 1) return null;
+    }
+    return best;
   }
 
   private async verifyWithTmdb(
@@ -616,7 +971,7 @@ export class TitleFixer {
     return (await this.deps.tmdb.getDetails(best.kind, best.tmdbId)) ?? best;
   }
 
-  apply(id: string, tmdbId?: number): void {
+  async apply(id: string, tmdbId?: number): Promise<void> {
     const store = this.deps.store();
     const item = store.find(id);
     if (!item) throw new Error("This title suggestion no longer exists.");
@@ -624,7 +979,7 @@ export class TitleFixer {
       ? item.alternatives.find((alt) => alt.tmdbId === tmdbId)
       : item.suggestion;
     if (!chosen) throw new Error("That TMDB match is no longer available.");
-    this.deps.applyOverride(item.path, {
+    await this.deps.applyOverride(item.path, {
       ...chosen,
       ...(chosen === item.suggestion && item.suggestion.season !== undefined ? { season: item.suggestion.season } : {}),
       ...(chosen === item.suggestion && item.suggestion.episode !== undefined ? { episode: item.suggestion.episode } : {}),
@@ -632,15 +987,38 @@ export class TitleFixer {
     store.remove(id);
   }
 
-  applyAllVerified(): number {
+  async applyAllVerified(): Promise<{ applied: number; failed: number; errors: string[] }> {
+    if (this.applyState.running) throw new Error("A title rename batch is already running.");
     const verified = this.deps.store().review.filter((item) => item.suggestion.verified);
     if (!verified.length) throw new Error("No verified title matches are waiting.");
+
+    this.applyState = { running: true, done: 0, total: verified.length };
     let applied = 0;
-    for (const item of verified) {
-      this.apply(item.id);
-      applied++;
+    let failed = 0;
+    const errors: string[] = [];
+    let cursor = 0;
+    const workerCount = Math.min(RENAME_CONCURRENCY, verified.length);
+
+    try {
+      const worker = async () => {
+        while (cursor < verified.length) {
+          const item = verified[cursor++];
+          this.applyState.current = item.suggestion.proposedFilename || item.suggestion.title;
+          try {
+            await this.apply(item.id);
+            applied++;
+          } catch (error) {
+            failed++;
+            errors.push(`${item.filename}: ${(error instanceof Error ? error.message : String(error)).slice(0, 160)}`);
+          }
+          this.applyState.done++;
+        }
+      };
+      await Promise.all(Array.from({ length: workerCount }, () => worker()));
+      return { applied, failed, errors };
+    } finally {
+      this.applyState = { running: false, done: this.applyState.done, total: verified.length };
     }
-    return applied;
   }
 
   dismiss(id: string): boolean {
@@ -653,30 +1031,64 @@ export class TitleFixer {
 let storeInstance: TitleReviewStore | undefined;
 let fixerInstance: TitleFixer | undefined;
 
-export function applyTitleOverride(
+/**
+ * Renames the movie/episode on Drive (or local disk) to its standardized filename, migrates
+ * playback/metadata/folder state, and clears redundant manual title/year/media overrides.
+ */
+export async function applyTitleOverride(
   relPath: string,
   choice: TitleReviewCandidate & { season?: number; episode?: number },
-): void {
-  updateOverride(relPath, (current) => {
-    const next: MovieOverride = { ...current };
-    if (choice.kind === "tv" && choice.season !== undefined && choice.episode !== undefined) {
-      const media: MediaClassification = {
-        kind: "episode",
-        show: choice.title,
-        season: choice.season,
-        episode: choice.episode,
-        ...(choice.year ? { showYear: choice.year } : {}),
-      };
-      next.media = media;
-      delete next.title;
-      delete next.year;
+): Promise<void> {
+  const localEntry = getLocalLibraryEntry(relPath);
+  const oldName = localEntry ? localEntry.name : path.posix.basename(relPath);
+  const targetFilename = choice.proposedFilename?.trim() || formatStandardFilename({
+    kind: choice.kind,
+    title: choice.title,
+    year: choice.year,
+    season: choice.season,
+    episode: choice.episode,
+    originalFilename: oldName,
+  });
+
+  let targetPath = relPath;
+  if (targetFilename && targetFilename !== oldName) {
+    if (localEntry) {
+      if (!fs.existsSync(localEntry.localPath)) {
+        throw new Error("Local file no longer exists on disk.");
+      }
+      const nextLocalPath = path.join(path.dirname(localEntry.localPath), targetFilename);
+      const sameFileCaseChange =
+        process.platform === "win32" &&
+        nextLocalPath.toLowerCase() === localEntry.localPath.toLowerCase();
+      if (!sameFileCaseChange && fs.existsSync(nextLocalPath)) {
+        throw new Error(`A local file named "${targetFilename}" already exists in that folder.`);
+      }
+      fs.renameSync(localEntry.localPath, nextLocalPath);
+      const renamed = renameLocalLibraryItem(relPath, nextLocalPath);
+      if (!renamed) throw new Error("Failed to update local library entry.");
+      targetPath = renamed.path;
+      renameOverridePath(relPath, targetPath);
+      migrateMetaCachePath(relPath, targetPath);
     } else {
-      next.title = choice.title;
-      if (choice.year) next.year = choice.year;
-      else delete next.year;
-      if (next.media?.kind === "episode") delete next.media;
+      const mv = await renameRemoteMovie(relPath, targetFilename);
+      if (!mv.ok) throw new Error(mv.error || "Failed to rename movie on Google Drive.");
+      targetPath = mv.targetPath || targetPath;
     }
-    if (choice.posterUrl) next.poster = choice.posterUrl;
+
+    if (relPath !== targetPath) {
+      renamePlayback(relPath, targetPath);
+      renameActivePlayback(relPath, targetPath);
+      if (!localEntry) followDeepCleanRename(relPath, targetPath);
+    }
+  }
+
+  // Clear redundant manual display/classification overrides now that the filename is standardized.
+  updateOverride(targetPath, (current) => {
+    const next: MovieOverride = { ...current };
+    delete next.title;
+    delete next.year;
+    delete next.media;
+    delete next.poster;
     return Object.keys(next).length > 0 ? next : null;
   });
 }
@@ -710,6 +1122,15 @@ export function getTitleFixer(): TitleFixer {
         const ov = getOverride(relPath);
         return Boolean(ov?.title?.trim() || ov?.media);
       },
+      overrideHint: (relPath) => {
+        const ov = getOverride(relPath);
+        if (!ov?.title?.trim() && !ov?.media) return undefined;
+        return {
+          ...(ov.title?.trim() ? { title: ov.title.trim() } : {}),
+          ...(ov.year?.trim() ? { year: ov.year.trim() } : {}),
+          ...(ov.media ? { media: ov.media } : {}),
+        };
+      },
       hasPosterMatch: (title, year) => {
         const cached = getPosterEntry(makePosterKey(title, year));
         return Boolean(cached?.posterUrl || cached?.url);
@@ -718,6 +1139,12 @@ export function getTitleFixer(): TitleFixer {
         const cacheKey = `${file.path}|${file.size}|${file.modTime}`;
         const meta = lookupMetaCached(cacheKey, file.path, file.size);
         return typeof meta?.duration === "number" && meta.duration > 0 ? meta.duration : undefined;
+      },
+      mediaMeta: (file) => {
+        const cacheKey = `${file.path}|${file.size}|${file.modTime}`;
+        const meta = lookupMetaCached(cacheKey, file.path, file.size);
+        if (!meta) return undefined;
+        return { height: meta.height, resolution: meta.resolution, hdr: meta.hdr };
       },
       audioLanguages: (file) => {
         const cacheKey = `${file.path}|${file.size}|${file.modTime}`;

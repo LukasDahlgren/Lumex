@@ -245,6 +245,8 @@ export interface TitleHeaderHint {
   containerTitle?: string;
   runtimeSec?: number;
   audioLanguages?: string[];
+  resolution?: string;
+  hdr?: string;
 }
 
 /** Extracts a sanitized container title tag for LLM disambiguation only; never persisted to shared caches. */
@@ -284,11 +286,15 @@ export async function probeTitleHeader(source: { relPath: string; localPath?: st
     const containerTitle = extractContainerTitle(parsed);
     const runtimeSec = typeof meta.duration === "number" && meta.duration > 0 ? meta.duration : undefined;
     const audioLanguages = meta.audioLanguages?.length ? meta.audioLanguages : undefined;
-    if (!containerTitle && !runtimeSec && !audioLanguages) return null;
+    const resolution = typeof meta.resolution === "string" && meta.resolution ? meta.resolution : undefined;
+    const hdr = typeof meta.hdr === "string" && meta.hdr ? meta.hdr : undefined;
+    if (!containerTitle && !runtimeSec && !audioLanguages && !resolution && !hdr) return null;
     return {
       ...(containerTitle ? { containerTitle } : {}),
       ...(runtimeSec ? { runtimeSec } : {}),
       ...(audioLanguages ? { audioLanguages } : {}),
+      ...(resolution ? { resolution } : {}),
+      ...(hdr ? { hdr } : {}),
     };
   } catch {
     return null;

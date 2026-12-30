@@ -31,9 +31,23 @@ function optionalPath(raw: unknown): string | undefined {
   return relPath;
 }
 
-/** Undefined means the whole library. Allows both cloud and local library paths. */
-function optionalLibraryPath(raw: unknown): string | undefined {
+/** Undefined means the whole library. Allows a single path or an array of cloud/local paths. */
+function optionalLibraryPaths(raw: unknown): string | string[] | undefined {
   if (raw === undefined || raw === null) return undefined;
+  if (Array.isArray(raw)) {
+    const paths: string[] = [];
+    const seen = new Set<string>();
+    for (const entry of raw.slice(0, 500)) {
+      const relPath = sanitizeRelPath(entry);
+      if (!relPath) throw new Error("Choose valid videos in your library.");
+      if (!seen.has(relPath)) {
+        seen.add(relPath);
+        paths.push(relPath);
+      }
+    }
+    if (!paths.length) throw new Error("Select at least one video to scan.");
+    return paths;
+  }
   const relPath = sanitizeRelPath(raw);
   if (!relPath) throw new Error("Choose a video in your library.");
   return relPath;
@@ -105,7 +119,7 @@ export function registerTracksIpcHandlers({ handleTrusted }: IpcContext): void {
   handleTrusted("lumex:scanMessyTitles", (_event, rawPath?: unknown): Promise<Result> => new Promise((resolve) => {
     try {
       const fixer = getTitleFixer();
-      const scan = fixer.scan(optionalLibraryPath(rawPath));
+      const scan = fixer.scan(optionalLibraryPaths(rawPath));
       scan.catch((error: unknown) => {
         diagnosticLog("app", `Title scan stopped: ${errorMessage(error)}`);
         resolve({ ok: false, error: errorMessage(error) });
@@ -116,16 +130,30 @@ export function registerTracksIpcHandlers({ handleTrusted }: IpcContext): void {
     }
   }));
   handleTrusted("lumex:cancelTitleScan", (): Result => attempt(() => getTitleFixer().cancel()));
-  handleTrusted("lumex:applyTitleReview", (_event, id: unknown, tmdbId?: unknown): Result => attempt(() => {
-    if (!isId(id)) throw new Error("This title suggestion no longer exists.");
-    const parsedTmdbId = tmdbId === undefined || tmdbId === null ? undefined
-      : (typeof tmdbId === "number" && Number.isSafeInteger(tmdbId) && tmdbId > 0 ? tmdbId : -1);
-    if (parsedTmdbId === -1) throw new Error("Invalid TMDB match.");
-    getTitleFixer().apply(id, parsedTmdbId);
-  }));
-  handleTrusted("lumex:applyAllVerifiedTitles", (): Result & { applied: number } => {
-    let applied = 0;
-    return { ...attempt(() => { applied = getTitleFixer().applyAllVerified(); }), applied };
+  handleTrusted("lumex:applyTitleReview", async (_event, id: unknown, tmdbId?: unknown): Promise<Result> => {
+    try {
+      if (!isId(id)) throw new Error("This title suggestion no longer exists.");
+      const parsedTmdbId = tmdbId === undefined || tmdbId === null ? undefined
+        : (typeof tmdbId === "number" && Number.isSafeInteger(tmdbId) && tmdbId > 0 ? tmdbId : -1);
+      if (parsedTmdbId === -1) throw new Error("Invalid TMDB match.");
+      await getTitleFixer().apply(id, parsedTmdbId);
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
+    }
+  });
+  handleTrusted("lumex:applyAllVerifiedTitles", async (): Promise<Result & { applied: number; failed?: number }> => {
+    try {
+      const { applied, failed, errors } = await getTitleFixer().applyAllVerified();
+      return {
+        ok: failed === 0 || applied > 0,
+        applied,
+        ...(failed ? { failed } : {}),
+        ...(errors.length ? { error: errors.slice(0, 3).join("; ") } : {}),
+      };
+    } catch (error) {
+      return { ok: false, applied: 0, error: errorMessage(error) };
+    }
   });
   handleTrusted("lumex:dismissTitleReview", (_event, id: unknown): Result =>
     isId(id) && getTitleFixer().dismiss(id) ? { ok: true } : { ok: false, error: "This title suggestion no longer exists." });

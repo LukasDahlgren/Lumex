@@ -849,9 +849,20 @@
               <div class="settings-card-row setup-settings-row">
                 <span class="settings-check-text">
                   <strong id="titleScanTitle">Fix messy titles</strong>
-                  <span class="folder-hint" id="titleScanHint" role="status" aria-live="polite">Uses the local LLM and TMDB to rescue raw filenames and editions. Nothing changes until you confirm.</span>
+                  <span class="folder-hint" id="titleScanHint" role="status" aria-live="polite">Standardizes messy filenames on Drive using TMDB and the local LLM, then clears manual overrides. Nothing changes until you confirm.</span>
                 </span>
-                <button class="btn" id="titleScanBtn" type="button">Scan titles</button>
+                <div class="track-buttons">
+                  <button class="btn" id="titleSelectBtn" type="button">Select movies</button>
+                  <button class="btn" id="titleScanBtn" type="button">Scan titles</button>
+                </div>
+              </div>
+              <div class="settings-card-row title-picker-row" id="titlePickerRow" hidden>
+                <div class="title-picker-bar">
+                  <input id="titlePickerSearch" type="search" placeholder="Filter movies…" autocomplete="off" spellcheck="false" aria-label="Filter movies to scan" />
+                  <button class="btn btn-ghost" id="titlePickerClearBtn" type="button">Clear</button>
+                  <button class="btn btn-primary" id="titleScanSelectedBtn" type="button" disabled>Scan selected</button>
+                </div>
+                <div class="title-picker-list" id="titlePickerList" role="listbox" aria-multiselectable="true"></div>
               </div>
               <div class="settings-card-row" id="titleScanProgressRow" hidden>
                 <progress class="track-progress" id="titleScanProgress" max="1" value="0" aria-label="Title scan progress"></progress>
@@ -862,9 +873,12 @@
               <div class="settings-card-row setup-settings-row" id="titleApplyVerifiedRow" hidden>
                 <span class="settings-check-text">
                   <strong id="titleApplyVerifiedTitle"></strong>
-                  <span class="folder-hint">Verified against TMDB and runtime. Saves into your synced overrides.</span>
+                  <span class="folder-hint" id="titleApplyVerifiedHint">Verified against TMDB and runtime. Renames files on Drive and clears redundant overrides.</span>
                 </span>
-                <button class="btn btn-primary" id="titleApplyVerifiedBtn" type="button">Apply verified</button>
+                <button class="btn btn-primary" id="titleApplyVerifiedBtn" type="button">Rename verified</button>
+              </div>
+              <div class="settings-card-row" id="titleApplyProgressRow" hidden>
+                <progress class="track-progress" id="titleApplyProgress" max="1" value="0" aria-label="Rename progress"></progress>
               </div>
             </div>
           </div>

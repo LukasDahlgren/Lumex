@@ -709,6 +709,8 @@ export interface TitleReviewCandidate {
   tmdbId: number;
   posterUrl: string;
   tmdbRuntimeMin?: number;
+  /** Standardized target filename (e.g. "Blade Runner (1982) - Final Cut [2160p DV BluRay REMUX].mkv"). */
+  proposedFilename?: string;
 }
 
 export interface TitleReviewSuggestion extends TitleReviewCandidate {
@@ -746,6 +748,7 @@ export interface TitleScanSummary {
 
 export interface TitleReviewState {
   scan: { running: boolean; done: number; total: number; current?: string; summary?: TitleScanSummary };
+  apply?: { running: boolean; done: number; total: number; current?: string };
   review: TitleReviewItem[];
 }
 
@@ -1460,13 +1463,13 @@ export interface LumexBridge {
   /** Cleans one ready movie, or all of them. */
   cleanReadyTracks: (relPath?: string) => Promise<{ ok: boolean; queued: number; error?: string }>;
   getTitleReview: () => Promise<TitleReviewState>;
-  /** Scans messy/unmatched filenames using the local text LLM and TMDB verification. */
-  scanMessyTitles: (relPath?: string) => Promise<{ ok: boolean; error?: string }>;
+  /** Scans messy/unmatched filenames using TMDB and the local text LLM. */
+  scanMessyTitles: (relPath?: string | string[]) => Promise<{ ok: boolean; error?: string }>;
   cancelTitleScan: () => Promise<{ ok: boolean }>;
-  /** Confirms a title suggestion (or one of its TMDB alternatives) and saves it to synced media-overrides.json. */
+  /** Renames a file to the confirmed standardized name and clears redundant overrides. */
   applyTitleReview: (id: string, tmdbId?: number) => Promise<{ ok: boolean; error?: string }>;
-  /** Confirms all high-confidence verified title suggestions at once. */
-  applyAllVerifiedTitles: () => Promise<{ ok: boolean; applied: number; error?: string }>;
+  /** Renames all high-confidence verified title suggestions in parallel. */
+  applyAllVerifiedTitles: () => Promise<{ ok: boolean; applied: number; failed?: number; error?: string }>;
   dismissTitleReview: (id: string) => Promise<{ ok: boolean; error?: string }>;
   getSubtitleAppearance: () => Promise<{ scale: number; yellow: boolean; background: boolean } | undefined>;
   setSubtitleAppearance: (value: { scale: number; yellow: boolean; background: boolean }) => Promise<{ ok: boolean; error?: string }>;
