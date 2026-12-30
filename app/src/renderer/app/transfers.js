@@ -270,14 +270,18 @@ async function toggleTransferPause(job, button) {
   }
 }
 
-/** Reload a few times after a transfer, until every movie on the other computer has its poster. */
+function remoteArtworkMissing() {
+  return host.allMovies.some((movie) => movie.source === "remote" && !movie.poster);
+}
+
+/** Reload a few times after a transfer or an incomplete load, until every movie on the other computer has its poster. */
 function followRemoteArtwork(reloadsLeft = REMOTE_ARTWORK_RELOADS) {
   clearTimeout(remoteArtworkTimer);
   if (!reloadsLeft || !host.remoteHostState?.enabled) return;
   remoteArtworkTimer = setTimeout(async () => {
     if (host.isQuitting || !host.remoteHostState?.enabled) return;
-    await loadLibrary(false, { keepContextMenu: true });
-    if (host.allMovies.some((movie) => movie.source === "remote" && !movie.poster)) followRemoteArtwork(reloadsLeft - 1);
+    await loadLibrary(false, { keepContextMenu: true, artworkReload: true });
+    if (remoteArtworkMissing()) followRemoteArtwork(reloadsLeft - 1);
   }, REMOTE_ARTWORK_RELOAD_MS);
 }
 
@@ -811,7 +815,7 @@ $("confirmStopBtn").addEventListener("click", async () => {
 });
 
 
-return {
+return { followRemoteArtwork, remoteArtworkMissing,
   /** Sidebar entries from the last poll: transfers first, then Deep Clean items. */
   get sidebarJobs() { return sidebarJobs; },
   /** The background queue: Deep Cleans, and smaller copies (items with `copy`). */

@@ -120,7 +120,7 @@ test("a finished transfer fetches artwork with only browser access running", asy
 
 test("the renderer reloads a remote library after a transfer until every poster is there", async () => {
   const source = fs.readFileSync(path.resolve(__dirname, "../src/renderer/app/transfers.js"), "utf8");
-  const start = source.indexOf("function followRemoteArtwork");
+  const start = source.indexOf("function remoteArtworkMissing");
   const body = source.slice(start, source.indexOf("async function pollJobs", start));
   const run = async (posterAfter, enabled = true) => {
     const timers = [];
@@ -130,7 +130,7 @@ test("the renderer reloads a remote library after a transfer until every poster 
       REMOTE_ARTWORK_RELOAD_MS: 35_000, REMOTE_ARTWORK_RELOADS: 3, remoteArtworkTimer: 0,
       host: { isQuitting: false, remoteHostState: { enabled }, allMovies: [movie] },
       clearTimeout() {}, setTimeout: (fn) => timers.push(fn),
-      loadLibrary: async () => { loads += 1; if (loads >= posterAfter) movie.poster = "http://127.0.0.1/p"; },
+      loadLibrary: async (_refresh, opts) => { assert.equal(opts.artworkReload, true, "its own reloads never start another round"); loads += 1; if (loads >= posterAfter) movie.poster = "http://127.0.0.1/p"; },
     };
     vm.runInNewContext(`${body}\nfollowRemoteArtwork();`, context);
     while (timers.length) await timers.shift()();

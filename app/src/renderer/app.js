@@ -2098,6 +2098,8 @@ async function loadLibrary(refresh = false, opts = {}) {
     if (data.pendingPosters > 0) {
       window._posterPollTimer = setTimeout(pollPosters, 900);
     }
+    // The other computer may still be fetching artwork, for example right after it started.
+    if (remoteHost?.enabled && !opts.artworkReload && transfers.remoteArtworkMissing()) transfers.followRemoteArtwork();
     if (!remoteHost?.enabled) {
       lumex.prefetchContinueWatching?.().catch(() => {});
     }
