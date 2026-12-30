@@ -37,21 +37,22 @@ Keep only useful languages, remove track clutter, fix `Unknown` labels, convert 
 
 ---
 
-## 2. Local Qwen for Raw Filename / Title Fixing & OCR Proofreading *(Lumex client & UI built; waiting on local LLM backend in `media-ai`)*
+## 2. Local Qwen for Raw Filename Standardization & OCR Proofreading *(built and verified)*
 
-Add an optional local text LLM (`Qwen3-8B` Q4_K_M on RTX 3070 with idle VRAM unload, or `Qwen3-4B` Q4_K_M when coexisting with Whisper; thinking mode disabled by default for fast structured JSON and enabled only for ambiguous reasoning).
+Optional local text LLM (`Qwen3.5-9B` / `4B` via `llama.cpp` inside `media-ai`, with idle VRAM unload; thinking mode disabled by default for fast structured JSON and enabled only for ambiguous reasoning).
 
 ### Scope
-- **Rescuing raw / unparseable filenames & messy editions:** *(built and tested headlessly on Windows)*
-  - Trigger only when regex (`media-title.ts`) + TMDB search returns `0` or ambiguous matches, or on an explicit *"Fix messy titles"* scan in **Settings → Tracks**.
-  - Feeds the LLM every signal Lumex already has: raw filename, parent folders, container `title` tag (when present), **exact runtime** (key disambiguator for cryptic names like `into.mkv` or `blade runner old.mkv`), audio language(s), and top TMDB candidates (with years & runtimes). Retries once with `thinking: true` when confidence is low and multiple candidates exist.
-  - Outputs structured `{ kind, title, year, edition, season, episode, tmdbId, confidence, confident, reason }` so edition tags (`TC`, `Extended`, `Final Cut`, `IMAX`, `Open Matte`) are separated cleanly instead of breaking lookups.
-  - Verifies every match against TMDB (title + runtime sanity check); matches go to the shared Review Queue (**Settings → Tracks → Needs your review**) with one-click TMDB confirmation, alternative picks, and bulk *"Apply verified"*, writing into synced `media-overrides.json`.
+- **Standardizing messy filenames on Drive & local libraries:** *(built and verified)*
+  - Scans non-standardized filenames (whole library or one/more selected movies via **Settings → Tracks → Fix messy titles → Select movies**), including release-tag filenames and files with old manual overrides.
+  - Fast-paths unambiguous TMDB matches (running TMDB lookups 4-wide) without calling the LLM; for cryptic/ambiguous files, probes the container header (`probeTitleHeader`) and sends filename, parent folders, container `title` tag, runtime, audio languages, and TMDB candidates to `POST /parse-title` (serialized for VRAM; retries once with `thinking: true` when confidence is low and multiple candidates exist).
+  - Formats clean, cross-platform filenames (`Title (Year) - Edition [Resolution HDR Source].ext` for movies, `Show (Year) - S02E08 [Resolution HDR Source].ext` for TV episodes) so `parseTitle` and `resolveEpisode` parse them cleanly without overrides.
+  - Verifies every match against TMDB (title + runtime sanity check); Review Queue cards show the TMDB poster, an Old → New filename diff, 5-at-a-time pagination with expand, and per-card **Rename** loading states.
+  - **Rename** / **Rename verified** runs up to 5 concurrent `rclone moveto` renames on Drive (with live progress), moves matching sidecar subtitles (`.srt`/`.ass`/`.ssa`/`.vtt`) and movie copies, migrates playback/metadata/Deep Clean state, and clears redundant `title`/`year`/`media`/`poster` entries from `media-overrides.json`.
 - **OCR proofreading for Blu-ray PGS → SRT:** *(built and tested headlessly on Windows)*
   - Runs a bounded-chunk local proofreading pass over OCR'd SRT cues (`pgs-ocr.ts`) while preserving every timestamp verbatim, fixing remaining OCR mistakes (`l`/`I`, `rn`/`m`, Swedish/Danish `å/ä/ö/æ/ø` diacritics). Falls back cleanly to the un-proofread SRT if the LLM endpoint is offline or not yet configured.
 
-### Expected `media-ai` HTTP contract
-- `GET /health`: add `"llm": { "ready": true, "model": "Qwen3-8B" }` (when absent or `ready: false`, Lumex skips LLM steps gracefully).
+### `media-ai` HTTP contract
+- `GET /health`: returns `"llm": { "ready": true, "model": "Qwen3.5-9B" }` (when absent or `ready: false`, Lumex skips LLM steps gracefully).
 - `POST /parse-title`:
   - Request: `{ filename, parentFolders?, containerTitle?, runtimeSec?, audioLanguages?, candidates?: [{ tmdbId, kind, title, originalTitle?, year?, runtimeMin? }], thinking?: boolean }`
   - Response: `{ kind: "movie" | "tv", title, year?, edition?, season?, episode?, tmdbId?, confidence, confident, reason? }`
