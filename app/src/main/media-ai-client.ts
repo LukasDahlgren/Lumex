@@ -464,7 +464,7 @@ export class MediaAiClient {
     return new Promise((resolve, reject) => {
       const request = (url.protocol === "https:" ? https : http).request(url, {
         method: payload ? "POST" : "GET", agent: false, lookup: privateLookup, signal,
-        headers: { Accept: "application/json", ...(payload ? { "Content-Type": "application/json", "Content-Length": payload.length } : {}) },
+        headers: { Accept: "application/json", "X-Client-Name": "Lumex", ...(payload ? { "Content-Type": "application/json", "Content-Length": payload.length } : {}) },
       }, (response) => {
         const chunks: Buffer[] = [];
         let size = 0;
