@@ -6,6 +6,9 @@ const path = require("node:path");
 const test = require("node:test");
 
 const { cleanCollectionName, FranchiseDetector, FranchiseReviewStore } = require("../dist/main/franchise-detector");
+const { buildFolderRemotePaths, remotePathForCloudPath } = require("../dist/main/folders");
+const { movieIdFor } = require("../dist/main/web-share-host");
+const { remoteMoviePath } = require("../dist/main/remote-host");
 const { MediaAiClient, MediaAiError } = require("../dist/main/media-ai-client");
 
 function withTempStore(fn) {
@@ -192,4 +195,63 @@ test("MediaAiClient.groupFranchisesWithLlm validates IDs and drops too-small gro
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
+});
+
+test("remotePathForCloudPath matches web-share-host movieIdFor and skips local/remote paths", () => {
+  const rel = "Movies/Dune (2021) [2160p HDR].mkv";
+  assert.equal(remotePathForCloudPath(rel), remoteMoviePath(movieIdFor(rel)));
+  const map = buildFolderRemotePaths({
+    "00000000-0000-4000-8000-000000000001": {
+      name: "Dune",
+      paths: [rel, "@local/abc", "remote/already"],
+    },
+  });
+  assert.deepEqual(map, { [rel]: remoteMoviePath(movieIdFor(rel)) });
+});
+
+test("FranchiseDetector.getFolderCollection resolves collection from folder paths when local library is empty (Remote Host)", async () => {
+  await withTempStore(async ({ store }) => {
+    const detector = new FranchiseDetector({
+      store: () => store,
+      movies: () => [],
+      tmdb: {
+        hasKey: () => true,
+        async searchMovieTmdbId(title, year) {
+          if (title === "Dune" && year === "2021") return 438631;
+          if (title === "Dune Part Two" && year === "2024") return 693134;
+          return null;
+        },
+        async getMovieCollection(id) {
+          if (id === 438631 || id === 693134) return { id: 726871, name: "Dune Collection" };
+          return null;
+        },
+        async getCollectionPartCount() { return 2; },
+        async getCollectionDetails(colId) {
+          return colId === 726871 ? {
+            tmdbCollectionId: 726871,
+            name: "Dune",
+            overview: "Epic sci-fi saga.",
+            backdropUrl: "https://image.tmdb.org/t/p/w1280/dune.jpg",
+            parts: [
+              { tmdbId: 438631, title: "Dune", year: "2021", releaseDate: "2021-09-15" },
+              { tmdbId: 693134, title: "Dune: Part Two", year: "2024", releaseDate: "2024-02-27" },
+            ],
+          } : null;
+        },
+      },
+      client: () => ({
+        async health() { throw new MediaAiError("offline", "offline"); },
+        async groupFranchisesWithLlm() { throw new Error("unused"); },
+      }),
+      createFolderWithMembers: () => "folder-id",
+    });
+
+    const folderId = "00000000-0000-4000-8000-000000000002";
+    const details = await detector.getFolderCollection(folderId, [
+      "Movies/Dune (2021).mkv",
+      "Movies/Dune Part Two (2024).mkv",
+    ]);
+    assert.equal(details?.tmdbCollectionId, 726871);
+    assert.equal(details?.parts.length, 2);
+  });
 });

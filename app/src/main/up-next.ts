@@ -8,7 +8,7 @@
 import { formatEpisodeCode, makeShowKey, type EpisodeInfo } from "../shared/episodes";
 import type { LibraryFilePayload, MovieFolders, MovieProgress } from "../shared/types";
 import { getProgress } from "./cloud-sync";
-import { getFolders } from "./folders";
+import { getFolders, remotePathForCloudPath } from "./folders";
 import { buildLibraryFilePayload, resolveDisplay } from "./media";
 import { getResumePoint } from "./resume-position";
 import { getLibrarySnapshot, getLocalLibraryItemsWithStatus } from "./store";
@@ -92,9 +92,13 @@ function inProgress(progress: MovieProgress | null | undefined): boolean {
 
 function foldersOf(relPath: string | undefined, folders: MovieFolders): Array<{ id: string; name: string }> {
   if (!relPath) return [];
+  const isRemote = relPath.startsWith("remote/");
   const out: Array<{ id: string; name: string }> = [];
   for (const [id, folder] of Object.entries(folders || {})) {
-    if (Array.isArray(folder?.paths) && folder.paths.includes(relPath)) {
+    if (!Array.isArray(folder?.paths)) continue;
+    const match = folder.paths.includes(relPath)
+      || (isRemote && folder.paths.some((p) => p && !p.startsWith("remote/") && !p.startsWith("@local/") && remotePathForCloudPath(p) === relPath));
+    if (match) {
       out.push({ id, name: folder.name || "" });
     }
   }

@@ -24,6 +24,7 @@ import type {
 } from "../../shared/types";
 import { getProgress, renamePlayback } from "../cloud-sync";
 import { getResolvedBins, REMOTE } from "../config";
+import { getFolders, remotePathForCloudPath } from "../folders";
 import { getImdbRating } from "../imdb-ratings";
 import { followDeepCleanRename } from "../jobs";
 import {
@@ -121,8 +122,23 @@ export function registerLibraryIpcHandlers(ctx: IpcContext): void {
 
     if (remoteEnabled) {
       const remoteFiles = await getRemoteLibraryFiles(forceRefresh);
+      // Map known Drive & cloud-folder paths to their deterministic `remote/<id>` aliases so
+      // folders, pickers, and franchise pages recognize remote movies as owned.
+      const cloudByRemotePath = new Map<string, string>();
+      for (const item of snapshot.files) {
+        if (item.Path) cloudByRemotePath.set(remotePathForCloudPath(item.Path), item.Path);
+      }
+      for (const folder of Object.values(getFolders())) {
+        for (const p of folder.paths) {
+          if (p && !p.startsWith("remote/") && !p.startsWith("@local/")) {
+            const remoteKey = remotePathForCloudPath(p);
+            if (!cloudByRemotePath.has(remoteKey)) cloudByRemotePath.set(remoteKey, p);
+          }
+        }
+      }
       for (const remoteFile of remoteFiles) {
-        files.push(remoteFile);
+        const cloudPath = cloudByRemotePath.get(remoteFile.path);
+        files.push(cloudPath ? { ...remoteFile, cloudPath } : remoteFile);
       }
     } else {
       for (const item of snapshot.files) {

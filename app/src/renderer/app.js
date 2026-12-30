@@ -63,6 +63,7 @@ let isQuitting = false;
 let preferencesReady = false;
 let cloudRefreshTimer = null;
 let movieFolders = {};
+let folderRemotePaths = {};
 let activeFolder = null;
 let sidebarMoreExpanded = false;
 let libraryExpanded = true;
@@ -207,8 +208,10 @@ async function refreshCloudState(reload = false, progressPatch = null, forceRend
   try {
     const state = await lumex.getCloudState();
     const oldFolders = JSON.stringify(movieFolders);
+    const oldRemotePaths = JSON.stringify(folderRemotePaths);
     const oldSort = $("sortSelect").value;
     movieFolders = state.folders || {};
+    if (state.folderRemotePaths) folderRemotePaths = state.folderRemotePaths;
     applyPreferences(state.preferences);
     const shelvesChanged = Boolean(window.LumexHomeShelves?.applySynced?.(state.preferences?.homeShelves));
     footerSync = state.sync;
@@ -225,7 +228,7 @@ async function refreshCloudState(reload = false, progressPatch = null, forceRend
     }
     const progressChanged = applyProgressPatch(progressPatch);
     // A status-only update (queue length, last sync time) leaves the library DOM alone.
-    if (forceRender || progressChanged || shelvesChanged || oldFolders !== JSON.stringify(movieFolders) || oldSort !== $("sortSelect").value) {
+    if (forceRender || progressChanged || shelvesChanged || oldFolders !== JSON.stringify(movieFolders) || oldRemotePaths !== JSON.stringify(folderRemotePaths) || oldSort !== $("sortSelect").value) {
       validateLibrarySelection();
       // Progress saves arrive every few seconds while a movie plays; they coalesce into one frame.
       if (forceRender) renderMovies({ keepContextMenu: true });
@@ -457,11 +460,26 @@ function sortedFolders() {
   return Object.entries(movieFolders).sort((a, b) => a[1].name.localeCompare(b[1].name, undefined, { numeric: true, sensitivity: "base" }));
 }
 
+function folderPathSet(folder) {
+  const set = new Set();
+  for (const p of folder?.paths || []) {
+    set.add(p);
+    const remote = folderRemotePaths[p];
+    if (remote) set.add(remote);
+  }
+  return set;
+}
+
+function movieInFolder(movie, folder) {
+  const paths = folderPathSet(folder);
+  return paths.has(movie.path) || Boolean(movie.cloudPath && paths.has(movie.cloudPath));
+}
+
 function folderMovies() {
   if (activeFolder && !movieFolders[activeFolder]) activeFolder = null;
   if (!activeFolder) return allMovies;
-  const paths = new Set(movieFolders[activeFolder].paths);
-  return allMovies.filter((movie) => paths.has(movie.path));
+  const paths = folderPathSet(movieFolders[activeFolder]);
+  return allMovies.filter((movie) => paths.has(movie.path) || Boolean(movie.cloudPath && paths.has(movie.cloudPath)));
 }
 
 const RECENT_MOVIE_DAYS = 5;
@@ -573,7 +591,7 @@ function renderFolders(now) {
   const folders = sortedFolders();
   const folderRowsHtml = folders.map(([id, folder]) => {
     const active = activeFolder === id;
-    const count = folder.paths.filter((p) => knownPaths.has(p)).length;
+    const count = folder.paths.filter((p) => knownPaths.has(p) || Boolean(folderRemotePaths[p] && knownPaths.has(folderRemotePaths[p]))).length;
     return `<button class="sidebar-item ${active ? "active" : ""}" type="button" data-folder-id="${escapeHtml(id)}" aria-pressed="${active}" title="${escapeHtml(folder.name)}">
       ${ICONS.folder}
       <span class="sidebar-item-label">${escapeHtml(folder.name)}</span>
@@ -701,6 +719,9 @@ const { acceptFolderResult, refreshFolderLibrary, openFolderEditor, openFolderPi
   get allMovies() { return allMovies; },
   get movieFolders() { return movieFolders; },
   set movieFolders(value) { movieFolders = value; },
+  get folderRemotePaths() { return folderRemotePaths; },
+  set folderRemotePaths(value) { folderRemotePaths = value || {}; },
+  movieInFolder,
   set selectedIdx(value) { selectedIdx = value; },
 });
 let sidebarMoreCloseTimer = 0;
@@ -936,7 +957,7 @@ function getFilteredMovies(now) {
     const metaText = m.meta
       ? [m.meta.resolution, m.meta.hdr, getMetaVideoCodec(m.meta), getMetaAudio(m.meta)].filter(Boolean).join(" ").toLowerCase()
       : "";
-    const folderNames = Object.values(movieFolders).filter((folder) => folder.paths.includes(m.path)).map((folder) => folder.name).join(" ");
+    const folderNames = Object.values(movieFolders).filter((folder) => movieInFolder(m, folder)).map((folder) => folder.name).join(" ");
     const hay = `${m.originalTitle || ""} ${title} ${year || ""} ${m.path} ${metaText} ${isImax(m) ? "IMAX" : ""} ${folderNames} ${m.searchText || ""}`.toLowerCase();
     return q.split(/\s+/).every((tok) => hay.includes(tok));
   });

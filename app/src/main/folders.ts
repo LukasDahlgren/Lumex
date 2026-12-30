@@ -1,10 +1,28 @@
 import fs from "node:fs";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
+import { randomUUID, createHash } from "node:crypto";
 import { getDataDir } from "./config";
 import { hasSyncSink, isSharedPath, queueSync } from "./sync-events";
 import { writeAtomic } from "./sync-engine";
 import type { MovieFolder, MovieFolders } from "../shared/types";
+
+/** Matches `remoteMoviePath(movieIdFor(relPath))` so Remote Host clients can match cloud folder paths. */
+export function remotePathForCloudPath(relPath: string): string {
+  const id = createHash("sha256").update(relPath).digest("base64url").slice(0, 22);
+  return `remote/${id}`;
+}
+
+/** Maps every shared path in `folders` to its deterministic `remote/<id>` alias. */
+export function buildFolderRemotePaths(source: MovieFolders = folders): Record<string, string> {
+  const map: Record<string, string> = {};
+  for (const folder of Object.values(source)) {
+    for (const p of folder.paths) {
+      if (!p || p.startsWith("remote/") || p.startsWith("@local/") || Object.hasOwn(map, p)) continue;
+      map[p] = remotePathForCloudPath(p);
+    }
+  }
+  return map;
+}
 
 let folders: MovieFolders = {};
 const filename = () => path.join(getDataDir(), "movie-folders.json");

@@ -4,6 +4,7 @@
  * the user review before creating real folders in `movie-folders.json`.
  */
 import { randomUUID } from "node:crypto";
+import path from "node:path";
 import { AsyncSemaphore } from "./async-semaphore";
 import { TMDB_API_KEY } from "./config";
 import { readCachedSimilar, readCachedTmdbId, writeCachedTmdbId } from "./discover-cache";
@@ -17,6 +18,7 @@ import {
   type MediaAiClient,
 } from "./media-ai-client";
 import { makePosterKey, resolveDisplay } from "./media";
+import { parseTitle } from "./media-title";
 import { resolveEpisode } from "../shared/episodes";
 import {
   getLibrarySnapshot,
@@ -509,9 +511,17 @@ export class FranchiseDetector {
       const counts = new Map<number, number>();
       for (const p of folderPaths.slice(0, 6)) {
         const movie = byPath.get(p);
-        if (!movie) continue;
+        let title = movie?.title || "";
+        let year = movie?.year || "";
+        if (!title) {
+          // On a Remote Host client without a local Drive snapshot, parse directly from the filename.
+          const parsed = parseTitle(path.posix.basename(p.replace(/\\/g, "/")));
+          title = parsed.title;
+          year = parsed.year || "";
+        }
+        if (!title) continue;
         try {
-          const tmdbId = await this.deps.tmdb.searchMovieTmdbId(movie.title, movie.year);
+          const tmdbId = await this.deps.tmdb.searchMovieTmdbId(title, year);
           if (!tmdbId) continue;
           const info = await this.deps.tmdb.getMovieCollection(tmdbId);
           if (!info) continue;

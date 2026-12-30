@@ -22,6 +22,7 @@ let folderReturnFocus = null;
 function acceptFolderResult(result) {
   if (!result || !result.ok) throw new Error(result?.error || "Could not save folder changes");
   host.movieFolders = result.folders || host.movieFolders;
+  if (result.folderRemotePaths) host.folderRemotePaths = result.folderRemotePaths;
   return result;
 }
 
@@ -94,9 +95,9 @@ function openFolderPicker(target) {
     ? `Choose folders for “${target.movie._parsed.title}”.${isLocalMovie(target.movie) ? " Local movie membership stays on this computer." : " A movie can be in several folders."}`
     : "Choose movies from your library. Unchecking a movie only removes it from this folder.";
   $("folderChoices").innerHTML = movieMode
-    ? sortedFolders().map(([id, folder]) => pickerChoice(id, folder.name, folder.paths.includes(target.movie.path))).join("")
+    ? sortedFolders().map(([id, folder]) => pickerChoice(id, folder.name, host.movieInFolder(target.movie, folder))).join("")
     : [...host.allMovies].filter((movie) => movie.isVideo).sort((a, b) => a._parsed.title.localeCompare(b._parsed.title)).map((movie) =>
-      pickerChoice(movie.path, movie._parsed.title, host.movieFolders[target.id].paths.includes(movie.path),
+      pickerChoice(movie.cloudPath || movie.path, movie._parsed.title, host.movieInFolder(movie, host.movieFolders[target.id]),
         [movie._parsed.year, movie.archived ? "Archived" : "", isLocalMovie(movie) ? "This computer" : "", movie.name].filter(Boolean).join(" · "))).join("");
   if (!$("folderChoices").children.length) $("folderChoices").innerHTML = `<p class="folder-hint">${movieMode ? "Create your first folder below." : "Add some movies to your library first."}</p>`;
   $("folderPickerCreateRow").hidden = !movieMode;
@@ -183,7 +184,7 @@ $("folderPickerForm").addEventListener("submit", async (event) => {
       if (input.checked === (input.dataset.original === "true")) continue;
       const target = folderPickerTarget;
       acceptFolderResult(await lumex.setFolderMembership(target.movie ? input.dataset.key : target.id,
-        target.movie ? target.movie.path : input.dataset.key, input.checked));
+        target.movie ? (target.movie.cloudPath || target.movie.path) : input.dataset.key, input.checked));
       input.dataset.original = String(input.checked);
     }
     refreshFolderLibrary();

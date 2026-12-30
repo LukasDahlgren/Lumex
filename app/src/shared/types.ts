@@ -11,6 +11,8 @@ export type MovieFolders = Record<string, MovieFolder>;
 export interface FolderResponse {
   ok: boolean;
   folders?: MovieFolders;
+  /** Maps cloud folder paths to their deterministic `remote/<id>` paths for Remote Host matching. */
+  folderRemotePaths?: Record<string, string>;
   id?: string;
   error?: string;
 }
@@ -456,6 +458,8 @@ export interface LibraryFacets {
 export interface LibraryFilePayload {
   progress?: MovieProgress | null;
   path: string;
+  /** Matching Drive/folder relative path when this file came from a Remote Host (`remote/<id>`). */
+  cloudPath?: string;
   name: string;
   size: number;
   modTime: string;
@@ -1427,7 +1431,7 @@ export interface LumexBridge {
   onHdrPrompt: (cb: (prompt: HdrPrompt) => void) => () => void;
   respondHdrPrompt: (id: string, choice: number) => void;
   setPreferences: (patch: Preferences, seed?: boolean) => Promise<Preferences>;
-  getCloudState: () => Promise<{ preferences: Preferences; folders: MovieFolders; progress: Record<string, MovieProgress>; history: WatchHistoryItem[]; sync: SyncStatus; watchlistCount?: number }>;
+  getCloudState: () => Promise<{ preferences: Preferences; folders: MovieFolders; folderRemotePaths?: Record<string, string>; progress: Record<string, MovieProgress>; history: WatchHistoryItem[]; sync: SyncStatus; watchlistCount?: number }>;
   setMovieWatched: (path: string, watched: boolean) => Promise<{ ok: boolean; progress?: MovieProgress; error?: string }>;
   resetMovieProgress: (path: string) => Promise<{ ok: boolean; progress?: MovieProgress; error?: string }>;
   syncNow: () => Promise<void>;
@@ -1535,9 +1539,9 @@ export interface LumexBridge {
   scanFranchises: () => Promise<{ ok: boolean; error?: string }>;
   cancelFranchiseScan: () => Promise<{ ok: boolean }>;
   /** Creates a real folder in movie-folders.json for a suggested franchise. */
-  applyFranchise: (id: string) => Promise<{ ok: boolean; folderId?: string; folders?: MovieFolders; error?: string }>;
+  applyFranchise: (id: string) => Promise<{ ok: boolean; folderId?: string; folders?: MovieFolders; folderRemotePaths?: Record<string, string>; error?: string }>;
   /** Creates folders for all suggested franchises. */
-  applyAllFranchises: () => Promise<{ ok: boolean; created: number; failed?: number; folders?: MovieFolders; error?: string }>;
+  applyAllFranchises: () => Promise<{ ok: boolean; created: number; failed?: number; folders?: MovieFolders; folderRemotePaths?: Record<string, string>; error?: string }>;
   dismissFranchise: (id: string) => Promise<{ ok: boolean; error?: string }>;
   /** Loads TMDB collection backdrop, overview, and released parts for a folder page. */
   getFolderCollection: (folderId: string) => Promise<FolderCollectionDetails | null>;

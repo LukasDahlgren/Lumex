@@ -1,7 +1,7 @@
 import type { FranchiseReviewState, MediaAiStatus, MovieFolders, TitleReviewState, TrackDecision, TrackReviewState } from "../../shared/types";
 import { createMediaAiClient, getMediaAiAddress, setMediaAiUrl } from "../media-ai-client";
 import { diagnosticLog } from "../diagnostic-log";
-import { getFolders } from "../folders";
+import { buildFolderRemotePaths, getFolders } from "../folders";
 import { getFranchiseDetector } from "../franchise-detector";
 import { getTitleFixer } from "../title-fixer";
 import { getTrackLibrary } from "../track-library";
@@ -175,23 +175,26 @@ export function registerTracksIpcHandlers({ handleTrusted }: IpcContext): void {
     }
   }));
   handleTrusted("lumex:cancelFranchiseScan", (): Result => attempt(() => getFranchiseDetector().cancel()));
-  handleTrusted("lumex:applyFranchise", (_event, id: unknown): Result & { folderId?: string; folders?: MovieFolders } => {
+  handleTrusted("lumex:applyFranchise", (_event, id: unknown): Result & { folderId?: string; folders?: MovieFolders; folderRemotePaths?: Record<string, string> } => {
     try {
       if (!isId(id)) throw new Error("This franchise suggestion no longer exists.");
       const folderId = getFranchiseDetector().apply(id);
-      return { ok: true, folderId, folders: getFolders() };
+      const folders = getFolders();
+      return { ok: true, folderId, folders, folderRemotePaths: buildFolderRemotePaths(folders) };
     } catch (error) {
       return { ok: false, error: errorMessage(error) };
     }
   });
-  handleTrusted("lumex:applyAllFranchises", (): Result & { created: number; failed?: number; folders?: MovieFolders } => {
+  handleTrusted("lumex:applyAllFranchises", (): Result & { created: number; failed?: number; folders?: MovieFolders; folderRemotePaths?: Record<string, string> } => {
     try {
       const { created, failed, errors } = getFranchiseDetector().applyAll();
+      const folders = getFolders();
       return {
         ok: failed === 0 || created > 0,
         created,
         ...(failed ? { failed } : {}),
-        folders: getFolders(),
+        folders,
+        folderRemotePaths: buildFolderRemotePaths(folders),
         ...(errors.length ? { error: errors.slice(0, 3).join("; ") } : {}),
       };
     } catch (error) {
