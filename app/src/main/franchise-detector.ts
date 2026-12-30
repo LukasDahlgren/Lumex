@@ -1,0 +1,692 @@
+/**
+ * Detects movie franchises and shared universes across the user's library using TMDB collections
+ * and (when online) the optional local text LLM via `media-ai`. Ignores existing folders and lets
+ * the user review before creating real folders in `movie-folders.json`.
+ */
+import { randomUUID } from "node:crypto";
+import { AsyncSemaphore } from "./async-semaphore";
+import { TMDB_API_KEY } from "./config";
+import { readCachedSimilar, readCachedTmdbId, writeCachedTmdbId } from "./discover-cache";
+import { createFolder, getFolders, setFolderMembership } from "./folders";
+import { readJsonFile, writeJsonAtomic } from "./json-file";
+import { getFranchiseReviewPath } from "./config";
+import {
+  createMediaAiClient,
+  MediaAiError,
+  type LlmFranchiseMovieInput,
+  type MediaAiClient,
+} from "./media-ai-client";
+import { makePosterKey, resolveDisplay } from "./media";
+import { resolveEpisode } from "../shared/episodes";
+import {
+  getLibrarySnapshot,
+  getLocalLibraryItemsWithStatus,
+  getOverride,
+  getPosterEntry,
+  isLumexTempPath,
+  isVideoItem,
+} from "./store";
+import { bestMovieTitleMatches, getTmdbJson, tmdbImagePath, tmdbRecords } from "./tmdb-client";
+import type {
+  FolderCollectionDetails,
+  FolderCollectionPart,
+  FranchiseMember,
+  FranchiseReviewState,
+  FranchiseScanSummary,
+  FranchiseSuggestion,
+} from "../shared/types";
+
+const SCAN_CONCURRENCY = 4;
+
+export interface FranchiseMovieInput {
+  path: string;
+  title: string;
+  year: string;
+  posterUrl?: string;
+}
+
+export interface FranchiseCollectionInfo {
+  id: number;
+  name: string;
+}
+
+export interface FranchiseTmdbApi {
+  hasKey(): boolean;
+  searchMovieTmdbId(title: string, year: string): Promise<number | null>;
+  getMovieCollection(tmdbId: number): Promise<FranchiseCollectionInfo | null | undefined>;
+  getCollectionPartCount(collectionId: number): Promise<number | undefined>;
+  getCollectionDetails?(collectionId: number): Promise<FolderCollectionDetails | null>;
+}
+
+type FranchiseLlmClient = Pick<MediaAiClient, "health" | "groupFranchisesWithLlm">;
+
+export interface FranchiseStoreData {
+  version: number;
+  review: FranchiseSuggestion[];
+  dismissed: string[];
+  /** Maps created folder UUIDs to their TMDB collection ID so folder pages can load backdrop & missing titles. */
+  applied?: Record<string, number>;
+}
+
+export interface FranchiseDetectorDeps {
+  store(): FranchiseReviewStore;
+  movies(): FranchiseMovieInput[];
+  tmdb: FranchiseTmdbApi;
+  client(): FranchiseLlmClient;
+  createFolderWithMembers(name: string, paths: string[]): string;
+}
+
+// ---------- helpers ----------
+
+/** Strips TMDB's boilerplate " Collection" suffix for cleaner folder names. */
+export function cleanCollectionName(raw: string): string {
+  const cleaned = raw.replace(/\p{Cc}/gu, " ").replace(/\s+/g, " ").trim();
+  const stripped = cleaned.replace(/\s+Collection$/i, "").trim();
+  return (stripped || cleaned).slice(0, 100);
+}
+
+function compareMembers(a: FranchiseMember, b: FranchiseMember): number {
+  const ay = a.year ? Number(a.year) : Number.POSITIVE_INFINITY;
+  const by = b.year ? Number(b.year) : Number.POSITIVE_INFINITY;
+  if (ay !== by) return ay - by;
+  return a.title.localeCompare(b.title);
+}
+
+function tmdbIdCacheKey(title: string, year: string): string {
+  return `${title.trim().toLowerCase()}|${year.trim()}`;
+}
+
+function sanitizeMember(raw: unknown): FranchiseMember | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const path = typeof r.path === "string" && r.path && !r.path.includes("\0") ? r.path : "";
+  const tmdbId = typeof r.tmdbId === "number" && Number.isSafeInteger(r.tmdbId) && r.tmdbId > 0 ? r.tmdbId : 0;
+  const title = typeof r.title === "string" ? r.title.trim().slice(0, 200) : "";
+  if (!path || !tmdbId || !title) return null;
+  const year = typeof r.year === "string" && /^\d{4}$/.test(r.year) ? r.year : undefined;
+  const posterUrl = typeof r.posterUrl === "string" && /^https:\/\/image\.tmdb\.org\/t\/p\//.test(r.posterUrl)
+    ? r.posterUrl : undefined;
+  return { path, tmdbId, title, ...(year ? { year } : {}), ...(posterUrl ? { posterUrl } : {}) };
+}
+
+function sanitizeSuggestion(raw: unknown): FranchiseSuggestion | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const id = typeof r.id === "string" && /^[0-9a-f-]{36}$/.test(r.id) ? r.id : "";
+  const key = typeof r.key === "string" && r.key.trim() ? r.key.trim().slice(0, 1000) : "";
+  const name = typeof r.name === "string" ? r.name.replace(/\p{Cc}/gu, " ").trim().slice(0, 100) : "";
+  const source = r.source === "llm" ? "llm" : r.source === "tmdb" ? "tmdb" : null;
+  const members = Array.isArray(r.members)
+    ? r.members.map(sanitizeMember).filter((m): m is FranchiseMember => Boolean(m))
+    : [];
+  if (!id || !key || !name || !source || members.length < 2) return null;
+  const tmdbCollectionId = typeof r.tmdbCollectionId === "number" && Number.isSafeInteger(r.tmdbCollectionId) && r.tmdbCollectionId > 0
+    ? r.tmdbCollectionId : undefined;
+  const totalInCollection = typeof r.totalInCollection === "number" && Number.isSafeInteger(r.totalInCollection) && r.totalInCollection > 0
+    ? r.totalInCollection : undefined;
+  const order = r.order === "chronological" ? "chronological" : r.order === "release" ? "release" : undefined;
+  const reason = typeof r.reason === "string" ? r.reason.trim().slice(0, 200) : undefined;
+  return {
+    id,
+    key,
+    name,
+    source,
+    ...(tmdbCollectionId !== undefined ? { tmdbCollectionId } : {}),
+    ...(totalInCollection !== undefined ? { totalInCollection } : {}),
+    ...(order ? { order } : {}),
+    ...(reason ? { reason } : {}),
+    members,
+  };
+}
+
+// ---------- store ----------
+
+export class FranchiseReviewStore {
+  private data: FranchiseStoreData | null = null;
+
+  constructor(private readonly filePath: string = getFranchiseReviewPath()) {}
+
+  private load(): FranchiseStoreData {
+    if (this.data) return this.data;
+    const raw = readJsonFile<Partial<FranchiseStoreData>>(this.filePath);
+    const review = Array.isArray(raw?.review)
+      ? raw.review.map(sanitizeSuggestion).filter((item): item is FranchiseSuggestion => Boolean(item))
+      : [];
+    const dismissed = Array.isArray(raw?.dismissed)
+      ? [...new Set(raw.dismissed.filter((k): k is string => typeof k === "string" && k.length > 0 && k.length <= 1000))]
+      : [];
+    const applied: Record<string, number> = {};
+    if (raw?.applied && typeof raw.applied === "object" && !Array.isArray(raw.applied)) {
+      for (const [folderId, colId] of Object.entries(raw.applied)) {
+        if (/^[0-9a-f-]{36}$/.test(folderId) && typeof colId === "number" && Number.isSafeInteger(colId) && colId > 0) {
+          applied[folderId] = colId;
+        }
+      }
+    }
+    this.data = { version: 1, review, dismissed, applied };
+    return this.data;
+  }
+
+  private save(): void {
+    writeJsonAtomic(this.filePath, this.load(), { mode: 0o600 });
+  }
+
+  list(): FranchiseSuggestion[] {
+    return structuredClone(this.load().review);
+  }
+
+  get(id: string): FranchiseSuggestion | undefined {
+    const found = this.load().review.find((item) => item.id === id);
+    return found ? structuredClone(found) : undefined;
+  }
+
+  dismissedKeys(): Set<string> {
+    return new Set(this.load().dismissed);
+  }
+
+  replace(items: FranchiseSuggestion[]): void {
+    this.load().review = items;
+    this.save();
+  }
+
+  remove(id: string): boolean {
+    const data = this.load();
+    const next = data.review.filter((item) => item.id !== id);
+    if (next.length === data.review.length) return false;
+    data.review = next;
+    this.save();
+    return true;
+  }
+
+  dismiss(id: string): boolean {
+    const data = this.load();
+    const target = data.review.find((item) => item.id === id);
+    if (!target) return false;
+    if (!data.dismissed.includes(target.key)) {
+      data.dismissed.push(target.key);
+    }
+    data.review = data.review.filter((item) => item.id !== id);
+    this.save();
+    return true;
+  }
+
+  recordApplied(folderId: string, tmdbCollectionId: number): void {
+    const data = this.load();
+    if (!data.applied) data.applied = {};
+    data.applied[folderId] = tmdbCollectionId;
+    this.save();
+  }
+
+  appliedCollectionId(folderId: string): number | undefined {
+    const id = this.load().applied?.[folderId];
+    return typeof id === "number" && Number.isSafeInteger(id) && id > 0 ? id : undefined;
+  }
+}
+
+// ---------- detector ----------
+
+export class FranchiseDetector {
+  private scanState: FranchiseReviewState["scan"] = { running: false, done: 0, total: 0 };
+  private controller: AbortController | null = null;
+
+  constructor(private readonly deps: FranchiseDetectorDeps) {}
+
+  state(): FranchiseReviewState {
+    return {
+      scan: structuredClone(this.scanState),
+      review: this.deps.store().list(),
+    };
+  }
+
+  cancel(): void {
+    this.controller?.abort();
+  }
+
+  async scan(): Promise<FranchiseScanSummary> {
+    if (this.scanState.running) throw new Error("A franchise scan is already running.");
+    const controller = new AbortController();
+    this.controller = controller;
+    const { signal } = controller;
+
+    const movies = this.deps.movies();
+    const summary: FranchiseScanSummary = {
+      checked: 0,
+      found: 0,
+      tmdbGroups: 0,
+      llmGroups: 0,
+      llmUsed: false,
+      failed: 0,
+      cancelled: false,
+    };
+    this.scanState = { running: true, done: 0, total: movies.length };
+
+    try {
+      if (!this.deps.tmdb.hasKey()) {
+        throw new Error("A TMDB API key is required to detect franchises.");
+      }
+
+      const sem = new AsyncSemaphore(SCAN_CONCURRENCY);
+      interface ResolvedMovie extends FranchiseMovieInput {
+        tmdbId: number;
+        collection?: FranchiseCollectionInfo | null;
+      }
+      const resolved: ResolvedMovie[] = [];
+
+      await Promise.all(movies.map((movie) => sem.run(async () => {
+        if (signal.aborted) return;
+        this.scanState.current = movie.title;
+        try {
+          const tmdbId = await this.deps.tmdb.searchMovieTmdbId(movie.title, movie.year);
+          if (signal.aborted) return;
+          if (!tmdbId) {
+            summary.checked += 1;
+            return;
+          }
+          const collection = await this.deps.tmdb.getMovieCollection(tmdbId);
+          if (signal.aborted) return;
+          resolved.push({ ...movie, tmdbId, collection: collection ?? null });
+          summary.checked += 1;
+        } catch {
+          summary.failed += 1;
+        } finally {
+          this.scanState.done += 1;
+        }
+      })));
+
+      if (signal.aborted) {
+        summary.cancelled = true;
+        return summary;
+      }
+
+      // Deduplicate owned movies by tmdbId (keep the first copy for folder membership).
+      const byTmdbId = new Map<number, ResolvedMovie>();
+      for (const movie of resolved) {
+        if (!byTmdbId.has(movie.tmdbId)) byTmdbId.set(movie.tmdbId, movie);
+      }
+
+      // Layer 1: Exact TMDB collections.
+      const tmdbBuckets = new Map<number, { info: FranchiseCollectionInfo; members: FranchiseMember[] }>();
+      for (const movie of byTmdbId.values()) {
+        if (!movie.collection) continue;
+        let bucket = tmdbBuckets.get(movie.collection.id);
+        if (!bucket) {
+          bucket = { info: movie.collection, members: [] };
+          tmdbBuckets.set(movie.collection.id, bucket);
+        }
+        bucket.members.push({
+          path: movie.path,
+          tmdbId: movie.tmdbId,
+          title: movie.title,
+          ...(movie.year ? { year: movie.year } : {}),
+          ...(movie.posterUrl ? { posterUrl: movie.posterUrl } : {}),
+        });
+      }
+
+      const tmdbSuggestions: FranchiseSuggestion[] = [];
+      for (const bucket of tmdbBuckets.values()) {
+        if (bucket.members.length < 2) continue;
+        if (signal.aborted) break;
+        bucket.members.sort(compareMembers);
+        let totalInCollection: number | undefined;
+        try {
+          totalInCollection = await this.deps.tmdb.getCollectionPartCount(bucket.info.id);
+        } catch { /* Optional badge count. */ }
+        tmdbSuggestions.push({
+          id: randomUUID(),
+          key: `tmdb:${bucket.info.id}`,
+          name: cleanCollectionName(bucket.info.name),
+          source: "tmdb",
+          tmdbCollectionId: bucket.info.id,
+          ...(totalInCollection && totalInCollection >= bucket.members.length ? { totalInCollection } : {}),
+          order: "release",
+          members: bucket.members,
+        });
+      }
+
+      // Layer 2: Optional local Qwen universe grouping & name cleanup.
+      const finalSuggestions: FranchiseSuggestion[] = [];
+      const absorbedTmdbCollectionIds = new Set<number>();
+      let llmSuggestions: FranchiseSuggestion[] = [];
+
+      if (!signal.aborted && byTmdbId.size >= 2) {
+        try {
+          const client = this.deps.client();
+          const health = await client.health(signal);
+          if (health.llmReady) {
+            this.scanState.current = "Grouping universes with local LLM…";
+            const llmInput: LlmFranchiseMovieInput[] = [...byTmdbId.values()].map((m) => ({
+              tmdbId: m.tmdbId,
+              title: m.title,
+              ...(m.year ? { year: m.year } : {}),
+              ...(m.collection ? { collectionName: m.collection.name } : {}),
+            }));
+            const llmRes = await client.groupFranchisesWithLlm({ movies: llmInput, thinking: true }, signal);
+            summary.llmUsed = true;
+
+            for (const group of llmRes.groups) {
+              const members: FranchiseMember[] = [];
+              const seen = new Set<number>();
+              for (const tmdbId of group.tmdbIds) {
+                const movie = byTmdbId.get(tmdbId);
+                if (!movie || seen.has(tmdbId)) continue;
+                seen.add(tmdbId);
+                members.push({
+                  path: movie.path,
+                  tmdbId: movie.tmdbId,
+                  title: movie.title,
+                  ...(movie.year ? { year: movie.year } : {}),
+                  ...(movie.posterUrl ? { posterUrl: movie.posterUrl } : {}),
+                });
+              }
+              if (members.length < 2) continue;
+
+              // Find any TMDB collections whose members are all contained in this LLM group.
+              const memberIds = new Set(members.map((m) => m.tmdbId));
+              let matchedSingleCollection: FranchiseSuggestion | undefined;
+              let matchedCount = 0;
+              for (const tmdbGroup of tmdbSuggestions) {
+                if (tmdbGroup.members.every((m) => memberIds.has(m.tmdbId))) {
+                  absorbedTmdbCollectionIds.add(tmdbGroup.tmdbCollectionId!);
+                  matchedCount += 1;
+                  if (tmdbGroup.members.length === members.length) {
+                    matchedSingleCollection = tmdbGroup;
+                  }
+                }
+              }
+
+              // Keep chronological order from LLM when requested, otherwise release order.
+              if (group.order !== "chronological") {
+                members.sort(compareMembers);
+              }
+              const sortedKey = [...memberIds].sort((a, b) => a - b).join(",");
+              llmSuggestions.push({
+                id: randomUUID(),
+                key: matchedSingleCollection ? matchedSingleCollection.key : `llm:${sortedKey}`,
+                name: cleanCollectionName(group.name),
+                source: "llm",
+                ...(matchedCount === 1 && matchedSingleCollection?.tmdbCollectionId
+                  ? { tmdbCollectionId: matchedSingleCollection.tmdbCollectionId } : {}),
+                ...(matchedCount === 1 && matchedSingleCollection?.totalInCollection
+                  ? { totalInCollection: matchedSingleCollection.totalInCollection } : {}),
+                order: group.order ?? "release",
+                ...(group.reason ? { reason: group.reason } : {}),
+                members,
+              });
+            }
+          } else {
+            summary.llmNote = "TMDB collections only — local LLM is not ready.";
+          }
+        } catch (error) {
+          if (signal.aborted) {
+            summary.cancelled = true;
+            return summary;
+          }
+          if (error instanceof MediaAiError && error.kind === "rejected") {
+            summary.llmNote = "TMDB collections only — /group-franchises is not available on media-ai.";
+          } else {
+            summary.llmNote = "TMDB collections only — local LLM offline.";
+          }
+          llmSuggestions = [];
+          absorbedTmdbCollectionIds.clear();
+        }
+      }
+
+      if (signal.aborted) {
+        summary.cancelled = true;
+        return summary;
+      }
+
+      const dismissed = this.deps.store().dismissedKeys();
+      for (const s of llmSuggestions) {
+        if (!dismissed.has(s.key)) {
+          finalSuggestions.push(s);
+          summary.llmGroups += 1;
+        }
+      }
+      for (const s of tmdbSuggestions) {
+        if (s.tmdbCollectionId && absorbedTmdbCollectionIds.has(s.tmdbCollectionId)) continue;
+        if (!dismissed.has(s.key)) {
+          finalSuggestions.push(s);
+          summary.tmdbGroups += 1;
+        }
+      }
+
+      finalSuggestions.sort((a, b) => b.members.length - a.members.length || a.name.localeCompare(b.name));
+      summary.found = finalSuggestions.length;
+      this.deps.store().replace(finalSuggestions);
+      return summary;
+    } finally {
+      this.controller = null;
+      this.scanState = {
+        running: false,
+        done: this.scanState.done,
+        total: this.scanState.total,
+        summary,
+      };
+    }
+  }
+
+  apply(id: string): string {
+    const item = this.deps.store().get(id);
+    if (!item) throw new Error("This franchise suggestion no longer exists.");
+    const folderId = this.deps.createFolderWithMembers(item.name, item.members.map((m) => m.path));
+    if (item.tmdbCollectionId) this.deps.store().recordApplied(folderId, item.tmdbCollectionId);
+    this.deps.store().remove(id);
+    return folderId;
+  }
+
+  applyAll(): { created: number; failed: number; errors: string[] } {
+    const items = this.deps.store().list();
+    let created = 0;
+    let failed = 0;
+    const errors: string[] = [];
+    for (const item of items) {
+      try {
+        const folderId = this.deps.createFolderWithMembers(item.name, item.members.map((m) => m.path));
+        if (item.tmdbCollectionId) this.deps.store().recordApplied(folderId, item.tmdbCollectionId);
+        this.deps.store().remove(item.id);
+        created += 1;
+      } catch (error) {
+        failed += 1;
+        errors.push(error instanceof Error ? error.message : String(error));
+        // Cloud sync missing will fail identically for every remaining suggestion.
+        if (/cloud sync/i.test(errors[errors.length - 1])) break;
+      }
+    }
+    return { created, failed, errors };
+  }
+
+  private readonly collectionCache = new Map<number, { fetchedAt: number; details: FolderCollectionDetails | null }>();
+
+  /** Loads TMDB collection details (backdrop, overview, released parts in release order) for a folder. */
+  async getFolderCollection(folderId: string, folderPaths?: readonly string[]): Promise<FolderCollectionDetails | null> {
+    if (!this.deps.tmdb.hasKey() || !this.deps.tmdb.getCollectionDetails) return null;
+    let collectionId = this.deps.store().appliedCollectionId(folderId);
+
+    // Fallback for folders created before `applied` tracking existed: infer from member movies.
+    if (!collectionId && folderPaths?.length) {
+      const byPath = new Map(this.deps.movies().map((m) => [m.path, m]));
+      const counts = new Map<number, number>();
+      for (const p of folderPaths.slice(0, 6)) {
+        const movie = byPath.get(p);
+        if (!movie) continue;
+        try {
+          const tmdbId = await this.deps.tmdb.searchMovieTmdbId(movie.title, movie.year);
+          if (!tmdbId) continue;
+          const info = await this.deps.tmdb.getMovieCollection(tmdbId);
+          if (!info) continue;
+          const next = (counts.get(info.id) ?? 0) + 1;
+          counts.set(info.id, next);
+          if (next >= 2) {
+            collectionId = info.id;
+            break;
+          }
+        } catch { /* Best-effort lookup. */ }
+      }
+      if (!collectionId && counts.size === 1) {
+        collectionId = [...counts.keys()][0];
+      }
+      if (collectionId) {
+        this.deps.store().recordApplied(folderId, collectionId);
+      }
+    }
+
+    if (!collectionId) return null;
+    const cached = this.collectionCache.get(collectionId);
+    if (cached && Date.now() - cached.fetchedAt < 24 * 60 * 60 * 1000) return cached.details;
+    const details = await this.deps.tmdb.getCollectionDetails(collectionId).catch(() => null);
+    if (details) this.collectionCache.set(collectionId, { fetchedAt: Date.now(), details });
+    return details;
+  }
+
+  dismiss(id: string): boolean {
+    return this.deps.store().dismiss(id);
+  }
+}
+
+// ---------- default wiring ----------
+
+function collectLibraryMovies(): FranchiseMovieInput[] {
+  const driveFiles = getLibrarySnapshot().files;
+  const localFiles = getLocalLibraryItemsWithStatus();
+  const rawEntries: Array<{ path: string; name: string }> = [
+    ...driveFiles.map((f) => ({ path: f.Path, name: f.Name })),
+    ...localFiles.map((f) => ({ path: f.path, name: f.name })),
+  ];
+
+  const movies: FranchiseMovieInput[] = [];
+  const seen = new Set<string>();
+  for (const file of rawEntries) {
+    if (!isVideoItem(file.path) || isLumexTempPath(file.path) || seen.has(file.path)) continue;
+    const ov = getOverride(file.path);
+    if (resolveEpisode(file.path, ov?.media)) continue;
+    const { title, year, poster: ovPoster } = resolveDisplay(file.path, file.name);
+    if (!title) continue;
+    const posterEntry = getPosterEntry(makePosterKey(title, year));
+    const candidatePoster = ovPoster || posterEntry?.posterUrl || posterEntry?.url || "";
+    const posterUrl = /^https:\/\/image\.tmdb\.org\/t\/p\//.test(candidatePoster) ? candidatePoster : undefined;
+    seen.add(file.path);
+    movies.push({
+      path: file.path,
+      title,
+      year,
+      ...(posterUrl ? { posterUrl } : {}),
+    });
+  }
+  return movies;
+}
+
+const defaultTmdb: FranchiseTmdbApi = {
+  hasKey: () => Boolean(TMDB_API_KEY),
+  async searchMovieTmdbId(title: string, year: string): Promise<number | null> {
+    const key = tmdbIdCacheKey(title, year);
+    const cached = readCachedTmdbId(key, { allowStale: false });
+    if (cached.hit) return cached.tmdbId;
+    const params: Record<string, string> = { query: title, language: "en-US", include_adult: "false" };
+    if (/^\d{4}$/.test(year)) params.year = year;
+    const data = await getTmdbJson("search/movie", params);
+    const matches = bestMovieTitleMatches(tmdbRecords(data.results), title, (entry) => [entry.title, entry.original_title]);
+    const best = matches[0];
+    const id = best && typeof best.id === "number" && Number.isSafeInteger(best.id) && best.id > 0 ? best.id : null;
+    writeCachedTmdbId(key, id);
+    return id;
+  },
+  async getMovieCollection(tmdbId: number): Promise<FranchiseCollectionInfo | null | undefined> {
+    const cached = readCachedSimilar(tmdbId, { allowStale: true });
+    if (cached && cached.collectionInfo !== undefined) return cached.collectionInfo;
+    const data = await getTmdbJson(`movie/${tmdbId}`, { language: "en-US" });
+    const raw = data.belongs_to_collection as { id?: unknown; name?: unknown } | null | undefined;
+    const id = typeof raw?.id === "number" && Number.isSafeInteger(raw.id) && raw.id > 0 ? raw.id : 0;
+    const name = typeof raw?.name === "string" ? raw.name.replace(/\p{Cc}/gu, " ").replace(/\s+/g, " ").trim().slice(0, 200) : "";
+    return id && name ? { id, name } : null;
+  },
+  async getCollectionPartCount(collectionId: number): Promise<number | undefined> {
+    const data = await getTmdbJson(`collection/${collectionId}`, { language: "en-US" });
+    const now = Date.now();
+    const parts = tmdbRecords(data.parts).filter((part) => {
+      if (part.adult === true) return false;
+      const release = typeof part.release_date === "string" ? part.release_date : "";
+      if (!release) return false;
+      const time = Date.parse(release);
+      return Number.isFinite(time) && time <= now;
+    });
+    return parts.length || undefined;
+  },
+  async getCollectionDetails(collectionId: number): Promise<FolderCollectionDetails | null> {
+    const data = await getTmdbJson(`collection/${collectionId}`, { language: "en-US" });
+    const name = typeof data.name === "string" ? cleanCollectionName(data.name) : "";
+    if (!name) return null;
+    const overview = typeof data.overview === "string" ? data.overview.trim().slice(0, 1000) : "";
+    const backdropPath = tmdbImagePath(data.backdrop_path) ? data.backdrop_path : "";
+    const now = Date.now();
+    const parts: FolderCollectionPart[] = tmdbRecords(data.parts)
+      .filter((part) => {
+        if (part.adult === true) return false;
+        const release = typeof part.release_date === "string" ? part.release_date : "";
+        if (!release) return false;
+        const time = Date.parse(release);
+        return Number.isFinite(time) && time <= now;
+      })
+      .map((part) => {
+        const id = typeof part.id === "number" && Number.isSafeInteger(part.id) && part.id > 0 ? part.id : 0;
+        const title = typeof part.title === "string" ? part.title.trim() : "";
+        const releaseDate = typeof part.release_date === "string" ? part.release_date : "";
+        const year = /^\d{4}/.test(releaseDate) ? releaseDate.slice(0, 4) : "";
+        const posterPath = tmdbImagePath(part.poster_path) ? part.poster_path : "";
+        const partBackdrop = tmdbImagePath(part.backdrop_path) ? part.backdrop_path : "";
+        if (!id || !title) return null;
+        return {
+          tmdbId: id,
+          title,
+          ...(typeof part.original_title === "string" && part.original_title.trim() ? { originalTitle: part.original_title.trim() } : {}),
+          year,
+          ...(releaseDate ? { releaseDate } : {}),
+          ...(posterPath ? { posterUrl: `https://image.tmdb.org/t/p/w342${posterPath}` } : {}),
+          ...(partBackdrop ? { backdropUrl: `https://image.tmdb.org/t/p/w780${partBackdrop}` } : {}),
+          ...(typeof part.overview === "string" && part.overview.trim() ? { overview: part.overview.trim().slice(0, 1200) } : {}),
+          ...(typeof part.vote_average === "number" && Number.isFinite(part.vote_average) ? { voteAverage: part.vote_average } : {}),
+        };
+      })
+      .filter((p): p is FolderCollectionPart => Boolean(p))
+      .sort((a, b) => (a.releaseDate || a.year || "9999").localeCompare(b.releaseDate || b.year || "9999") || a.title.localeCompare(b.title));
+
+    // Fall back to the first part's backdrop when TMDB omits the collection backdrop.
+    const resolvedBackdrop = backdropPath
+      ? `https://image.tmdb.org/t/p/w1280${backdropPath}`
+      : parts.find((p) => p.backdropUrl)?.backdropUrl;
+
+    return {
+      tmdbCollectionId: collectionId,
+      name,
+      ...(overview ? { overview } : {}),
+      ...(resolvedBackdrop ? { backdropUrl: resolvedBackdrop } : {}),
+      parts,
+    };
+  },
+};
+
+// Reference helper for default path building.
+void getFolders;
+
+let singleton: FranchiseDetector | null = null;
+let storeSingleton: FranchiseReviewStore | null = null;
+
+export function getFranchiseDetector(): FranchiseDetector {
+  if (!singleton) {
+    storeSingleton = new FranchiseReviewStore();
+    singleton = new FranchiseDetector({
+      store: () => storeSingleton!,
+      movies: collectLibraryMovies,
+      tmdb: defaultTmdb,
+      client: () => createMediaAiClient(),
+      createFolderWithMembers(name: string, paths: string[]): string {
+        const folderId = createFolder(name);
+        for (const p of paths) {
+          setFolderMembership(folderId, p, true);
+        }
+        return folderId;
+      },
+    });
+  }
+  return singleton;
+}

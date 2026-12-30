@@ -611,8 +611,73 @@ function renderFolders(now) {
   moreWrap.hidden = archivedCount === 0;
   moreItems.hidden = !sidebarMoreExpanded;
   moreToggle.setAttribute("aria-expanded", String(sidebarMoreExpanded));
-  $("folderToolbar").hidden = !activeFolder;
+  $("folderToolbar").hidden = true;
   $("activeFolderName").textContent = activeFolder ? movieFolders[activeFolder].name : "";
+}
+
+const folderCollectionCache = new Map();
+function ensureFolderCollection(folderId) {
+  if (!folderId || typeof lumex.getFolderCollection !== "function") return null;
+  const cached = folderCollectionCache.get(folderId);
+  if (cached) return cached.data || null;
+  folderCollectionCache.set(folderId, { loading: true, data: null });
+  lumex.getFolderCollection(folderId)
+    .then((data) => {
+      folderCollectionCache.set(folderId, { loading: false, data: data || null });
+      if (activeFolder === folderId && data) renderMovies({ keepContextMenu: true });
+    })
+    .catch(() => {
+      folderCollectionCache.set(folderId, { loading: false, data: null });
+    });
+  return null;
+}
+
+function normalizeMatchTitle(raw) {
+  return String(raw || "")
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function findCollectionPartIndex(movie, parts) {
+  if (!parts?.length) return -1;
+  const title = normalizeMatchTitle(movie.originalTitle || movie._parsed?.title || movie.name);
+  const altTitle = normalizeMatchTitle(movie._parsed?.title || "");
+  const year = String(movie._parsed?.year || "");
+  let idx = parts.findIndex((p) => {
+    const pt = normalizeMatchTitle(p.title);
+    const po = normalizeMatchTitle(p.originalTitle);
+    const sameTitle = (title && (title === pt || title === po)) || (altTitle && (altTitle === pt || altTitle === po));
+    return sameTitle && (!year || !p.year || year === p.year);
+  });
+  if (idx === -1) {
+    idx = parts.findIndex((p) => {
+      const pt = normalizeMatchTitle(p.title);
+      const po = normalizeMatchTitle(p.originalTitle);
+      return (title && (title === pt || title === po)) || (altTitle && (altTitle === pt || altTitle === po));
+    });
+  }
+  return idx;
+}
+
+function folderMissingCardHtml(part) {
+  const poster = safeImageUrl(part.posterUrl);
+  const title = escapeHtml(part.title);
+  const year = part.year ? escapeHtml(part.year) : "";
+  const aria = escapeHtml(`${part.title}${part.year ? ` (${part.year})` : ""}, not in your library`);
+  return `
+    <div class="movie-card is-missing" data-missing-tmdb-id="${part.tmdbId}" role="button" tabindex="0" aria-label="${aria}">
+      <div class="card-poster">
+        ${poster ? `<img class="poster-img${imageLoadedClass(poster)}" src="${escapeHtml(poster)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" />` : `<div class="poster-fallback"><span>${title}</span></div>`}
+        <span class="card-pill missing">Missing</span>
+      </div>
+      <div class="card-info">
+        <div class="card-title">${title}</div>
+        ${year ? `<div class="card-meta">${year}</div>` : ""}
+      </div>
+    </div>`;
 }
 
 /* Library folder dialogs (app/folder-dialogs.js) */
@@ -864,12 +929,27 @@ function getFilteredMovies(now) {
     return q.split(/\s+/).every((tok) => hay.includes(tok));
   });
 
+  const folderParts = activeFolder ? (ensureFolderCollection(activeFolder)?.parts || null) : null;
   filtered.sort((a, b) => {
     if (a.isVideo !== b.isVideo) return a.isVideo ? -1 : 1;
     if (activeFilter === "recent") {
       return Date.parse(b.modTime) - Date.parse(a.modTime);
     }
     if (activeFilter === "continue") return (b._continueAt || "").localeCompare(a._continueAt || "");
+    // Folders / franchises always default to standard release order.
+    if (activeFolder) {
+      if (folderParts?.length) {
+        const ai = findCollectionPartIndex(a, folderParts);
+        const bi = findCollectionPartIndex(b, folderParts);
+        if (ai !== -1 && bi !== -1 && ai !== bi) return ai - bi;
+        if (ai !== -1 && bi === -1) return -1;
+        if (ai === -1 && bi !== -1) return 1;
+      }
+      const ay = Number(a._parsed?.year) || Number.POSITIVE_INFINITY;
+      const by = Number(b._parsed?.year) || Number.POSITIVE_INFINITY;
+      if (ay !== by) return ay - by;
+      return titleCollator.compare(a.originalTitle || a._parsed.title, b.originalTitle || b._parsed.title);
+    }
     if (sortBy === "watched") {
       return ((b.progress && b.progress.lastPlayedAt) || "").localeCompare((a.progress && a.progress.lastPlayedAt) || "");
     }
@@ -1812,6 +1892,101 @@ function renderMovies(opts = {}) {
   }
 
   list.classList.remove("is-home");
+  // Folder / franchise page: quiet hero with backdrop, overview, standard release order, and greyed-out missing parts.
+  if (activeFolder && !hasSearch) {
+    const folder = movieFolders[activeFolder];
+    const collection = ensureFolderCollection(activeFolder);
+    const parts = collection?.parts || [];
+    const filtered = getFilteredMovies(now);
+    const matchedPartIndices = new Set();
+    const cards = [];
+
+    const ownedWithOrder = filtered.map((m, idx) => {
+      const partIdx = findCollectionPartIndex(m, parts);
+      if (partIdx !== -1) matchedPartIndices.add(partIdx);
+      return {
+        sortKey: partIdx !== -1 ? partIdx : parts.length + idx,
+        html: renderMovieCard(m, idx),
+      };
+    });
+    const missingCards = [];
+    for (let i = 0; i < parts.length; i += 1) {
+      if (matchedPartIndices.has(i)) continue;
+      missingCards.push({ sortKey: i, html: folderMissingCardHtml(parts[i]) });
+    }
+    const orderedCards = [...ownedWithOrder, ...missingCards]
+      .sort((a, b) => a.sortKey - b.sortKey)
+      .map((entry) => entry.html);
+
+    window._renderedMovies = filtered;
+    renderMoviePage();
+    updateStatsBar(filtered.length);
+    if (selectedIdx >= filtered.length) selectedIdx = filtered.length - 1;
+
+    topStrip.hidden = true;
+    filterWrap.hidden = true;
+    list.classList.add("is-show-page");
+
+    const backdrop = safeImageUrl(
+      collection?.backdropUrl
+      || filtered.find((m) => m.backdropUrl)?.backdropUrl
+      || "",
+    );
+    const years = [
+      ...filtered.map((m) => Number(m._parsed?.year)).filter(Boolean),
+      ...parts.map((p) => Number(p.year)).filter(Boolean),
+    ].sort((a, b) => a - b);
+    const span = years.length >= 2 && years[0] !== years[years.length - 1]
+      ? `${years[0]}–${years[years.length - 1]}`
+      : years[0] ? String(years[0]) : "";
+    const countText = parts.length > filtered.length
+      ? `${filtered.length} of ${parts.length} movies`
+      : `${filtered.length} ${filtered.length === 1 ? "movie" : "movies"}`;
+    const facts = [countText, span].filter(Boolean).join(" · ");
+    const overview = collection?.overview || "";
+    const folderTitle = folder?.name || collection?.name || "Folder";
+
+    const actionsHtml = `
+      <button class="folder-hero-action" type="button" data-folder-action="add-movies">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        <span>Add / remove</span>
+      </button>
+      <button class="folder-hero-action" type="button" data-folder-action="set-show" title="Treat this folder's files as episodes of one TV show">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="14" x="2" y="6" rx="2"/><path d="m8 2 4 4 4-4"/></svg>
+        <span>Set as TV show</span>
+      </button>
+      <button class="folder-hero-action" type="button" data-folder-action="rename">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>
+        <span>Rename</span>
+      </button>
+      <button class="folder-hero-action is-danger" type="button" data-folder-action="delete">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+        <span>Delete</span>
+      </button>`;
+
+    const bodyHtml = orderedCards.length
+      ? `<div class="home-grid folder-grid">${orderedCards.join("")}</div>`
+      : `<div class="empty"><div class="empty-icon">${ICONS.film}</div><strong>This folder is empty</strong><span>Use Add / remove above to choose movies from your library.</span></div>`;
+
+    const markup = `
+      <section class="show-page folder-page" aria-labelledby="folderPageTitle">
+        <div class="show-hero${backdrop ? "" : " is-plain"}">
+          ${backdrop ? `<div class="show-hero-art" aria-hidden="true"><img class="${imageLoadedClass(backdrop).trim()}" src="${escapeHtml(backdrop)}" alt="" decoding="async" referrerpolicy="no-referrer" /></div>` : ""}
+          <div class="show-hero-info">
+            <h2 class="show-title" id="folderPageTitle" tabindex="-1">${escapeHtml(folderTitle)}</h2>
+            ${facts ? `<p class="movie-page-facts">${escapeHtml(facts)}</p>` : ""}
+            ${overview ? `<p class="show-overview">${escapeHtml(overview)}</p>` : ""}
+            <div class="folder-hero-actions">${actionsHtml}</div>
+          </div>
+        </div>
+        ${bodyHtml}
+      </section>`;
+
+    libraryCommit = null;
+    setHtmlIfChanged(list, markup);
+    return;
+  }
+
   // The Continue Watching page uses the same landscape cards as the Home shelf.
   const isContinuePage = !activeFolder && activeFilter === "continue";
   list.classList.toggle("is-continue-page", isContinuePage);
@@ -2498,9 +2673,51 @@ function updateSearchControls() {
   $("searchKbd").style.display = hasText ? "none" : "";
 }
 
-$("movieList").addEventListener("keydown", (e) => { LumexShows.handleListKeydown(e); }, true);
+$("movieList").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" || e.key === " ") {
+    const missingCard = e.target.closest?.(".movie-card.is-missing[data-missing-tmdb-id]");
+    if (missingCard) {
+      e.preventDefault();
+      missingCard.click();
+      return;
+    }
+  }
+  LumexShows.handleListKeydown(e);
+}, true);
 $("movieList").addEventListener("click", (e) => {
   if (LumexShows.handleListClick(e)) return;
+  const folderBtn = e.target.closest("button[data-folder-action]");
+  if (folderBtn) {
+    const targetMap = {
+      "add-movies": "folderAddMoviesBtn",
+      "set-show": "folderShowBtn",
+      rename: "folderRenameBtn",
+      delete: "folderDeleteBtn",
+    };
+    const targetId = targetMap[folderBtn.dataset.folderAction];
+    if (targetId) $(targetId)?.click();
+    return;
+  }
+  const missingCard = e.target.closest(".movie-card.is-missing[data-missing-tmdb-id]");
+  if (missingCard && activeFolder) {
+    const tmdbId = Number(missingCard.dataset.missingTmdbId);
+    const part = folderCollectionCache.get(activeFolder)?.data?.parts?.find((p) => p.tmdbId === tmdbId);
+    if (part) {
+      openDiscoverMoviePage({
+        id: part.tmdbId,
+        tmdbId: part.tmdbId,
+        kind: "movie",
+        title: part.title,
+        originalTitle: part.originalTitle || part.title,
+        year: part.year || "",
+        posterUrl: part.posterUrl || "",
+        backdropUrl: part.backdropUrl || "",
+        overview: part.overview || "",
+        voteAverage: part.voteAverage || 0,
+      });
+    }
+    return;
+  }
   const scrollBtn = e.target.closest("button[data-row-scroll]");
   if (scrollBtn) {
     scrollRowStrip(scrollBtn);

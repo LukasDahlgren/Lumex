@@ -8,6 +8,7 @@
 const DECISIONS = [["original", "Original"], ["en", "English"], ["sv", "Swedish"], ["da", "Danish"], ["delete", "Delete"]];
 const IDLE_HINT = "Checks every cloud movie. Nothing changes until you choose to trim.";
 const TITLE_IDLE_HINT = "Standardizes messy filenames on Drive using TMDB and the local LLM, then clears manual overrides. Nothing changes until you confirm.";
+const FRANCHISE_IDLE_HINT = "Finds movie collections from TMDB (and shared universes via the local LLM when online) and suggests folders. Nothing changes until you confirm.";
 
 const count = (number, one, many = `${one}s`) => `${number} ${number === 1 ? one : many}`;
 const percent = (prob) => `${Math.round(prob * 100)}%`;
@@ -36,6 +37,12 @@ function describeTitleScan(scan) {
   return scan.summary.cancelled ? `Stopped after ${count(scan.summary.checked, "file")}.` : `Checked ${count(scan.summary.checked, "file")}.`;
 }
 
+function describeFranchiseScan(scan) {
+  if (scan.running) return `${scan.done} of ${scan.total}${scan.current ? ` · ${scan.current}` : ""}`;
+  if (!scan.summary) return FRANCHISE_IDLE_HINT;
+  return scan.summary.cancelled ? `Stopped after ${count(scan.summary.checked, "movie")}.` : `Checked ${count(scan.summary.checked, "movie")}.`;
+}
+
 function formatSuggestionLabel(cand, extra) {
   const ep = cand.kind === "tv" && extra?.season && extra?.episode
     ? ` · S${String(extra.season).padStart(2, "0")}E${String(extra.episode).padStart(2, "0")}` : "";
@@ -61,9 +68,14 @@ function init({ $, lumex, showToast }) {
   let readyKey = "";
   let summaryKey = "";
   let titleSummaryKey = "";
+  let franchiseSummaryKey = "";
+  let franchiseListKey = "";
   let running = false;
   let titleRunning = false;
   let titleApplying = false;
+  let franchiseRunning = false;
+  let franchiseApplying = false;
+  const busyFranchiseIds = new Set();
   let timer;
   let turn = 0;
 
@@ -660,7 +672,100 @@ function init({ $, lumex, showToast }) {
     $("titlePickerSearch")?.focus();
   }
 
-  function render({ scan, review, ready, subtitles }, titleState) {
+  function renderFranchises(franchiseState) {
+    const scanBtn = $("franchiseScanBtn");
+    if (!scanBtn || !franchiseState) return;
+    const { scan, review = [] } = franchiseState;
+    franchiseRunning = Boolean(scan?.running);
+    setText($("franchiseScanTitle"), franchiseRunning ? "Scanning franchises" : "Detect franchises");
+    setText($("franchiseScanHint"), describeFranchiseScan(scan));
+    setText(scanBtn, franchiseRunning ? "Stop" : scan.summary ? "Scan again" : "Scan franchises");
+    if ($("franchiseScanProgressRow")) $("franchiseScanProgressRow").hidden = !franchiseRunning;
+    if ($("franchiseScanProgress")) {
+      $("franchiseScanProgress").max = Math.max(1, scan.total);
+      $("franchiseScanProgress").value = scan.done;
+    }
+
+    const summary = franchiseRunning ? undefined : scan.summary;
+    const sKey = JSON.stringify(summary ?? null);
+    if (sKey !== franchiseSummaryKey) {
+      franchiseSummaryKey = sKey;
+      const row = $("franchiseSummaryRow");
+      const box = $("franchiseSummary");
+      if (row) row.hidden = !summary;
+      if (box && summary) {
+        const line = (strong, rest) => {
+          const node = make("div");
+          node.append(make("strong", "", strong), rest ? ` ${rest}` : "");
+          return node;
+        };
+        const parts = [`${count(summary.found, "franchise")} found`];
+        if (summary.llmUsed) parts.push(`${summary.tmdbGroups} TMDB · ${summary.llmGroups} via Qwen`);
+        if (summary.failed) parts.push(`${summary.failed} failed`);
+        box.replaceChildren(
+          line(parts.join(" · ")),
+          ...(summary.llmNote ? [line(summary.llmNote)] : []),
+        );
+      }
+    }
+
+    const applyAllRow = $("franchiseApplyAllRow");
+    if (applyAllRow) {
+      applyAllRow.hidden = !review.length;
+      setText($("franchiseApplyAllTitle"), `${count(review.length, "franchise")} ready to group`);
+      if ($("franchiseApplyAllBtn")) $("franchiseApplyAllBtn").disabled = franchiseApplying || franchiseRunning;
+    }
+
+    const listEl = $("franchiseReviewList");
+    if (!listEl) return;
+    const lKey = JSON.stringify([review, [...busyFranchiseIds], franchiseApplying]);
+    if (lKey === franchiseListKey) return;
+    franchiseListKey = lKey;
+    listEl.hidden = !review.length;
+    if (!review.length) {
+      listEl.replaceChildren();
+      return;
+    }
+    listEl.replaceChildren(...review.map((item) => {
+      const row = make("div", "track-ready-movie");
+      const text = make("span", "settings-check-text");
+      const badge = item.totalInCollection
+        ? `${item.members.length} of ${item.totalInCollection} in library`
+        : count(item.members.length, "movie");
+      const sourceLabel = item.source === "llm" ? "Qwen" : "TMDB";
+      const orderLabel = item.order === "chronological" ? " · Chronological order" : "";
+      const memberTitles = item.members.map((m) => m.year ? `${m.title} (${m.year})` : m.title).join(", ");
+      text.append(
+        make("strong", "", item.name),
+        make("span", "folder-hint", `${badge} · ${sourceLabel}${orderLabel}`),
+        make("span", "folder-hint", memberTitles),
+        ...(item.reason ? [make("span", "folder-hint", item.reason)] : []),
+      );
+      const actions = make("div", "track-buttons");
+      const busy = busyFranchiseIds.has(item.id) || franchiseApplying;
+      const createBtn = button("btn btn-primary", busyFranchiseIds.has(item.id) ? "Creating…" : "Create folder", async () => {
+        if (busyFranchiseIds.has(item.id) || franchiseApplying) return;
+        busyFranchiseIds.add(item.id);
+        franchiseListKey = "";
+        renderFranchises(franchiseState);
+        try {
+          await send(() => lumex.applyFranchise(item.id), () => `Created folder "${item.name}"`);
+        } finally {
+          busyFranchiseIds.delete(item.id);
+          franchiseListKey = "";
+        }
+      });
+      createBtn.disabled = busy;
+      const dismissBtn = button("btn btn-ghost", "Dismiss", () =>
+        send(() => lumex.dismissFranchise(item.id), () => `Dismissed ${item.name}`));
+      dismissBtn.disabled = busy;
+      actions.append(createBtn, dismissBtn);
+      row.append(text, actions);
+      return row;
+    }));
+  }
+
+  function render({ scan, review, ready, subtitles }, titleState, franchiseState) {
     lastRenderState = { scan, review, ready, subtitles };
     lastTitleState = titleState;
     running = scan.running;
@@ -672,6 +777,7 @@ function init({ $, lumex, showToast }) {
     $("trackScanProgress").value = scan.done;
     renderSummary(running ? undefined : scan.summary);
     renderTitles(titleState);
+    renderFranchises(franchiseState);
     renderReview(review, subtitles.review, titleState?.review ?? []);
     renderSubtitles(subtitles);
     renderReady(ready);
@@ -684,16 +790,18 @@ function init({ $, lumex, showToast }) {
     const mine = ++turn;
     let state;
     let titleState;
+    let franchiseState;
     try {
-      [state, titleState] = await Promise.all([
+      [state, titleState, franchiseState] = await Promise.all([
         lumex.getTrackReview(),
         typeof lumex.getTitleReview === "function" ? lumex.getTitleReview().catch(() => undefined) : Promise.resolve(undefined),
+        typeof lumex.getFranchiseReview === "function" ? lumex.getFranchiseReview().catch(() => undefined) : Promise.resolve(undefined),
       ]);
     } catch { /* The next refresh tries again. */ }
     // A newer refresh has the newer answers.
     if (mine !== turn) return;
-    if (state) render(state, titleState);
-    if (visible()) timer = setTimeout(refresh, titleApplying ? 500 : running || titleRunning ? 1000 : 3000);
+    if (state) render(state, titleState, franchiseState);
+    if (visible()) timer = setTimeout(refresh, titleApplying || franchiseApplying ? 500 : running || titleRunning || franchiseRunning ? 1000 : 3000);
   }
 
   $("trackScanBtn").addEventListener("click", () => void send(() => running ? lumex.cancelTrackScan() : lumex.scanTracks()));
@@ -743,6 +851,31 @@ function init({ $, lumex, showToast }) {
           ? `Renamed ${count(applied, "file")} (${failed} failed)`
           : `Renamed ${count(applied, "file")}`,
       );
+    });
+  }
+  if ($("franchiseScanBtn") && typeof lumex.scanFranchises === "function") {
+    $("franchiseScanBtn").addEventListener("click", () =>
+      void send(() => franchiseRunning ? lumex.cancelFranchiseScan() : lumex.scanFranchises()));
+  }
+  if ($("franchiseApplyAllBtn") && typeof lumex.applyAllFranchises === "function") {
+    $("franchiseApplyAllBtn").addEventListener("click", async () => {
+      const btn = $("franchiseApplyAllBtn");
+      if (btn.disabled || franchiseApplying) return;
+      franchiseApplying = true;
+      btn.disabled = true;
+      setText(btn, "Creating…");
+      try {
+        await send(
+          () => lumex.applyAllFranchises(),
+          ({ created, failed }) => failed
+            ? `Created ${count(created, "folder")} (${failed} failed)`
+            : `Created ${count(created, "folder")}`,
+        );
+      } finally {
+        franchiseApplying = false;
+        franchiseListKey = "";
+        setText(btn, "Create all folders");
+      }
     });
   }
   confirmFirst($("trackCleanReadyBtn"), "", () => send(() => lumex.cleanReadyTracks(),

@@ -880,6 +880,29 @@
               <div class="settings-card-row" id="titleApplyProgressRow" hidden>
                 <progress class="track-progress" id="titleApplyProgress" max="1" value="0" aria-label="Rename progress"></progress>
               </div>
+              <div class="settings-card-row setup-settings-row">
+                <span class="settings-check-text">
+                  <strong id="franchiseScanTitle">Detect franchises</strong>
+                  <span class="folder-hint" id="franchiseScanHint" role="status" aria-live="polite">Finds movie collections from TMDB (and shared universes via the local LLM when online) and suggests folders. Nothing changes until you confirm.</span>
+                </span>
+                <div class="track-buttons">
+                  <button class="btn" id="franchiseScanBtn" type="button">Scan franchises</button>
+                </div>
+              </div>
+              <div class="settings-card-row" id="franchiseScanProgressRow" hidden>
+                <progress class="track-progress" id="franchiseScanProgress" max="1" value="0" aria-label="Franchise scan progress"></progress>
+              </div>
+              <div class="settings-card-row" id="franchiseSummaryRow" hidden>
+                <div class="track-summary" id="franchiseSummary"></div>
+              </div>
+              <div class="settings-card-row setup-settings-row" id="franchiseApplyAllRow" hidden>
+                <span class="settings-check-text">
+                  <strong id="franchiseApplyAllTitle"></strong>
+                  <span class="folder-hint">Creates movie folders for each detected franchise.</span>
+                </span>
+                <button class="btn btn-primary" id="franchiseApplyAllBtn" type="button">Create all folders</button>
+              </div>
+              <div class="track-ready-list" id="franchiseReviewList" hidden></div>
             </div>
           </div>
           <div class="settings-group">

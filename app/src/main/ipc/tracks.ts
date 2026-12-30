@@ -1,6 +1,8 @@
-import type { MediaAiStatus, TitleReviewState, TrackDecision, TrackReviewState } from "../../shared/types";
+import type { FranchiseReviewState, MediaAiStatus, MovieFolders, TitleReviewState, TrackDecision, TrackReviewState } from "../../shared/types";
 import { createMediaAiClient, getMediaAiAddress, setMediaAiUrl } from "../media-ai-client";
 import { diagnosticLog } from "../diagnostic-log";
+import { getFolders } from "../folders";
+import { getFranchiseDetector } from "../franchise-detector";
 import { getTitleFixer } from "../title-fixer";
 import { getTrackLibrary } from "../track-library";
 import { getTrackReviews } from "../track-service";
@@ -157,4 +159,51 @@ export function registerTracksIpcHandlers({ handleTrusted }: IpcContext): void {
   });
   handleTrusted("lumex:dismissTitleReview", (_event, id: unknown): Result =>
     isId(id) && getTitleFixer().dismiss(id) ? { ok: true } : { ok: false, error: "This title suggestion no longer exists." });
+
+  // Automatic franchise & universe detection (TMDB collections + optional local LLM).
+  handleTrusted("lumex:getFranchiseReview", (): FranchiseReviewState => getFranchiseDetector().state());
+  handleTrusted("lumex:scanFranchises", (): Promise<Result> => new Promise((resolve) => {
+    try {
+      const scan = getFranchiseDetector().scan();
+      scan.catch((error: unknown) => {
+        diagnosticLog("app", `Franchise scan stopped: ${errorMessage(error)}`);
+        resolve({ ok: false, error: errorMessage(error) });
+      });
+      setImmediate(() => resolve({ ok: true }));
+    } catch (error) {
+      resolve({ ok: false, error: errorMessage(error) });
+    }
+  }));
+  handleTrusted("lumex:cancelFranchiseScan", (): Result => attempt(() => getFranchiseDetector().cancel()));
+  handleTrusted("lumex:applyFranchise", (_event, id: unknown): Result & { folderId?: string; folders?: MovieFolders } => {
+    try {
+      if (!isId(id)) throw new Error("This franchise suggestion no longer exists.");
+      const folderId = getFranchiseDetector().apply(id);
+      return { ok: true, folderId, folders: getFolders() };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
+    }
+  });
+  handleTrusted("lumex:applyAllFranchises", (): Result & { created: number; failed?: number; folders?: MovieFolders } => {
+    try {
+      const { created, failed, errors } = getFranchiseDetector().applyAll();
+      return {
+        ok: failed === 0 || created > 0,
+        created,
+        ...(failed ? { failed } : {}),
+        folders: getFolders(),
+        ...(errors.length ? { error: errors.slice(0, 3).join("; ") } : {}),
+      };
+    } catch (error) {
+      return { ok: false, created: 0, error: errorMessage(error) };
+    }
+  });
+  handleTrusted("lumex:dismissFranchise", (_event, id: unknown): Result =>
+    isId(id) && getFranchiseDetector().dismiss(id) ? { ok: true } : { ok: false, error: "This franchise suggestion no longer exists." });
+  handleTrusted("lumex:getFolderCollection", async (_event, folderId: unknown) => {
+    if (!isId(folderId)) return null;
+    const folder = getFolders()[folderId];
+    if (!folder) return null;
+    return getFranchiseDetector().getFolderCollection(folderId, folder.paths);
+  });
 }

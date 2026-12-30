@@ -3615,6 +3615,49 @@ body.keyboard-nav .download-dialog :is(input, select):focus-visible { background
 .folder-dialog :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .folder-toolbar[hidden], .folder-create-row[hidden], .folder-choice[hidden], #folderNameField[hidden] { display: none; }
 
+.folder-page .folder-grid { margin-top: 16px; }
+.folder-hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  margin-top: 12px;
+}
+.folder-hero-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  margin-left: -8px;
+  border: 0;
+  border-radius: var(--pop-control-radius);
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12px;
+  cursor: default;
+  transition: color 120ms ease, background 120ms ease;
+}
+.folder-hero-action:hover,
+body.keyboard-nav .folder-hero-action:focus-visible {
+  color: var(--text);
+  background: var(--surface-hover);
+}
+.folder-hero-action.is-danger:hover,
+body.keyboard-nav .folder-hero-action.is-danger:focus-visible {
+  color: var(--red);
+}
+.movie-card.is-missing .card-poster img {
+  filter: grayscale(0.75) brightness(0.45);
+  transition: filter 160ms ease;
+}
+.movie-card.is-missing:hover .card-poster img,
+body.keyboard-nav .movie-card.is-missing:focus-visible .card-poster img {
+  filter: grayscale(0.15) brightness(0.85);
+}
+.movie-card.is-missing .card-title { color: var(--text-2); }
+.movie-card.is-missing .card-meta { color: var(--muted); }
+
 .modal-backdrop {
   position: fixed;
   inset: 0;

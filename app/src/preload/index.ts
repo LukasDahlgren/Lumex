@@ -215,6 +215,13 @@ const api: LumexBridge = {
   applyTitleReview: (id: string, tmdbId?: number) => ipcRenderer.invoke("lumex:applyTitleReview", id, tmdbId),
   applyAllVerifiedTitles: () => ipcRenderer.invoke("lumex:applyAllVerifiedTitles"),
   dismissTitleReview: (id: string) => ipcRenderer.invoke("lumex:dismissTitleReview", id),
+  getFranchiseReview: () => ipcRenderer.invoke("lumex:getFranchiseReview"),
+  scanFranchises: () => ipcRenderer.invoke("lumex:scanFranchises"),
+  cancelFranchiseScan: () => ipcRenderer.invoke("lumex:cancelFranchiseScan"),
+  applyFranchise: (id: string) => ipcRenderer.invoke("lumex:applyFranchise", id),
+  applyAllFranchises: () => ipcRenderer.invoke("lumex:applyAllFranchises"),
+  dismissFranchise: (id: string) => ipcRenderer.invoke("lumex:dismissFranchise", id),
+  getFolderCollection: (folderId: string) => ipcRenderer.invoke("lumex:getFolderCollection", folderId),
   getSubtitleAppearance: () => ipcRenderer.invoke("lumex:getSubtitleAppearance"),
   setSubtitleAppearance: (value: { scale: number; yellow: boolean; background: boolean }) =>
     ipcRenderer.invoke("lumex:setSubtitleAppearance", value),

@@ -752,6 +752,65 @@ export interface TitleReviewState {
   review: TitleReviewItem[];
 }
 
+export interface FranchiseMember {
+  path: string;
+  tmdbId: number;
+  title: string;
+  year?: string;
+  posterUrl?: string;
+}
+
+export interface FranchiseSuggestion {
+  id: string;
+  /** Stable signature used to remember dismissed suggestions across scans. */
+  key: string;
+  name: string;
+  source: "tmdb" | "llm";
+  tmdbCollectionId?: number;
+  /** Number of released movies in the TMDB collection when known (for "3 of 4 in library"). */
+  totalInCollection?: number;
+  order?: "release" | "chronological";
+  reason?: string;
+  members: FranchiseMember[];
+}
+
+export interface FranchiseScanSummary {
+  checked: number;
+  found: number;
+  tmdbGroups: number;
+  llmGroups: number;
+  llmUsed: boolean;
+  /** Set when TMDB grouping succeeded but the local LLM was offline or skipped. */
+  llmNote?: string;
+  failed: number;
+  cancelled: boolean;
+}
+
+export interface FranchiseReviewState {
+  scan: { running: boolean; done: number; total: number; current?: string; summary?: FranchiseScanSummary };
+  review: FranchiseSuggestion[];
+}
+
+export interface FolderCollectionPart {
+  tmdbId: number;
+  title: string;
+  originalTitle?: string;
+  year: string;
+  releaseDate?: string;
+  posterUrl?: string;
+  backdropUrl?: string;
+  overview?: string;
+  voteAverage?: number;
+}
+
+export interface FolderCollectionDetails {
+  tmdbCollectionId: number;
+  name: string;
+  overview?: string;
+  backdropUrl?: string;
+  parts: FolderCollectionPart[];
+}
+
 export interface DeepCleanQueueState {
   idleOnly: boolean;
   /** Downloads may keep a temporary file to make their smaller copies from. */
@@ -1471,6 +1530,17 @@ export interface LumexBridge {
   /** Renames all high-confidence verified title suggestions in parallel. */
   applyAllVerifiedTitles: () => Promise<{ ok: boolean; applied: number; failed?: number; error?: string }>;
   dismissTitleReview: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  getFranchiseReview: () => Promise<FranchiseReviewState>;
+  /** Scans owned movies for TMDB collections and optional local-LLM universes. */
+  scanFranchises: () => Promise<{ ok: boolean; error?: string }>;
+  cancelFranchiseScan: () => Promise<{ ok: boolean }>;
+  /** Creates a real folder in movie-folders.json for a suggested franchise. */
+  applyFranchise: (id: string) => Promise<{ ok: boolean; folderId?: string; folders?: MovieFolders; error?: string }>;
+  /** Creates folders for all suggested franchises. */
+  applyAllFranchises: () => Promise<{ ok: boolean; created: number; failed?: number; folders?: MovieFolders; error?: string }>;
+  dismissFranchise: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  /** Loads TMDB collection backdrop, overview, and released parts for a folder page. */
+  getFolderCollection: (folderId: string) => Promise<FolderCollectionDetails | null>;
   getSubtitleAppearance: () => Promise<{ scale: number; yellow: boolean; background: boolean } | undefined>;
   setSubtitleAppearance: (value: { scale: number; yellow: boolean; background: boolean }) => Promise<{ ok: boolean; error?: string }>;
   getVideoQuality: () => Promise<{ high: boolean }>;

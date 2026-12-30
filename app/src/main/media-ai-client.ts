@@ -156,6 +156,30 @@ export interface LlmProofreadResult {
   changedCount: number;
 }
 
+export interface LlmFranchiseMovieInput {
+  tmdbId: number;
+  title: string;
+  year?: string;
+  collectionName?: string;
+}
+
+export interface LlmFranchiseGroup {
+  name: string;
+  tmdbIds: number[];
+  order?: "release" | "chronological";
+  reason?: string;
+}
+
+export interface LlmFranchiseGroupRequest {
+  movies: readonly LlmFranchiseMovieInput[];
+  /** Enable deeper reasoning for cross-collection universes and watch orders. */
+  thinking?: boolean;
+}
+
+export interface LlmFranchiseGroupResult {
+  groups: LlmFranchiseGroup[];
+}
+
 interface LanguageResult {
   /** A normalized code ("nb" for the service's "no"), or undefined when nothing was recognised. */
   lang?: string;
@@ -362,6 +386,52 @@ export class MediaAiClient {
     const origByIndex = new Map(cues.map((c) => [c.index, c.text]));
     const changedCount = out.reduce((acc, c) => acc + (origByIndex.get(c.index) !== c.text ? 1 : 0), 0);
     return { cues: out, changedCount };
+  }
+
+  /** Asks the local text LLM to group owned movies into franchises/universes and clean up names. */
+  async groupFranchisesWithLlm(request: LlmFranchiseGroupRequest, signal?: AbortSignal): Promise<LlmFranchiseGroupResult> {
+    const movies = request.movies.slice(0, 600).map((m) => ({
+      tmdbId: m.tmdbId,
+      title: cleanText(m.title, 200),
+      ...(m.year && yearString(m.year) ? { year: m.year } : {}),
+      ...(m.collectionName ? { collectionName: cleanText(m.collectionName, 200) } : {}),
+    })).filter((m) => Number.isSafeInteger(m.tmdbId) && m.tmdbId > 0 && m.title.length > 0);
+    if (movies.length < 2) return { groups: [] };
+
+    const validIds = new Set(movies.map((m) => m.tmdbId));
+    const raw = object(await this.request("llm", "/group-franchises", {
+      movies,
+      ...(request.thinking ? { thinking: true } : {}),
+    }, signal));
+
+    const groups: LlmFranchiseGroup[] = [];
+    const seenNames = new Set<string>();
+    for (const entry of list(raw.groups).slice(0, 200).map(object)) {
+      const name = cleanText(entry.name, 100);
+      if (!name) continue;
+      const nameKey = name.toLowerCase();
+      if (seenNames.has(nameKey)) continue;
+      const ids: number[] = [];
+      const seenIds = new Set<number>();
+      for (const rawId of list(entry.tmdbIds).slice(0, 200)) {
+        const id = positiveInt(rawId);
+        if (id && validIds.has(id) && !seenIds.has(id)) {
+          seenIds.add(id);
+          ids.push(id);
+        }
+      }
+      if (ids.length < 2) continue;
+      seenNames.add(nameKey);
+      const order = entry.order === "chronological" ? "chronological" : entry.order === "release" ? "release" : undefined;
+      const reason = cleanText(entry.reason, 200) || undefined;
+      groups.push({
+        name,
+        tmdbIds: ids,
+        ...(order ? { order } : {}),
+        ...(reason ? { reason } : {}),
+      });
+    }
+    return { groups };
   }
 
   private async request(kind: keyof typeof LIMITS, path: string, body: object | undefined, signal?: AbortSignal): Promise<unknown> {

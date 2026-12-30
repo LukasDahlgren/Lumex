@@ -19,6 +19,11 @@ interface RecommendationCacheEntry {
   items: TmdbRecommendationCandidate[];
 }
 
+interface CollectionInfo {
+  id: number;
+  name: string;
+}
+
 interface SimilarCacheEntry {
   fetchedAt: number;
   recommendations: TmdbRecommendationCandidate[];
@@ -28,6 +33,8 @@ interface SimilarCacheEntry {
    * Missing on entries written before franchises were fetched; those refetch once when online.
    */
   collection?: TmdbRecommendationCandidate[];
+  /** TMDB collection id and name, or null when checked and the movie belongs to none. */
+  collectionInfo?: CollectionInfo | null;
   related?: TmdbRecommendationCandidate[];
 }
 
@@ -90,6 +97,16 @@ function sanitizeCandidate(raw: unknown): TmdbRecommendationCandidate | null {
   };
 }
 
+function sanitizeCollectionInfo(value: unknown): CollectionInfo | null | undefined {
+  if (value === null) return null;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const r = value as Record<string, unknown>;
+  const id = typeof r.id === "number" && Number.isSafeInteger(r.id) && r.id > 0 ? r.id : 0;
+  const name = typeof r.name === "string" ? r.name.replace(/\p{Cc}/gu, " ").replace(/\s+/g, " ").trim().slice(0, 200) : "";
+  if (!id || !name) return undefined;
+  return { id, name };
+}
+
 function sanitizeCandidates(value: unknown): TmdbRecommendationCandidate[] {
   return Array.isArray(value)
     ? value.map(sanitizeCandidate).filter((item): item is TmdbRecommendationCandidate => Boolean(item))
@@ -114,11 +131,13 @@ function load(): DiscoverCacheFile {
     if (parsed.similar && typeof parsed.similar === "object") {
       for (const [key, entry] of Object.entries(parsed.similar)) {
         if (!/^\d+$/.test(key) || !entry || typeof entry.fetchedAt !== "number") continue;
+        const collectionInfo = sanitizeCollectionInfo(entry.collectionInfo);
         cache.similar[key] = {
           fetchedAt: entry.fetchedAt,
           recommendations: sanitizeCandidates(entry.recommendations),
           similar: sanitizeCandidates(entry.similar),
           ...(Array.isArray(entry.collection) ? { collection: sanitizeCandidates(entry.collection) } : {}),
+          ...(collectionInfo !== undefined ? { collectionInfo } : {}),
           ...(Array.isArray(entry.related) ? { related: sanitizeCandidates(entry.related) } : {}),
         };
       }
@@ -189,11 +208,13 @@ export async function restoreDiscoverList(kind: "recommendations" | "similar", t
   if (kind === "recommendations" && Array.isArray(entry.items)) {
     data.recommendations[id] = { fetchedAt, items: sanitizeCandidates(entry.items) };
   } else if (kind === "similar" && Array.isArray(entry.recommendations) && Array.isArray(entry.similar)) {
+    const collectionInfo = sanitizeCollectionInfo(entry.collectionInfo);
     data.similar[id] = {
       fetchedAt,
       recommendations: sanitizeCandidates(entry.recommendations),
       similar: sanitizeCandidates(entry.similar),
       ...(Array.isArray(entry.collection) ? { collection: sanitizeCandidates(entry.collection) } : {}),
+      ...(collectionInfo !== undefined ? { collectionInfo } : {}),
       ...(Array.isArray(entry.related) ? { related: sanitizeCandidates(entry.related) } : {}),
     };
   } else return;
@@ -227,6 +248,7 @@ export function readCachedSimilar(
   recommendations: TmdbRecommendationCandidate[];
   similar: TmdbRecommendationCandidate[];
   collection: TmdbRecommendationCandidate[];
+  collectionInfo?: CollectionInfo | null;
   related: TmdbRecommendationCandidate[];
   stale: boolean;
 } | null {
@@ -235,7 +257,14 @@ export function readCachedSimilar(
   // Entries from before plot and credit matching count as stale so they refetch once, but still serve offline.
   const stale = Date.now() - entry.fetchedAt > RECOMMENDATIONS_TTL_MS || !entry.collection || !entry.related;
   if (stale && !opts?.allowStale) return null;
-  return { recommendations: entry.recommendations, similar: entry.similar, collection: entry.collection || [], related: entry.related || [], stale };
+  return {
+    recommendations: entry.recommendations,
+    similar: entry.similar,
+    collection: entry.collection || [],
+    ...(entry.collectionInfo !== undefined ? { collectionInfo: entry.collectionInfo } : {}),
+    related: entry.related || [],
+    stale,
+  };
 }
 
 export function writeCachedSimilar(
@@ -244,15 +273,18 @@ export function writeCachedSimilar(
     recommendations: TmdbRecommendationCandidate[];
     similar: TmdbRecommendationCandidate[];
     collection: TmdbRecommendationCandidate[];
+    collectionInfo?: CollectionInfo | null;
     related: TmdbRecommendationCandidate[];
   },
 ): void {
   const data = load();
+  const collectionInfo = sanitizeCollectionInfo(lists.collectionInfo);
   data.similar[String(tmdbId)] = {
     fetchedAt: Date.now(),
     recommendations: sanitizeCandidates(lists.recommendations),
     similar: sanitizeCandidates(lists.similar),
     collection: sanitizeCandidates(lists.collection),
+    ...(collectionInfo !== undefined ? { collectionInfo } : {}),
     related: sanitizeCandidates(lists.related),
   };
   writeSharedTmdb("similar/" + tmdbId, data.similar[String(tmdbId)]);

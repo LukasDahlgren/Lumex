@@ -24,6 +24,8 @@ function handlers() {
     "../track-service": { getTrackReviews: () => ({ snippet: note("snippet", Buffer.from("RIFF")), decide: note("decide", true), dismiss: note("dismiss", true) }) },
     "../title-fixer": { getTitleFixer: () => ({ scan: async (...args) => { calls.push(["titleScan", ...args]); },
       cancel: note("titleCancel"), apply: note("titleApply"), applyAllVerified: note("titleApplyAll", { applied: 3, failed: 0, errors: [] }), dismiss: note("titleDismiss", true), state: () => ({ scan: { running: false, done: 0, total: 0 }, apply: { running: false, done: 0, total: 0 }, review: [] }) }) },
+    "../folders": { getFolders: () => ({}) },
+    "../franchise-detector": { getFranchiseDetector: () => assert.fail("not used here") },
     "../diagnostic-log": { diagnosticLog() {} },
     "./shared": { errorMessage: (error) => error.message, sanitizeRelPath: (raw) => typeof raw === "string" && raw && !raw.split(/[\\/]/).includes("..") ? raw : null },
   };

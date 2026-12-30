@@ -394,6 +394,14 @@ export async function getDiscoverSuggestions(opts?: { refresh?: boolean; limit?:
 }
 
 /** Other parts of a TMDB collection (franchise), or [] when the movie belongs to none. */
+function parseCollectionInfo(belongsToCollection: unknown): { id: number; name: string } | null {
+  if (!belongsToCollection || typeof belongsToCollection !== "object" || Array.isArray(belongsToCollection)) return null;
+  const raw = belongsToCollection as { id?: unknown; name?: unknown };
+  const id = typeof raw.id === "number" && Number.isSafeInteger(raw.id) && raw.id > 0 ? raw.id : 0;
+  const name = typeof raw.name === "string" ? raw.name.replace(/\p{Cc}/gu, " ").replace(/\s+/g, " ").trim().slice(0, 200) : "";
+  return id && name ? { id, name } : null;
+}
+
 async function fetchCollectionParts(belongsToCollection: unknown): Promise<TmdbRecommendationCandidate[]> {
   const collectionId = (belongsToCollection as { id?: unknown } | null | undefined)?.id;
   if (typeof collectionId !== "number" || !Number.isSafeInteger(collectionId) || collectionId <= 0) return [];
@@ -450,6 +458,7 @@ export async function getSimilarMovies(tmdbId: number, limit?: number): Promise<
         similar,
         related: enrichSimilar(data, [...similar, ...recommendations], extra[2], parseTmdbRecommendation),
         collection: extra[1],
+        collectionInfo: parseCollectionInfo(data.belongs_to_collection),
       };
       if (complete) writeCachedSimilar(tmdbId, fetched);
       lists = { ...fetched, stale: false };

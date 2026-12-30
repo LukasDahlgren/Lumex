@@ -237,6 +237,10 @@ export function getTitleReviewPath(): string {
   return path.join(getDataDir(), "title-review.json");
 }
 
+export function getFranchiseReviewPath(): string {
+  return path.join(getDataDir(), "franchise-review.json");
+}
+
 /** Short audio clips waiting for the user to name their language. */
 export function getTrackSnippetsDir(): string {
   return path.join(getDataDir(), "track-review-snippets");
