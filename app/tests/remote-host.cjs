@@ -122,6 +122,10 @@ async function startMockGateway({ password = "super-secret-password-123", mediaB
       director: "Denis Villeneuve",
       genres: ["Science Fiction", "Adventure"],
       cast: ["Timothee Chalamet"],
+      roles: [
+        { name: "Timothee Chalamet", character: "Paul Atreides", photoUrl: "/api/art/driveMovie1/cast-0" },
+        { name: "Zendaya", character: "Chani", photoUrl: "https://evil.example.com/cast-1" },
+      ],
       favorite: false,
       inWatchlist: false,
     },
@@ -546,6 +550,10 @@ test("RemoteHostManager end-to-end: login, Drive+local movies, loopback streamin
     assert.equal(desc.overview, "A mythic and emotionally charged hero's journey.");
     assert.deepEqual(desc.details?.directors, ["Denis Villeneuve"]);
     assert.equal(desc.backdropUrls.length, 1);
+    const [paul, chani] = desc.details.roles;
+    assert.match(paul.photoUrl, /^http:\/\/127\.0\.0\.1:\d+\/art\/[A-Za-z0-9_-]+\/art\/driveMovie1\/cast-0$/);
+    assert.equal((await httpGet(paul.photoUrl)).status, 200);
+    assert.equal(chani.photoUrl, undefined, "Only the host's own cast photos are used");
 
     // Artwork loopback proxy serves poster + caches repeat requests + blocks bad Host header
     const posterRes1 = await httpGet(dune.poster);

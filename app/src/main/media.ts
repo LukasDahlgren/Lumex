@@ -15,6 +15,8 @@ import { getOverride, getPosterEntry, isVideoItem, lookupMetaCached, setPosterEn
 import { AsyncSemaphore } from "./async-semaphore";
 import { isProbeInflight } from "./media-probe";
 import {
+  getMovieDescription,
+  getShowDescription,
   isCompleteDescription,
   lookupBestShowPoster,
   movieDescriptionKey,
@@ -65,7 +67,7 @@ export {
 const posterSem = new AsyncSemaphore(4);
 const POSTER_RETRY_TTL_SEC = 12 * 3600;
 
-const posterInflight = new Set<string>();
+const posterInflight = new Map<string, Promise<void>>();
 
 export function schedulePoster(
   posterKey: string,
@@ -90,8 +92,7 @@ export function schedulePoster(
     return true;
   }
 
-  posterInflight.add(posterKey);
-  void (async () => {
+  const run = (async () => {
     try {
       const result = await posterSem.run(() => lookup(title, year));
       setPosterEntry(posterKey, result, true);
@@ -105,6 +106,7 @@ export function schedulePoster(
       posterInflight.delete(posterKey);
     }
   })();
+  posterInflight.set(posterKey, run);
 
   return true;
 }
@@ -223,6 +225,23 @@ export function cachedMovieFacets(relPath: string, name: string): LibraryFacets 
   const cached = getPosterEntry(makePosterKey(title, year));
   const poster = ovPoster || cached?.posterUrl || cached?.url || null;
   return buildLibraryFacets(readCachedDescription(movieDescriptionKey(title, year, moviePosterIdentity(poster))));
+}
+
+/**
+ * Looks up and saves the poster address and description a new movie or episode is missing. The movie page
+ * does this when it opens; a computer that only shares its library may never open one.
+ */
+export async function fetchMissingMetadata(relPath: string, name: string, localPath?: string): Promise<void> {
+  const episode = episodeForPath(relPath, localPath);
+  const { posterKey, posterPending } = resolveMoviePoster(relPath, name, true, episode);
+  if (posterPending) await posterInflight.get(posterKey);
+  if (episode) {
+    await getShowDescription(episode.show, episode.showYear);
+    return;
+  }
+  // The poster's address is part of the description's cache key, so it has to be known first.
+  const { title, year, poster } = resolveDisplay(relPath, name);
+  if (title) await getMovieDescription(title, year, poster || undefined);
 }
 
 export function getPendingPosterCount(): number {

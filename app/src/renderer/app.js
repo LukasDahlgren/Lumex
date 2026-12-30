@@ -2286,6 +2286,7 @@ const transfers = window.LumexTransfers.init({
   showToast, loadLibrary, openMoviePage, playMovie, refreshCloudState, renderMoviePage,
   get allMovies() { return allMovies; },
   get isQuitting() { return isQuitting; },
+  get remoteHostState() { return remoteHostState; },
   get moviePage() { return moviePage; },
 });
 const {

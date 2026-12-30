@@ -16,6 +16,10 @@ const {
 
 const seenDoneJobIds = new Set();
 let lastExtPids = new Set();
+/** The other computer reuses its list for 30 seconds, and finds a new movie's artwork after the transfer ends. */
+const REMOTE_ARTWORK_RELOAD_MS = 35_000;
+const REMOTE_ARTWORK_RELOADS = 3;
+let remoteArtworkTimer = 0;
 let pendingStopJob = null;
 
 function remoteDeviceLabel(job) {
@@ -266,6 +270,17 @@ async function toggleTransferPause(job, button) {
   }
 }
 
+/** Reload a few times after a transfer, until every movie on the other computer has its poster. */
+function followRemoteArtwork(reloadsLeft = REMOTE_ARTWORK_RELOADS) {
+  clearTimeout(remoteArtworkTimer);
+  if (!reloadsLeft || !host.remoteHostState?.enabled) return;
+  remoteArtworkTimer = setTimeout(async () => {
+    if (host.isQuitting || !host.remoteHostState?.enabled) return;
+    await loadLibrary(false, { keepContextMenu: true });
+    if (host.allMovies.some((movie) => movie.source === "remote" && !movie.poster)) followRemoteArtwork(reloadsLeft - 1);
+  }, REMOTE_ARTWORK_RELOAD_MS);
+}
+
 async function pollJobs() {
   clearTimeout(window._jobsPollTimer);
   if (host.isQuitting) return;
@@ -306,6 +321,7 @@ async function pollJobs() {
       // Finished transfers (local or remote) may have added a movie or joined an app folder.
       await loadLibrary(false);
       if (lumex.getCloudState) await refreshCloudState();
+      followRemoteArtwork();
     } else if (extFinished) {
       showToast("CLI transfer finished — click Sync to update library", "info");
     }

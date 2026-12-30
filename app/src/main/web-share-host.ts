@@ -32,6 +32,7 @@ import { sanitizeMediaRelPath } from "./media-path";
 import {
   cachedMovieFacets,
   episodeForPath,
+  fetchMissingMetadata,
   makePosterKey,
   movieDescriptionKey,
   moviePosterIdentity,
@@ -47,6 +48,7 @@ import {
   scheduleContinueWatchingPrefetch,
 } from "./playback-prefetch";
 import { allowPlaybackPrefetch, ensureStreamServer, isPlaybackBackedOff, openPlaybackRangeStream } from "./rclone";
+import { createSharedArtworkFiller } from "./web-share-artwork";
 import { matchWatchlistWithLibrary, type OwnedMovieIdentity } from "./recommendations";
 import { findSidecarSubtitles, MAX_SIDECAR_SUBTITLE_BYTES, SIDECAR_SUBTITLE_EXTS } from "./sidecar-subtitles";
 import {
@@ -322,6 +324,8 @@ interface ResolvedMovieMetadata {
   year?: number;
   overview?: string;
   remotePosterUrl: string | null;
+  /** Whether a TMDB description is saved on this computer. */
+  described: boolean;
   /** Movies only (never a TV show id for an episode). */
   tmdbId?: number;
 }
@@ -360,6 +364,7 @@ function resolveMovieMetadata(entry: SharedEntry): ResolvedMovieMetadata {
     ...(year !== undefined ? { year } : {}),
     ...(overview ? { overview } : {}),
     remotePosterUrl,
+    described: desc !== null,
     ...(tmdbId !== undefined ? { tmdbId } : {}),
   };
 }
@@ -368,10 +373,10 @@ const attemptedPosterUrls = new Set<string>();
 
 /**
  * Lumex's existing `poster-cache.json` stores remote HTTPS URLs rather than image bytes on disk.
- * Warm missing posters once in the background when Web Sharing starts (never per HTTP request)
+ * Warm missing posters in the background when sharing starts or a movie is added (never per HTTP request)
  * into Lumex's own disk cache directory using the SSRF-hardened `fetchPublicHttpsBuffer`.
  */
-function warmPosterDiskCache(entries: Iterable<SharedEntry>, cacheDir: string, alive: () => boolean): void {
+function warmPosterDiskCache(entries: Iterable<SharedEntry>, cacheDir: string, alive: () => boolean): Promise<void> {
   const queue: string[] = [];
   for (const entry of entries) {
     if (queue.length >= POSTER_WARM_MAX_PER_SESSION) break;
@@ -385,9 +390,9 @@ function warmPosterDiskCache(entries: Iterable<SharedEntry>, cacheDir: string, a
     attemptedPosterUrls.add(remotePosterUrl);
     queue.push(remotePosterUrl);
   }
-  if (queue.length === 0) return;
+  if (queue.length === 0) return Promise.resolve();
 
-  void (async () => {
+  return (async () => {
     try {
       await fs.promises.mkdir(cacheDir, { recursive: true, mode: 0o700 });
     } catch {
@@ -427,6 +432,20 @@ function warmPosterDiskCache(entries: Iterable<SharedEntry>, cacheDir: string, a
     await Promise.all(workers);
   })();
 }
+
+/** One pass for both kinds of sharing: browser access can run without Start Sharing, and the other way round. */
+const fillSharedArtwork = createSharedArtworkFiller<SharedEntry>({
+  isActive: isSharingActive,
+  entries: () => Array.from(sharedEntries().values()),
+  needsLookup(entry) {
+    const { remotePosterUrl, described } = resolveMovieMetadata(entry);
+    return !remotePosterUrl || !described;
+  },
+  lookup: (entry) => fetchMissingMetadata(entry.relPath, entry.title, entry.localPath),
+  downloadArt: (entries) => warmArtDiskCache(entries, getWebShareArtCacheDir(), isSharingActive),
+  downloadPosters: (entries) => warmPosterDiskCache(entries, getWebSharePosterCacheDir(), isSharingActive),
+  onFound: broadcastWebShareLibraryChanged,
+});
 
 async function openPoster(movieId: string): Promise<WebSharePoster | null> {
   const entry = sharedEntry(movieId);
@@ -1172,6 +1191,7 @@ export function closeWebShareViewerNow(): void {
   const active = viewer;
   viewer = undefined;
   active?.close();
+  endSharingWatch();
 }
 
 // Session-only opt-in. The gateway and native pairing service have independent lifecycles.
@@ -1298,11 +1318,7 @@ export function setWebShareViewerEnabled(enabled: boolean): Promise<void> {
       }
       viewer = instance;
       startHostCacheFilling();
-      // Browser access can run without Start Sharing, so warm artwork for this lifecycle too.
-      const alive = () => viewer === instance;
-      const entries = Array.from(sharedEntries().values());
-      warmPosterDiskCache(entries, getWebSharePosterCacheDir(), alive);
-      void warmArtDiskCache(entries, getWebShareArtCacheDir(), alive);
+      watchSharedLibrary();
     } catch (error) {
       hls.close();
       throw error;
@@ -1457,11 +1473,40 @@ let unsubJobsChanged: (() => void) | null = null;
 const seenJobStatuses = new Map<string, TransferJob["status"]>();
 let hostGeneration = 0;
 
-async function handleHostJobsChanged(generation: number): Promise<void> {
-  if (generation !== hostGeneration) return;
+/** True while Start Sharing or browser access runs. */
+function isSharingActive(): boolean {
+  return Boolean(viewer || activeHls);
+}
+
+/** Fill in missing artwork now and whenever a transfer finishes, until sharing stops. */
+function watchSharedLibrary(): void {
+  void fillSharedArtwork();
+  if (unsubJobsChanged) return;
+  const unsubscribe = onJobsChanged(() => { void handleSharedJobsChanged(unsubscribe); });
+  unsubJobsChanged = unsubscribe;
+  // Seed already-finished jobs so only newly completed transfers emit a library refresh.
+  void getMergedJobs().then((merged) => {
+    if (unsubJobsChanged !== unsubscribe) return;
+    for (const [id, job] of Object.entries(merged)) {
+      if (!job.queueId) seenJobStatuses.set(id, job.status);
+    }
+  }).catch(() => undefined);
+}
+
+function endSharingWatch(): void {
+  if (isSharingActive()) return;
+  unsubJobsChanged?.();
+  unsubJobsChanged = null;
+  seenJobStatuses.clear();
+  attemptedPosterUrls.clear();
+  resetArtWarmAttempts();
+}
+
+async function handleSharedJobsChanged(subscription: () => void): Promise<void> {
+  if (unsubJobsChanged !== subscription) return;
   try {
     const merged = await getMergedJobs();
-    if (generation !== hostGeneration) return;
+    if (unsubJobsChanged !== subscription) return;
     let completed = false;
     const currentIds = new Set<string>();
     for (const [id, job] of Object.entries(merged)) {
@@ -1480,6 +1525,7 @@ async function handleHostJobsChanged(generation: number): Promise<void> {
       invalidateSharedEntriesCache();
       movieRelPaths.clear();
       broadcastWebShareLibraryChanged();
+      void fillSharedArtwork();
     }
   } catch {
     // Best-effort job inspection.
@@ -1508,19 +1554,15 @@ export function resolveWebShareMovieRelPath(movieId: string): string | undefined
 }
 
 function clearSessionCaches(): void {
-  unsubJobsChanged?.();
-  unsubJobsChanged = null;
-  seenJobStatuses.clear();
   progressSessions.clear();
   movieRelPaths.clear();
   movieIdCache.clear();
   cachedSharedEntries = null;
   verifiedHeaders.clear();
   inFlightHeaderChecks.clear();
-  attemptedPosterUrls.clear();
-  resetArtWarmAttempts();
   const hls = activeHls;
   activeHls = null;
+  endSharingWatch();
   try {
     hls?.close();
   } catch {
@@ -1660,22 +1702,7 @@ export async function startWebShareHost(
     return state;
   }
 
-  // Seed already-finished jobs so only newly completed transfers emit a library refresh.
-  void getMergedJobs().then((merged) => {
-    if (generation !== hostGeneration) return;
-    for (const [id, job] of Object.entries(merged)) {
-      if (!job.queueId) seenJobStatuses.set(id, job.status);
-    }
-  }).catch(() => undefined);
-  unsubJobsChanged = onJobsChanged(() => {
-    void handleHostJobsChanged(generation);
-  });
-
-  // Warm missing poster and TMDB art bytes into Lumex's own disk caches in the background (never per HTTP request).
-  const currentEntries = Array.from(sharedEntries().values());
-  const hostAlive = () => generation === hostGeneration;
-  warmPosterDiskCache(currentEntries, getWebSharePosterCacheDir(), hostAlive);
-  void warmArtDiskCache(currentEntries, getWebShareArtCacheDir(), hostAlive);
+  watchSharedLibrary();
 
   const bound = extractBoundEndpoint(state);
   if (!bound) return state;

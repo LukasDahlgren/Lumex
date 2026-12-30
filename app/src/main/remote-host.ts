@@ -50,7 +50,7 @@ const COOKIE_REMEMBER = "__Host-lumex_remember";
 const COOKIE_PRELOGIN = "__Host-lumex_prelogin";
 const CSRF_HEADER = "x-lumex-csrf";
 const REMOTE_PATH_PREFIX = "remote/";
-const ART_KIND_RE = /^(?:backdrop(?:-[1-4])?|card-backdrop|logo)$/;
+const ART_KIND_RE = /^(?:backdrop(?:-[1-4])?|card-backdrop|logo|cast-(?:\d|1[01]))$/;
 const RANGE_RE = /^bytes=(?:\d{1,15}-\d{0,15}|-\d{1,15})$/;
 const BYTE_RANGE_PARSE_RE = /^bytes=(\d{1,15})-(\d{0,15})$/;
 const CONTENT_RANGE_PARSE_RE = /^bytes\s+(\d+)-(\d+)\/(\d+)$/i;
@@ -1944,7 +1944,11 @@ export class RemoteHostManager {
     const cardKind = this.artKindFromHostUrl(movie.cardBackdropUrl);
     const logoKind = this.artKindFromHostUrl(movie.logoUrl);
     const directors = movie.director ? movie.director.split(",").map((s) => s.trim()).filter(Boolean) : [];
-    const roles = (movie.roles || []).map((r) => ({ name: r.name, character: r.character || "" }));
+    const roles = (movie.roles || []).map((r) => {
+      const photoKind = this.artKindFromHostUrl(r.photoUrl);
+      const photoUrl = photoKind ? this.loopbackArtUrl(movie.id, photoKind) : null;
+      return { name: r.name, character: r.character || "", ...(photoUrl ? { photoUrl } : {}) };
+    });
     const hasEditorial = Boolean(
       directors.length || movie.writers?.length || roles.length || movie.releaseDate ||
       movie.certification || movie.studios?.length || movie.originalLanguage,
