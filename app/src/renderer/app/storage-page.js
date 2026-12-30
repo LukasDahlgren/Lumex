@@ -12,7 +12,7 @@ function initStoragePage(host) {
 const {
   $, lumex, ICONS, mainPane,
   escapeHtml, formatDate, humanSize, isLocalMovie, playEnter, showToast,
-  closeMoviePage, closeSharingPage, setSidebarOpen,
+  closeMoviePage, closePanePage, setSidebarOpen,
   renderFooterStatus, renderMovies, updateStatsBar, validateLibrarySelection,
 } = host;
 
@@ -353,7 +353,7 @@ function openStoragePage() {
   host.lastBack.at = -Infinity;
   const returnScrollY = host.libraryScrollTop();
   closeMoviePage(false);
-  closeSharingPage(false);
+  closePanePage(false);
   setSidebarOpen(false);
   storagePage = {
     dir: "",

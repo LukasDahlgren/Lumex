@@ -90,6 +90,7 @@
     if (!id || !draft) return;
     draft.hidden = draft.hidden.filter((x) => x !== id);
     if (!event.target.checked) draft.hidden.push(id);
+    commitEdit();
   });
 
   list?.addEventListener("click", (event) => {
@@ -103,24 +104,22 @@
     draft.order.splice(from, 1);
     draft.order.splice(to, 0, id);
     renderDraft({ id, dir });
+    commitEdit();
   });
 
-  /** Called when Settings opens: edits apply only when the dialog is saved. */
+  /** Called when Settings opens. */
   function beginEdit() {
     draft = { order: [...settings.order], hidden: [...settings.hidden] };
     renderDraft();
   }
 
-  /** Applies the edited shelves. Returns true when anything changed. */
   function commitEdit() {
-    if (!draft) return false;
     const next = shelves.normalizeShelfSettings(draft);
-    draft = null;
-    if (JSON.stringify(next) === JSON.stringify(settings)) return false;
+    if (JSON.stringify(next) === JSON.stringify(settings)) return;
     settings = next;
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(settings)); } catch { /* Kept for this session. */ }
     void window.lumex?.setPreferences?.({ homeShelves: settings })?.catch?.(() => {});
-    return true;
+    window.LumexHomeShelves.onChange?.();
   }
 
   /** Applies synced shelf preferences pulled from cloud sync. Returns true when anything changed. */
@@ -135,5 +134,5 @@
 
   document.getElementById("settingsBtn")?.addEventListener("click", beginEdit);
 
-  window.LumexHomeShelves = { compute, commitEdit, applySynced, stats: memo.stats };
+  window.LumexHomeShelves = { compute, applySynced, onChange: null, stats: memo.stats };
 })();

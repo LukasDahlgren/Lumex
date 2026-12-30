@@ -14,7 +14,7 @@ const {
   escapeHtml, formatDate, formatDuration, getMetaAudio, getMetaVideoCodec, hasResumeTimestamp, humanSize,
   imageLoadedClass, isDv, isImax, isLocalMovie, isRemoteMovie = () => false, isMovieCleaned, isMovieMissing, movieLocation, movieResolutionLabel,
   playbackLabel, safeImageUrl,
-  animateMoviePageExit, closeSharingPage, currentMovie, playEnter, renderMovies, syncHomeRowScrollButtons,
+  animateMoviePageExit, closePanePage, currentMovie, playEnter, renderMovies, syncHomeRowScrollButtons,
 } = host;
 
 /**
@@ -40,7 +40,7 @@ function openMoviePage(movie, returnIdx = -1, transfer = null, discover = null, 
     from.backdropTimer = 0;
   }
   host.closeStoragePage(false);
-  closeSharingPage(false);
+  closePanePage(false);
   host.cancelHoverPrefetch();
   host.prewarmStreamFor(movie);
   host.moviePage = {

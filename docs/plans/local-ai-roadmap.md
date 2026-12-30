@@ -43,7 +43,7 @@ Optional local text LLM (`Qwen3.5-9B` / `4B` via `llama.cpp` inside `media-ai`, 
 
 ### Scope
 - **Standardizing messy filenames on Drive & local libraries:** *(built and verified)*
-  - Scans non-standardized filenames (whole library or one/more selected movies via **Settings → Tracks → Fix messy titles → Select movies**), including release-tag filenames and files with old manual overrides.
+  - Scans non-standardized filenames (whole library or one/more selected movies via **Cleanup → File names → Choose movies**), including release-tag filenames and files with old manual overrides.
   - Fast-paths unambiguous TMDB matches (running TMDB lookups 4-wide) without calling the LLM; for cryptic/ambiguous files, probes the container header (`probeTitleHeader`) and sends filename, parent folders, container `title` tag, runtime, audio languages, and TMDB candidates to `POST /parse-title` (serialized for VRAM; retries once with `thinking: true` when confidence is low and multiple candidates exist).
   - Formats clean, cross-platform filenames (`Title (Year) - Edition [Resolution HDR Source].ext` for movies, `Show (Year) - S02E08 [Resolution HDR Source].ext` for TV episodes) so `parseTitle` and `resolveEpisode` parse them cleanly without overrides.
   - Verifies every match against TMDB (title + runtime sanity check); Review Queue cards show the TMDB poster, an Old → New filename diff, 5-at-a-time pagination with expand, and per-card **Rename** loading states.

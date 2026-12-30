@@ -71,8 +71,8 @@ test("a refused service address is shown and never contacted", async () => {
   assert.equal(ipc.setMediaAiUrl("http://example.com").ok, false);
 });
 
-test("the Tracks page plays clips from memory only and writes file text as text", () => {
-  const source = fs.readFileSync(path.join(renderer, "track-settings.js"), "utf8");
+test("the Cleanup page plays clips from memory only and writes file text as text", () => {
+  const source = fs.readFileSync(path.join(renderer, "cleanup-page.js"), "utf8");
   const html = fs.readFileSync(path.join(renderer, "index.html"), "utf8");
   assert.doesNotMatch(source, /innerHTML|insertAdjacentHTML|outerHTML|\.style\b|eval\(/);
   const csp = html.match(/Content-Security-Policy" content="([^"]+)"/)[1];
@@ -84,12 +84,27 @@ test("the Tracks page plays clips from memory only and writes file text as text"
 
 test("track facts read naturally", () => {
   const context = vm.createContext({ window: {} });
-  vm.runInContext(fs.readFileSync(path.join(renderer, "track-settings.js"), "utf8"), context);
-  const { describeEntry, describeScan, formatSaving } = context.window.LumexTrackSettings;
+  vm.runInContext(fs.readFileSync(path.join(renderer, "cleanup-page.js"), "utf8"), context);
+  const { describeEntry, describeScan, formatSaving, countWaiting } = context.window.LumexCleanup;
   assert.equal(describeEntry({ type: "audio", reason: "language", guesses: [{ name: "Danish", prob: 0.62 }, { name: "Norwegian", prob: 0.34 }] }), "Danish 62% · Norwegian 34%");
   assert.equal(describeEntry({ type: "audio", reason: "language", guesses: [], speechSeconds: 0 }), "No speech heard in the clips");
   assert.equal(describeEntry({ type: "audio", reason: "original", language: "French", guesses: [] }), "French. Is this the original language?");
-  assert.equal(describeScan({ running: true, done: 3, total: 9 }), "3 of 9 · Waiting until nothing is playing");
-  assert.equal(describeScan({ running: false, summary: { checked: 1, cancelled: false } }), "Checked 1 movie.");
+  assert.deepEqual([...describeScan("tracks", { running: true, done: 3, total: 9 })], ["Scanning", "3 of 9 · Waiting until nothing is playing"]);
+  assert.deepEqual([...describeScan("names", { running: true, done: 3, total: 9 })], ["Scanning", "3 of 9"]);
+  assert.deepEqual([...describeScan("tracks", { running: false, summary: { checked: 1, cancelled: false } }, "1 clean")], ["1 movie checked", "1 clean"]);
+  assert.equal(describeScan("names", { running: false, summary: { checked: 2, cancelled: true } })[0], "Stopped after 2 files");
+  assert.deepEqual({ ...countWaiting() }, { tracks: 0, names: 0, collections: 0 });
+  assert.deepEqual({ ...countWaiting({ review: [{}, { cleaning: true }], subtitles: { review: [{}, {}] }, ready: [{}, { cleaning: true }] }, { review: [{}] }, { review: [] }) }, { tracks: 4, names: 1, collections: 0 });
   assert.deepEqual([formatSaving(0), formatSaving(1000), formatSaving(8e7), formatSaving(2.34e9)], ["", "about 1 MB", "about 80 MB", "about 2.3 GB"]);
+});
+
+test("every setting has a pane, a tab and a way to save", () => {
+  const html = fs.readFileSync(path.join(renderer, "index.html"), "utf8");
+  const settings = fs.readFileSync(path.join(renderer, "tv-settings.js"), "utf8");
+  const names = (attribute) => [...html.matchAll(new RegExp(`${attribute}="([\\w-]+)"`, "g"))].map(([, name]) => name).sort();
+  assert.deepEqual(names("data-settings-tab"), names("data-settings-pane"));
+  // Text fields only save through their own button.
+  for (const id of names("data-save-field")) assert.match(settings, new RegExp(`textField\\((\\$\\("${id}"\\)|${id}),`), id);
+  // Links from other pages open these.
+  for (const name of ["web-share", "tv", "discover", "local-ai"]) assert.ok(names("data-settings-tab").includes(name), name);
 });

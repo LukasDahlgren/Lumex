@@ -53,9 +53,10 @@ let driveSpace = null;
 let totalBytes = 0;
 let activeFilter = "all";
 let moviePage = null;
-/** { returnScrollY } while the Sharing page is open (sharing-page.js renders it). */
-let sharingPage = null;
+/** { name, returnScrollY } while the Sharing or Cleanup page is open. */
+let panePage = null;
 let sharingCtl = null;
+let cleanupCtl = null;
 const lastOpeningBackdropByPath = new Map();
 let selectedIdx = -1;
 let isQuitting = false;
@@ -521,6 +522,16 @@ function renderFolders(now) {
   ].filter((item) => item.id === "favorites" || item.id === "watchlist" || item.count > 0 || (item.id === "recent" && !activeFolder && activeFilter === item.id));
 
   if (!activeFolder && libraryItems.some((item) => activeFilter === item.id)) libraryExpanded = true;
+  // Cleanup only shows while something there needs the user, and until they leave the page.
+  const cleanupWaiting = cleanupCtl?.waiting() || 0;
+  const cleanupOpen = panePage?.name === "cleanup";
+  const cleanupHtml = cleanupWaiting || cleanupOpen ? `
+      <button class="sidebar-item ${cleanupOpen ? "active" : ""}" id="cleanupNavBtn" type="button" aria-pressed="${cleanupOpen}" title="Tracks, file names and collections to review">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h10M4 12h7M4 18h5"/><path d="m14 16 2.5 2.5L21 13"/></svg>
+        <span class="sidebar-item-label">Cleanup</span>
+        ${cleanupWaiting ? `<span class="chip-count is-waiting">${cleanupWaiting}</span>` : ""}
+      </button>` : "";
+
   // Sharing gets its own group under the Home / Continue Watching block. Rendered here (not in
   // index.html) because folderNav is rebuilt whenever its markup changes.
   const sharingHtml = `
@@ -530,7 +541,7 @@ function renderFolders(now) {
         <span class="sidebar-item-label">Sharing</span>
         <span class="chip-count" id="sharingNavPending" hidden></span>
         <span class="sidebar-sharing-live" id="sharingNavLive" hidden></span>
-      </button>
+      </button>${cleanupHtml}
     </div>
   `;
 
@@ -731,18 +742,18 @@ let searchOrigin = null;
  */
 let moviePageTrail = [];
 
-/** The library's scroll position, also while a movie, storage or sharing page covers it. */
+/** The library's scroll position, also while another page covers it. */
 function libraryScrollTop() {
   if (moviePage) return moviePage.libraryScrollY;
   if (storage.page) return storage.page.returnScrollY;
-  if (sharingPage) return sharingPage.returnScrollY;
+  if (panePage) return panePage.returnScrollY;
   return mainPane?.scrollTop || 0;
 }
 
 function showLibraryView(folder, filter, scrollTop = 0) {
   closeMoviePage(false);
   closeStoragePage(false);
-  closeSharingPage(false);
+  closePanePage(false);
   setSidebarOpen(false);
   activeFolder = folder;
   activeFilter = filter;
@@ -809,7 +820,8 @@ $("folderNav").addEventListener("click", (event) => {
   }
   if (button.hasAttribute("data-new-folder")) return openFolderEditor();
   if (button.id === "toggleAddBtn") return setAddMovieDialog(!$("addMovieDialog").open);
-  if (button.id === "sharingNavBtn") return sharingPage ? closeSharingPage() : openSharingPage();
+  if (button.id === "sharingNavBtn") return panePage?.name === "sharing" ? closePanePage() : openPanePage("sharing");
+  if (button.id === "cleanupNavBtn") return panePage?.name === "cleanup" ? closePanePage() : openPanePage("cleanup");
   if (button.dataset.sidebarFilter) navigateToView(null, button.dataset.sidebarFilter);
   else navigateToView(button.dataset.folderId, "all");
 });
@@ -1184,7 +1196,7 @@ const moviePageUi = window.LumexMoviePage.init({
   escapeHtml, formatDate, formatDuration, getMetaAudio, getMetaVideoCodec, hasResumeTimestamp, humanSize,
   imageLoadedClass, isDv, isImax, isLocalMovie, isRemoteMovie, isMovieCleaned, isMovieMissing, movieLocation, movieResolutionLabel,
   playbackLabel, safeImageUrl,
-  animateMoviePageExit, closeSharingPage, currentMovie, playEnter, renderMovies, syncHomeRowScrollButtons,
+  animateMoviePageExit, closePanePage, currentMovie, playEnter, renderMovies, syncHomeRowScrollButtons,
   get moviePage() { return moviePage; },
   set moviePage(value) { moviePage = value; },
   get allMovies() { return allMovies; },
@@ -1218,7 +1230,7 @@ reducedMotion?.addEventListener("change", () => { if (moviePage) scheduleBackdro
 
 /** Whether navigateBack has somewhere to go; touchpad swipes only fire Back when it does. */
 function hasBackTarget() {
-  return Boolean(moviePage || storage.page || sharingPage || $("searchInput").value || activeFolder || activeFilter !== "all");
+  return Boolean(moviePage || storage.page || panePage || $("searchInput").value || activeFolder || activeFilter !== "all");
 }
 
 function navigateBack(source = "ui") {
@@ -1229,7 +1241,7 @@ function navigateBack(source = "ui") {
   if (lastBack.source !== source && now - lastBack.at < 150) return;
   if (moviePage) moviePageBack();
   else if (storage.page) storageNavigateBack();
-  else if (sharingPage) closeSharingPage();
+  else if (panePage) closePanePage();
   else if ($("searchInput").value) leaveSearch();
   else navigateViewBack();
   // Stamp after the step: returning to a page counts as forward navigation and would clear it.
@@ -2374,56 +2386,65 @@ const { openDeleteModal, closeDeleteModal } = window.LumexDeleteModal.init({
   set totalBytes(value) { totalBytes = value; },
 });
 
-/* Sharing page (sharing-page.js renders it; app.js owns navigation). */
+/* The Sharing and Cleanup pages (sharing-page.js and cleanup-page.js render them; app.js owns navigation). */
+const panePageCtl = (name) => name === "sharing" ? sharingCtl : cleanupCtl;
+
 function syncSharingNav() {
   const btn = $("sharingNavBtn");
   if (!btn) return;
-  btn.classList.toggle("active", Boolean(sharingPage));
-  btn.setAttribute("aria-pressed", String(Boolean(sharingPage)));
+  const open = panePage?.name === "sharing";
+  btn.classList.toggle("active", open);
+  btn.setAttribute("aria-pressed", String(open));
 }
 
-function openSharingPage() {
-  if (!$("sharingPage")) return;
-  if (sharingPage) {
-    $("sharingPageTitle").focus({ preventScroll: true });
+function openPanePage(name) {
+  const page = $(`${name}Page`);
+  if (panePage?.name === name) {
+    $(`${name}PageTitle`).focus({ preventScroll: true });
     return;
   }
   lastBack.at = -Infinity;
   const returnScrollY = libraryScrollTop();
   closeMoviePage(false);
   closeStoragePage(false);
+  closePanePage(false);
   setSidebarOpen(false);
-  sharingPage = { returnScrollY };
-  $("sharingPage").hidden = false;
-  playEnter($("sharingPage"));
+  panePage = { name, returnScrollY };
+  page.hidden = false;
+  playEnter(page);
   $("moviePageBack").disabled = false;
   $("railBackBtn").hidden = false;
   mainPane.scrollTop = 0;
-  sharingCtl?.show();
-  syncSharingNav();
-  $("sharingPageTitle").focus({ preventScroll: true });
+  panePageCtl(name)?.show();
+  renderFolders(Date.now());
+  $(`${name}PageTitle`).focus({ preventScroll: true });
 }
 
-function closeSharingPage(restoreFocus = true) {
-  if (!sharingPage) return;
-  const { returnScrollY } = sharingPage;
-  sharingPage = null;
-  sharingCtl?.hide();
-  $("sharingPage").hidden = true;
+function closePanePage(restoreFocus = true) {
+  if (!panePage) return;
+  const { name, returnScrollY } = panePage;
+  panePage = null;
+  panePageCtl(name)?.hide();
+  $(`${name}Page`).hidden = true;
   $("moviePageBack").disabled = true;
   $("railBackBtn").hidden = true;
-  syncSharingNav();
+  renderFolders(Date.now());
   playEnter(document.querySelector(".main-pane > .container"), "view-return");
   if (!restoreFocus) return;
   mainPane.scrollTop = returnScrollY;
   $("statsBar").focus({ preventScroll: true });
 }
 
+function openSettingsToTab(tabName) {
+  $("settingsBtn").click();
+  setTimeout(() => $("settingsDialog").querySelector(`[data-settings-tab="${tabName}"]`)?.click(), 0);
+}
+
 /* Cloud Storage page (app/storage-page.js) */
 const storage = window.LumexStoragePage.init({
   $, lumex, ICONS, mainPane,
   escapeHtml, formatDate, humanSize, isLocalMovie, playEnter, showToast,
-  closeMoviePage, closeSharingPage, setSidebarOpen,
+  closeMoviePage, closePanePage, setSidebarOpen,
   renderFooterStatus, renderMovies, updateStatsBar, validateLibrarySelection,
   get allMovies() { return allMovies; },
   set allMovies(value) { allMovies = value; },
@@ -2790,7 +2811,7 @@ $("searchInput").addEventListener("input", () => {
   else searchOrigin = null;
   closeMoviePage(false);
   closeStoragePage(false);
-  closeSharingPage(false);
+  closePanePage(false);
   updateSearchControls();
   selectedIdx = -1;
   renderMovies();
@@ -2807,7 +2828,7 @@ function searchLibraryFor(text) {
 $("clearSearchBtn").addEventListener("click", () => {
   closeMoviePage(false);
   closeStoragePage(false);
-  closeSharingPage(false);
+  closePanePage(false);
   searchOrigin = null;
   $("searchInput").value = "";
   updateSearchControls();
@@ -2908,7 +2929,7 @@ document.addEventListener("keydown", (e) => {
   const stopModalOpen = $("stopModalBackdrop").classList.contains("open");
   const deleteModalOpen = $("deleteModalBackdrop").classList.contains("open");
   const modalOpen = editModalOpen || stopModalOpen || deleteModalOpen;
-  if ($("addMovieDialog").open || ((moviePage || storage.page || sharingPage) && document.querySelector("dialog[open]"))) return;
+  if ($("addMovieDialog").open || ((moviePage || storage.page || panePage) && document.querySelector("dialog[open]"))) return;
   // Keys on the toast's Undo button belong to it, not to the selected movie (A would re-archive).
   if (e.target?.closest?.("#toast")) {
     if (e.key === "Escape") {
@@ -2946,8 +2967,8 @@ document.addEventListener("keydown", (e) => {
       if (!closeMoviePageOptions()) moviePageBack();
     } else if (storage.page) {
       storageNavigateBack();
-    } else if (sharingPage) {
-      closeSharingPage();
+    } else if (panePage) {
+      closePanePage();
     } else if ($("searchInput").value) {
       // Like Back: a search started from a movie page (a cast name, say) returns to that page.
       leaveSearch();
@@ -2983,7 +3004,7 @@ document.addEventListener("keydown", (e) => {
     return;
   }
 
-  if (moviePage || storage.page || sharingPage) return;
+  if (moviePage || storage.page || panePage) return;
 
   const list = window._renderedMovies || [];
   if (!list.length) return;
@@ -3064,7 +3085,7 @@ if (lumex && typeof lumex.onMenuAction === "function") {
       showToast("Checking for updates...");
       lumex.checkForUpdates().then(renderUpdateState).catch(() => {});
     } else if (action === "open-sharing") {
-      openSharingPage();
+      openPanePage("sharing");
     }
   });
 }
@@ -3097,17 +3118,20 @@ sharingCtl = window.LumexSharingPage?.init({
   showUndoToast,
   getAllMovies: () => allMovies,
   posterUrl: (movie) => safeImageUrl(movie?.poster || ""),
-  openSettingsToTab: (tabName) => {
-    $("settingsBtn")?.click();
-    setTimeout(() => $("settingsDialog")?.querySelector(`[data-settings-tab="${tabName}"]`)?.click(), 0);
-  },
+  openSettingsToTab,
 }) || null;
 sharingCtl?.refreshNav();
 window.LumexRemoteHostSettings?.init({ $, lumex, showToast, loadLibrary });
-window.LumexTrackSettings?.init({ $, lumex, showToast });
+cleanupCtl = window.LumexCleanup?.init({
+  $, lumex, showToast, openSettingsToTab,
+  openPage: () => { $("settingsDialog").close(); openPanePage("cleanup"); },
+  onWaitingChange: () => renderFolders(Date.now()),
+  onFolders: (result) => { acceptFolderResult(result); renderFolders(Date.now()); },
+}) || null;
+if (window.LumexHomeShelves) window.LumexHomeShelves.onChange = () => renderMovies();
 $("settingsOpenSharingBtn")?.addEventListener("click", () => {
   $("settingsDialog")?.close();
-  openSharingPage();
+  openPanePage("sharing");
 });
 
 // The setup assistant (setup-wizard.js) hands off its final choice here.
@@ -3134,13 +3158,7 @@ window.LumexDiscoverWatchlist?.init({
     const movie = allMovies.find((m) => m.path === relPath);
     if (movie) runMovieAction("play", movie, btn);
   },
-  openSettingsToTab: (tabName) => {
-    $("settingsBtn")?.click();
-    setTimeout(() => {
-      const tab = $("settingsDialog")?.querySelector(`[data-settings-tab="${tabName}"]`);
-      tab?.click();
-    }, 0);
-  },
+  openSettingsToTab,
   onDiscoverSettingsChanged: () => {
     validateLibrarySelection();
     renderMovies();

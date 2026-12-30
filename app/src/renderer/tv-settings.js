@@ -99,8 +99,6 @@ let dlnaSettings = {
   allowedIps: [],
   blockedIps: [],
 };
-/** The stream limit as Settings opened. */
-let openedLimit = {};
 let dlnaState = { status: "stopped", name: dlnaName };
 let showingSharingStop = false;
 let webShareTransition = null;
@@ -195,13 +193,6 @@ function setDlnaMaxBitrateSlider(
     sliderEl.value = String(mbps <= 0 ? DLNA_BITRATE_ORIGINAL_SLIDER_VALUE : mbps);
   }
   renderDlnaMaxBitrateReadout(mbps, valueEl, hintEl);
-}
-
-function readDlnaLimitForm() {
-  return {
-    maxResolution: Number(dlnaMaxResolutionSelect.value),
-    maxBitrateMbps: dlnaMaxBitrateSlider ? dlnaBitrateSliderToMbps(dlnaMaxBitrateSlider.value) : 0,
-  };
 }
 
 function normalizeDlnaSettings(raw) {
@@ -513,6 +504,8 @@ function renderDlnaState(state = dlnaState) {
 }
 
 let draftSelectedPaths = new Set();
+/** Saves part of the sharing settings; set up with the Settings form. */
+let saveDlnaPatch = () => {};
 
 function updateSharingFiltersSummary() {
   if (!sharingFiltersSummary) return;
@@ -522,8 +515,7 @@ function updateSharingFiltersSummary() {
   if (dlnaSelectedOnlyCheck?.checked) {
     active.push(`${draftSelectedPaths.size} picked`);
   }
-  sharingFiltersSummary.textContent = active.length > 0 ? active.join(" · ") : "Shared library filters";
-  sharingFiltersSummary.classList.toggle("is-active", active.length > 0);
+  sharingFiltersSummary.textContent = active.length > 0 ? active.join(" · ") : "Everything is shared";
 }
 
 function renderDlnaPickedMoviesList() {
@@ -556,6 +548,7 @@ function renderDlnaPickedMoviesList() {
       else draftSelectedPaths.delete(movie.path);
       if (dlnaPickedCount) dlnaPickedCount.textContent = `${draftSelectedPaths.size} picked`;
       updateSharingFiltersSummary();
+      saveDlnaPatch({ selectedPaths: Array.from(draftSelectedPaths) });
     });
     const text = document.createElement("span");
     const t = movie._parsed?.title || movie.name || movie.path;
@@ -932,13 +925,6 @@ if (settingsDialog) {
     }
     settingsActivePane = name;
   };
-  // Validation messages can't anchor to a field in a hidden pane or closed disclosure, so reveal it first.
-  const revealSettingsField = (field) => {
-    const pane = field?.closest?.("[data-settings-pane]");
-    if (pane && pane.hidden) showSettingsPane(pane.dataset.settingsPane, { animate: false });
-    const details = field?.closest?.("details");
-    if (details && !details.open) details.open = true;
-  };
   for (const pane of settingsPanes) {
     pane.addEventListener("animationend", () => pane.classList.remove("is-entering"));
   }
@@ -957,8 +943,7 @@ if (settingsDialog) {
     event.preventDefault();
     showSettingsPane(settingsTabs[next].dataset.settingsTab, { focusTab: true });
   });
-  $("settingsForm").addEventListener("invalid", (event) => revealSettingsField(event.target), true);
-  // Clicking the backdrop cancels, like the Cancel button. The press must also start on the
+  // Clicking the backdrop closes Settings. The press must also start on the
   // backdrop, so dragging a slider or selecting text and releasing outside doesn't close it.
   let settingsPressOnBackdrop = false;
   const isSettingsBackdropEvent = (event) => {
@@ -972,7 +957,9 @@ if (settingsDialog) {
     settingsPressOnBackdrop = false;
   });
 
-  $("settingsBtn").addEventListener("click", async () => {
+  const textFields = [];
+  /** Shows the saved values: when Settings opens, and again after a change that could not be saved. */
+  async function loadSettingsForm() {
     const settings = await loadDlnaSettings();
     dlnaNameInput.value = settings.name;
     dlnaNameInput.setCustomValidity("");
@@ -988,7 +975,6 @@ if (settingsDialog) {
     }
     dlnaMaxResolutionSelect.value = String(settings.maxResolution ?? 0);
     setDlnaMaxBitrateSlider(settings.maxBitrateMbps ?? 0);
-    openedLimit = readDlnaLimitForm();
     if (dlnaStartTimeInput) {
       dlnaStartTimeInput.value = formatDlnaStartTimeInput(settings.startAtSeconds);
       dlnaStartTimeInput.setCustomValidity("");
@@ -1014,18 +1000,20 @@ if (settingsDialog) {
     $("indexSearchUrlInput").value = getIndexSearchTemplate();
     $("indexSearchUrlInput").setCustomValidity("");
     await window.LumexDiscoverWatchlist?.loadSettingsIntoForm?.();
+    for (const field of textFields) field.reset();
+  }
+
+  $("settingsBtn").addEventListener("click", async () => {
+    await loadSettingsForm();
     // Reopen on the section the user last viewed, without replaying its entry animation.
     showSettingsPane(settingsActivePane, { animate: false });
     settingsDialog.showModal();
-    if (settingsActivePane === "tv") dlnaNameInput.select();
-    else settingsTabs.find((tab) => tab.dataset.settingsTab === settingsActivePane)?.focus();
+    settingsTabs.find((tab) => tab.dataset.settingsTab === settingsActivePane)?.focus();
   });
   for (const id of ["subtitleScale", "subtitleColor", "subtitleBackground"]) {
     $(id).addEventListener("input", renderSubtitlePreview);
   }
-  $("settingsCancelBtn").addEventListener("click", () => settingsDialog.close());
-  dlnaNameInput.addEventListener("input", () => dlnaNameInput.setCustomValidity(""));
-  $("indexSearchUrlInput").addEventListener("input", () => $("indexSearchUrlInput").setCustomValidity(""));
+  $("settingsCloseBtn").addEventListener("click", () => settingsDialog.close());
   if (dlnaMaxBitrateSlider) {
     dlnaMaxBitrateSlider.addEventListener("input", () => {
       renderDlnaMaxBitrateReadout(dlnaBitrateSliderToMbps(dlnaMaxBitrateSlider.value));
@@ -1038,10 +1026,8 @@ if (settingsDialog) {
     dlnaClearPickedBtn.addEventListener("click", () => {
       draftSelectedPaths.clear();
       renderDlnaPickedMoviesList();
+      saveDlnaPatch({ selectedPaths: [] });
     });
-  }
-  if (dlnaStartTimeInput) {
-    dlnaStartTimeInput.addEventListener("input", () => dlnaStartTimeInput.setCustomValidity(""));
   }
 
   const handleAddDlnaDevice = async () => {
@@ -1092,93 +1078,113 @@ if (settingsDialog) {
     });
   }
 
-  $("settingsForm").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const name = dlnaNameInput.value.trim();
-    if (!name || /[\p{Cc}\p{Cs}\uFFFE\uFFFF]/u.test(name)) {
-      dlnaNameInput.setCustomValidity("Enter a name without control characters.");
-      revealSettingsField(dlnaNameInput);
-      dlnaNameInput.reportValidity();
-      return;
-    }
-    let startAtSeconds = 0;
-    if (dlnaStartTimeInput) {
-      const parsedStart = parseDlnaStartTimeInput(dlnaStartTimeInput.value);
-      if (parsedStart === null) {
-        dlnaStartTimeInput.setCustomValidity("Enter seconds (e.g. 90) or HH:MM:SS (e.g. 01:23:45).");
-        revealSettingsField(dlnaStartTimeInput);
-        dlnaStartTimeInput.reportValidity();
-        return;
-      }
-      startAtSeconds = parsedStart;
-    }
-    const indexSearchUrl = $("indexSearchUrlInput").value.trim();
-    if (indexSearchUrl && !isValidIndexTemplate(indexSearchUrl)) {
-      $("indexSearchUrlInput").setCustomValidity("Enter an http(s) address, e.g. https://example.com/search?q={query}");
-      $("indexSearchUrlInput").reportValidity();
-      return;
-    }
-    const limit = readDlnaLimitForm();
-    const limitChanged = limit.maxResolution !== openedLimit.maxResolution || limit.maxBitrateMbps !== openedLimit.maxBitrateMbps;
-    const patch = {
-      name,
-      requireApproval: dlnaRequireApprovalCheck ? dlnaRequireApprovalCheck.checked : true,
-      cleanedOnly: dlnaCleanedOnlyCheck ? dlnaCleanedOnlyCheck.checked : false,
-      deepCleanedOnly: dlnaDeepCleanedOnlyCheck ? dlnaDeepCleanedOnlyCheck.checked : false,
-      selectedOnly: dlnaSelectedOnlyCheck ? dlnaSelectedOnlyCheck.checked : false,
-      selectedPaths: Array.from(draftSelectedPaths),
-      idleTimeoutMinutes: dlnaIdleTimeoutSelect ? Number(dlnaIdleTimeoutSelect.value) : 30,
-      // The menu bar panel can change the limit while this is open, so an untouched one is not saved.
-      ...(limitChanged ? limit : {}),
-      startAtSeconds,
-      resumeFromProgress: dlnaResumeProgressCheck ? dlnaResumeProgressCheck.checked : false,
-      burnImageSubtitles: dlnaBurnSubtitlesCheck ? dlnaBurnSubtitlesCheck.checked : true,
-    };
-    try {
-      if (typeof lumex.updateDlnaSettings === "function") {
-        dlnaSettings = normalizeDlnaSettings(await lumex.updateDlnaSettings(patch));
-      } else {
-        dlnaSettings = { ...dlnaSettings, ...patch };
-      }
-      const idleOnly = $("deepCleanIdleOnlyCheck").checked;
-      if (idleOnly !== getDeepCleanIdleOnly()) {
-        const result = await lumex.setDeepCleanIdleOnly(idleOnly);
-        if (!result?.ok) throw new Error(result?.error || "Could not save the Deep Clean setting");
-        setDeepCleanIdleOnly(idleOnly);
-      }
-      const tempDisk = $("movieCopyTempDiskCheck").checked;
-      if (tempDisk !== getMovieCopyTempDisk()) {
-        const result = await lumex.setMovieCopyTempDisk(tempDisk);
-        if (!result?.ok) throw new Error(result?.error || "Could not save the smaller copies setting");
-        setMovieCopyTempDisk(tempDisk);
-      }
-      const highQuality = $("highQualityVideoCheck").checked;
-      if (highQuality !== highQualityVideo) {
-        const result = await lumex.setVideoQuality(highQuality);
-        if (!result?.ok) throw new Error(result?.error || "Could not save the video quality setting");
-        highQualityVideo = highQuality;
-      }
+  // Switches, menus and sliders save as they change. Text fields wait for their own Save button.
+  const checked = (result, message) => { if (!result?.ok) throw new Error(result?.error || message); };
+  const saveOnChange = (control, save) => control?.addEventListener("change", () => saveSetting(() => save(control)));
+  const dlnaSwitch = (control, key) => saveOnChange(control, () => updateDlna({ [key]: control.checked }));
+  dlnaSwitch(dlnaRequireApprovalCheck, "requireApproval");
+  dlnaSwitch(dlnaCleanedOnlyCheck, "cleanedOnly");
+  dlnaSwitch(dlnaDeepCleanedOnlyCheck, "deepCleanedOnly");
+  dlnaSwitch(dlnaSelectedOnlyCheck, "selectedOnly");
+  dlnaSwitch(dlnaResumeProgressCheck, "resumeFromProgress");
+  dlnaSwitch(dlnaBurnSubtitlesCheck, "burnImageSubtitles");
+  saveOnChange(dlnaIdleTimeoutSelect, (select) => updateDlna({ idleTimeoutMinutes: Number(select.value) }));
+  // One limit at a time: the menu bar panel can change the other while Settings is open.
+  saveOnChange(dlnaMaxResolutionSelect, (select) => updateDlna({ maxResolution: Number(select.value) }));
+  saveOnChange(dlnaMaxBitrateSlider, (slider) => updateDlna({ maxBitrateMbps: dlnaBitrateSliderToMbps(slider.value) }));
+  saveOnChange($("deepCleanIdleOnlyCheck"), async ({ checked: idleOnly }) => {
+    checked(await lumex.setDeepCleanIdleOnly(idleOnly), "Could not save the Deep Clean setting");
+    setDeepCleanIdleOnly(idleOnly);
+  });
+  saveOnChange($("movieCopyTempDiskCheck"), async ({ checked: tempDisk }) => {
+    checked(await lumex.setMovieCopyTempDisk(tempDisk), "Could not save the smaller copies setting");
+    setMovieCopyTempDisk(tempDisk);
+  });
+  saveOnChange($("highQualityVideoCheck"), async ({ checked: high }) => {
+    checked(await lumex.setVideoQuality(high), "Could not save the video quality setting");
+    highQualityVideo = high;
+  });
+  for (const id of ["subtitleScale", "subtitleColor", "subtitleBackground"]) {
+    saveOnChange($(id), async () => {
       const appearance = readSubtitleForm();
-      if (appearance.scale !== savedSubtitleAppearance.scale || appearance.yellow !== savedSubtitleAppearance.yellow ||
-          appearance.background !== savedSubtitleAppearance.background) {
-        const result = await lumex.setSubtitleAppearance(appearance);
-        if (!result?.ok) throw new Error(result?.error || "Could not save subtitle appearance");
-        savedSubtitleAppearance = appearance;
-      }
+      checked(await lumex.setSubtitleAppearance(appearance), "Could not save subtitle appearance");
+      savedSubtitleAppearance = appearance;
+    });
+  }
+  saveOnChange($("discoverEnabledCheck"), () => window.LumexDiscoverWatchlist?.saveSettingsFromForm?.());
+
+  textFields.push(
+    // `check` returns the value to save, or { error } to show at the field.
+    textField(dlnaNameInput, (text) => !text || /[\p{Cc}\p{Cs}\uFFFE\uFFFF]/u.test(text)
+      ? { error: "Enter a name without control characters." } : { value: text }, async (name) => {
+      await updateDlna({ name });
       localStorage.setItem(dlnaNameKey, name);
       dlnaName = name;
+    }),
+    textField(dlnaStartTimeInput, (text) => {
+      const value = parseDlnaStartTimeInput(text);
+      return value === null ? { error: "Enter seconds (e.g. 90) or HH:MM:SS (e.g. 01:23:45)." } : { value };
+    }, (startAtSeconds) => updateDlna({ startAtSeconds })),
+    textField($("indexSearchUrlInput"), (text) => text && !isValidIndexTemplate(text)
+      ? { error: "Enter an http(s) address, e.g. https://example.com/search?q={query}" } : { value: text }, (url) => {
       try {
-        if (indexSearchUrl) localStorage.setItem(indexSearchUrlKey, indexSearchUrl);
+        if (url) localStorage.setItem(indexSearchUrlKey, url);
         else localStorage.removeItem(indexSearchUrlKey);
-      } catch { /* Storage can be unavailable; the search still works without an index. */ }
-      if (window.LumexHomeShelves?.commitEdit()) renderMovies();
-      await window.LumexDiscoverWatchlist?.saveSettingsFromForm?.();
-      settingsDialog.close();
-      showToast("Settings saved", "ok");
-    } catch (err) {
-      showToast(err?.message || "Could not save settings", "err");
-    }
-  });
+      } catch { throw new Error("Could not save the index search URL"); }
+      renderMovies();
+    }),
+  );
+
+  /** A text field with its own Save button, which is only live while the text differs from what is saved. */
+  function textField(input, check, save) {
+    const saveBtn = settingsDialog.querySelector(`[data-save-field="${input.id}"]`);
+    let saved = input.value;
+    const reset = () => { saved = input.value; saveBtn.disabled = true; };
+    const submit = async () => {
+      const { value, error } = check(input.value.trim());
+      input.setCustomValidity(error || "");
+      if (error) { input.reportValidity(); return; }
+      const text = input.value;
+      if (!await saveSetting(() => save(value), { reload: false })) return;
+      saved = text;
+      saveBtn.disabled = input.value === saved;
+      showToast("Saved", "ok");
+    };
+    input.addEventListener("input", () => {
+      input.setCustomValidity("");
+      saveBtn.disabled = input.value === saved;
+    });
+    input.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" || saveBtn.disabled) return;
+      event.preventDefault();
+      void submit();
+    });
+    saveBtn.addEventListener("click", () => void submit());
+    return { reset };
+  }
+
+  async function updateDlna(patch) {
+    dlnaSettings = typeof lumex.updateDlnaSettings === "function"
+      ? normalizeDlnaSettings(await lumex.updateDlnaSettings(patch)) : { ...dlnaSettings, ...patch };
+  }
+
+  // One at a time and in order, so two quick changes cannot overtake each other.
+  let saving = Promise.resolve();
+  /** Resolves to whether it was saved. After a failure the form goes back to the saved values. */
+  function saveSetting(save, { reload = true } = {}) {
+    const result = saving.then(async () => {
+      try { await save(); return true; } catch (err) {
+        showToast(err?.message || "Could not save this setting", "err");
+        if (reload) await loadSettingsForm().catch(() => {});
+        return false;
+      }
+    });
+    saving = result;
+    return result;
+  }
+  saveDlnaPatch = (patch) => void saveSetting(() => updateDlna(patch));
+
+  $("settingsForm").addEventListener("submit", (event) => event.preventDefault());
 }
 
 if (sharingToggleBtn && lumex.getDlnaState) {

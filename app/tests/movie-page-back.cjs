@@ -25,7 +25,7 @@ function fixture(movies) {
     lastBack: { source: "", at: 0 },
     closed: 0,
     closeStoragePage() {},
-    closeSharingPage() {},
+    closePanePage() {},
     cancelHoverPrefetch() {},
     prewarmStreamFor() {},
     renderMoviePage() {},

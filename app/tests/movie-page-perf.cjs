@@ -398,7 +398,7 @@ test("movie-page.js loads only the active backdrop eagerly and patches async sec
     playbackLabel: () => playLabel,
     safeImageUrl: (u) => u || "",
     animateMoviePageExit() {},
-    closeSharingPage() {},
+    closePanePage() {},
     closeStoragePage() {},
     cancelHoverPrefetch() {},
     cancelPagePrefetch() {},

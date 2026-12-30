@@ -10,6 +10,7 @@ Exact tokens, sizes, and breakpoints live in [styles.css](app/src/renderer/style
 - Text: `--text`, `--text-2`, `--muted`. Don't use muted text for essential actions.
 - Primary actions use the light neutral `--accent` with `--on-accent` text; secondary controls are dark surfaces with subtle borders.
 - Color is for status only: `--green` ok, `--yellow` attention, `--red` errors/destructive. Pair it with text or an icon. No new brand accent, no colorful gradients (the ambient base glow is the single exception and stays stationary, subtle and off the pane card).
+- Button levels, where a list has both: `.btn-primary` acts on the whole group, a gray button on one row, and plain text leaves things as they are. Never put lookalike buttons side by side.
 - Type: system stack (`-apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", …`), compact — ~12–13px body/controls, 11–12px metadata, 14–15px section headings.
 - Radii: `--radius-sm` / `--radius-md` / `--radius-lg`. Pills for small badges and status labels.
 
@@ -21,7 +22,7 @@ Menus, dropdowns, toasts, dialogs and the player's track menus share one look, l
 - Rows sit 4px in from the edge with `--pop-control-radius` (2px) corners; hover is a flat `--pop-hover` fill with brighter text. Separators run the full width.
 - Selection is a check (a left check column in track menus, the trailing check in dropdowns), never a filled pill.
 - Shortcuts, timecodes, track notes and section labels use `--font-mono` at 11px in sentence case, not tracked uppercase.
-- Buttons inside popups use `--pop-control-radius` (2px). Sliders, the seek bar and the player's transport buttons keep their own look.
+- Buttons inside popups use `--pop-control-radius` (2px); in Settings, where they sit in rows, they keep `--radius-sm`. Sliders, the seek bar and the player's transport buttons keep their own look.
 - Quick toggles (Watched, Favorite, Watchlist) are one row of icon buttons, not a text row each; the row names the hovered icon.
 - The Windows player paints the same look; the macOS player keeps Liquid Glass. The Tizen TV app keeps its own focus-driven style.
 
@@ -46,6 +47,7 @@ Quiet: the artwork carries the page, and the text sits on it with as few parts a
 - Focus: never draw focus rings. Keyboard focus reuses the hover style — pair each `X:hover` with `body.keyboard-nav X:focus-visible`.
 - Cursor: controls keep the arrow (`cursor: default`); only real links (`a[href]`, `.link-btn`) get the pointer.
 - Motion: short and subtle, using the sidebar curve (`--sidebar-ease`). Every animation must be off with reduced motion. Polls and background re-renders never replay entry animations.
+- Settings save as they change; only text fields have a Save button.
 - Reversible actions apply immediately and offer Undo in a toast; actions that delete files or library entries confirm first.
 - Icons: small SVG line icons with `currentColor`. Icon-only buttons need accessible names.
 - TV app (`tv/tizen/`): the remote has no hover, so focus is the hover style made louder (light `--accent` fill on buttons, a white ring and slight scale on cards). Its tokens mirror styles.css.

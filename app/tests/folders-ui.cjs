@@ -995,13 +995,14 @@ app.whenReady().then(async () => {
     await click("#settingsBtn");
     await until("document.getElementById('settingsDialog').open");
     await click("#dlnaDeepCleanedOnlyCheck");
-    await submit("settingsForm");
+    for (let i = 0; i < 50 && !testDlnaSettings.deepCleanedOnly; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(testDlnaSettings.deepCleanedOnly, true, "a switch saves at once");
+    await click("#settingsCloseBtn");
     await until("!document.getElementById('settingsDialog').open");
-    assert.equal(testDlnaSettings.deepCleanedOnly, true);
     await click("#settingsBtn");
     await until("document.getElementById('settingsDialog').open");
     assert.equal(await run("document.getElementById('dlnaDeepCleanedOnlyCheck').checked"), true);
-    await click("#settingsCancelBtn");
+    await click("#settingsCloseBtn");
     win.webContents.send("test:dlna-state", { status: "running", name: "Fixture TV", mode: "deep-cleaned-only" });
     await until("document.getElementById('sharingDlnaToggleBtn').classList.contains('is-running')");
     assert.match(await run("document.getElementById('sharingDlnaToggleBtn').title"), /Deep Cleaned only/);

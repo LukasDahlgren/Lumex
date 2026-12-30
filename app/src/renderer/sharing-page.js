@@ -115,7 +115,7 @@ const PLAYER_STATUS = {
 function initSharingPage(host) {
   const { $, lumex, showToast, showUndoToast, getAllMovies, posterUrl, openSettingsToTab } = host;
   if (!$("sharingPage") || typeof lumex.getSharingActivity !== "function") {
-    return { show() {}, hide() {} };
+    return { show() {}, hide() {}, refreshNav() {} };
   }
 
   const clientsEl = $("sharingClients");
