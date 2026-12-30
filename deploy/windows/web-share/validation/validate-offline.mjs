@@ -671,6 +671,7 @@ test("live offline loopback stack enforces TLS SNI, header stripping, X-Lumex-Ed
     "/api/screens",
     "/api/tracks",
     "/api/prefetch",
+    "/api/copy-url",
     "/i/0123456789abcdef0123456789abcdef/poster/fixture-movie-1",
     "/remote",
     "/s/0123456789abcdef0123456789abcdef/live/fixture-movie-1.ts",
