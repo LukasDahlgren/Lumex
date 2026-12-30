@@ -269,6 +269,9 @@ test('in-process host events (skip, mark, Up Next, rename) are parsed and reach 
   assert.equal(parse({ type: 'up-next-select', id: '123' }), null);
   assert.deepEqual(parse({ type: 'up-next-dismiss' }), { type: 'up-next-dismiss' });
   assert.deepEqual(parse({ type: 'up-next-close' }), { type: 'up-next-close' });
+  assert.deepEqual(parse({ type: 'set-paused', paused: true }), { type: 'set-paused', paused: true });
+  assert.deepEqual(parse({ type: 'set-paused', paused: false }), { type: 'set-paused', paused: false });
+  assert.equal(parse({ type: 'set-paused', paused: 'yes' }), null);
   const rename = { type: 'rename-track', track: 'sub', id: '3', name: 'Commentary' };
   assert.deepEqual(parse(rename), rename);
   assert.equal(parse({ ...rename, name: '' }).name, '');
@@ -301,6 +304,33 @@ test('in-process host events (skip, mark, Up Next, rename) are parsed and reach 
   session.handleHostEvent(parse(rename));
   assert.deepEqual(seen, [['skip', 'credits'], ['mark', 'intro-end'], ['select', '2'], ['dismiss'], ['close'], ['chapters', 2],
     ['rename', 'sub', '3', 'Commentary']]);
+
+  const pausedCalls = [];
+  session.pause = async (paused) => { pausedCalls.push(paused); };
+  session.handleHostEvent(parse({ type: 'set-paused', paused: true }));
+  session.handleHostEvent(parse({ type: 'set-paused', paused: false }));
+  assert.deepEqual(pausedCalls, [true, false]);
+});
+
+test('the HDR flag reaches the host window, and its headroom reaches the player with the geometry', () => {
+  const { parseNativeMacPlayerHostEvent } = require(path.join(dist, 'main/native-mac-player-host.js'));
+  const { validateHelperMessage, NativePlayerSession } = loadModule();
+  const videoHDR = (value) =>
+    validateHelperMessage(JSON.stringify({ jsonrpc: '2.0', method: 'status', params: { videoHDR: value } })).status.videoHDR;
+  assert.deepEqual([true, false, 'yes'].map(videoHDR), [true, false, undefined]);
+
+  const parse = (headroom) => parseNativeMacPlayerHostEvent(JSON.stringify({
+    type: 'geometry-changed', width: 1440, height: 900, scale: 2, screenX: 0, screenY: 0, fullscreen: true, headroom }));
+  for (const bad of [undefined, 'x', 0.5]) assert.equal('headroom' in parse(bad), false);
+  const sent = [];
+  const session = Object.create(NativePlayerSession.prototype);
+  Object.assign(session, {
+    ownsHostWindow: true, ready: true,
+    sendRpcDirect: async (method, params) => { sent.push([method, params.headroom]); },
+  });
+  session.handleHostEvent(parse(1));
+  session.handleHostEvent(parse(5.08));
+  assert.deepEqual(sent, [['setSurfaceGeometry', 1], ['setSurfaceGeometry', 5.08]]);
 });
 
 test('the startup hold reports the movie as starting, not paused, until it plays', () => {

@@ -20,6 +20,8 @@ export interface HostGeometry {
   screenX: number;
   screenY: number;
   fullscreen: boolean;
+  /** How far above SDR white the window's screen can go right now; 1 means no HDR headroom. */
+  headroom?: number;
 }
 
 export type NativeMacPlayerHostEvent =
@@ -28,6 +30,7 @@ export type NativeMacPlayerHostEvent =
   | { type: "close-requested" }
   | { type: "request-stats" }
   | { type: "toggle-pause" }
+  | { type: "set-paused"; paused: boolean }
   | { type: "seek-relative"; deltaSec: number }
   | { type: "seek-keyframes"; positionSec: number }
   | { type: "set-volume"; volume: number }
@@ -144,7 +147,7 @@ export function parseNativeMacPlayerHostEvent(raw: string): NativeMacPlayerHostE
     if (!parsed || typeof parsed !== "object" || typeof parsed.type !== "string") return null;
     switch (parsed.type) {
       case "geometry-changed": {
-        const { width, height, scale, screenX, screenY, fullscreen } = parsed;
+        const { width, height, scale, screenX, screenY, fullscreen, headroom } = parsed;
         if (
           typeof width === "number" && Number.isFinite(width) && width >= 1 &&
           typeof height === "number" && Number.isFinite(height) && height >= 1 &&
@@ -158,6 +161,7 @@ export function parseNativeMacPlayerHostEvent(raw: string): NativeMacPlayerHostE
             screenX: typeof screenX === "number" && Number.isFinite(screenX) ? screenX : 0,
             screenY: typeof screenY === "number" && Number.isFinite(screenY) ? screenY : 0,
             fullscreen: Boolean(fullscreen),
+            ...(typeof headroom === "number" && Number.isFinite(headroom) && headroom >= 1 ? { headroom } : {}),
           };
         }
         return null;
@@ -173,6 +177,10 @@ export function parseNativeMacPlayerHostEvent(raw: string): NativeMacPlayerHostE
       case "up-next-dismiss":
       case "up-next-close":
         return { type: parsed.type };
+      case "set-paused":
+        return typeof parsed.paused === "boolean"
+          ? { type: "set-paused", paused: parsed.paused }
+          : null;
       case "seek-relative":
         return typeof parsed.deltaSec === "number" && Number.isFinite(parsed.deltaSec)
           ? { type: "seek-relative", deltaSec: parsed.deltaSec }

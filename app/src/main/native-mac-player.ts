@@ -125,6 +125,8 @@ export interface HelperStatus {
   seekPending?: boolean;
   seekTarget?: number;
   videoAspect?: number;
+  /** The movie is PQ or HLG; the host window then keeps sending the screen's HDR headroom. */
+  videoHDR?: boolean;
   contextId?: number;
   mediaTitle?: string;
   subScale?: number;
@@ -288,6 +290,7 @@ function sanitizeStatus(raw: unknown): HelperStatus | null {
   if (typeof raw.videoAspect === "number" && Number.isFinite(raw.videoAspect) && raw.videoAspect >= 0.1 && raw.videoAspect <= 10) {
     status.videoAspect = raw.videoAspect;
   }
+  if (typeof raw.videoHDR === "boolean") status.videoHDR = raw.videoHDR;
   if (typeof raw.contextId === "number" && Number.isSafeInteger(raw.contextId) && raw.contextId >= 1 && raw.contextId <= 0xffffffff) {
     status.contextId = raw.contextId;
   }
@@ -869,6 +872,7 @@ export class NativePlayerSession extends EventEmitter {
           screenX: event.screenX,
           screenY: event.screenY,
           fullscreen: event.fullscreen,
+          headroom: event.headroom,
         };
         if (this.ready) {
           void this.sendRpcDirect("setSurfaceGeometry", { ...this.latestGeometry }, 3000).catch(() => {});
@@ -895,6 +899,9 @@ export class NativePlayerSession extends EventEmitter {
         break;
       case "toggle-pause":
         void this.togglePause().catch(() => {});
+        break;
+      case "set-paused":
+        void this.pause(event.paused).catch(() => {});
         break;
       case "seek-relative":
         if (this.ready) void this.sendRpcDirect("seekRelative", { deltaSec: event.deltaSec }).catch(() => {});

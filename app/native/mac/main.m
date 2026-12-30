@@ -174,6 +174,12 @@ static void disableScriptOption(mpv_handle *mpv, const char *option, const char 
 @property CGFloat targetScreenX;
 @property CGFloat targetScreenY;
 @property CGFloat videoAspect;
+// The movie uses an HDR transfer (PQ or HLG).
+@property BOOL videoHDR;
+// How far above SDR white the host window's screen can go right now (1 = no HDR headroom, 0 = unknown).
+@property double displayHeadroom;
+// The last target-peak sent to mpv, in nits (0 = auto).
+@property int targetPeak;
 
 // --snapshot, for the windowed integration test: one screenshot once frames are advancing.
 @property NSString *snapshotPath;
@@ -711,6 +717,7 @@ static void mpvWakeup(void *ctx);
     }
     if (self.videoAspect > 0 && isfinite(self.videoAspect)) {
         status[@"videoAspect"] = @(self.videoAspect);
+        status[@"videoHDR"] = self.videoHDR ? @YES : @NO;
     }
     if (self.remoteContext && self.remoteContext.contextId > 0) {
         status[@"contextId"] = @(self.remoteContext.contextId);
@@ -1100,6 +1107,9 @@ static void mpvWakeup(void *ctx);
         self.targetScreenX = sx;
         self.targetScreenY = sy;
         self.hasSurfaceGeometry = YES;
+        double headroom = [params[@"headroom"] isKindOfClass:NSNumber.class] ? [params[@"headroom"] doubleValue] : 0;
+        self.displayHeadroom = isfinite(headroom) && headroom >= 1 && headroom <= 100 ? headroom : 0;
+        [self applyTargetPeak];
 
         NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
         if (sizeChanged) {
@@ -1657,6 +1667,18 @@ static void mpvWakeup(void *ctx);
     }
 }
 
+// MoltenVK sets the layer's HDR flag on mpv's render thread, where macOS can miss it and keep the screen near
+// SDR brightness until the swapchain is rebuilt. Commit it again from the main thread. The flag may already
+// read as on, so switch it off first; keep both flushes, as only this sequence is tested.
+- (void)commitDynamicRange {
+    CAMetalLayer *layer = self.metalLayer;
+    if (!layer) return;
+    layer.wantsExtendedDynamicRangeContent = !self.videoHDR;
+    [CATransaction flush];
+    layer.wantsExtendedDynamicRangeContent = self.videoHDR;
+    [CATransaction flush];
+}
+
 - (void)endStartupHold:(NSString *)reason {
     if (!self.startupTransition) return;
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
@@ -1674,6 +1696,7 @@ static void mpvWakeup(void *ctx);
         self.renderSyncUnavailable ? @"; render sync unavailable" : @""];
     [self cancelRenderSync];
     [self completeRenderWarmup];
+    [self commitDynamicRange];
     self.startupTransition = NO;
     self.startupLoadedAt = 0;
     self.videoCovered = NO;
@@ -1725,12 +1748,28 @@ static void mpvWakeup(void *ctx);
     }
 }
 
-- (void)updateVideoAspect:(const mpv_node *)node {
+// mpv cannot see the screen's limits on macOS, and macOS clips everything above the headroom to flat white.
+// Tone map HDR movies to what the screen can show now. SDR stays on auto.
+- (void)applyTargetPeak {
+    if (!self.mpv || self.stopping) return;
+    // CoreGraphics places SDR white at 203 nits in a PQ color space.
+    int peak = self.videoHDR && self.displayHeadroom >= 1 ? (int)lround(MIN(10000, 203 * self.displayHeadroom)) : 0;
+    if (peak == self.targetPeak) return;
+    self.targetPeak = peak;
+    NSString *value = peak ? [NSString stringWithFormat:@"%d", peak] : @"auto";
+    setStringPropertyAsync(self.mpv, "options/target-peak", value.UTF8String);
+    [self reportTrace:[NSString stringWithFormat:@"player hdr: target-peak=%@ headroom=%.2f", value, self.displayHeadroom]];
+}
+
+- (void)updateVideoParams:(const mpv_node *)node {
     if (!self.hosted || !node || node->format != MPV_FORMAT_NODE_MAP || !node->u.list) return;
     int64_t dw = 0, dh = 0, rotate = 0;
+    BOOL hdr = NO;
     for (int i = 0; i < node->u.list->num; i++) {
         const char *key = node->u.list->keys[i];
         const mpv_node *value = &node->u.list->values[i];
+        if (value->format == MPV_FORMAT_STRING && value->u.string && strcmp(key, "gamma") == 0)
+            hdr = strcmp(value->u.string, "pq") == 0 || strcmp(value->u.string, "hlg") == 0;
         if (value->format != MPV_FORMAT_INT64) continue;
         if (strcmp(key, "dw") == 0) dw = value->u.int64;
         else if (strcmp(key, "dh") == 0) dh = value->u.int64;
@@ -1738,8 +1777,10 @@ static void mpvWakeup(void *ctx);
     }
     if (dw <= 0 || dh <= 0) return;
     CGFloat aspect = rotate % 180 == 90 ? (CGFloat)dh / dw : (CGFloat)dw / dh;
-    if (fabs(aspect - self.videoAspect) < 0.001) return;
+    if (fabs(aspect - self.videoAspect) < 0.001 && hdr == self.videoHDR) return;
     self.videoAspect = aspect;
+    self.videoHDR = hdr;
+    [self applyTargetPeak];
     [self sendStatusForce:YES];
 }
 
@@ -1992,7 +2033,7 @@ static void mpvWakeup(void *ctx);
             if (self.videoParamsPending && event->error >= 0) self.videoReady = YES;
             self.videoParamsPending = NO;
             mpv_event_property *reply = event->data;
-            if (event->error >= 0 && reply && reply->format == MPV_FORMAT_NODE) [self updateVideoAspect:(const mpv_node *)reply->data];
+            if (event->error >= 0 && reply && reply->format == MPV_FORMAT_NODE) [self updateVideoParams:(const mpv_node *)reply->data];
         }
         if (self.hosted && event->event_id == MPV_EVENT_PLAYBACK_RESTART && self.startupTransition) {
             if (self.firstFrameAt <= 0) self.firstFrameAt = NSProcessInfo.processInfo.systemUptime;
@@ -2046,7 +2087,7 @@ static void mpvWakeup(void *ctx);
             }
             if (event->reply_userdata == 3 && property->format == MPV_FORMAT_NODE) {
                 self.videoReady = YES;
-                [self updateVideoAspect:(const mpv_node *)property->data];
+                [self updateVideoParams:(const mpv_node *)property->data];
             }
             if (event->reply_userdata == 4 && property->format == MPV_FORMAT_FLAG) {
                 self.paused = *(int *)property->data;

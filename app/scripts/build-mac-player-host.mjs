@@ -94,6 +94,8 @@ export function buildMacPlayerHost({ reuse = false } = {}) {
       "-Wl,-install_name,@loader_path/lumex-mac-player-host.node",
       "-framework", "Cocoa",
       "-framework", "QuartzCore",
+      "-framework", "AVFAudio",
+      "-framework", "MediaPlayer",
       bridgeObj,
       hostObj,
       "-o", outBinary,

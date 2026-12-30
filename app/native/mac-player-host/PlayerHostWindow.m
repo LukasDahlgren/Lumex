@@ -1,4 +1,6 @@
+#import <AVFAudio/AVFAudio.h>
 #import <Cocoa/Cocoa.h>
+#import <MediaPlayer/MediaPlayer.h>
 #import <QuartzCore/QuartzCore.h>
 #import <math.h>
 #import <stdbool.h>
@@ -52,6 +54,7 @@ typedef void (*LumexPlayerHostEventCallback)(const char *event_json);
 @property (nonatomic, assign) CGFloat lastSentScreenX;
 @property (nonatomic, assign) CGFloat lastSentScreenY;
 @property (nonatomic, assign) BOOL lastSentFullscreen;
+@property (nonatomic, assign) CGFloat lastSentHeadroom;
 @property (nonatomic, assign) BOOL hasSentGeometry;
 
 // Mirrored playback state read by NativeHUD.
@@ -86,6 +89,20 @@ typedef void (*LumexPlayerHostEventCallback)(const char *event_json);
 @property (nonatomic, copy) NSString *remoteQuality;
 @property (nonatomic, copy) NSString *remoteHost;
 @property (nonatomic, copy) NSString *remoteConnection;
+
+// System media session state (AVAudioRoutingArbiter + MPNowPlayingInfoCenter / MPRemoteCommandCenter).
+@property (nonatomic, assign) BOOL mediaSessionActive;
+@property (nonatomic, assign) BOOL audioRoutingActive;
+@property (nonatomic, assign) uint64_t audioRoutingGeneration;
+@property (nonatomic, assign) BOOL nowPlayingPublished;
+@property (nonatomic, assign) BOOL nowPlayingActive;
+@property (nonatomic, assign) BOOL nowPlayingSeekable;
+@property (nonatomic, assign) double nowPlayingRate;
+@property (nonatomic, assign) double nowPlayingDuration;
+@property (nonatomic, assign) double nowPlayingPosition;
+@property (nonatomic, assign) NSTimeInterval nowPlayingUpdatedAt;
+@property (nonatomic, copy) NSString *nowPlayingTitle;
+@property (nonatomic, strong) NSMutableArray<NSArray *> *remoteCommandTargets;
 
 - (NSDictionary *)currentStatsDictionary;
 - (void)setSubtitleYellow:(BOOL)yellow background:(BOOL)background;
@@ -356,12 +373,14 @@ static NSDictionary *parseJsonObject(const char *json) {
     CGFloat screenX = screen ? round(screen.frame.origin.x) : 0;
     CGFloat screenY = screen ? round(screen.frame.origin.y) : 0;
     BOOL fs = self.mpvFullscreen;
+    // Changes with the display, its brightness and what is on screen.
+    CGFloat headroom = screen ? MAX(1, screen.maximumExtendedDynamicRangeColorComponentValue) : 1;
 
     if (!force && self.hasSentGeometry &&
         width == self.lastSentWidth && height == self.lastSentHeight &&
         fabs(scale - self.lastSentScale) < 0.01 &&
         screenX == self.lastSentScreenX && screenY == self.lastSentScreenY &&
-        fs == self.lastSentFullscreen) {
+        fs == self.lastSentFullscreen && fabs(headroom - self.lastSentHeadroom) < 0.05) {
         return;
     }
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
@@ -373,6 +392,7 @@ static NSDictionary *parseJsonObject(const char *json) {
     self.lastSentScreenX = screenX;
     self.lastSentScreenY = screenY;
     self.lastSentFullscreen = fs;
+    self.lastSentHeadroom = headroom;
     self.hasSentGeometry = YES;
 
     [self emitEvent:@{
@@ -383,6 +403,7 @@ static NSDictionary *parseJsonObject(const char *json) {
         @"screenX": @(screenX),
         @"screenY": @(screenY),
         @"fullscreen": @(fs),
+        @"headroom": @(headroom),
     }];
 }
 
@@ -760,6 +781,200 @@ static NSDictionary *parseJsonObject(const char *json) {
     }
 }
 
+- (void)setupRemoteCommands {
+    if (self.remoteCommandTargets.count > 0) return;
+    MPRemoteCommandCenter *cc = [MPRemoteCommandCenter sharedCommandCenter];
+    NSMutableArray<NSArray *> *targets = [NSMutableArray array];
+    __weak typeof(self) weakSelf = self;
+
+    cc.playCommand.enabled = YES;
+    id playToken = [cc.playCommand addTargetWithHandler:^MPRemoteCommandHandlerStatus(MPRemoteCommandEvent *event) {
+        PlayerHostController *s = weakSelf;
+        if (!s || !s.mediaSessionActive) return MPRemoteCommandHandlerStatusNoActionableNowPlayingItem;
+        if (s.startupTransition) return MPRemoteCommandHandlerStatusCommandFailed;
+        [s emitEvent:@{ @"type": @"set-paused", @"paused": @NO }];
+        return MPRemoteCommandHandlerStatusSuccess;
+    }];
+    if (playToken) [targets addObject:@[cc.playCommand, playToken]];
+
+    cc.pauseCommand.enabled = YES;
+    id pauseToken = [cc.pauseCommand addTargetWithHandler:^MPRemoteCommandHandlerStatus(MPRemoteCommandEvent *event) {
+        PlayerHostController *s = weakSelf;
+        if (!s || !s.mediaSessionActive) return MPRemoteCommandHandlerStatusNoActionableNowPlayingItem;
+        if (s.startupTransition) return MPRemoteCommandHandlerStatusCommandFailed;
+        [s emitEvent:@{ @"type": @"set-paused", @"paused": @YES }];
+        return MPRemoteCommandHandlerStatusSuccess;
+    }];
+    if (pauseToken) [targets addObject:@[cc.pauseCommand, pauseToken]];
+
+    cc.togglePlayPauseCommand.enabled = YES;
+    id toggleToken = [cc.togglePlayPauseCommand addTargetWithHandler:^MPRemoteCommandHandlerStatus(MPRemoteCommandEvent *event) {
+        PlayerHostController *s = weakSelf;
+        if (!s || !s.mediaSessionActive) return MPRemoteCommandHandlerStatusNoActionableNowPlayingItem;
+        if (s.startupTransition) return MPRemoteCommandHandlerStatusCommandFailed;
+        [s emitEvent:@{ @"type": @"toggle-pause" }];
+        return MPRemoteCommandHandlerStatusSuccess;
+    }];
+    if (toggleToken) [targets addObject:@[cc.togglePlayPauseCommand, toggleToken]];
+
+    cc.changePlaybackPositionCommand.enabled = self.seekable && !self.startupTransition;
+    id seekToken = [cc.changePlaybackPositionCommand addTargetWithHandler:^MPRemoteCommandHandlerStatus(MPRemoteCommandEvent *event) {
+        PlayerHostController *s = weakSelf;
+        if (!s || !s.mediaSessionActive) return MPRemoteCommandHandlerStatusNoActionableNowPlayingItem;
+        if (s.startupTransition || !s.seekable) return MPRemoteCommandHandlerStatusCommandFailed;
+        if (![event isKindOfClass:MPChangePlaybackPositionCommandEvent.class]) {
+            return MPRemoteCommandHandlerStatusCommandFailed;
+        }
+        double target = ((MPChangePlaybackPositionCommandEvent *)event).positionTime;
+        if (!isfinite(target)) return MPRemoteCommandHandlerStatusCommandFailed;
+        if (target < 0) target = 0;
+        if (isfinite(s.duration) && s.duration > 0 && target > s.duration) target = s.duration;
+        [s emitEvent:@{ @"type": @"seek-keyframes", @"positionSec": @(target) }];
+        return MPRemoteCommandHandlerStatusSuccess;
+    }];
+    if (seekToken) [targets addObject:@[cc.changePlaybackPositionCommand, seekToken]];
+
+    cc.skipForwardCommand.preferredIntervals = @[@10];
+    cc.skipForwardCommand.enabled = self.seekable && !self.startupTransition;
+    id fwdToken = [cc.skipForwardCommand addTargetWithHandler:^MPRemoteCommandHandlerStatus(MPRemoteCommandEvent *event) {
+        PlayerHostController *s = weakSelf;
+        if (!s || !s.mediaSessionActive) return MPRemoteCommandHandlerStatusNoActionableNowPlayingItem;
+        if (s.startupTransition || !s.seekable) return MPRemoteCommandHandlerStatusCommandFailed;
+        double interval = [event isKindOfClass:MPSkipIntervalCommandEvent.class]
+            ? ((MPSkipIntervalCommandEvent *)event).interval : 10.0;
+        if (!isfinite(interval) || interval <= 0) interval = 10.0;
+        [s emitEvent:@{ @"type": @"seek-relative", @"deltaSec": @(interval) }];
+        return MPRemoteCommandHandlerStatusSuccess;
+    }];
+    if (fwdToken) [targets addObject:@[cc.skipForwardCommand, fwdToken]];
+
+    cc.skipBackwardCommand.preferredIntervals = @[@10];
+    cc.skipBackwardCommand.enabled = self.seekable && !self.startupTransition;
+    id backToken = [cc.skipBackwardCommand addTargetWithHandler:^MPRemoteCommandHandlerStatus(MPRemoteCommandEvent *event) {
+        PlayerHostController *s = weakSelf;
+        if (!s || !s.mediaSessionActive) return MPRemoteCommandHandlerStatusNoActionableNowPlayingItem;
+        if (s.startupTransition || !s.seekable) return MPRemoteCommandHandlerStatusCommandFailed;
+        double interval = [event isKindOfClass:MPSkipIntervalCommandEvent.class]
+            ? ((MPSkipIntervalCommandEvent *)event).interval : 10.0;
+        if (!isfinite(interval) || interval <= 0) interval = 10.0;
+        [s emitEvent:@{ @"type": @"seek-relative", @"deltaSec": @(-interval) }];
+        return MPRemoteCommandHandlerStatusSuccess;
+    }];
+    if (backToken) [targets addObject:@[cc.skipBackwardCommand, backToken]];
+
+    self.remoteCommandTargets = targets;
+}
+
+- (void)teardownRemoteCommands {
+    if (self.remoteCommandTargets.count == 0) return;
+    for (NSArray *pair in self.remoteCommandTargets) {
+        MPRemoteCommand *command = pair[0];
+        id token = pair[1];
+        [command removeTarget:token];
+        command.enabled = NO;
+    }
+    self.remoteCommandTargets = nil;
+}
+
+- (void)syncAudioRoutingArbiter {
+    // Signal active playback to macOS so AirPods Automatic Switching can move audio to this Mac
+    // (the actual CoreAudio stream runs in the Seatbelt-sandboxed Lumex Player worker).
+    BOOL wantAudioRouting = self.mediaSessionActive && !self.startupTransition && !self.paused && !self.muted && self.volume > 0.0;
+    if (wantAudioRouting && !self.audioRoutingActive) {
+        self.audioRoutingActive = YES;
+        uint64_t gen = ++self.audioRoutingGeneration;
+        __weak typeof(self) weakSelf = self;
+        [[AVAudioRoutingArbiter sharedRoutingArbiter]
+            beginArbitrationWithCategory:AVAudioRoutingArbitrationCategoryPlayback
+                       completionHandler:^(BOOL defaultDeviceChanged, NSError * _Nullable error) {
+            (void)defaultDeviceChanged;
+            if (!error) return;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                PlayerHostController *strongSelf = weakSelf;
+                if (!strongSelf) return;
+                if (strongSelf.audioRoutingGeneration == gen) {
+                    strongSelf.audioRoutingActive = NO;
+                }
+            });
+        }];
+    } else if (!wantAudioRouting && self.audioRoutingActive) {
+        self.audioRoutingActive = NO;
+        self.audioRoutingGeneration++;
+        [[AVAudioRoutingArbiter sharedRoutingArbiter] leaveArbitration];
+    }
+}
+
+- (void)syncNowPlayingInfoForce:(BOOL)force {
+    MPNowPlayingInfoCenter *center = [MPNowPlayingInfoCenter defaultCenter];
+    if (!self.mediaSessionActive) {
+        if (self.nowPlayingPublished || force) {
+            center.nowPlayingInfo = nil;
+            center.playbackState = MPNowPlayingPlaybackStateStopped;
+            self.nowPlayingPublished = NO;
+            self.nowPlayingActive = NO;
+            self.nowPlayingSeekable = NO;
+            self.nowPlayingRate = 0.0;
+            self.nowPlayingDuration = 0.0;
+            self.nowPlayingPosition = 0.0;
+            self.nowPlayingUpdatedAt = 0.0;
+            self.nowPlayingTitle = nil;
+        }
+        return;
+    }
+
+    BOOL isPlaying = !self.paused && !self.startupTransition;
+    double rate = (isPlaying && !self.buffering && !self.seekLoading) ? 1.0 : 0.0;
+    NSString *title = self.mediaTitle.length ? self.mediaTitle : @"Lumex";
+    double duration = (isfinite(self.duration) && self.duration > 0) ? self.duration : 0.0;
+    double position = (isfinite(self.position) && self.position >= 0) ? self.position : 0.0;
+    BOOL seekable = self.seekable && !self.startupTransition;
+
+    if (!self.nowPlayingPublished || seekable != self.nowPlayingSeekable) {
+        MPRemoteCommandCenter *cc = [MPRemoteCommandCenter sharedCommandCenter];
+        cc.changePlaybackPositionCommand.enabled = seekable;
+        cc.skipForwardCommand.enabled = seekable;
+        cc.skipBackwardCommand.enabled = seekable;
+    }
+
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    double expectedPos = self.nowPlayingPosition + MAX(0.0, now - self.nowPlayingUpdatedAt) * self.nowPlayingRate;
+    BOOL drifted = fabs(position - expectedPos) > 1.5;
+    BOOL changed = force || !self.nowPlayingPublished ||
+        isPlaying != self.nowPlayingActive ||
+        rate != self.nowPlayingRate ||
+        fabs(duration - self.nowPlayingDuration) > 0.5 ||
+        ![title isEqualToString:(self.nowPlayingTitle ?: @"")] ||
+        drifted;
+    if (!changed) return;
+
+    NSMutableDictionary *info = [NSMutableDictionary dictionary];
+    info[MPMediaItemPropertyTitle] = title;
+    info[MPNowPlayingInfoPropertyMediaType] = @(MPNowPlayingInfoMediaTypeVideo);
+    info[MPNowPlayingInfoPropertyPlaybackRate] = @(rate);
+    info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = @1.0;
+    info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = @(position);
+    if (duration > 0) {
+        info[MPMediaItemPropertyPlaybackDuration] = @(duration);
+    }
+
+    center.nowPlayingInfo = info;
+    center.playbackState = isPlaying ? MPNowPlayingPlaybackStatePlaying : MPNowPlayingPlaybackStatePaused;
+
+    self.nowPlayingPublished = YES;
+    self.nowPlayingActive = isPlaying;
+    self.nowPlayingSeekable = seekable;
+    self.nowPlayingRate = rate;
+    self.nowPlayingDuration = duration;
+    self.nowPlayingPosition = position;
+    self.nowPlayingUpdatedAt = now;
+    self.nowPlayingTitle = title;
+}
+
+- (void)syncSystemMediaStateForce:(BOOL)force {
+    [self syncAudioRoutingArbiter];
+    [self syncNowPlayingInfoForce:force];
+}
+
 - (void)openWindowWithOptions:(NSDictionary *)options {
     [self ensureWindow];
     [self.hud finishTrackRename:NO];
@@ -806,12 +1021,20 @@ static NSDictionary *parseJsonObject(const char *json) {
     [self syncPresentationOptions];
     [self.hud wake];
 
+    self.mediaSessionActive = YES;
+    self.nowPlayingPublished = NO;
+    [self setupRemoteCommands];
+    [self syncSystemMediaStateForce:YES];
+
     self.hasSentGeometry = NO;
     [self emitGeometryForce:YES];
     [self emitWindowStateForce:YES];
 }
 
 - (void)closeWindow {
+    self.mediaSessionActive = NO;
+    [self teardownRemoteCommands];
+    [self syncSystemMediaStateForce:YES];
     if (!self.window) return;
     [self.hud finishTrackRename:NO];
     [self.hud.popover close];
@@ -966,12 +1189,15 @@ static NSDictionary *parseJsonObject(const char *json) {
     if ([status[@"videoAspect"] isKindOfClass:NSNumber.class]) {
         [self updateVideoAspect:[status[@"videoAspect"] doubleValue]];
     }
+    // The screen's headroom moves while an HDR movie plays.
+    if ([status[@"videoHDR"] isEqual:@YES]) [self emitGeometryForce:NO];
     if (self.hud) {
         [self.hud updateVideoCover];
         if (self.buffering || self.startupTransition || self.fullscreenTransition || self.seekLoading) {
             [self.hud resumeDisplay];
         }
     }
+    [self syncSystemMediaStateForce:NO];
 }
 
 - (void)updateStats:(NSDictionary *)stats {
