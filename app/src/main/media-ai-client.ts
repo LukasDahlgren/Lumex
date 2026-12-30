@@ -21,6 +21,8 @@ const LIMITS = {
   text: { timeoutMs: 15_000, requestBytes: 8 * MIB, responseBytes: MIB },
   // A long track takes a minute or two on a desktop CPU.
   ocr: { timeoutMs: 600_000, requestBytes: 128 * MIB, responseBytes: 32 * MIB },
+  // Local text LLM (e.g. Qwen3-4B/8B) may take several seconds to load into VRAM on first call.
+  llm: { timeoutMs: 60_000, requestBytes: 2 * MIB, responseBytes: 2 * MIB },
 } as const;
 export type MediaAiTimeouts = Partial<Record<keyof typeof LIMITS, number>>;
 
@@ -95,8 +97,64 @@ export function setMediaAiUrl(raw: unknown): void {
 // ---------- results ----------
 
 export interface LanguageGuess { lang: string; prob: number }
-export interface MediaAiHealth { whisperModel: string; whisperDevice: string; whisperLoaded: boolean; ocrReady: boolean; textReady: boolean }
+export interface MediaAiHealth {
+  whisperModel: string;
+  whisperDevice: string;
+  whisperLoaded: boolean;
+  ocrReady: boolean;
+  textReady: boolean;
+  llmReady: boolean;
+  llmModel: string;
+}
 export interface PcmClip { positionSec: number; /** Signed 16-bit little-endian mono at 16 kHz. */ pcm: Buffer }
+
+export interface LlmTitleCandidate {
+  tmdbId: number;
+  kind: "movie" | "tv";
+  title: string;
+  originalTitle?: string;
+  year?: string;
+  runtimeMin?: number;
+}
+
+export interface LlmTitleParseRequest {
+  filename: string;
+  parentFolders?: readonly string[];
+  containerTitle?: string;
+  runtimeSec?: number;
+  audioLanguages?: readonly string[];
+  candidates?: readonly LlmTitleCandidate[];
+  /** Enable deeper reasoning for ambiguous matches. */
+  thinking?: boolean;
+}
+
+export interface LlmTitleParseResult {
+  kind: "movie" | "tv";
+  title: string;
+  year?: string;
+  edition?: string;
+  season?: number;
+  episode?: number;
+  tmdbId?: number;
+  confidence: number;
+  confident: boolean;
+  reason?: string;
+}
+
+export interface LlmProofreadCue {
+  index: number;
+  text: string;
+}
+
+export interface LlmProofreadRequest {
+  cues: readonly LlmProofreadCue[];
+  language?: string;
+}
+
+export interface LlmProofreadResult {
+  cues: LlmProofreadCue[];
+  changedCount: number;
+}
 
 interface LanguageResult {
   /** A normalized code ("nb" for the service's "no"), or undefined when nothing was recognised. */
@@ -118,6 +176,15 @@ type Json = Record<string, unknown>;
 const object = (value: unknown): Json => value && typeof value === "object" && !Array.isArray(value) ? value as Json : {};
 const list = (value: unknown): unknown[] => Array.isArray(value) ? value : [];
 const text = (value: unknown, max = 100): string => typeof value === "string" ? value.slice(0, max) : "";
+const cleanText = (value: unknown, max = 200): string =>
+  typeof value === "string" ? value.replace(/\p{Cc}/gu, " ").replace(/\s+/g, " ").trim().slice(0, max) : "";
+const positiveInt = (value: unknown, max = 10_000_000): number | undefined =>
+  typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value <= max ? value : undefined;
+const yearString = (value: unknown): string | undefined => {
+  const raw = typeof value === "number" && Number.isInteger(value) ? String(value)
+    : typeof value === "string" ? value.trim() : "";
+  return /^(?:19|20)\d{2}$/.test(raw) ? raw : undefined;
+};
 const amount = (value: unknown): number => typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
 const probability = (value: unknown): number => Math.min(1, amount(value));
 const code = (value: unknown): string | undefined => normalizeLanguageCode(typeof value === "string" ? value : undefined);
@@ -171,9 +238,11 @@ export class MediaAiClient {
     const data = object(await this.request("health", "/health", undefined, signal));
     if (data.ok !== true) throw new MediaAiError("The track AI service is not ready.", "offline");
     const whisper = object(data.whisper);
+    const llm = object(data.llm);
     return {
       whisperModel: text(whisper.model), whisperDevice: text(whisper.device), whisperLoaded: whisper.loaded === true,
       ocrReady: object(data.ocr).ready === true, textReady: object(data.textLang).ready === true,
+      llmReady: llm.ready === true, llmModel: cleanText(llm.model, 100),
     };
   }
 
@@ -214,6 +283,85 @@ export class MediaAiClient {
       cueCount: Math.floor(amount(raw.cueCount)),
       detected: textResult(raw.detected),
     };
+  }
+
+  /** Asks the local text LLM to parse a raw/messy filename and pick or propose a clean title/TMDB match. */
+  async parseTitleWithLlm(request: LlmTitleParseRequest, signal?: AbortSignal): Promise<LlmTitleParseResult> {
+    const payload: Record<string, unknown> = {
+      filename: cleanText(request.filename, 400),
+      ...(request.parentFolders?.length ? { parentFolders: request.parentFolders.slice(0, 6).map((f) => cleanText(f, 200)).filter(Boolean) } : {}),
+      ...(request.containerTitle ? { containerTitle: cleanText(request.containerTitle, 300) } : {}),
+      ...(typeof request.runtimeSec === "number" && Number.isFinite(request.runtimeSec) && request.runtimeSec > 0
+        ? { runtimeSec: Math.round(request.runtimeSec) } : {}),
+      ...(request.audioLanguages?.length
+        ? { audioLanguages: [...new Set(request.audioLanguages.flatMap((lang) => serviceCode(lang) ?? []))].slice(0, 10) } : {}),
+      ...(request.candidates?.length
+        ? {
+          candidates: request.candidates.slice(0, 12).map((cand) => ({
+            tmdbId: cand.tmdbId,
+            kind: cand.kind,
+            title: cleanText(cand.title, 200),
+            ...(cand.originalTitle ? { originalTitle: cleanText(cand.originalTitle, 200) } : {}),
+            ...(cand.year ? { year: cand.year } : {}),
+            ...(cand.runtimeMin ? { runtimeMin: Math.round(cand.runtimeMin) } : {}),
+          })),
+        } : {}),
+      ...(request.thinking ? { thinking: true } : {}),
+    };
+    const raw = object(await this.request("llm", "/parse-title", payload, signal));
+    const title = cleanText(raw.title, 240);
+    const kind: "movie" | "tv" = raw.kind === "tv" ? "tv" : "movie";
+    const year = yearString(raw.year);
+    const edition = cleanText(raw.edition, 80) || undefined;
+    const season = kind === "tv" ? positiveInt(raw.season, 999) : undefined;
+    const episode = kind === "tv" ? positiveInt(raw.episode, 9999) : undefined;
+    const tmdbId = positiveInt(raw.tmdbId);
+    const confidence = probability(raw.confidence);
+    const reason = cleanText(raw.reason, 240) || undefined;
+    return {
+      kind,
+      title,
+      ...(year ? { year } : {}),
+      ...(edition ? { edition } : {}),
+      ...(season !== undefined ? { season } : {}),
+      ...(episode !== undefined ? { episode } : {}),
+      ...(tmdbId !== undefined ? { tmdbId } : {}),
+      confidence,
+      confident: raw.confident === true && title.length > 0,
+      ...(reason ? { reason } : {}),
+    };
+  }
+
+  /** Asks the local text LLM to proofread OCR'd subtitle cues without touching timestamps. */
+  async proofreadSrt(request: LlmProofreadRequest, signal?: AbortSignal): Promise<LlmProofreadResult> {
+    const lang = request.language ? serviceCode(request.language) : undefined;
+    const cues = request.cues.slice(0, 120).map(({ index, text: cueText }) => ({
+      index,
+      text: String(cueText ?? "").slice(0, 2000),
+    }));
+    const raw = object(await this.request("llm", "/proofread-srt", {
+      cues,
+      ...(lang ? { language: lang } : {}),
+    }, signal));
+    const validIndices = new Set(cues.map((c) => c.index));
+    const out: LlmProofreadCue[] = [];
+    const seen = new Set<number>();
+    for (const entry of list(raw.cues).slice(0, cues.length).map(object)) {
+      const idx = typeof entry.index === "number" && Number.isSafeInteger(entry.index) ? entry.index : -1;
+      if (!validIndices.has(idx) || seen.has(idx) || typeof entry.text !== "string") continue;
+      seen.add(idx);
+      const cleaned = entry.text
+        .replace(/\r\n?/g, "\n")
+        .split("\n")
+        .map((line) => line.replace(/\p{Cc}/gu, "").replace(/-->/g, "->").trim())
+        .filter(Boolean)
+        .join("\n")
+        .slice(0, 2000);
+      if (cleaned) out.push({ index: idx, text: cleaned });
+    }
+    const origByIndex = new Map(cues.map((c) => [c.index, c.text]));
+    const changedCount = out.reduce((acc, c) => acc + (origByIndex.get(c.index) !== c.text ? 1 : 0), 0);
+    return { cues: out, changedCount };
   }
 
   private async request(kind: keyof typeof LIMITS, path: string, body: object | undefined, signal?: AbortSignal): Promise<unknown> {

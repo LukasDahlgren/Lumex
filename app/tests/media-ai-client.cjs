@@ -52,24 +52,80 @@ test("a saved address is checked, an empty one is the default, and the environme
 
 test("every endpoint gets the request it expects, and Norwegian is one language", async (t) => {
   const { url, requests } = await service(t, (route) => ({
-    "/health": { ok: true, whisper: { model: "large-v3-turbo", device: "cuda", loaded: true }, ocr: { ready: true }, textLang: { ready: true } },
+    "/health": {
+      ok: true,
+      whisper: { model: "large-v3-turbo", device: "cuda", loaded: true },
+      ocr: { ready: true },
+      textLang: { ready: true },
+      llm: { ready: true, model: "Qwen3-8B" },
+    },
     "/detect-audio-language": detected("no", { speechSeconds: 41.5, perClip: [{ positionSec: 15, lang: "no", prob: 0.9, speechSeconds: 14 }] }),
     "/detect-text-language": detected("no", { forced: true, sdh: false }),
     "/ocr-pgs": { srt: "1\n", lines: ["Hej"], cueCount: 1, detected: detected("sv", { forced: false, sdh: true }) },
+    "/parse-title": {
+      kind: "movie",
+      title: "Blade Runner",
+      year: 1982,
+      edition: "Final Cut",
+      tmdbId: 78,
+      confidence: 0.94,
+      confident: true,
+      reason: "Matched 117 min runtime",
+    },
+    "/proofread-srt": {
+      cues: [
+        { index: 1, text: "I'm coming home." },
+        { index: 2, text: "a --> b\u0007" },
+        { index: 999, text: "ignored unknown cue" },
+      ],
+    },
   })[route]);
   const client = new MediaAiClient(url);
-  assert.deepEqual(await client.health(), { whisperModel: "large-v3-turbo", whisperDevice: "cuda", whisperLoaded: true, ocrReady: true, textReady: true });
+  assert.deepEqual(await client.health(), {
+    whisperModel: "large-v3-turbo", whisperDevice: "cuda", whisperLoaded: true,
+    ocrReady: true, textReady: true, llmReady: true, llmModel: "Qwen3-8B",
+  });
   const audio = await client.detectAudioLanguage([{ positionSec: 15, pcm: Buffer.from([1, 2, 3, 4, 5]) }], ["nb", "en"]);
   assert.deepEqual([audio.lang, audio.confident, audio.topCandidates[0].lang, audio.speechSeconds, audio.perClip[0].lang], ["nb", true, "nb", 41.5, "nb"]);
   const text = await client.detectTextLanguage(["Hei"], { totalCues: 12, durationSec: 5400 });
   assert.deepEqual([text.lang, text.forced, text.sdh], ["nb", true, false]);
   const ocr = await client.ocrPgs({ sup: Buffer.from("PG"), langHint: "nb" });
   assert.deepEqual([ocr.lines, ocr.cueCount, ocr.detected.lang, ocr.detected.sdh], [["Hej"], 1, "sv", true]);
+  const parsed = await client.parseTitleWithLlm({
+    filename: "blade runner old.mkv",
+    parentFolders: ["Sci-Fi"],
+    runtimeSec: 7020,
+    audioLanguages: ["nb", "en"],
+    candidates: [{ tmdbId: 78, kind: "movie", title: "Blade Runner", year: "1982", runtimeMin: 117 }],
+  });
+  assert.deepEqual(parsed, {
+    kind: "movie", title: "Blade Runner", year: "1982", edition: "Final Cut",
+    tmdbId: 78, confidence: 0.94, confident: true, reason: "Matched 117 min runtime",
+  });
+  const proofread = await client.proofreadSrt({
+    cues: [{ index: 1, text: "l'm corning horne." }, { index: 2, text: "a -> b" }],
+    language: "nb",
+  });
+  assert.deepEqual(proofread, {
+    cues: [{ index: 1, text: "I'm coming home." }, { index: 2, text: "a -> b" }],
+    changedCount: 1,
+  });
   assert.deepEqual(requests.map(({ method, url: route }) => `${method} ${route}`),
-    ["GET /health", "POST /detect-audio-language", "POST /detect-text-language", "POST /ocr-pgs"]);
+    ["GET /health", "POST /detect-audio-language", "POST /detect-text-language", "POST /ocr-pgs", "POST /parse-title", "POST /proofread-srt"]);
   assert.deepEqual(requests[1].body, { clips: [{ positionSec: 15, pcm16kBase64: Buffer.from([1, 2, 3, 4]).toString("base64") }], hintLanguages: ["no", "en"] });
   assert.deepEqual(requests[2].body, { lines: ["Hei"], totalCues: 12, durationSec: 5400 });
   assert.deepEqual(requests[3].body, { supBase64: Buffer.from("PG").toString("base64"), langHint: "no" });
+  assert.deepEqual(requests[4].body, {
+    filename: "blade runner old.mkv",
+    parentFolders: ["Sci-Fi"],
+    runtimeSec: 7020,
+    audioLanguages: ["no", "en"],
+    candidates: [{ tmdbId: 78, kind: "movie", title: "Blade Runner", year: "1982", runtimeMin: 117 }],
+  });
+  assert.deepEqual(requests[5].body, {
+    cues: [{ index: 1, text: "l'm corning horne." }, { index: 2, text: "a -> b" }],
+    language: "no",
+  });
 });
 
 test("an answer that names no usable language is never confident", async (t) => {

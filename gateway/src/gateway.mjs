@@ -41,6 +41,9 @@ const LOCATION_RE = /^\/(?!\/)[A-Za-z0-9._~\/?=&-]{0,512}$/;
 const COOKIE_VALUE_RE = /^[A-Za-z0-9._-]{1,256}$/;
 const MOVIE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const TRACK_ID_RE = /^[A-Za-z0-9_-]{1,32}$/; // track ids in app/src/main/web-share-viewer-policy.ts
+const COPY_URL_MAX_BODY_BYTES = 16 * 1024;
+const COPY_URL_KEYS = new Set(["url", "filename", "dest", "cookie", "deepClean", "copies", "folderId"]);
+const COPY_KINDS = new Set(["1080p", "4k"]);
 
 function cookie(name, value, maxAgeSec) {
   const parts = [`${name}=${value}`, "Path=/", "Secure", "HttpOnly", "SameSite=Strict"];
@@ -149,6 +152,59 @@ function parseExactJson(buf, keys) {
   const expected = [...keys].sort();
   if (actual.length !== expected.length || actual.some((k, i) => k !== expected[i])) return null;
   return value;
+}
+
+function parseCopyUrlJson(buf) {
+  if (!buf) return null;
+  let value;
+  try {
+    value = JSON.parse(buf.toString("utf8"));
+  } catch {
+    return null;
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  for (const key of Object.keys(value)) {
+    if (!COPY_URL_KEYS.has(key)) return null;
+  }
+  if (typeof value.url !== "string") return null;
+  const url = value.url.trim();
+  if (!/^https?:\/\//i.test(url) || url.length > 8192 || /[\0\r\n]/.test(url)) return null;
+  const out = { url };
+  if (value.filename !== undefined) {
+    if (typeof value.filename !== "string" || value.filename.length > 512 || /[\0/\\]/.test(value.filename)) return null;
+    const filename = value.filename.trim();
+    if (filename === "." || filename === "..") return null;
+    if (filename) out.filename = filename;
+  }
+  if (value.dest !== undefined) {
+    if (typeof value.dest !== "string" || value.dest.length > 512 || value.dest.includes("\0")) return null;
+    const dest = value.dest.trim();
+    if (dest) out.dest = dest;
+  }
+  if (value.cookie !== undefined) {
+    if (typeof value.cookie !== "string" || value.cookie.length > 4096 || /[\0\r\n]/.test(value.cookie)) return null;
+    const cookieVal = value.cookie.trim();
+    if (cookieVal) out.cookie = cookieVal;
+  }
+  if (value.deepClean !== undefined) {
+    if (typeof value.deepClean !== "boolean") return null;
+    out.deepClean = value.deepClean;
+  }
+  if (value.copies !== undefined) {
+    if (!Array.isArray(value.copies) || value.copies.length > COPY_KINDS.size) return null;
+    const seen = new Set();
+    for (const kind of value.copies) {
+      if (typeof kind !== "string" || !COPY_KINDS.has(kind) || seen.has(kind)) return null;
+      seen.add(kind);
+    }
+    if (seen.size) out.copies = [...seen];
+  }
+  if (value.folderId !== undefined) {
+    if (typeof value.folderId !== "string" || value.folderId.length > 128 || value.folderId.includes("\0")) return null;
+    const folderId = value.folderId.trim();
+    if (folderId) out.folderId = folderId;
+  }
+  return out;
 }
 
 /** Batches session-end notices into one signed POST to the host. Best effort: the host must also expire leases. */
@@ -618,7 +674,7 @@ export function createGateway({ config, now = () => Date.now(), logger = () => {
     // Browsers always send Sec-Fetch-Dest over HTTPS and page scripts cannot remove it; the Lumex desktop
     // app does not send it. Original files and preloading are for that app: a browser only gets the host's HLS.
     if (req.headers["sec-fetch-dest"] !== undefined &&
-        (c.path === "/api/prefetch" || /^\/s\/[^/]+\/(?:file|media)\//.test(c.path))) {
+        (c.path === "/api/prefetch" || c.path === "/api/copy-url" || /^\/s\/[^/]+\/(?:file|media)\//.test(c.path))) {
       return sendJson(res, 403, { ok: false, error: "forbidden" });
     }
     const kind = c.route.kind;
@@ -668,7 +724,13 @@ export function createGateway({ config, now = () => Date.now(), logger = () => {
       const lease = c.path === "/api/playback";
       const tracks = c.path === "/api/tracks";
       const prefetch = c.path === "/api/prefetch";
-      const raw = await readBody(req, L.maxApiBodyBytes);
+      const copyUrl = c.path === "/api/copy-url";
+      const raw = await readBody(req, copyUrl ? Math.max(L.maxApiBodyBytes, COPY_URL_MAX_BODY_BYTES) : L.maxApiBodyBytes);
+      if (copyUrl) {
+        const parsedCopy = parseCopyUrlJson(raw);
+        if (!parsedCopy) return sendJson(res, 400, { ok: false, error: "bad_request" });
+        body = Buffer.from(JSON.stringify(parsedCopy));
+      } else {
       const parsed = tracks
         ? parseExactJson(raw, ["movieId", "audioTrackId"]) ?? parseExactJson(raw, ["movieId", "subtitleTrackId"])
         : prefetch
@@ -718,6 +780,7 @@ export function createGateway({ config, now = () => Date.now(), logger = () => {
           return sendJson(res, 400, { ok: false, error: "bad_request" });
         }
         body = Buffer.from(JSON.stringify({ movieId: parsed.movieId, on: parsed.on }));
+      }
       }
       if (s.ended) return sendJson(res, 401, { ok: false, error: "unauthenticated" });
     }

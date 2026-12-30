@@ -29,6 +29,7 @@ import { parseQuality } from "./web-share-hls-playlist";
 import { MOVIE_ID_RE } from "./web-share-sanitize";
 import type { BrowserLibrary, BrowserMovie, BrowserMovieInfo } from "../shared/web-share-browser";
 import type {
+  CopyUrlRequest,
   EpisodeInfo,
   LibraryCardArt,
   LibraryFacets,
@@ -1731,6 +1732,34 @@ export class RemoteHostManager {
     return { ok: true, favorite: movie.favorite };
   }
 
+  /** Ask the connected remote host to run a direct-URL transfer to cloud storage. */
+  async copyUrl(req: CopyUrlRequest): Promise<{ ok: boolean; jobId?: string; error?: string }> {
+    if (!this.enabled || !this.origin) {
+      return { ok: false, error: "Not connected to a remote host." };
+    }
+    if (this.isDown()) {
+      return { ok: false, error: this.problemText() };
+    }
+    const payload: Record<string, unknown> = { url: req.url };
+    if (req.filename) payload.filename = req.filename;
+    if (req.dest) payload.dest = req.dest;
+    if (req.cookie) payload.cookie = req.cookie;
+    if (req.deepClean !== undefined) payload.deepClean = Boolean(req.deepClean);
+    if (Array.isArray(req.copies) && req.copies.length) payload.copies = req.copies;
+    if (req.folderId) payload.folderId = req.folderId;
+    const res = await this.apiPostJson<{ ok?: boolean; jobId?: string; error?: string }>("/api/copy-url", payload);
+    if (!res.ok) {
+      if (res.status === 404 || res.status === 405) {
+        return { ok: false, error: `${this.hostLabel || "The remote host"} needs to be updated to accept remote URL downloads.` };
+      }
+      return { ok: false, error: res.error };
+    }
+    if (!res.data?.ok) {
+      return { ok: false, error: res.data?.error || "Remote host could not start the transfer." };
+    }
+    return { ok: true, jobId: res.data.jobId };
+  }
+
   private loopbackPosterUrl(movieId: string): string | null {
     const port = this.getStreamPort();
     if (!port) return null;
@@ -2972,6 +3001,8 @@ export const setRemoteMovieFavorite = (moviePath: string, favorite: boolean): Pr
   if (!id) return Promise.resolve({ ok: false, error: "Invalid remote movie path" });
   return defaultManager.setFavorite(id, favorite);
 };
+export const copyUrlOnRemoteHost = (req: CopyUrlRequest): Promise<{ ok: boolean; jobId?: string; error?: string }> =>
+  defaultManager.copyUrl(req);
 export const getRemoteMovieDescription = (title: string, year: string, posterUrl?: string, moviePath?: string): MovieDescription | null =>
   defaultManager.getMovieDescription(title, year, posterUrl, moviePath);
 export const getRemoteShowDescription = (show: string): MovieDescription | null =>

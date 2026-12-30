@@ -209,6 +209,12 @@ const api: LumexBridge = {
   dismissTrackReview: (id: string) => ipcRenderer.invoke("lumex:dismissTrackReview", id),
   applyTrackReview: (id: string) => ipcRenderer.invoke("lumex:applyTrackReview", id),
   cleanReadyTracks: (relPath?: string) => ipcRenderer.invoke("lumex:cleanReadyTracks", relPath),
+  getTitleReview: () => ipcRenderer.invoke("lumex:getTitleReview"),
+  scanMessyTitles: (relPath?: string) => ipcRenderer.invoke("lumex:scanMessyTitles", relPath),
+  cancelTitleScan: () => ipcRenderer.invoke("lumex:cancelTitleScan"),
+  applyTitleReview: (id: string, tmdbId?: number) => ipcRenderer.invoke("lumex:applyTitleReview", id, tmdbId),
+  applyAllVerifiedTitles: () => ipcRenderer.invoke("lumex:applyAllVerifiedTitles"),
+  dismissTitleReview: (id: string) => ipcRenderer.invoke("lumex:dismissTitleReview", id),
   getSubtitleAppearance: () => ipcRenderer.invoke("lumex:getSubtitleAppearance"),
   setSubtitleAppearance: (value: { scale: number; yellow: boolean; background: boolean }) =>
     ipcRenderer.invoke("lumex:setSubtitleAppearance", value),

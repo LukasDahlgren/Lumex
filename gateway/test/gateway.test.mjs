@@ -657,3 +657,67 @@ test("browser: a late grace-window response never clears the session cookie", ()
   const dead = new Map([[SESSION, late.get(SESSION)]]);
   assert.equal(cleared(await h.request({ path: "/api/session", jar: dead }), SESSION), true, "signed out: the dead cookie is cleared");
 }));
+
+test("POST /api/copy-url: desktop apps can queue URL transfers, browsers and malformed bodies are rejected", () => withHarness({}, async (h) => {
+  const { jar, session } = await appLogin(h);
+  const csrf = { "x-lumex-csrf": session.csrfToken, origin: ORIGIN, "content-type": "application/json" };
+
+  // Browsers always send Sec-Fetch-Dest and are refused.
+  const browserRes = await h.request({
+    method: "POST",
+    path: "/api/copy-url",
+    jar,
+    headers: { ...csrf, "sec-fetch-dest": "empty" },
+    body: JSON.stringify({ url: "https://cdn.example.test/movie.mkv" }),
+  });
+  assert.equal(browserRes.status, 403);
+  assert.equal(h.fakeHost.requests.filter((r) => r.url === "/api/copy-url").length, 0);
+
+  // Valid desktop request (including long signed URL > 4 KiB) is validated and forwarded cleanly.
+  const longUrl = `https://cdn.example.test/movie.mkv?sig=${"a".repeat(4500)}`;
+  const okRes = await h.request({
+    method: "POST",
+    path: "/api/copy-url",
+    jar,
+    headers: csrf,
+    body: JSON.stringify({
+      url: `  ${longUrl}  `,
+      filename: "Movie (2024).mkv",
+      dest: "Action",
+      cookie: "sid=abc",
+      deepClean: true,
+      copies: ["1080p", "4k"],
+      folderId: "f1",
+    }),
+  });
+  assert.equal(okRes.status, 200);
+  const forwarded = h.fakeHost.requests.filter((r) => r.url === "/api/copy-url");
+  assert.equal(forwarded.length, 1);
+  assert.deepEqual(JSON.parse(forwarded[0].body), {
+    url: longUrl,
+    filename: "Movie (2024).mkv",
+    dest: "Action",
+    cookie: "sid=abc",
+    deepClean: true,
+    copies: ["1080p", "4k"],
+    folderId: "f1",
+  });
+
+  // Invalid schemes, unknown fields, and bad filenames are rejected before reaching the host.
+  for (const bad of [
+    { url: "file:///etc/passwd" },
+    { url: "https://cdn.example.test/a.mkv", extra: 1 },
+    { url: "https://cdn.example.test/a.mkv", filename: "../evil.mkv" },
+    { url: "https://cdn.example.test/a.mkv", copies: ["720p"] },
+  ]) {
+    const res = await h.request({
+      method: "POST",
+      path: "/api/copy-url",
+      jar,
+      headers: csrf,
+      body: JSON.stringify(bad),
+    });
+    assert.equal(res.status, 400);
+  }
+  assert.equal(h.fakeHost.requests.filter((r) => r.url === "/api/copy-url").length, 1);
+}));

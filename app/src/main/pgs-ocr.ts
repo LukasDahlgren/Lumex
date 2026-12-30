@@ -3,7 +3,7 @@
  * the local track AI service, which gets only the subtitle stream and the movie's length, never a name or path.
  */
 import path from "node:path";
-import type { LanguageGuess, MediaAiClient } from "./media-ai-client";
+import { MediaAiError, type LanguageGuess, type MediaAiClient } from "./media-ai-client";
 import { MAX_SIDECAR_SUBTITLE_BYTES } from "./sidecar-subtitles";
 import { reviewLines, srtLines } from "./track-detect";
 import { filterTracksForRemux, normalizeLanguageCode } from "./track-policy";
@@ -13,6 +13,8 @@ import type { SavedSubtitle } from "./track-review";
 export const SAMPLE_CUES = 15;
 const TEXT_SAMPLE_LINES = 40;
 const LIKELY_GUESS = 0.5;
+const PROOFREAD_CHUNK_CUES = 40;
+const PROOFREAD_CHUNK_BYTES = 6_000;
 
 export interface SidecarTags { lang?: string; forced: boolean; sdh: boolean }
 
@@ -53,6 +55,79 @@ export function isWantedLanguage(language: string, originalLanguage?: string): b
   return filterTracksForRemux({ audio: [], subtitles: [{ ordinal: 0, language }] }, { originalLanguage }).subtitles.length > 0;
 }
 
+interface ParsedSrtCue { index: number; timing: string; text: string }
+
+function parseSanitizedSrt(srt: string): ParsedSrtCue[] {
+  const cues: ParsedSrtCue[] = [];
+  for (const entry of srt.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").split(/\n{2,}/)) {
+    const lines = entry.split("\n");
+    const at = lines.findIndex((line) => TIMING.test(line));
+    if (at < 0) continue;
+    const [, start, startMs, end, endMs] = TIMING.exec(lines[at])!;
+    const text = lines.slice(at + 1).join("\n").trim();
+    if (!text) continue;
+    cues.push({ index: cues.length + 1, timing: `${start},${startMs} --> ${end},${endMs}`, text });
+  }
+  return cues;
+}
+
+/**
+ * Runs the optional local text LLM over OCR'd SRT cues in bounded chunks to fix common OCR typos
+ * (`l`/`I`, `rn`/`m`, Nordic diacritics) while preserving every timestamp verbatim.
+ * Falls back gracefully to the original SRT if the LLM endpoint is offline, missing, or times out.
+ */
+export async function proofreadSrtWithLlm(
+  srt: string,
+  language: string | undefined,
+  client: Pick<MediaAiClient, "proofreadSrt">,
+  signal?: AbortSignal,
+): Promise<string> {
+  const cues = parseSanitizedSrt(srt);
+  if (!cues.length) return srt;
+  const updated = new Map<number, string>();
+  const chunks: ParsedSrtCue[][] = [];
+  let current: ParsedSrtCue[] = [];
+  let bytes = 0;
+  for (const cue of cues) {
+    const cueBytes = Buffer.byteLength(cue.text) + 32;
+    if (current.length >= PROOFREAD_CHUNK_CUES || (current.length > 0 && bytes + cueBytes > PROOFREAD_CHUNK_BYTES)) {
+      chunks.push(current);
+      current = [];
+      bytes = 0;
+    }
+    current.push(cue);
+    bytes += cueBytes;
+  }
+  if (current.length) chunks.push(current);
+
+  const origByIndex = new Map(cues.map((c) => [c.index, c.text]));
+  for (const chunk of chunks) {
+    signal?.throwIfAborted();
+    try {
+      const result = await client.proofreadSrt(
+        { cues: chunk.map(({ index, text }) => ({ index, text })), ...(language ? { language } : {}) },
+        signal,
+      );
+      for (const corrected of result.cues) {
+        const orig = origByIndex.get(corrected.index);
+        if (!orig) continue;
+        // Guard against runaway generations: proofreading should stay close in length to the OCR cue.
+        if (corrected.text.length > orig.length * 3 + 40) continue;
+        updated.set(corrected.index, corrected.text);
+      }
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      if (error instanceof MediaAiError) break;
+      break;
+    }
+  }
+  if (!updated.size) return srt;
+  const rebuilt = cues
+    .map((cue) => `${cue.index}\n${cue.timing}\n${updated.get(cue.index) ?? cue.text}\n`)
+    .join("\n");
+  return sanitizeSrt(rebuilt) ?? srt;
+}
+
 /** ASS with a known language is already text. Everything else is read by the service. */
 export const needsTrackAi = (item: SavedSubtitle): boolean => item.format === "pgs" || !(item.language ?? item.decision);
 
@@ -62,8 +137,12 @@ export type SubtitleOutcome =
   | { action: "review"; guesses: LanguageGuess[]; sampleLines: string[]; error?: string };
 
 /** What to do with one saved track. Rejects with a MediaAiError when the service cannot answer. */
-export async function convertSubtitle(item: SavedSubtitle, data: Buffer, client: Pick<MediaAiClient, "ocrPgs" | "detectTextLanguage">,
-  signal?: AbortSignal): Promise<SubtitleOutcome> {
+export async function convertSubtitle(
+  item: SavedSubtitle,
+  data: Buffer,
+  client: Pick<MediaAiClient, "ocrPgs" | "detectTextLanguage"> & Partial<Pick<MediaAiClient, "proofreadSrt">>,
+  signal?: AbortSignal,
+): Promise<SubtitleOutcome> {
   const { decision, originalLanguage, durationSec } = item;
   const guess = item.guesses[0];
   let lang = decision === "original" ? normalizeLanguageCode(originalLanguage) ?? (guess?.prob >= LIKELY_GUESS ? guess.lang : undefined)
@@ -99,8 +178,11 @@ export async function convertSubtitle(item: SavedSubtitle, data: Buffer, client:
   }
   const { srt: read, detected, cueCount } = await client.ocrPgs({ sup: data, ...(lang ? { langHint: lang } : {}), ...length }, signal);
   if (!cueCount) return { action: "drop", reason: "it has no pictures" };
-  const srt = sanitizeSrt(read);
+  let srt = sanitizeSrt(read);
   // The pictures exist, so the user decides whether they can go.
   if (!srt) return { action: "review", guesses: item.guesses, sampleLines: [], error: "No text could be read from these subtitles." };
+  if (typeof client.proofreadSrt === "function") {
+    srt = await proofreadSrtWithLlm(srt, lang ?? detected.lang, { proofreadSrt: client.proofreadSrt.bind(client) }, signal);
+  }
   return { action: "upload", srt, tags: tags(detected) };
 }

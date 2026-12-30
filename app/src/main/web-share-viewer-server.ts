@@ -9,7 +9,10 @@ import {
   ASSET_CACHE_CONTROL, IMAGE_CACHE_CONTROL, parseByteRange, resolveStaticPath, sendCacheable, sendJson, setSecurityHeaders, WEB_SHARE_CSP,
 } from "./web-share-http";
 import { WebShareViewerService, ViewerApiError, type WebShareViewerDownload, type WebShareViewerServiceOptions } from "./web-share-viewer";
-import { checkViewerRequestShape, matchViewerRoute, roleCan, validateViewerSession } from "./web-share-viewer-policy";
+import {
+  checkViewerRequestShape, matchViewerRoute, roleCan, validateViewerSession,
+  VIEWER_COPY_URL_MAX_BODY_BYTES, VIEWER_MAX_BODY_BYTES,
+} from "./web-share-viewer-policy";
 import { WebSharePlaybackAdmission, type PlaybackRange } from "./web-share-playback-admission";
 import { deliverPlaybackRange, PlaybackWorkLimiter } from "./web-share-playback-stream";
 import type { PlaybackLimiters } from "./web-share-playback-bandwidth";
@@ -223,7 +226,7 @@ export async function listenViewer(opts: Options) {
     const r = match.route;
     const shape = checkViewerRequestShape(r, h);
     if (!shape.ok) return fail(shape.status, "bad_request");
-    const raw = await readBody(req, 1024);
+    const raw = await readBody(req, r.kind === "copyUrl" ? VIEWER_COPY_URL_MAX_BODY_BYTES : VIEWER_MAX_BODY_BYTES);
     const sid = header("session");
     const signed = ["lumex-gateway-v1", method, target, sid, header("profile"), header("role"), header("expires"), String(time)];
     if (method === "POST") signed.push(header("nonce"), digest(raw));
@@ -265,6 +268,10 @@ export async function listenViewer(opts: Options) {
       case "favorite":
       case "watchlist": return json(await service.setListMembership(session, r.kind, parseJson(raw)));
       case "prefetch": return json(service.prefetch(session, parseJson(raw)));
+      case "copyUrl": {
+        const result = service.copyUrl(session, parseJson(raw));
+        return result.ok ? json(result) : sendJson(res, 400, result);
+      }
       case "tracks": {
         const done = probes.tryEnter(sid);
         if (!done) return busy();

@@ -35,6 +35,7 @@ import {
 } from "../jobs";
 import { getMovieCopies, isMovieCopyKind, MOVIE_COPY_LABELS, parseMovieCopyKinds, type StoredMovieCopy } from "../movie-copies";
 import { getActivePlayback } from "../player";
+import { copyUrlOnRemoteHost } from "../remote-host";
 import {
   deleteRemoteFolder,
   deleteRemoteMovie,
@@ -210,7 +211,19 @@ export function registerTransfersIpcHandlers(ctx: IpcContext): void {
         const cookie = typeof req.cookie === "string" ? req.cookie.trim() : "";
         const folderId = sanitizeOptionalFolderId(req.folderId);
         if (folderId === null) return { ok: false, error: "That folder no longer exists" };
-        const jobId = enqueueCopyUrlJob({ url, filename, dest, cookie, deepClean: Boolean(req.deepClean), copies: parseMovieCopyKinds(req.copies), folderId });
+        const cleanReq: CopyUrlRequest = {
+          url,
+          filename,
+          dest,
+          cookie,
+          deepClean: Boolean(req.deepClean),
+          copies: parseMovieCopyKinds(req.copies),
+          folderId,
+        };
+        if (req.onRemoteHost === true) {
+          return await copyUrlOnRemoteHost(cleanReq);
+        }
+        const jobId = enqueueCopyUrlJob(cleanReq);
         return { ok: true, jobId };
       } catch (err) {
         return { ok: false, error: errorMessage(err) };

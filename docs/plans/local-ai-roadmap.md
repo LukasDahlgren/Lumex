@@ -37,18 +37,27 @@ Keep only useful languages, remove track clutter, fix `Unknown` labels, convert 
 
 ---
 
-## 2. Local Qwen for Raw Filename / Title Fixing & OCR Proofreading *(next)*
+## 2. Local Qwen for Raw Filename / Title Fixing & OCR Proofreading *(Lumex client & UI built; waiting on local LLM backend in `media-ai`)*
 
 Add an optional local text LLM (`Qwen3-8B` Q4_K_M on RTX 3070 with idle VRAM unload, or `Qwen3-4B` Q4_K_M when coexisting with Whisper; thinking mode disabled by default for fast structured JSON and enabled only for ambiguous reasoning).
 
 ### Scope
-- **Rescuing raw / unparseable filenames & messy editions:**
-  - Trigger only when regex (`media-title.ts`) + TMDB search returns `0` or ambiguous matches, or on an explicit *"Fix messy titles"* scan.
-  - Feed Qwen every signal Lumex already has: raw filename, parent folders, container `title` tag, **exact runtime** (key disambiguator for cryptic names like `into.mkv` or `blade runner old.mkv`), audio language(s), and top TMDB candidates (with years & runtimes).
-  - Output structured `{ kind, title, year, edition, season, episode, tmdbId }` so edition tags (`TC`, `Extended`, `Final Cut`, `IMAX`, `Open Matte`) are separated cleanly instead of breaking lookups.
-  - Verify every match against TMDB (title + runtime sanity check); low-confidence matches go to the shared Review Queue with one-click TMDB confirmation and write into synced `media-overrides.json`.
-- **OCR proofreading for Blu-ray PGS → SRT:**
-  - Run a fast local proofreading pass over OCR'd `.srt` chunks (preserving timestamps verbatim) to fix the remaining ~1% OCR mistakes (`l`/`I`, `rn`/`m`, Swedish/Danish `å/ä/ö/æ/ø` diacritics).
+- **Rescuing raw / unparseable filenames & messy editions:** *(built and tested headlessly on Windows)*
+  - Trigger only when regex (`media-title.ts`) + TMDB search returns `0` or ambiguous matches, or on an explicit *"Fix messy titles"* scan in **Settings → Tracks**.
+  - Feeds the LLM every signal Lumex already has: raw filename, parent folders, container `title` tag (when present), **exact runtime** (key disambiguator for cryptic names like `into.mkv` or `blade runner old.mkv`), audio language(s), and top TMDB candidates (with years & runtimes). Retries once with `thinking: true` when confidence is low and multiple candidates exist.
+  - Outputs structured `{ kind, title, year, edition, season, episode, tmdbId, confidence, confident, reason }` so edition tags (`TC`, `Extended`, `Final Cut`, `IMAX`, `Open Matte`) are separated cleanly instead of breaking lookups.
+  - Verifies every match against TMDB (title + runtime sanity check); matches go to the shared Review Queue (**Settings → Tracks → Needs your review**) with one-click TMDB confirmation, alternative picks, and bulk *"Apply verified"*, writing into synced `media-overrides.json`.
+- **OCR proofreading for Blu-ray PGS → SRT:** *(built and tested headlessly on Windows)*
+  - Runs a bounded-chunk local proofreading pass over OCR'd SRT cues (`pgs-ocr.ts`) while preserving every timestamp verbatim, fixing remaining OCR mistakes (`l`/`I`, `rn`/`m`, Swedish/Danish `å/ä/ö/æ/ø` diacritics). Falls back cleanly to the un-proofread SRT if the LLM endpoint is offline or not yet configured.
+
+### Expected `media-ai` HTTP contract
+- `GET /health`: add `"llm": { "ready": true, "model": "Qwen3-8B" }` (when absent or `ready: false`, Lumex skips LLM steps gracefully).
+- `POST /parse-title`:
+  - Request: `{ filename, parentFolders?, containerTitle?, runtimeSec?, audioLanguages?, candidates?: [{ tmdbId, kind, title, originalTitle?, year?, runtimeMin? }], thinking?: boolean }`
+  - Response: `{ kind: "movie" | "tv", title, year?, edition?, season?, episode?, tmdbId?, confidence, confident, reason? }`
+- `POST /proofread-srt`:
+  - Request: `{ cues: [{ index, text }], language? }`
+  - Response: `{ cues: [{ index, text }] }` (timestamps stay in Lumex and are never sent to the LLM).
 
 ---
 

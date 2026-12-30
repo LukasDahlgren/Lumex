@@ -19,10 +19,10 @@ import {
   type BrowserSession,
   type BrowserSessionContext,
 } from "../shared/web-share-browser";
-import type { MovieCopy, MovieCopyKind } from "../shared/types";
+import type { CopyUrlRequest, MovieCopy, MovieCopyKind } from "../shared/types";
 import type { WebShareLibrary, WebShareMovieInfo, WebShareSourceVideo } from "../shared/web-share-protocol";
 import { cleanLabel, MOVIE_ID_RE, sanitizeLibrary, sanitizeMovieInfo } from "./web-share-sanitize";
-import { parseViewerListBody, parseViewerPrefetchBody, parseViewerTrackBody, roleCan } from "./web-share-viewer-policy";
+import { parseViewerCopyUrlBody, parseViewerListBody, parseViewerPrefetchBody, parseViewerTrackBody, roleCan } from "./web-share-viewer-policy";
 import { applyTrackNames, describeWebTrack, resolveWebTrack, type TrackMemory } from "./web-share-track-memory";
 
 // ---------- Read-only adapter contract ----------
@@ -216,6 +216,8 @@ export interface WebShareViewerServiceOptions {
   saveTrackMemory?(movieId: string, patch: TrackMemory): boolean;
   /** Warm a movie another Lumex computer is about to play; no reason cancels it. */
   prefetchMovie?(movieId: string, reason?: "page" | "hover"): void;
+  /** Queue a direct-URL transfer on this host, requested by another Lumex desktop app. */
+  copyUrl?(req: CopyUrlRequest): { ok: true; jobId: string } | { ok: false; error: string };
 }
 
 const LIST_PERMISSION: Record<"favorite" | "watchlist", BrowserPermission> = {
@@ -234,6 +236,7 @@ export class WebShareViewerService {
   private readonly readTrackMemory?: (movieId: string) => TrackMemory | null;
   private readonly saveTrackMemory?: (movieId: string, patch: TrackMemory) => boolean;
   private readonly prefetchMovie?: (movieId: string, reason?: "page" | "hover") => void;
+  private readonly copyUrlHandler?: (req: CopyUrlRequest) => { ok: true; jobId: string } | { ok: false; error: string };
 
   constructor(opts: WebShareViewerServiceOptions) {
     this.catalog = opts.catalog;
@@ -242,6 +245,7 @@ export class WebShareViewerService {
     this.readTrackMemory = opts.readTrackMemory;
     this.saveTrackMemory = opts.saveTrackMemory;
     this.prefetchMovie = opts.prefetchMovie;
+    this.copyUrlHandler = opts.copyUrl;
   }
 
   private require(session: BrowserSessionContext, permission: BrowserPermission): void {
@@ -309,6 +313,15 @@ export class WebShareViewerService {
     if (!this.prefetchMovie) throw new ViewerApiError(503, "unavailable");
     this.prefetchMovie(parsed.movieId, parsed.reason);
     return { ok: true };
+  }
+
+  /** POST /api/copy-url: enqueue a direct-URL transfer on this host. */
+  copyUrl(session: BrowserSessionContext, body: unknown): { ok: true; jobId: string } | { ok: false; error: string } {
+    this.require(session, "play");
+    const parsed = parseViewerCopyUrlBody(body);
+    if (!parsed) throw new ViewerApiError(400, "bad_request");
+    if (!this.copyUrlHandler) throw new ViewerApiError(503, "unavailable");
+    return this.copyUrlHandler(parsed);
   }
 
   /**

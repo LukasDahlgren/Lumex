@@ -69,6 +69,8 @@ export interface MediaMeta {
   audioChannels?: number | null;
   audioLayout?: string | null;
   audioTracks?: number;
+  /** Normalized ISO language codes of tagged audio streams (e.g. ["en", "sv"]). */
+  audioLanguages?: string[];
   subtitleTracks?: number;
   duration?: number | null;
   bitrate?: number | null;
@@ -613,6 +615,9 @@ export interface MediaAiStatus {
   /** Such as "cuda" and "large-v3-turbo". */
   device?: string;
   model?: string;
+  /** Local text LLM readiness and model name, when configured on the service. */
+  llmReady?: boolean;
+  llmModel?: string;
   error?: string;
 }
 
@@ -695,6 +700,53 @@ export interface TrackReviewState {
   scan: { running: boolean; done: number; total: number; current?: string; summary?: TrackScanSummary };
   review: TrackReviewMovie[];
   ready: TrackReadyMovie[];
+}
+
+export interface TitleReviewCandidate {
+  kind: "movie" | "tv";
+  title: string;
+  year: string;
+  tmdbId: number;
+  posterUrl: string;
+  tmdbRuntimeMin?: number;
+}
+
+export interface TitleReviewSuggestion extends TitleReviewCandidate {
+  edition?: string;
+  season?: number;
+  episode?: number;
+  confidence: number;
+  /** How the file's runtime compares to TMDB's runtime (movies only, when both are known). */
+  runtimeMatch?: "good" | "close" | "mismatch";
+  /** True when LLM confidence + TMDB + runtime checks all passed. */
+  verified: boolean;
+  reason?: string;
+}
+
+export interface TitleReviewItem {
+  id: string;
+  path: string;
+  filename: string;
+  currentTitle: string;
+  currentYear: string;
+  runtimeMin?: number;
+  suggestion: TitleReviewSuggestion;
+  alternatives: TitleReviewCandidate[];
+}
+
+export interface TitleScanSummary {
+  checked: number;
+  clean: number;
+  review: number;
+  /** Files that needed the local text LLM, skipped because the service or LLM was offline. */
+  waiting: number;
+  failed: { title: string; error: string }[];
+  cancelled: boolean;
+}
+
+export interface TitleReviewState {
+  scan: { running: boolean; done: number; total: number; current?: string; summary?: TitleScanSummary };
+  review: TitleReviewItem[];
 }
 
 export interface DeepCleanQueueState {
@@ -830,6 +882,8 @@ export interface CopyUrlRequest {
   copies?: MovieCopyKind[];
   /** App library folder (sidebar collection) to add the finished movie to. */
   folderId?: string;
+  /** Run the direct-URL transfer on the connected Remote Host instead of this computer. */
+  onRemoteHost?: boolean;
 }
 
 export interface UploadFilesRequest {
@@ -1405,6 +1459,15 @@ export interface LumexBridge {
   applyTrackReview: (id: string) => Promise<{ ok: boolean; error?: string }>;
   /** Cleans one ready movie, or all of them. */
   cleanReadyTracks: (relPath?: string) => Promise<{ ok: boolean; queued: number; error?: string }>;
+  getTitleReview: () => Promise<TitleReviewState>;
+  /** Scans messy/unmatched filenames using the local text LLM and TMDB verification. */
+  scanMessyTitles: (relPath?: string) => Promise<{ ok: boolean; error?: string }>;
+  cancelTitleScan: () => Promise<{ ok: boolean }>;
+  /** Confirms a title suggestion (or one of its TMDB alternatives) and saves it to synced media-overrides.json. */
+  applyTitleReview: (id: string, tmdbId?: number) => Promise<{ ok: boolean; error?: string }>;
+  /** Confirms all high-confidence verified title suggestions at once. */
+  applyAllVerifiedTitles: () => Promise<{ ok: boolean; applied: number; error?: string }>;
+  dismissTitleReview: (id: string) => Promise<{ ok: boolean; error?: string }>;
   getSubtitleAppearance: () => Promise<{ scale: number; yellow: boolean; background: boolean } | undefined>;
   setSubtitleAppearance: (value: { scale: number; yellow: boolean; background: boolean }) => Promise<{ ok: boolean; error?: string }>;
   getVideoQuality: () => Promise<{ high: boolean }>;

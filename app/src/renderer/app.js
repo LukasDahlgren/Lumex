@@ -1610,6 +1610,7 @@ function applyRemoteHostState(state, fromLibrary = false) {
   remoteHostState = state || null;
   renderRemoteHostStatus();
   renderFooterStatus();
+  addMovie?.syncRemoteHostOption();
   if (fromLibrary || followRemoteHost()) return;
   if (isRemoteHostDown(previous) && state?.status === "connected" && previous.url === state.url) {
     void loadLibrary(false, { keepContextMenu: true }).then(() => showToast(`Reconnected to ${state.hostLabel}`, "ok"));
@@ -1919,6 +1920,7 @@ const addMovie = window.LumexAddMovie.init({
   get activeFolder() { return activeFolder; },
   get movieFolders() { return movieFolders; },
   get remoteName() { return remoteName; },
+  get remoteHostState() { return remoteHostState; },
 });
 const {
   summarizeUrl, setAddMode, setAddMovieDialog, addLocalMovies, addPathsToUploadQueue,

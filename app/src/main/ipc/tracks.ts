@@ -1,6 +1,7 @@
-import type { MediaAiStatus, TrackDecision, TrackReviewState } from "../../shared/types";
+import type { MediaAiStatus, TitleReviewState, TrackDecision, TrackReviewState } from "../../shared/types";
 import { createMediaAiClient, getMediaAiAddress, setMediaAiUrl } from "../media-ai-client";
 import { diagnosticLog } from "../diagnostic-log";
+import { getTitleFixer } from "../title-fixer";
 import { getTrackLibrary } from "../track-library";
 import { getTrackReviews } from "../track-service";
 import { errorMessage, sanitizeRelPath, type IpcContext } from "./shared";
@@ -30,6 +31,14 @@ function optionalPath(raw: unknown): string | undefined {
   return relPath;
 }
 
+/** Undefined means the whole library. Allows both cloud and local library paths. */
+function optionalLibraryPath(raw: unknown): string | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  const relPath = sanitizeRelPath(raw);
+  if (!relPath) throw new Error("Choose a video in your library.");
+  return relPath;
+}
+
 /** Track languages: the local AI service, library scans, and the review of tracks it could not name. */
 export function registerTracksIpcHandlers({ handleTrusted }: IpcContext): void {
   handleTrusted("lumex:getMediaAiStatus", async (): Promise<MediaAiStatus> => {
@@ -39,7 +48,12 @@ export function registerTracksIpcHandlers({ handleTrusted }: IpcContext): void {
       const health = await createMediaAiClient().health();
       // Subtitles that were saved while it was away can be read now.
       if (health.ocrReady) getTrackLibrary().convertSubtitles();
-      return { url, source, online: true, device: health.whisperDevice, model: health.whisperModel };
+      return {
+        url, source, online: true,
+        device: health.whisperDevice, model: health.whisperModel,
+        llmReady: health.llmReady,
+        ...(health.llmModel ? { llmModel: health.llmModel } : {}),
+      };
     } catch (err) {
       return { url, source, online: false, error: errorMessage(err) };
     }
@@ -85,4 +99,34 @@ export function registerTracksIpcHandlers({ handleTrusted }: IpcContext): void {
     let queued = 0;
     return { ...attempt(() => { queued = getTrackLibrary().cleanReady(optionalPath(rawPath)); }), queued };
   });
+
+  // Raw filename / messy title fixing via local LLM + TMDB verification.
+  handleTrusted("lumex:getTitleReview", (): TitleReviewState => getTitleFixer().state());
+  handleTrusted("lumex:scanMessyTitles", (_event, rawPath?: unknown): Promise<Result> => new Promise((resolve) => {
+    try {
+      const fixer = getTitleFixer();
+      const scan = fixer.scan(optionalLibraryPath(rawPath));
+      scan.catch((error: unknown) => {
+        diagnosticLog("app", `Title scan stopped: ${errorMessage(error)}`);
+        resolve({ ok: false, error: errorMessage(error) });
+      });
+      setImmediate(() => resolve({ ok: true }));
+    } catch (error) {
+      resolve({ ok: false, error: errorMessage(error) });
+    }
+  }));
+  handleTrusted("lumex:cancelTitleScan", (): Result => attempt(() => getTitleFixer().cancel()));
+  handleTrusted("lumex:applyTitleReview", (_event, id: unknown, tmdbId?: unknown): Result => attempt(() => {
+    if (!isId(id)) throw new Error("This title suggestion no longer exists.");
+    const parsedTmdbId = tmdbId === undefined || tmdbId === null ? undefined
+      : (typeof tmdbId === "number" && Number.isSafeInteger(tmdbId) && tmdbId > 0 ? tmdbId : -1);
+    if (parsedTmdbId === -1) throw new Error("Invalid TMDB match.");
+    getTitleFixer().apply(id, parsedTmdbId);
+  }));
+  handleTrusted("lumex:applyAllVerifiedTitles", (): Result & { applied: number } => {
+    let applied = 0;
+    return { ...attempt(() => { applied = getTitleFixer().applyAllVerified(); }), applied };
+  });
+  handleTrusted("lumex:dismissTitleReview", (_event, id: unknown): Result =>
+    isId(id) && getTitleFixer().dismiss(id) ? { ok: true } : { ok: false, error: "This title suggestion no longer exists." });
 }

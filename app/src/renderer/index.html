@@ -846,6 +846,26 @@
                 <button class="btn btn-primary" id="trackCleanReadyBtn" type="button">Trim ready movies</button>
               </div>
               <div class="track-ready-list" id="trackReadyList" hidden></div>
+              <div class="settings-card-row setup-settings-row">
+                <span class="settings-check-text">
+                  <strong id="titleScanTitle">Fix messy titles</strong>
+                  <span class="folder-hint" id="titleScanHint" role="status" aria-live="polite">Uses the local LLM and TMDB to rescue raw filenames and editions. Nothing changes until you confirm.</span>
+                </span>
+                <button class="btn" id="titleScanBtn" type="button">Scan titles</button>
+              </div>
+              <div class="settings-card-row" id="titleScanProgressRow" hidden>
+                <progress class="track-progress" id="titleScanProgress" max="1" value="0" aria-label="Title scan progress"></progress>
+              </div>
+              <div class="settings-card-row" id="titleSummaryRow" hidden>
+                <div class="track-summary" id="titleSummary"></div>
+              </div>
+              <div class="settings-card-row setup-settings-row" id="titleApplyVerifiedRow" hidden>
+                <span class="settings-check-text">
+                  <strong id="titleApplyVerifiedTitle"></strong>
+                  <span class="folder-hint">Verified against TMDB and runtime. Saves into your synced overrides.</span>
+                </span>
+                <button class="btn btn-primary" id="titleApplyVerifiedBtn" type="button">Apply verified</button>
+              </div>
             </div>
           </div>
           <div class="settings-group">
@@ -1666,6 +1686,10 @@
             <label for="nameInput">Filename (optional)</label>
             <input id="nameInput" type="text" placeholder="Auto-detect from URL" />
           </div>
+          <label class="confirm-check upload-move-check deep-clean-check" id="urlRemoteHostRow" hidden>
+            <input id="urlRemoteHostCheck" type="checkbox" />
+            <span id="urlRemoteHostLabel">Download on remote host</span>
+          </label>
         </div>
         <div class="add-options-section">
           <button class="add-options-toggle" id="transferOptionsToggle" type="button" aria-expanded="false" aria-controls="transferOptions">

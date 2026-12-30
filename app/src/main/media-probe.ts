@@ -27,6 +27,7 @@ import { ensureStreamServer, getStreamPort, setActiveProbesChecker } from "./rcl
 import { traceDrive } from "./drive-trace";
 import { lookupMetaCached, setMetaEntry } from "./store";
 import { AsyncSemaphore } from "./async-semaphore";
+import { normalizeLanguageCode } from "./track-policy";
 
 const probeSem = new AsyncSemaphore(5);
 const probeInflight = new Set<string>();
@@ -213,6 +214,11 @@ export function parseFfprobeData(probe: FfprobeOutput): MediaMeta {
   const bitDepth = Number(video?.bits_per_raw_sample) ||
     Number(video?.pix_fmt?.match(/p(9|10|12|14|16)(?:le|be)$/)?.[1]);
   const bitrate = Number(fmt.bit_rate);
+  const audioLanguages = [...new Set(
+    audioStreams
+      .map((s) => normalizeLanguageCode(s.tags?.language ?? s.tags?.LANGUAGE))
+      .filter((code): code is string => Boolean(code))
+  )].slice(0, 12);
 
   return {
     width: video?.width || null,
@@ -228,10 +234,65 @@ export function parseFfprobeData(probe: FfprobeOutput): MediaMeta {
     audioChannels: audio?.channels || null,
     audioLayout: audio?.channel_layout || null,
     audioTracks: audioStreams.length,
+    ...(audioLanguages.length ? { audioLanguages } : {}),
     subtitleTracks: streams.filter((stream) => stream.codec_type === "subtitle").length,
     duration: durationSec,
     bitrate: Number.isFinite(bitrate) && bitrate > 0 ? bitrate : null,
   };
+}
+
+export interface TitleHeaderHint {
+  containerTitle?: string;
+  runtimeSec?: number;
+  audioLanguages?: string[];
+}
+
+/** Extracts a sanitized container title tag for LLM disambiguation only; never persisted to shared caches. */
+export function extractContainerTitle(probe: FfprobeOutput): string | undefined {
+  const tags = probe?.format?.tags;
+  if (!tags || typeof tags !== "object") return undefined;
+  const raw = Object.entries(tags).find(([k]) => /^title$/i.test(k))?.[1];
+  if (typeof raw !== "string") return undefined;
+  const cleaned = raw.replace(/\p{Cc}/gu, " ").replace(/\s+/g, " ").trim().slice(0, 300);
+  return cleaned || undefined;
+}
+
+/**
+ * Sandboxed header-only probe for messy/cryptic filenames (e.g. `into.mkv`).
+ * Reads only the container header (never the whole movie) and returns sanitized hints for the local LLM.
+ */
+export async function probeTitleHeader(source: { relPath: string; localPath?: string }): Promise<TitleHeaderHint | null> {
+  const ffprobeBin = getResolvedBins().ffprobe;
+  if (!ffprobeBin) return null;
+  let targetUrl: string;
+  let filename: string;
+  if (source.localPath) {
+    targetUrl = source.localPath;
+    filename = source.localPath;
+  } else {
+    const ensured = await ensureStreamServer(source.relPath, 30);
+    if (!ensured.ok) return null;
+    const port = ensured.port || getStreamPort();
+    targetUrl = ensured.url || `http://127.0.0.1:${port}/${encodeRemotePath(source.relPath)}`;
+    filename = source.relPath;
+  }
+  const stdout = await runFfprobe(ffprobeBin, targetUrl, 15_000, filename);
+  if (!stdout) return null;
+  try {
+    const parsed = JSON.parse(stdout) as FfprobeOutput;
+    const meta = parseFfprobeData(parsed);
+    const containerTitle = extractContainerTitle(parsed);
+    const runtimeSec = typeof meta.duration === "number" && meta.duration > 0 ? meta.duration : undefined;
+    const audioLanguages = meta.audioLanguages?.length ? meta.audioLanguages : undefined;
+    if (!containerTitle && !runtimeSec && !audioLanguages) return null;
+    return {
+      ...(containerTitle ? { containerTitle } : {}),
+      ...(runtimeSec ? { runtimeSec } : {}),
+      ...(audioLanguages ? { audioLanguages } : {}),
+    };
+  } catch {
+    return null;
+  }
 }
 
 const MAX_PROBE_STDOUT_BYTES = 2 * 1024 * 1024;

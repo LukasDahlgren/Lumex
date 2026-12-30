@@ -8,7 +8,7 @@ import { createPlaybackLimiters, PLAYBACK_CHUNK_BYTES, throttlePlayback } from "
 import fs from "node:fs";
 import path from "node:path";
 import type { Readable } from "node:stream";
-import type { BrowserViewerActivity, BrowserViewerStream, DlnaSettings, LibraryFacets, MediaMeta, MovieCopyKind, MovieProgress, TransferJob } from "../shared/types";
+import type { BrowserViewerActivity, BrowserViewerStream, CopyUrlRequest, DlnaSettings, LibraryFacets, MediaMeta, MovieCopyKind, MovieProgress, TransferJob } from "../shared/types";
 import { WEB_SHARE_BROWSER_DEFAULTS } from "../shared/web-share-browser";
 import {
   PAIR_LINK_PARAM,
@@ -77,7 +77,9 @@ import {
   type WebSharePoster,
   type WebShareProgressMeta,
 } from "./web-share";
-import { getMergedJobs, onJobsChanged } from "./jobs";
+import { enqueueCopyUrlJob, getMergedJobs, onJobsChanged } from "./jobs";
+import { parseMovieCopyKinds } from "./movie-copies";
+import { isValidFilename, sanitizeOptionalFolderId, sanitizeOptionalSubdir } from "./ipc/shared";
 import { classifyForListing, WebShareHls, type WebShareSidecarSubtitle, type WebShareSource } from "./web-share-hls";
 import {
   getWebShareArtCacheDir,
@@ -1037,6 +1039,35 @@ function prefetchViewerMovie(movieId: string, reason?: "page" | "hover"): void {
   else cancelSpeculativeMoviePrefetch(entry.relPath);
 }
 
+/** Queue a direct-URL transfer requested by another Lumex desktop app over Remote Host. */
+function enqueueViewerCopyUrl(req: CopyUrlRequest): { ok: true; jobId: string } | { ok: false; error: string } {
+  const url = typeof req.url === "string" ? req.url.trim() : "";
+  if ((!url.startsWith("http://") && !url.startsWith("https://")) || url.includes("\0")) {
+    return { ok: false, error: "URL must start with http:// or https://" };
+  }
+  const filename = typeof req.filename === "string" ? req.filename.trim() : "";
+  if (filename && !isValidFilename(filename)) {
+    return { ok: false, error: "Invalid filename" };
+  }
+  const dest = sanitizeOptionalSubdir(req.dest);
+  if (dest === null) {
+    return { ok: false, error: "Invalid destination folder" };
+  }
+  const cookie = typeof req.cookie === "string" ? req.cookie.trim() : "";
+  // Drop an unknown folderId gracefully in case the sidebar folder hasn't synced yet.
+  const folderId = sanitizeOptionalFolderId(req.folderId) ?? "";
+  const jobId = enqueueCopyUrlJob({
+    url,
+    filename,
+    dest,
+    cookie,
+    deepClean: Boolean(req.deepClean),
+    copies: parseMovieCopyKinds(req.copies),
+    folderId,
+  });
+  return { ok: true, jobId };
+}
+
 /** Finished smaller copies of a shared movie. Files on this computer have none. */
 function cloudCopies(movieId: string) {
   const entry = sharedEntry(movieId);
@@ -1194,6 +1225,7 @@ export function setWebShareViewerEnabled(enabled: boolean): Promise<void> {
         readTrackMemory,
         saveTrackMemory,
         prefetchMovie: prefetchViewerMovie,
+        copyUrl: enqueueViewerCopyUrl,
         cancelClient: id => hls.cancelClient(id),
         handOffClient: (id, owner) => hls.handOffClient(id, owner),
       });

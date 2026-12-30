@@ -19,6 +19,7 @@ const {
 let pendingUrl = "";
 let addMode = "url";
 let queuedUploadPaths = [];
+let preferRemoteHostUrl = true;
 
 function summarizeUrl(rawUrl) {
   try {
@@ -197,6 +198,26 @@ const { loadCloudImportRemotes, scanCloudImportRemote, startCloudImport, remotes
   pollJobs,
 });
 
+function syncRemoteHostOption() {
+  const row = $("urlRemoteHostRow");
+  const check = $("urlRemoteHostCheck");
+  const label = $("urlRemoteHostLabel");
+  if (!row || !check || !label) return;
+  const state = host.remoteHostState;
+  if (!state?.enabled) {
+    row.hidden = true;
+    check.checked = false;
+    check.disabled = true;
+    return;
+  }
+  const hostName = state.hostLabel || "remote host";
+  const connected = state.status === "connected";
+  row.hidden = false;
+  check.disabled = !connected;
+  check.checked = connected && preferRemoteHostUrl;
+  label.textContent = connected ? `Download on ${hostName}` : `Download on ${hostName} (offline)`;
+}
+
 function setAddMovieDialog(open) {
   const dialog = $("addMovieDialog");
   if (dialog.open === open) return;
@@ -205,6 +226,7 @@ function setAddMovieDialog(open) {
   if (open) {
     $(APP_FOLDER_INPUT).value = host.activeFolder && Object.hasOwn(host.movieFolders, host.activeFolder) ? host.activeFolder : "";
     renderDestPickers();
+    syncRemoteHostOption();
     closeMoviePage();
     dialog.append($("dropOverlay"), $("toast"));
     dialog.showModal();
@@ -455,6 +477,9 @@ $("urlInput").addEventListener("blur", () => {
 
 $("editUrlChipBtn").addEventListener("click", revealRawUrl);
 $("clearUrlChipBtn").addEventListener("click", () => clearUrlChip(true));
+$("urlRemoteHostCheck")?.addEventListener("change", (e) => {
+  preferRemoteHostUrl = Boolean(e.target.checked);
+});
 
 $("startCopyBtn").addEventListener("click", async () => {
   const url = getActiveUrl();
@@ -463,6 +488,9 @@ $("startCopyBtn").addEventListener("click", async () => {
     $("urlInput").focus();
     return;
   }
+  const onRemoteHost = Boolean(
+    !$("urlRemoteHostRow")?.hidden && !$("urlRemoteHostCheck")?.disabled && $("urlRemoteHostCheck")?.checked,
+  );
   const payload = {
     url,
     filename: $("nameInput").value.trim(),
@@ -471,6 +499,7 @@ $("startCopyBtn").addEventListener("click", async () => {
     cookie: $("cookieInput").value.trim(),
     deepClean: Boolean($("urlDeepCleanCheck")?.checked),
     copies: selectedMovieCopies("url"),
+    ...(onRemoteHost ? { onRemoteHost: true } : {}),
   };
   $("cookieInput").value = "";
   try {
@@ -482,7 +511,8 @@ $("startCopyBtn").addEventListener("click", async () => {
     clearUrlChip(false);
     $("nameInput").value = "";
     setAddMovieDialog(false);
-    showToast("Transfer started in background", "ok");
+    const hostName = host.remoteHostState?.hostLabel || "remote host";
+    showToast(onRemoteHost ? `Transfer started on ${hostName}` : "Transfer started in background", "ok");
     pollJobs();
   } catch (err) {
     showToast(err.message || "Failed to start transfer", "err");
@@ -511,6 +541,7 @@ return {
   renderUploadQueue,
   selectedMovieCopies,
   startLocalUpload,
+  syncRemoteHostOption,
 };
 }
 

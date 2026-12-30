@@ -1217,6 +1217,26 @@ test("works against the real gateway: sign-in, POSTs, restart, host off, revoke 
   await until(() => preloads().length === 2, "preload cancel");
   assert.deepEqual(preloads(), [{ movieId: "m1", reason: "hover" }, { movieId: "m1", cancel: true }]);
 
+  // Direct-URL downloads can be forwarded through the gateway to the remote host.
+  const copyRes = await manager.copyUrl({
+    url: "https://cdn.example.test/movie.mkv",
+    filename: "Movie.mkv",
+    dest: "Action",
+    deepClean: true,
+    copies: ["1080p"],
+    folderId: "f1",
+  });
+  assert.equal(copyRes.ok, true, copyRes.error);
+  const copyReqs = h.fakeHost.requests.filter((r) => r.url === "/api/copy-url").map((r) => JSON.parse(r.body));
+  assert.deepEqual(copyReqs, [{
+    url: "https://cdn.example.test/movie.mkv",
+    filename: "Movie.mkv",
+    dest: "Action",
+    deepClean: true,
+    copies: ["1080p"],
+    folderId: "f1",
+  }]);
+
   h.gateway.sessions.revokeAll("restart");
   assert.equal((await manager.testConnection()).ok, true, "the remembered device restores the session");
 

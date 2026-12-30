@@ -7,6 +7,7 @@
 
 const DECISIONS = [["original", "Original"], ["en", "English"], ["sv", "Swedish"], ["da", "Danish"], ["delete", "Delete"]];
 const IDLE_HINT = "Checks every cloud movie. Nothing changes until you choose to trim.";
+const TITLE_IDLE_HINT = "Uses the local LLM and TMDB to rescue raw filenames and editions. Nothing changes until you confirm.";
 
 const count = (number, one, many = `${one}s`) => `${number} ${number === 1 ? one : many}`;
 const percent = (prob) => `${Math.round(prob * 100)}%`;
@@ -29,6 +30,20 @@ function describeScan(scan) {
   return scan.summary.cancelled ? `Stopped after ${count(scan.summary.checked, "movie")}.` : `Checked ${count(scan.summary.checked, "movie")}.`;
 }
 
+function describeTitleScan(scan) {
+  if (scan.running) return `${scan.done} of ${scan.total}${scan.current ? ` · ${scan.current}` : ""}`;
+  if (!scan.summary) return TITLE_IDLE_HINT;
+  return scan.summary.cancelled ? `Stopped after ${count(scan.summary.checked, "file")}.` : `Checked ${count(scan.summary.checked, "file")}.`;
+}
+
+function formatSuggestionLabel(cand, extra) {
+  const ep = cand.kind === "tv" && extra?.season && extra?.episode
+    ? ` · S${String(extra.season).padStart(2, "0")}E${String(extra.episode).padStart(2, "0")}` : "";
+  const year = cand.year ? ` (${cand.year})` : "";
+  const edition = extra?.edition ? ` · ${extra.edition}` : "";
+  return `${cand.title}${year}${ep}${edition}`;
+}
+
 function init({ $, lumex, showToast }) {
   const pane = $("settingsPaneTracks");
   if (!pane || typeof lumex?.getTrackReview !== "function") return null;
@@ -37,7 +52,9 @@ function init({ $, lumex, showToast }) {
   const cards = new Map();
   let readyKey = "";
   let summaryKey = "";
+  let titleSummaryKey = "";
   let running = false;
+  let titleRunning = false;
   let timer;
   let turn = 0;
 
@@ -97,7 +114,11 @@ function init({ $, lumex, showToast }) {
       $("mediaAiDot").classList.toggle("is-error", !status.online);
       setText($("mediaAiTitle"), status.online ? "Connected" : "Offline");
       setText($("mediaAiMeta"), status.online
-        ? [status.device?.toUpperCase(), status.model].filter(Boolean).join(" · ")
+        ? [
+          status.device?.toUpperCase(),
+          status.model,
+          status.llmReady ? `LLM: ${status.llmModel || "ready"}` : "",
+        ].filter(Boolean).join(" · ")
         : status.error || "The service did not answer.");
       const input = $("mediaAiUrlInput");
       if (document.activeElement !== input) input.value = status.source === "default" ? "" : status.url;
@@ -272,8 +293,42 @@ function init({ $, lumex, showToast }) {
     return { root, release() {}, update() {} };
   }
 
+  /** A messy filename parsed by the local LLM and verified against TMDB. */
+  function makeTitleCard(item) {
+    const root = make("div", "settings-card");
+    const row = make("div", "settings-card-row track-entry");
+    const head = make("div", "track-entry-head");
+    const s = item.suggestion;
+    const confidence = s.confidence > 0 ? percent(s.confidence) : "";
+    const meta = [s.verified ? "Verified" : "Needs check", confidence].filter(Boolean).join(" · ");
+    head.append(make("strong", "", formatSuggestionLabel(s, s)), make("span", "", meta));
+    const fileInfo = [
+      `File: ${item.filename}`,
+      item.runtimeMin ? `File ${item.runtimeMin} min` : "",
+      s.tmdbRuntimeMin ? `TMDB ${s.tmdbRuntimeMin} min` : "",
+    ].filter(Boolean).join(" · ");
+    row.append(head, make("span", "folder-hint", fileInfo));
+    if (s.runtimeMatch === "mismatch") {
+      row.append(make("p", "track-warning", "File runtime differs from TMDB — double-check before confirming."));
+    }
+    if (s.reason) row.append(make("span", "folder-hint", s.reason));
+    const actions = make("div", "track-buttons");
+    actions.append(
+      button("btn btn-primary", "Confirm", () =>
+        send(() => lumex.applyTitleReview(item.id), () => `Updated ${s.title}`)),
+      ...item.alternatives.slice(0, 3).map((alt) =>
+        button("btn", formatSuggestionLabel(alt), () =>
+          send(() => lumex.applyTitleReview(item.id, alt.tmdbId), () => `Updated ${alt.title}`))),
+      button("btn btn-ghost", "Keep as it is", () =>
+        send(() => lumex.dismissTitleReview(item.id), () => `${item.currentTitle} stays as it is`)),
+    );
+    row.append(actions);
+    root.append(row);
+    return { root, release() {}, update() {} };
+  }
+
   /** Decisions and progress only update the card, so a playing clip keeps playing. */
-  function renderReview(movies, subtitles) {
+  function renderReview(movies, subtitles, titles = []) {
     const seen = new Set();
     movies.forEach((movie, index) => {
       const key = JSON.stringify([movie.id, movie.title, movie.convert, movie.entries.map(({ type, ordinal, clips }) => [type, ordinal, clips])]);
@@ -291,13 +346,21 @@ function init({ $, lumex, showToast }) {
       const index = movies.length + position;
       if (reviewList.children[index] !== card.root) reviewList.insertBefore(card.root, reviewList.children[index] ?? null);
     });
+    titles.forEach((item, position) => {
+      const key = `title:${JSON.stringify(item)}`;
+      seen.add(key);
+      let card = cards.get(key);
+      if (!card) cards.set(key, card = makeTitleCard(item));
+      const index = movies.length + subtitles.length + position;
+      if (reviewList.children[index] !== card.root) reviewList.insertBefore(card.root, reviewList.children[index] ?? null);
+    });
     for (const [key, card] of cards) {
       if (seen.has(key)) continue;
       card.release();
       card.root.remove();
       cards.delete(key);
     }
-    const total = movies.length + subtitles.length;
+    const total = movies.length + subtitles.length + titles.length;
     $("trackReviewGroup").hidden = !total;
     const badge = $("trackReviewBadge");
     badge.hidden = !total;
@@ -369,7 +432,44 @@ function init({ $, lumex, showToast }) {
       : "Saved while cleaning. They become text files next to their movies when Local Track AI is connected.");
   }
 
-  function render({ scan, review, ready, subtitles }) {
+  function renderTitleSummary(summary) {
+    const row = $("titleSummaryRow");
+    if (!row) return;
+    const key = JSON.stringify(summary ?? null);
+    if (key === titleSummaryKey) return;
+    titleSummaryKey = key;
+    row.hidden = !summary;
+    if (!summary) return;
+    const line = (strong, rest) => {
+      const node = make("div");
+      node.append(make("strong", "", strong), rest ? ` ${rest}` : "");
+      return node;
+    };
+    $("titleSummary").replaceChildren(
+      line(`${summary.clean} already matched · ${summary.review} to review`),
+      ...(summary.waiting ? [line(`${count(summary.waiting, "file")} skipped:`, "local text LLM is offline or not configured on Local Track AI.")] : []),
+      ...(summary.failed.length ? [line(`${count(summary.failed.length, "file")} could not be matched:`,
+        summary.failed.map(({ title, error }) => `${title} (${error})`).join("; "))] : []),
+    );
+  }
+
+  function renderTitles(titleState) {
+    if (!titleState || !$("titleScanTitle")) return;
+    const { scan, review } = titleState;
+    titleRunning = scan.running;
+    setText($("titleScanTitle"), titleRunning ? "Scanning messy titles" : "Fix messy titles");
+    setText($("titleScanHint"), describeTitleScan(scan));
+    setText($("titleScanBtn"), titleRunning ? "Stop" : scan.summary ? "Scan again" : "Scan titles");
+    $("titleScanProgressRow").hidden = !titleRunning;
+    $("titleScanProgress").max = Math.max(1, scan.total);
+    $("titleScanProgress").value = scan.done;
+    renderTitleSummary(titleRunning ? undefined : scan.summary);
+    const verifiedCount = review.filter((item) => item.suggestion?.verified).length;
+    $("titleApplyVerifiedRow").hidden = !verifiedCount;
+    if (verifiedCount) setText($("titleApplyVerifiedTitle"), `${count(verifiedCount, "verified title match")} ready`);
+  }
+
+  function render({ scan, review, ready, subtitles }, titleState) {
     running = scan.running;
     setText($("trackScanTitle"), running ? "Scanning tracks" : "Scan library tracks");
     setText($("trackScanHint"), describeScan(scan));
@@ -378,9 +478,10 @@ function init({ $, lumex, showToast }) {
     $("trackScanProgress").max = Math.max(1, scan.total);
     $("trackScanProgress").value = scan.done;
     renderSummary(running ? undefined : scan.summary);
-    renderReview(review, subtitles.review);
+    renderReview(review, subtitles.review, titleState?.review ?? []);
     renderSubtitles(subtitles);
     renderReady(ready);
+    renderTitles(titleState);
   }
 
   const visible = () => Boolean(dialog?.open) && !pane.hidden;
@@ -389,14 +490,27 @@ function init({ $, lumex, showToast }) {
     clearTimeout(timer);
     const mine = ++turn;
     let state;
-    try { state = await lumex.getTrackReview(); } catch { /* The next refresh tries again. */ }
+    let titleState;
+    try {
+      [state, titleState] = await Promise.all([
+        lumex.getTrackReview(),
+        typeof lumex.getTitleReview === "function" ? lumex.getTitleReview().catch(() => undefined) : Promise.resolve(undefined),
+      ]);
+    } catch { /* The next refresh tries again. */ }
     // A newer refresh has the newer answers.
     if (mine !== turn) return;
-    if (state) render(state);
-    if (visible()) timer = setTimeout(refresh, running ? 1000 : 3000);
+    if (state) render(state, titleState);
+    if (visible()) timer = setTimeout(refresh, running || titleRunning ? 1000 : 3000);
   }
 
   $("trackScanBtn").addEventListener("click", () => void send(() => running ? lumex.cancelTrackScan() : lumex.scanTracks()));
+  if ($("titleScanBtn") && typeof lumex.scanMessyTitles === "function") {
+    $("titleScanBtn").addEventListener("click", () => void send(() => titleRunning ? lumex.cancelTitleScan() : lumex.scanMessyTitles()));
+  }
+  if ($("titleApplyVerifiedBtn") && typeof lumex.applyAllVerifiedTitles === "function") {
+    $("titleApplyVerifiedBtn").addEventListener("click", () => void send(() => lumex.applyAllVerifiedTitles(),
+      ({ applied }) => `Applied ${count(applied, "title fix")}`));
+  }
   confirmFirst($("trackCleanReadyBtn"), "", () => send(() => lumex.cleanReadyTracks(),
     ({ queued }) => `${count(queued, "movie")} queued for trimming`));
   $("mediaAiRefreshBtn").addEventListener("click", () => void refreshService());

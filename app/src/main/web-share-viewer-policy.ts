@@ -7,7 +7,7 @@
  * - Session context: the gateway-to-host BrowserSessionContext, validated and failing closed.
  * - Capabilities: WEB_SHARE_PERMISSIONS by role. "viewer" is the only role.
  */
-import { MOVIE_COPY_KINDS, type MovieCopyKind } from "../shared/types";
+import { MOVIE_COPY_KINDS, type CopyUrlRequest, type MovieCopyKind } from "../shared/types";
 import {
   WEB_SHARE_PERMISSIONS,
   WEB_SHARE_PROFILE_ID,
@@ -55,7 +55,7 @@ export function validateViewerSession(raw: unknown, nowMs: number): BrowserSessi
 
 export type ViewerRouteKind =
   | "page" | "asset" | "session" | "library" | "movie" | "poster" | "art"
-  | "lease" | "favorite" | "watchlist" | "tracks" | "prefetch" | "stream" | "media" | "file" | "hls" | "subs" | "download";
+  | "lease" | "favorite" | "watchlist" | "tracks" | "prefetch" | "copyUrl" | "stream" | "media" | "file" | "hls" | "subs" | "download";
 
 export interface ViewerRoute {
   kind: ViewerRouteKind;
@@ -269,6 +269,7 @@ export function matchViewerRoute(method: string, rawUrl: string, opts: ViewerRou
     if (path === "/api/favorite") return route("favorite", "editFavorites", NO_QUERY);
     if (path === "/api/tracks") return route("tracks", "play", NO_QUERY);
     if (path === "/api/prefetch") return route("prefetch", "play", NO_QUERY);
+    if (path === "/api/copy-url") return route("copyUrl", "play", NO_QUERY);
     if (path === "/api/watchlist") return route("watchlist", "editWatchlist", NO_QUERY);
     return deny();
   }
@@ -313,6 +314,8 @@ export type HeaderBag = Record<string, string | string[] | undefined>;
 
 /** Largest JSON body a viewer route accepts ({"movieId": <128 chars>, "on": false} fits easily). */
 export const VIEWER_MAX_BODY_BYTES = 1024;
+/** Largest JSON body for POST /api/copy-url (signed download URLs and optional cookies). */
+export const VIEWER_COPY_URL_MAX_BODY_BYTES = 16 * 1024;
 
 /**
  * Check headers against the matched route: no body on GET/HEAD, a bounded application/json body on
@@ -337,7 +340,8 @@ export function checkViewerRequestShape(route: ViewerRoute, headers: HeaderBag):
     if (ct === null) return { ok: false, status: 400 };
     if (String(ct ?? "").split(";")[0].trim().toLowerCase() !== "application/json") return { ok: false, status: 415 };
     if (cl === undefined || length === 0) return { ok: false, status: 400 };
-    if (length > VIEWER_MAX_BODY_BYTES) return { ok: false, status: 413 };
+    const maxBody = route.kind === "copyUrl" ? VIEWER_COPY_URL_MAX_BODY_BYTES : VIEWER_MAX_BODY_BYTES;
+    if (length > maxBody) return { ok: false, status: 413 };
   }
   const range = one("range");
   if (range === null) return { ok: false, status: 400 };
@@ -383,4 +387,55 @@ export function parseViewerListBody(body: unknown): { movieId: string; on: boole
   const b = body as Record<string, unknown>;
   if (typeof b.movieId !== "string" || !MOVIE_ID_RE.test(b.movieId) || typeof b.on !== "boolean") return null;
   return { movieId: b.movieId, on: b.on };
+}
+
+const COPY_URL_BODY_KEYS = new Set(["url", "filename", "dest", "cookie", "deepClean", "copies", "folderId"]);
+const COPY_KIND_SET = new Set<string>(MOVIE_COPY_KINDS);
+
+/** Validated POST /api/copy-url body from another Lumex desktop app. */
+export function parseViewerCopyUrlBody(body: unknown): CopyUrlRequest | null {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return null;
+  const b = body as Record<string, unknown>;
+  for (const key of Object.keys(b)) {
+    if (!COPY_URL_BODY_KEYS.has(key)) return null;
+  }
+  if (typeof b.url !== "string") return null;
+  const url = b.url.trim();
+  if (!/^https?:\/\//i.test(url) || url.length > 8192 || /[\0\r\n]/.test(url)) return null;
+  const out: CopyUrlRequest = { url };
+  if (b.filename !== undefined) {
+    if (typeof b.filename !== "string" || b.filename.length > 512 || /[\0/\\]/.test(b.filename)) return null;
+    const filename = b.filename.trim();
+    if (filename === "." || filename === "..") return null;
+    if (filename) out.filename = filename;
+  }
+  if (b.dest !== undefined) {
+    if (typeof b.dest !== "string" || b.dest.length > 512 || b.dest.includes("\0")) return null;
+    const dest = b.dest.trim();
+    if (dest) out.dest = dest;
+  }
+  if (b.cookie !== undefined) {
+    if (typeof b.cookie !== "string" || b.cookie.length > 4096 || /[\0\r\n]/.test(b.cookie)) return null;
+    const cookie = b.cookie.trim();
+    if (cookie) out.cookie = cookie;
+  }
+  if (b.deepClean !== undefined) {
+    if (typeof b.deepClean !== "boolean") return null;
+    out.deepClean = b.deepClean;
+  }
+  if (b.copies !== undefined) {
+    if (!Array.isArray(b.copies) || b.copies.length > COPY_KIND_SET.size) return null;
+    const seen = new Set<MovieCopyKind>();
+    for (const kind of b.copies) {
+      if (typeof kind !== "string" || !COPY_KIND_SET.has(kind) || seen.has(kind as MovieCopyKind)) return null;
+      seen.add(kind as MovieCopyKind);
+    }
+    if (seen.size) out.copies = [...seen];
+  }
+  if (b.folderId !== undefined) {
+    if (typeof b.folderId !== "string" || b.folderId.length > 128 || b.folderId.includes("\0")) return null;
+    const folderId = b.folderId.trim();
+    if (folderId) out.folderId = folderId;
+  }
+  return out;
 }

@@ -575,3 +575,50 @@ test("host viewer catalog shares synced favorites, watchlist and progress withou
   const readOnlyAllowed = new Set(["getProgress", "getPreferences", "getWatchlistItems"]);
   assert.deepEqual(ownerWrites.filter(name => !readOnlyAllowed.has(name)), [], `unexpected writes: ${ownerWrites.join(", ")}`);
 });
+
+test("viewer policy and service: POST /api/copy-url accepts valid desktop requests up to 16 KiB", () => {
+  const { parseViewerCopyUrlBody, VIEWER_COPY_URL_MAX_BODY_BYTES } = require("../dist/main/web-share-viewer-policy");
+  const matched = matchViewerRoute("POST", "/api/copy-url");
+  assert.equal(matched.ok, true);
+  assert.equal(matched.route.kind, "copyUrl");
+  assert.equal(matched.route.permission, "play");
+
+  // Signed URLs larger than 1024 bytes are accepted up to VIEWER_COPY_URL_MAX_BODY_BYTES.
+  assert.deepEqual(checkViewerRequestShape(matched.route, {
+    "content-type": "application/json",
+    "content-length": String(4096),
+  }), { ok: true });
+  assert.deepEqual(checkViewerRequestShape(matched.route, {
+    "content-type": "application/json",
+    "content-length": String(VIEWER_COPY_URL_MAX_BODY_BYTES + 1),
+  }), { ok: false, status: 413 });
+
+  assert.deepEqual(parseViewerCopyUrlBody({
+    url: "https://cdn.example.test/film.mkv",
+    filename: "Film.mkv",
+    deepClean: true,
+    copies: ["1080p"],
+  }), {
+    url: "https://cdn.example.test/film.mkv",
+    filename: "Film.mkv",
+    deepClean: true,
+    copies: ["1080p"],
+  });
+  assert.equal(parseViewerCopyUrlBody({ url: "ftp://example.test/film.mkv" }), null);
+  assert.equal(parseViewerCopyUrlBody({ url: "https://example.test/film.mkv", unknown: true }), null);
+
+  const calls = [];
+  const svc = new WebShareViewerService({
+    catalog: fakeCatalog(),
+    copyUrl(req) {
+      calls.push(req);
+      return { ok: true, jobId: "job-42" };
+    },
+  });
+  assert.deepEqual(svc.copyUrl(SESSION, { url: "https://cdn.example.test/film.mkv", dest: "Movies" }), {
+    ok: true,
+    jobId: "job-42",
+  });
+  assert.deepEqual(calls, [{ url: "https://cdn.example.test/film.mkv", dest: "Movies" }]);
+  assert.throws(() => svc.copyUrl(SESSION, { url: "not-a-url" }), (e) => e instanceof ViewerApiError && e.status === 400);
+});
