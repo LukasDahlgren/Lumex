@@ -2,7 +2,6 @@ import Foundation
 
 enum SharingSwitchName: String, Codable, CaseIterable, Sendable {
     case browser
-    case tv
     case dlna
 }
 
@@ -14,20 +13,17 @@ struct SwitchStatus: Codable, Equatable, Sendable {
 
 struct SwitchesState: Codable, Equatable, Sendable {
     var browser: SwitchStatus
-    var tv: SwitchStatus
     var dlna: SwitchStatus
 
     subscript(name: SharingSwitchName) -> SwitchStatus {
         switch name {
         case .browser: return browser
-        case .tv: return tv
         case .dlna: return dlna
         }
     }
 
     static let empty = SwitchesState(
         browser: SwitchStatus(on: false, busy: false),
-        tv: SwitchStatus(on: false, busy: false),
         dlna: SwitchStatus(on: false, busy: false)
     )
 }
@@ -94,7 +90,6 @@ struct SharingPanelState: Codable, Equatable, Sendable {
     var switches: SwitchesState
     var streams: [SharingStream]
     var bitsPerSecond: Double
-    var pairingCode: String?
     var pending: [PendingTv]
     var limit: SharingLimit?
     var health: SharingHealth?
@@ -110,7 +105,6 @@ struct SharingPanelState: Codable, Equatable, Sendable {
         switches: .empty,
         streams: [],
         bitsPerSecond: 0,
-        pairingCode: nil,
         pending: [],
         limit: nil,
         health: nil,

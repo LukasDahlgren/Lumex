@@ -63,11 +63,11 @@ function clearLabsEnv(t) {
   });
 }
 
-test("fresh install defaults all 8 Labs features to off", (t) => {
+test("fresh install defaults all 7 Labs features to off", (t) => {
   clearLabsEnv(t);
   const dir = withTempDataDir(t);
 
-  assert.equal(LABS_FEATURE_KEYS.length, 8);
+  assert.equal(LABS_FEATURE_KEYS.length, 7);
   const state = getLabsState();
   assert.deepEqual(state.features, DEFAULT_LABS_SETTINGS);
   assert.deepEqual(state.migrated, []);
@@ -114,7 +114,7 @@ test("existing install migrates configured Labs features once and respects turni
   assert.equal(afterReload.localAi, false);
   assert.equal(afterReload.remoteHost, false);
   assert.equal(afterReload.cloudSync, false);
-  assert.equal(afterReload.tizenTv, true);
+  assert.equal(afterReload.publicGateway, true);
 
   // Underlying user data files must remain intact on disk.
   for (const file of [
@@ -144,7 +144,26 @@ test("Track Tools keeps the setting saved while it was called Deep Clean & Track
   assert.equal("deepCleanTools" in JSON.parse(fs.readFileSync(file, "utf8")).features, false);
 });
 
-test("setAllLabsEnabled toggles all 8 features and notifies subscribers", (t) => {
+test("settings and trust data from the removed TV app load without errors and are left alone", (t) => {
+  clearLabsEnv(t);
+  const dir = withTempDataDir(t);
+  const file = path.join(dir, "labs-settings.json");
+  const trustFile = path.join(dir, "web-share-trust.json");
+  const trust = JSON.stringify({ version: 1, hostId: "host", devices: [{ deviceId: "tv-1", name: "TV", role: "player" }] });
+  fs.writeFileSync(file, JSON.stringify({ version: 1, features: { tizenTv: true, cloudSync: true }, migrated: ["tizenTv"] }));
+  fs.writeFileSync(trustFile, trust);
+
+  const state = getLabsState();
+  assert.equal(state.features.cloudSync, true);
+  assert.equal("tizenTv" in state.features, false);
+  assert.deepEqual(state.migrated, []);
+  updateLabsSettings({ cloudSync: false });
+  resetLabsCacheForTests();
+  assert.equal(isLabEnabled("cloudSync"), false);
+  assert.equal(fs.readFileSync(trustFile, "utf8"), trust);
+});
+
+test("setAllLabsEnabled toggles all 7 features and notifies subscribers", (t) => {
   clearLabsEnv(t);
   withTempDataDir(t);
 
@@ -159,14 +178,14 @@ test("setAllLabsEnabled toggles all 8 features and notifies subscribers", (t) =>
     assert.equal(enabled.features[key], true);
   }
   assert.equal(events.length, 1);
-  assert.equal(events[0].changed.length, 8);
+  assert.equal(events[0].changed.length, 7);
 
   const disabled = setAllLabsEnabled(false);
   for (const key of LABS_FEATURE_KEYS) {
     assert.equal(disabled.features[key], false);
   }
   assert.equal(events.length, 2);
-  assert.equal(events[1].changed.length, 8);
+  assert.equal(events[1].changed.length, 7);
 });
 
 test("main-process modules enforce Labs gates when disabled", async (t) => {
@@ -216,7 +235,7 @@ test("main-process modules enforce Labs gates when disabled", async (t) => {
   }, controlFile);
   assert.equal(fs.existsSync(controlFile), false);
 
-  // 6. Public Web Share Gateway & Samsung / Tizen TV
+  // 6. Public Web Share Gateway
   const { createWebShareManagementClient } = require(path.join(dist, "main/web-share-management.js"));
   const mgmt = createWebShareManagementClient({
     request: async () => ({ ok: true, status: 200, body: { accessMode: "public", gateway: { host: "watch.example.com" } } }),
@@ -224,11 +243,9 @@ test("main-process modules enforce Labs gates when disabled", async (t) => {
   const pubRes = await mgmt.setAccessMode("public");
   assert.equal(pubRes.ok, false);
   assert.match(pubRes.error, /Settings → Labs/);
-  const { getWebShareHostState } = require(path.join(dist, "main/web-share-host.js"));
-  assert.equal(getWebShareHostState().running, false);
 });
 
-test("Settings -> Labs UI has all 8 toggles, Enable all Labs, and renderer LumexLabs helper hides data-lab nodes", async () => {
+test("Settings -> Labs UI has all 7 toggles, Enable all Labs, and renderer LumexLabs helper hides data-lab nodes", async () => {
   const html = fs.readFileSync(path.join(renderer, "index.html"), "utf8");
   assert.ok(html.includes('id="settingsTabLabs"'));
   assert.ok(html.includes('id="settingsPaneLabs"'));
@@ -241,7 +258,7 @@ test("Settings -> Labs UI has all 8 toggles, Enable all Labs, and renderer Lumex
   const nodes = [
     { getAttribute: (n) => (n === "data-lab" ? "localAi" : null), hidden: false },
     { getAttribute: (n) => (n === "data-lab" ? "trackTools,localAi" : null), hidden: false },
-    { getAttribute: (n) => (n === "data-lab" ? "tizenTv" : null), hidden: false },
+    { getAttribute: (n) => (n === "data-lab" ? "trackTools" : null), hidden: false },
   ];
   const toggledClasses = new Map();
   let current = { ...DEFAULT_LABS_SETTINGS };

@@ -179,7 +179,6 @@ export function projectBrowserMovieInfo(info: WebShareMovieInfo, movieId: string
     subtitleTracks: applyTrackNames(clean.subtitleTracks, "sub", memory?.names),
     playback: clean.playback,
     ...(sourceVideo ? { sourceVideo } : {}),
-    ...(clean.subtitlePosition !== undefined ? { subtitlePosition: clean.subtitlePosition } : {}),
     ...(Object.keys(remembered).length ? { remembered } : {}),
   };
 }

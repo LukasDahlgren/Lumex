@@ -30,13 +30,10 @@ import {
 } from "./browser-share-lifecycle";
 import { setDriveThroughputBusyCheck } from "./drive-throughput";
 import { stopDlnaServer } from "./dlna";
-import { stopWebShare } from "./web-share";
 import {
   startHostCacheFilling,
   closeWebShareViewerNow,
   isWebShareViewerEnabled,
-  notifyWebShareCloudChange,
-  stopWebShareHostMdns,
 } from "./web-share-host";
 import { flushDiscoverCache } from "./discover-cache";
 import { checkNewMovieForFranchise, startFranchiseFiling } from "./franchise-detector";
@@ -612,8 +609,6 @@ function cleanupBeforeQuit(): void {
     cancelAllSpeculativePrefetches(true);
     stopDlnaServer();
     closeWebShareViewerNow();
-    void stopWebShare({ silent: true });
-    void stopWebShareHostMdns();
     stopStreamServer();
     closePlaybackProxy();
     stopRemoteHostPicker();
@@ -1109,7 +1104,6 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv) || browserAccessArg(proce
       setPlaybackDiagnosticVersion(app.getVersion());
       startCloudSync((change = { reload: true }) => {
         if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("lumex:cloud-state", change);
-        notifyWebShareCloudChange(change);
       });
       startFranchiseFiling(() => {
         if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("lumex:cloud-state", { reload: false });
@@ -1242,10 +1236,6 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv) || browserAccessArg(proce
         if (changed.includes("localControl") && process.platform === "win32") {
           if (next.localControl) void startLocalControl(sharingHost);
           else stopLocalControl();
-        }
-        if (changed.includes("tizenTv") && !next.tizenTv) {
-          stopWebShare();
-          stopWebShareHostMdns();
         }
         if (changed.includes("diagnostics") && !next.diagnostics && stopPerformanceProfile) {
           stopPerformanceProfile();

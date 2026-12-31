@@ -871,7 +871,7 @@ app.whenReady().then(async () => {
     await until("document.querySelectorAll('.movie-card').length === 2");
     assert.equal(await run("document.getElementById('sidebarMore').hidden"), false, "More menu should be visible once a movie is archived");
     assert.equal(await run("Boolean(document.querySelector('#folderNav > .sidebar-sharing-group > #sharingNavBtn'))"), true, "Sharing should be a visible sidebar item, not folded into More");
-    assert.equal(await run("Boolean(document.querySelector('#sharingPage #sharingToggleBtn'))"), true, "Start/Stop Sharing should live on the Sharing page");
+    assert.equal(await run("Boolean(document.querySelector('#sharingPage #sharingDlnaToggleBtn'))"), true, "Start/Stop DLNA should live on the Sharing page");
     assert.equal(await run("document.getElementById('sidebarMoreItems').hidden"), true, "More section should be collapsed by default");
     await click("#sidebarMoreToggle");
     assert.equal(await run("document.getElementById('sidebarMoreItems').hidden"), false);

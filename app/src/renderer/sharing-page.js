@@ -1,8 +1,7 @@
 /**
- * Sharing page (main pane): one device list (online now, then paired devices that are away) with
- * the movie poster for whatever each device is playing, plus the Addresses card's TV (DLNA) rows.
- * The Start/Stop Sharing button and the pairing card are driven by tv-settings.js. app.js owns
- * navigation.
+ * Sharing page (main pane): browser access with its streams and sessions, the DLNA card with the TVs
+ * online now (and the movie poster for whatever each one is playing), and control from another
+ * computer. The Start/Stop DLNA button is driven by tv-settings.js. app.js owns navigation.
  */
 (() => {
 "use strict";
@@ -92,7 +91,6 @@ function deviceFromUserAgent(ua) {
 const ICONS = {
   tv: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="3" y="5" width="18" height="12" rx="1.5"/><path d="M8 21h8"/></svg>',
   screen: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/></svg>',
-  remote: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="7" y="3" width="10" height="18" rx="2"/><path d="M11 18h2"/></svg>',
 };
 
 const DELIVERY_LABEL = { direct: "Direct", remux: "Compatible", transcode: "Transcode" };
@@ -119,32 +117,23 @@ function initSharingPage(host) {
   }
 
   const clientsEl = $("sharingClients");
-  const pairedGroup = $("sharingPairedGroup");
-  const pairedEl = $("webShareDevices");
   const rows = new Map();
 
-  // Labs gates. TV app providers (e.g. Apple TV, Android TV) can be added alongside "tizenTv".
-  const TV_APP_LAB_KEYS = ["tizenTv"];
   const isLabOn = (key) => (window.LumexLabs ? window.LumexLabs.isEnabled(key) : true);
   const isPublicGatewayEnabled = () => isLabOn("publicGateway");
-  const isTvAppEnabled = () => (window.LumexLabs ? TV_APP_LAB_KEYS.some((k) => window.LumexLabs.isEnabled(k)) : true);
   const isRemoteHostEnabled = () => isLabOn("remoteHost");
-  let webDevices = [];
-  let onlineWebKeys = new Set();
   let shown = false;
   let timer = null;
   let polling = false;
   let dlnaState = null;
-  let webRunning = false;
-  let webError = "";
   let lastActivity = null;
   let mgmtState = null;
   let passwordFormOpen = false;
 
-  // Long lists (paired devices, browser sessions, remembered devices) show the first few rows and a
+  // Long lists (browser sessions, remembered devices) show the first few rows and a
   // "Show all" toggle. The flag lives here, not in the DOM, because polls rebuild the lists.
   const LIST_CAP = 4;
-  const expanded = { paired: false, sessions: false, devices: false };
+  const expanded = { sessions: false, devices: false };
   const capped = (key, list) => (expanded[key] ? list : list.slice(0, LIST_CAP));
   const syncMore = (btnId, key, total) => {
     const btn = $(btnId);
@@ -153,11 +142,6 @@ function initSharingPage(host) {
     btn.textContent = expanded[key] ? "Show fewer" : `Show all ${total}`;
     btn.setAttribute("aria-expanded", expanded[key] ? "true" : "false");
   };
-  const timeOf = (value) => {
-    const t = typeof value === "number" ? value : Date.parse(value || "");
-    return Number.isFinite(t) ? t : 0;
-  };
-
   const movieFor = (relPath) => (relPath ? (getAllMovies() || []).find((m) => m.path === relPath) : null);
   const titleFor = (relPath, movie = movieFor(relPath)) => {
     if (!relPath) return "";
@@ -165,7 +149,6 @@ function initSharingPage(host) {
     const base = relPath.split("/").pop() || relPath;
     return base.replace(/\.[a-z0-9]{2,4}$/i, "");
   };
-  const iconKind = (c) => (c.source === "dlna" ? "tv" : c.role === "remote" ? "remote" : "screen");
 
   const dlnaLabel = (client) => {
     const saved = (dlnaState?.allowedIps || []).find((d) => d.ip === client.key);
@@ -174,24 +157,6 @@ function initSharingPage(host) {
   };
 
   const statusLine = (c, now) => {
-    if (c.source === "web") {
-      if (!c.online && !c.activeStreams) {
-        return `Disconnected · seen ${formatAgo(now - (c.lastSeenAt || now))}`;
-      }
-      if (c.role === "remote") return "Remote control";
-      const p = c.player;
-      if (p) {
-        const label = PLAYER_STATUS[p.status] || p.status;
-        if (p.status === "error") return p.error ? `Error: ${p.error}` : "Playback error";
-        if (["playing", "paused", "buffering"].includes(p.status)) {
-          const pos = formatClock(p.positionSec);
-          return p.durationSec ? `${label} · ${pos} / ${formatClock(p.durationSec)}` : `${label} · ${pos}`;
-        }
-        return label;
-      }
-      if (c.activeStreams) return "Streaming";
-      return c.firstSeenAt ? `Browsing · ${formatDuration(now - c.firstSeenAt)}` : "Browsing";
-    }
     if (c.activeStreams) return c.activeStreams > 1 ? `Streaming (${c.activeStreams} connections)` : "Streaming";
     return `Idle · seen ${formatAgo(now - (c.lastSeenAt || now))}`;
   };
@@ -214,11 +179,7 @@ function initSharingPage(host) {
     const mode = el("span", "sharing-tag");
     head.append(primary, mode);
     const secondary = el("div", "sharing-client-status");
-    const progress = el("div", "sharing-client-progress");
-    const progressFill = el("i");
-    progress.appendChild(progressFill);
-    progress.setAttribute("aria-hidden", "true");
-    main.append(head, secondary, progress);
+    main.append(head, secondary);
 
     const metrics = el("div", "sharing-client-metrics");
     const rate = el("span", "sharing-metric sharing-metric-rate");
@@ -231,7 +192,7 @@ function initSharingPage(host) {
     action.addEventListener("click", () => runRowAction(row, action));
     actions.append(action);
     row.append(art, main, metrics, actions);
-    row._parts = { art, primary, mode, secondary, progress, progressFill, rate, sent, action };
+    row._parts = { art, primary, mode, secondary, rate, sent, action };
     return row;
   };
 
@@ -258,25 +219,20 @@ function initSharingPage(host) {
     if (!c) return;
     btn.disabled = true;
     try {
-      if (c.source === "web") {
-        await lumex.revokeWebShareDevice(c.key);
-        showToast(`Revoked ${c.name || "device"}`, "ok");
-      } else {
-        // Undo restores how the TV was allowed before: saved (with its label), this session only, or neither.
-        const label = dlnaLabel(c);
-        const saved = (dlnaState?.allowedIps || []).find((d) => d.ip === c.key);
-        const sessionOnly = (dlnaState?.sessionAllowedIps || []).includes(c.key);
-        dlnaState = await lumex.respondDlnaDevice(c.key, "block");
-        const message = `Blocked ${label}`;
-        const undo = async () => {
-          dlnaState = saved
-            ? await lumex.respondDlnaDevice(c.key, "remember", saved.label)
-            : await lumex.respondDlnaDevice(c.key, sessionOnly ? "allow-once" : "remove");
-          void poll();
-        };
-        if (typeof showUndoToast === "function") showUndoToast(message, undo);
-        else showToast(message, "ok");
-      }
+      // Undo restores how the TV was allowed before: saved (with its label), this session only, or neither.
+      const label = dlnaLabel(c);
+      const saved = (dlnaState?.allowedIps || []).find((d) => d.ip === c.key);
+      const sessionOnly = (dlnaState?.sessionAllowedIps || []).includes(c.key);
+      dlnaState = await lumex.respondDlnaDevice(c.key, "block");
+      const message = `Blocked ${label}`;
+      const undo = async () => {
+        dlnaState = saved
+          ? await lumex.respondDlnaDevice(c.key, "remember", saved.label)
+          : await lumex.respondDlnaDevice(c.key, sessionOnly ? "allow-once" : "remove");
+        void poll();
+      };
+      if (typeof showUndoToast === "function") showUndoToast(message, undo);
+      else showToast(message, "ok");
       void poll();
     } catch (err) {
       showToast(err?.message || "Could not change device access", "err");
@@ -288,49 +244,39 @@ function initSharingPage(host) {
   const updateRow = (row, c, now) => {
     row._client = c;
     const p = row._parts;
-    const streaming = c.activeStreams > 0 || ["playing", "buffering", "loading"].includes(c.player?.status);
+    const streaming = c.activeStreams > 0;
     row.classList.toggle("is-streaming", streaming);
-    const name = c.source === "web" ? c.name || "Unnamed device" : dlnaLabel(c);
-    const via = c.source === "dlna" ? "DLNA" : c.role === "remote" ? "Remote" : "TV app";
+    const name = dlnaLabel(c);
     const movie = movieFor(c.relPath);
     const title = titleFor(c.relPath, movie);
     const poster = title && typeof posterUrl === "function" ? posterUrl(movie) : "";
-    setArt(p.art, poster, iconKind(c));
+    setArt(p.art, poster, "tv");
 
     p.primary.textContent = title || name;
     p.primary.title = title ? title : [name, c.ip, c.userAgent].filter(Boolean).join(" · ");
     const status = statusLine(c, now);
-    p.secondary.textContent = title ? `${name} · ${via} · ${status}` : `${via} · ${status}`;
+    p.secondary.textContent = title ? `${name} · DLNA · ${status}` : `DLNA · ${status}`;
     p.secondary.title = [name, c.ip, c.userAgent].filter(Boolean).join(" · ");
-    p.secondary.classList.toggle("is-error", c.player?.status === "error");
 
-    const dur = Number(c.player?.durationSec) || 0;
-    p.progress.hidden = !(title && dur > 0);
-    if (!p.progress.hidden) {
-      p.progressFill.style.width = `${Math.min(100, Math.max(0, (Number(c.player.positionSec) || 0) / dur * 100))}%`;
-    }
-
-    const showMode = Boolean(c.delivery) && (streaming || c.activeStreams > 0 || Boolean(c.player));
+    const showMode = Boolean(c.delivery) && streaming;
     p.mode.hidden = !showMode;
     if (showMode) {
       p.mode.textContent = DELIVERY_LABEL[c.delivery] || c.delivery;
       p.mode.dataset.delivery = c.delivery;
-      p.mode.title = [DELIVERY_TITLE[c.delivery], c.deliveredCodec].filter(Boolean).join(" · ");
+      p.mode.title = DELIVERY_TITLE[c.delivery] || "";
     }
     p.rate.textContent = formatRate(c.bitsPerSecond);
     p.rate.title = "Current throughput (last few seconds)";
     p.sent.textContent = formatBytes(c.bytesSent);
     p.sent.title = "Sent to this device this session";
 
-    p.action.textContent = c.source === "web" ? "Revoke" : "Block";
-    p.action.title = c.source === "web"
-      ? "Unpair this device and stop its streams"
-      : "Block this TV from Lumex TV sharing";
+    p.action.textContent = "Block";
+    p.action.title = "Block this TV from Lumex TV sharing";
     p.action.setAttribute("aria-label", `${p.action.textContent} ${name}`);
   };
 
   const sortClients = (clients) => clients.slice().sort((a, b) => {
-    const rank = (c) => (c.activeStreams > 0 || c.player?.status === "playing" ? 0 : 1);
+    const rank = (c) => (c.activeStreams > 0 ? 0 : 1);
     // Tie-break on values that do not change while streaming so rows (and their buttons) stay put.
     return rank(a) - rank(b) || (a.firstSeenAt || 0) - (b.firstSeenAt || 0) || `${a.source}:${a.key}`.localeCompare(`${b.source}:${b.key}`);
   });
@@ -348,11 +294,9 @@ function initSharingPage(host) {
     const summary = $("sharingSummary");
     if (!summary) return;
     const viewer = Boolean(mgmtState?.viewerEnabled || activity?.browser?.enabled);
-    const web = isTvAppEnabled() && Boolean(activity?.webRunning ?? webRunning);
     const tv = Boolean(activity?.dlnaRunning ?? (dlnaState?.status === "running"));
     const active = [];
     if (viewer) active.push("Browser access");
-    if (web) active.push("TV access");
     if (tv) active.push("DLNA");
     const elsewhere = sharingElsewhere?.summary();
     if (active.length === 0 && elsewhere) {
@@ -364,59 +308,11 @@ function initSharingPage(host) {
       return;
     }
     const parts = [active.join(" · ")];
-    if (viewer || web || tv) {
+    if (viewer || tv) {
       const t = activity?.totals || {};
       parts.push(`${formatRate(t.bitsPerSecond)} out`, `${formatBytes(t.bytesSent)} sent this session`);
     }
     summary.textContent = parts.join(" · ");
-  };
-
-  // Paired Web Sharing devices that are not online right now (online ones are in the list above).
-  let pairedSig = "";
-  const renderPaired = () => {
-    const away = webDevices
-      .filter((d) => !onlineWebKeys.has(d.deviceId))
-      .sort((a, b) => timeOf(b.lastSeenAt || b.pairedAt) - timeOf(a.lastSeenAt || a.pairedAt));
-    pairedGroup.hidden = away.length === 0;
-    const pairedTitle = $("sharingPairedTitle");
-    if (pairedTitle) pairedTitle.textContent = away.length ? `Paired · ${away.length}` : "Paired";
-    syncMore("sharingPairedMore", "paired", away.length);
-    // Rebuild only when the list changes so polls keep hover and focus on the Revoke buttons.
-    const minute = Math.floor(Date.now() / 60000);
-    const sig = JSON.stringify([minute, expanded.paired, away.map((d) => [d.deviceId, d.name, d.role, d.guest, d.lastSeenAt, d.pairedAt])]);
-    if (sig === pairedSig) return;
-    pairedSig = sig;
-    pairedEl.replaceChildren(...capped("paired", away).map((dev) => {
-      const row = el("div", "sharing-client is-offline");
-      const art = el("div", "sharing-client-art");
-      art.setAttribute("aria-hidden", "true");
-      setArt(art, "", dev.role === "player" ? "screen" : "remote");
-      const main = el("div", "sharing-client-main");
-      const head = el("div", "sharing-client-head");
-      head.append(el("strong", "sharing-client-name", dev.name || "Unnamed device"));
-      if (dev.guest) head.append(el("span", "sharing-tag", "Guest"));
-      const seenAt = Date.parse(dev.lastSeenAt || dev.pairedAt || "");
-      const seen = Number.isFinite(seenAt) ? `seen ${formatAgo(Date.now() - seenAt)}` : "never seen";
-      main.append(head, el("div", "sharing-client-status", `${dev.role === "player" ? "TV app" : "Remote"} · ${seen}`));
-      const actions = el("div", "sharing-head-actions");
-      const btn = el("button", "btn btn-ghost sharing-row-action is-danger", "Revoke");
-      btn.type = "button";
-      btn.title = "Unpair this device";
-      btn.setAttribute("aria-label", `Revoke ${dev.name || "device"}`);
-      btn.addEventListener("click", async () => {
-        btn.disabled = true;
-        try {
-          await lumex.revokeWebShareDevice(dev.deviceId);
-          showToast(`Revoked ${dev.name || "device"}`, "ok");
-        } catch (err) {
-          btn.disabled = false;
-          showToast(err?.message || "Could not revoke device", "err");
-        }
-      });
-      actions.append(btn);
-      row.append(art, main, actions);
-      return row;
-    }));
   };
 
   const renderActivity = (activity) => {
@@ -426,7 +322,6 @@ function initSharingPage(host) {
 
     const clients = sortClients((activity.clients || []).filter((c) => c.online || c.activeStreams > 0));
     $("sharingClientsTitle").textContent = clients.length ? `Online now · ${clients.length}` : "Online now";
-    onlineWebKeys = new Set(clients.filter((c) => c.source === "web").map((c) => c.key));
     const seen = new Set();
     let previous = null;
     for (const c of clients) {
@@ -451,16 +346,9 @@ function initSharingPage(host) {
     const empty = clientsEl.querySelector(".sharing-empty");
     if (clients.length) {
       empty?.remove();
-    } else if (!activity.dlnaRunning && !activity.webRunning) {
-      renderEmpty("Enable TV access to connect a Samsung TV or phone remote.");
-    } else if (activity.webRunning && activity.dlnaRunning) {
-      renderEmpty("No local devices online. Pair a TV app or remote, or pick Lumex in your TV's DLNA player.");
-    } else if (activity.webRunning) {
-      renderEmpty("No local devices online. Pair your TV app or phone remote with the code.");
     } else {
       renderEmpty("No local devices online. Pick Lumex in your TV's DLNA player.");
     }
-    renderPaired();
     renderBrowserActivity(activity.browser, now);
     renderDlnaCard();
     sharingElsewhere?.render();
@@ -1131,10 +1019,6 @@ function initSharingPage(host) {
     }
   };
 
-  $("sharingPairedMore")?.addEventListener("click", () => {
-    expanded.paired = !expanded.paired;
-    renderPaired();
-  });
   $("webShareSessionsMore")?.addEventListener("click", () => {
     expanded.sessions = !expanded.sessions;
     if (mgmtState) renderMgmtState(mgmtState);
@@ -1319,6 +1203,7 @@ function initSharingPage(host) {
     setText("sharingDlnaOffName", name);
     setHidden("sharingDlnaOff", running);
     setHidden("sharingDlnaFacts", !running);
+    setHidden("sharingDlnaClients", !running);
     setText("sharingDlnaName", name);
 
     const lan = running && state.lanIp && state.port ? `${state.lanIp}:${state.port}` : "";
@@ -1329,7 +1214,7 @@ function initSharingPage(host) {
       ? `One movie: ${state.singleMovieTitle || state.singleMoviePath || "selected movie"}`
       : state.mode === "cleaned-only" ? "Cleaned movies only" : "All movies");
 
-    const connected = (lastActivity?.clients || []).filter((c) => c.source === "dlna" && (c.online || c.activeStreams > 0)).length;
+    const connected = (lastActivity?.clients || []).filter((c) => c.online || c.activeStreams > 0).length;
     // Saved TVs plus TVs allowed for this session only.
     const approved = new Set([
       ...(Array.isArray(state.allowedIps) ? state.allowedIps.map((d) => d.ip) : []),
@@ -1383,8 +1268,6 @@ function initSharingPage(host) {
       $, lumex, el, setArt, formatRate, formatClock,
       isOff: (service) => {
         if (service === "browser") return Boolean(mgmtState) && !mgmtState.viewerEnabled && !mgmtActionError;
-        // The TV section also lists DLNA TVs that are connected here.
-        if (service === "tv") return Boolean(lastActivity) && !webRunning && !webError && rows.size === 0;
         return dlnaState?.status === "stopped" && !dlnaState.error;
       },
       onChange: () => {
@@ -1398,7 +1281,7 @@ function initSharingPage(host) {
   const syncNavIndicator = () => {
     const viewerOn = Boolean(mgmtState?.viewerEnabled);
     const dlnaOn = dlnaState?.status === "running";
-    const anyOn = viewerOn || dlnaOn || (isTvAppEnabled() && webRunning);
+    const anyOn = viewerOn || dlnaOn;
     const pending = dlnaOn && Array.isArray(dlnaState?.pendingDevices) ? dlnaState.pendingDevices.length : 0;
     const live = $("sharingNavLive");
     if (live) live.hidden = !anyOn || pending > 0;
@@ -1434,61 +1317,20 @@ function initSharingPage(host) {
     renderDlnaCard();
     syncNavIndicator();
   }).catch(() => {});
-  const applyWebState = (state) => {
-    if (!isTvAppEnabled()) {
-      webRunning = false;
-      webError = "";
-      webDevices = [];
-      renderPaired();
-      if (lastActivity) renderActivity(lastActivity);
-      return;
-    }
-    webRunning = Boolean(state?.running);
-    webError = state?.error || "";
-    webDevices = Array.isArray(state?.devices) ? state.devices : [];
-    renderPaired();
-    if (lastActivity) renderActivity(lastActivity);
-  };
   const syncLabsVisibility = () => {
-    const tvOn = isTvAppEnabled();
     const publicGwOn = isPublicGatewayEnabled();
     const remoteOn = isRemoteHostEnabled();
-    setHidden("sharingLocalSection", !tvOn);
-    setHidden("webShareCard", !tvOn);
     setHidden("webShareAccessBlock", !publicGwOn);
     setHidden("remoteControlCard", !remoteOn);
     if (!publicGwOn) setHidden("webSharePublicUrlRow", true);
-    if (!tvOn) {
-      webRunning = false;
-      webError = "";
-      webDevices = [];
-    }
     if (mgmtState) renderMgmtState(mgmtState);
     if (lastBrowserActivity) renderBrowserStats(lastBrowserActivity, mgmtState);
     if (lastActivity) renderSummary(lastActivity);
     syncNavIndicator();
   };
   syncLabsVisibility();
-  lumex.onWebShareState?.((state) => {
-    if (!isTvAppEnabled()) return;
-    applyWebState(state);
-    syncNavIndicator();
-    if (shown) void poll();
-  });
-  if (isTvAppEnabled()) {
-    lumex.getWebShareState?.().then((state) => {
-      applyWebState(state);
-      syncNavIndicator();
-    }).catch(() => {});
-  }
   window.LumexLabs?.onChange?.((_features, _state, changed) => {
     syncLabsVisibility();
-    if (Array.isArray(changed) && changed.some((k) => TV_APP_LAB_KEYS.includes(k)) && isTvAppEnabled()) {
-      lumex.getWebShareState?.().then((state) => {
-        applyWebState(state);
-        syncNavIndicator();
-      }).catch(() => {});
-    }
     if (Array.isArray(changed) && changed.includes("publicGateway") && hasMgmtApi) {
       void refreshMgmt();
     }
@@ -1511,7 +1353,7 @@ function initSharingPage(host) {
     hide() {
       shown = false;
       passwordFormOpen = false;
-      expanded.paired = expanded.sessions = expanded.devices = false;
+      expanded.sessions = expanded.devices = false;
       clearPasswordFields();
       sharingElsewhere?.closeLocal();
       syncTimer();

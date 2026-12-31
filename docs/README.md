@@ -7,7 +7,6 @@
 - [Set up encrypted cloud storage](setup/rclone-setup.md)
 - [Set up cross-device sync and deploy a sync server](setup/cloud-sync.md)
 - [Manage your encrypted library from the terminal](setup/rclone-cheatsheet.md)
-- [Lumex on a Samsung TV (install the TV app)](setup/tv-app.md)
 
 ## Reference
 

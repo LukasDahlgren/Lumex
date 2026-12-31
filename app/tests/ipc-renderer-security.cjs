@@ -117,17 +117,8 @@ function createIpcFixture({ getMainWindow } = {}) {
       startDlnaServer: () => calls.push(["startDlnaServer"]),
       stopDlnaServer: () => calls.push(["stopDlnaServer"]),
     },
-    "./web-share": {
-      getWebShareState: () => { calls.push(["getWebShareState"]); return { running: false, urls: [], devices: [] }; },
-      newWebSharePairingCode: () => { calls.push(["newWebSharePairingCode"]); return { running: false, urls: [], devices: [] }; },
-      revokeWebShareDevice: (id) => { calls.push(["revokeWebShareDevice", id]); return { running: false, urls: [], devices: [] }; },
-      setWebShareStateListener: () => {},
-      stopWebShare: async () => { calls.push(["stopWebShare"]); return { running: false, urls: [], devices: [] }; },
-    },
-    "../shared/web-share-protocol": loadPlainTsModule("src/shared/web-share-protocol.ts"),
     "./web-share-host": {
-      initWebShareTrust: () => {},
-      startWebShareHost: async () => { calls.push(["startWebShareHost"]); return { running: true, urls: [], devices: [] }; },
+      isWebShareViewerEnabled: () => false,
     },
     "./drive-activity": {
       getDriveActivity: () => { calls.push(["getDriveActivity"]); return { readPerSecond: 0, uploadPerSecond: 0, read24h: 0, upload24h: 0 }; },
@@ -688,20 +679,13 @@ test("TV Sharing settings keep both restrictions and single-movie actions defer 
   assert.equal(Object.hasOwn(starts[0][1], "cleanedOnly"), false);
 });
 
-test("TV access and DLNA toggle independently", async () => {
+test("the Sharing page starts and stops DLNA with the saved settings", async () => {
   const dlnaCalls = [];
-  const webCalls = [];
   let dlnaState = { status: "stopped", name: "Lumex" };
-  let webState = { running: false, urls: [] };
   const dlnaListeners = [];
-  const webListeners = [];
   const emitDlna = (next) => {
     dlnaState = next;
     for (const fn of dlnaListeners) fn(next);
-  };
-  const emitWeb = (next) => {
-    webState = next;
-    for (const fn of webListeners) fn(next);
   };
 
   let resolvePendingDlnaStart = null;
@@ -722,49 +706,24 @@ test("TV access and DLNA toggle independently", async () => {
           emitDlna({ status: "stopped", name: "Living Room" });
         }
       },
-      getWebShareState: async () => webState,
-      onWebShareState: (cb) => { webListeners.push(cb); return () => {}; },
-      setWebShareRunning: async (running) => {
-        webCalls.push(running);
-        const next = running
-          ? { running: true, urls: ["http://192.168.1.10:4242/"] }
-          : { running: false, urls: [] };
-        emitWeb(next);
-        return next;
-      },
     },
     { setTimeout: (fn) => { fn(); return 0; } },
   );
 
-  // Let initial getDlnaState / getWebShareState promises settle.
+  // Let initial getDlnaState promise settle.
   await new Promise((resolve) => setImmediate(resolve));
 
-  const toggleBtn = nodes.get("sharingToggleBtn");
-  const toggleLabel = nodes.get("sharingToggleLabel");
   const dlnaBtn = nodes.get("sharingDlnaToggleBtn");
 
-  assert.equal(toggleLabel.textContent, "Enable TV access");
-  assert.equal(toggleBtn.title, "Let the TV app and phone remotes connect on your home network");
   assert.equal(dlnaBtn.textContent, "Start DLNA");
   assert.equal(dlnaBtn.disabled, false);
 
-  // 1. Enable TV access -> LAN only; DLNA stays off.
-  await toggleBtn.dispatch("click");
-  assert.deepEqual(webCalls, [true]);
-  assert.deepEqual(dlnaCalls, []);
-  assert.equal(toggleBtn.classList.contains("is-running"), true);
-  assert.equal(toggleLabel.textContent, "Disable TV access");
-  assert.equal(dlnaBtn.textContent, "Start DLNA");
-  assert.equal(dlnaBtn.classList.contains("is-running"), false);
-  assert.equal(dlnaBtn.disabled, false);
-
-  // 2. Start DLNA independently -> shows Starting… while in flight, then Stop DLNA.
+  // Start shows Starting… while in flight, then Stop DLNA.
   resolvePendingDlnaStart = () => {};
   const startDlnaClick = dlnaBtn.dispatch("click");
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(dlnaBtn.disabled, true);
   assert.equal(dlnaBtn.textContent, "Starting…");
-  assert.equal(toggleBtn.classList.contains("is-running"), true);
   resolvePendingDlnaStart();
   resolvePendingDlnaStart = null;
   await startDlnaClick;
@@ -777,35 +736,12 @@ test("TV access and DLNA toggle independently", async () => {
   assert.equal(dlnaBtn.textContent, "Stop DLNA");
   assert.equal(dlnaBtn.classList.contains("is-running"), true);
 
-  // 3. Stop DLNA independently -> TV app stays on.
+  // Stop.
   await dlnaBtn.dispatch("click");
   assert.equal(dlnaCalls.length, 2);
   assert.equal(dlnaCalls[1][0], false);
-  assert.deepEqual(webCalls, [true]);
   assert.equal(dlnaBtn.textContent, "Start DLNA");
   assert.equal(dlnaBtn.classList.contains("is-running"), false);
-  assert.equal(toggleBtn.classList.contains("is-running"), true);
-  assert.equal(toggleLabel.textContent, "Disable TV access");
-
-  // 4. Turn DLNA back on, then disable TV access -> DLNA stays running (decoupled).
-  await dlnaBtn.dispatch("click");
-  assert.equal(dlnaState.status, "running");
-  assert.equal(webState.running, true);
-  await toggleBtn.dispatch("click");
-  assert.deepEqual(webCalls, [true, false]);
-  assert.equal(dlnaState.status, "running");
-  assert.equal(webState.running, false);
-  assert.equal(toggleBtn.classList.contains("is-running"), false);
-  assert.equal(toggleLabel.textContent, "Enable TV access");
-  assert.equal(dlnaBtn.textContent, "Stop DLNA");
-  assert.equal(dlnaBtn.disabled, false);
-
-  // 5. Stop DLNA independently when TV app is already off.
-  await dlnaBtn.dispatch("click");
-  assert.equal(dlnaState.status, "stopped");
-  assert.equal(dlnaBtn.classList.contains("is-running"), false);
-  assert.equal(dlnaBtn.textContent, "Start DLNA");
-  assert.equal(toggleBtn.classList.contains("is-running"), false);
 });
 
 test("renderer clears cookieInput immediately upon URL copy submit on success, error, and rejection", async () => {

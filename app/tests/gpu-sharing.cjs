@@ -312,31 +312,32 @@ test("Windows Web Sharing HLS transcodes 4K HDR10 with NVDEC + NVENC in GPU work
     const source = () => ({ size: fs.statSync(file).size, name: "Fixture.mkv", local: false,
       createStream: (s, e) => fs.createReadStream(file, { start: s, end: e }) });
     const readAll = async (result) => { const chunks = []; for await (const c of result.body) chunks.push(c); return Buffer.concat(chunks); };
-    const timedSegment = async (host, variant, index, client) => {
+    const timedSegment = async (host, variant, index, client, q) => {
       const start = performance.now();
-      const result = await host.hls("m", `${variant}/${index}.m4s`, new URLSearchParams(), { client });
+      const result = await host.hls("m", `${variant}/${index}.m4s`, q, { client });
       let first;
       const chunks = [];
       for await (const c of result.body) { first ??= performance.now(); chunks.push(c); }
       return { body: Buffer.concat(chunks), ttfb: first - start, total: performance.now() - start };
     };
-    const open = (cap, extra = {}) => {
-      const host = new hls.WebShareHls({ openSource: async () => source(), ffmpegPath: ffmpeg, ffprobePath: ffprobe, getQualityCap: () => cap, ...extra });
+    const open = (extra = {}) => {
+      const host = new hls.WebShareHls({ openSource: async () => source(), ffmpegPath: ffmpeg, ffprobePath: ffprobe, ...extra });
       t.after(() => host.close());
       return host;
     };
-    const variantOf = async (host) => {
-      const master = (await host.hls("m", "master.m3u8", new URLSearchParams())).body.toString("utf8");
+    const variantOf = async (host, q) => {
+      const master = (await host.hls("m", "master.m3u8", q)).body.toString("utf8");
       return { master, variant: master.split("\n").find((l) => l && !l.startsWith("#")).split("/")[0] };
     };
 
     const calls = spySpawns(t);
-    const host = open({ maxBitrateMbps: 3 });
-    const { master, variant } = await variantOf(host);
+    const host = open();
+    const q = new URLSearchParams("quality=3mbps");
+    const { master, variant } = await variantOf(host, q);
     assert.match(master, /CODECS="hvc1\.2\.4\.L\d+\.\w+,mp4a\.40\.2"/);
     assert.equal(variant, "a0-aac");
-    const init = (await host.hls("m", `${variant}/init.mp4`, new URLSearchParams())).body;
-    const seg0 = await timedSegment(host, variant, 0, "c1");
+    const init = (await host.hls("m", `${variant}/init.mp4`, q)).body;
+    const seg0 = await timedSegment(host, variant, 0, "c1", q);
     const first = path.join(root, "hls-0.mp4");
     fs.writeFileSync(first, Buffer.concat([init, seg0.body]));
     const firstOut = describeOutput(ffprobe, first);
@@ -346,7 +347,7 @@ test("Windows Web Sharing HLS transcodes 4K HDR10 with NVDEC + NVENC in GPU work
     const firstVideo = Number(firstOut.video.start_time);
     assert.ok(Math.abs(firstVideo - 10) < 0.05, `HLS timestamps keep the 10 s offset (${firstVideo})`);
     // Another browser starting mid-movie starts a new worker set at that segment.
-    const seg2 = await timedSegment(host, variant, 2, "c2");
+    const seg2 = await timedSegment(host, variant, 2, "c2", q);
     const later = path.join(root, "hls-2.mp4");
     fs.writeFileSync(later, Buffer.concat([init, seg2.body]));
     const laterOut = describeOutput(ffprobe, later);
@@ -357,7 +358,7 @@ test("Windows Web Sharing HLS transcodes 4K HDR10 with NVDEC + NVENC in GPU work
     const laterAudio = Number(laterOut.audio.start_time);
     assert.ok(laterAudio <= laterVideo + 0.05 && laterAudio > laterVideo - 0.5, `audio starts with the restart (${laterAudio})`);
     // The restart's video keyframe sits exactly at the playlist's segment start.
-    const playlist = (await host.hls("m", `${variant}/index.m3u8`, new URLSearchParams())).body.toString("utf8");
+    const playlist = (await host.hls("m", `${variant}/index.m3u8`, q)).body.toString("utf8");
     const durations = [...playlist.matchAll(/#EXTINF:([\d.]+)/g)].map((m) => Number(m[1]));
     assert.ok(Math.abs(laterVideo - 10 - durations[0] - durations[1]) < 0.05, `segment 2 starts at ${durations[0] + durations[1]} s`);
     assertGpuWorkers(calls);
@@ -365,12 +366,13 @@ test("Windows Web Sharing HLS transcodes 4K HDR10 with NVDEC + NVENC in GPU work
       `restart first byte ${seg2.ttfb.toFixed(0)} ms (complete ${seg2.total.toFixed(0)} ms)`);
 
     const ttfb = {};
-    for (const [name, extra, cap] of [["libx265", { detectEncoder: async () => "libx265" }, { maxResolution: 1080 }], ["GPU", {}, { maxResolution: 1080 }]]) {
-      const h = open(cap, extra);
-      const v = (await variantOf(h)).variant;
-      const hinit = (await h.hls("m", `${v}/init.mp4`, new URLSearchParams())).body;
-      const s0 = await timedSegment(h, v, 0, "a");
-      const s2 = await timedSegment(h, v, 2, "b");
+    const hd = new URLSearchParams("quality=1080p");
+    for (const [name, extra] of [["libx265", { detectEncoder: async () => "libx265" }], ["GPU", {}]]) {
+      const h = open(extra);
+      const v = (await variantOf(h, hd)).variant;
+      const hinit = (await h.hls("m", `${v}/init.mp4`, hd)).body;
+      const s0 = await timedSegment(h, v, 0, "a", hd);
+      const s2 = await timedSegment(h, v, 2, "b", hd);
       const out = path.join(root, `hls-1080-${name}.mp4`);
       fs.writeFileSync(out, Buffer.concat([hinit, s2.body]));
       const { video, audio } = describeOutput(ffprobe, out);

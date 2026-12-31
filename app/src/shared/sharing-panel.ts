@@ -1,6 +1,7 @@
 /** What the macOS menu bar sharing panel shows, and the few things it may ask the main process to do. */
 import type { BrowserAccessMode, SharingDelivery } from "./types";
 
+/** "tv" was the removed TV app. Older versions of Lumex still send and read it. */
 export type SharingPanelSwitch = "browser" | "tv" | "dlna";
 
 export interface SharingPanelStream {
@@ -26,7 +27,7 @@ export interface SharingPanelStream {
   playbackId?: string;
 }
 
-/** The quality limit a host puts on converted streams: DLNA, and every TV app and browser left on Auto. 0 is no limit. */
+/** The quality limit a host puts on converted streams: DLNA. 0 is no limit. */
 export interface SharingLimit {
   maxBitrateMbps: number;
   maxResolution: 0 | 720 | 1080;
@@ -37,8 +38,6 @@ export interface HostSharing {
   switches: Record<SharingPanelSwitch, { on: boolean; busy: boolean; error?: string }>;
   streams: SharingPanelStream[];
   bitsPerSecond: number;
-  /** Only while TV access is on. */
-  pairingCode?: string;
   /** TVs waiting for approval. */
   pending: Array<{ ip: string; name: string }>;
   /** Absent when the host runs an older Lumex, like the fields below. */

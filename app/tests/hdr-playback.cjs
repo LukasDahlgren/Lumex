@@ -207,9 +207,6 @@ test("Drive playback checks HDR before opening a movie stream or player and resp
     "./hdr": { ...idle["./hdr"], prepareHdrPlayback: async (name, meta) => {
       events.push("hdr"); assert.equal(name, item.Name); assert.equal(meta.hdr, "HDR10"); return allowPlayback;
     } },
-    "./web-share": { setWebShareStateListener() {} },
-    "./web-share-host": { initWebShareTrust() {} },
-    "../shared/web-share-protocol": { WEB_SHARE_IPC: { getState: "lumex:webShare:getState", setRunning: "lumex:webShare:setRunning", newPairingCode: "lumex:webShare:newPairingCode", revokeDevice: "lumex:webShare:revokeDevice", stateEvent: "lumex:webShare:state" } },
     "./player": { prestartWindowsPlayer: () => events.push("prestart"), discardPrestartedPlayer: () => events.push("discard"), launchPlayer: async (_url, _path, title, onLoaded, start, audioLanguage, subtitles, sourceCheck) => {
       launchedSubtitles = subtitles;
       // The player may start during the header check but gets the URL only once it passes.

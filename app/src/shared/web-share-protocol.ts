@@ -1,13 +1,7 @@
 /**
- * Web Sharing contract (pass 1) shared by the host server (src/main/web-share*.ts),
- * the browser pages (src/web-share/), and the desktop settings UI.
- * Change this file only in coordination with all three.
- *
- * Transport: plain HTTP on the LAN (pass 1 only; HTTPS is an open question in the doc).
- * Default port WEB_SHARE_DEFAULT_PORT; mDNS `lumex.local` and port 80 are pass 2.
+ * Web Sharing types shared by the host (src/main/web-share*.ts) and the browser pages (src/web-share/).
+ * The browser API itself is in web-share-browser.ts; the gateway forwards it to the host.
  */
-
-export const WEB_SHARE_DEFAULT_PORT = 47100;
 
 /** HttpOnly, SameSite=Strict cookie holding the per-browser device credential. A trusted device's secret is
  * replaced the first time it connects in each sharing session (the response sets the new cookie). */
@@ -19,144 +13,19 @@ export const PAIRING_CODE_LENGTH = 6;
 export const PAIRING_CODE_TTL_MS = 5 * 60_000;
 export const PAIRING_MAX_FAILED_ATTEMPTS = 5;
 
-/** player = receiving screen; remote = phone. A device has exactly one role. */
+/** What a device paired with a code may be (web-share-pairing.ts): a screen that plays, or its remote. */
 export type WebShareRole = "player" | "remote";
-
-// ---------- Pages (HTML, served from dist/web-share/) ----------
-// GET /          pairing + library (redirects to /player or /remote once paired if ?role given)
-// GET /player    receiving screen (requires player device)
-// GET /remote    phone remote (requires remote device)
-// GET /assets/*  static JS/CSS/fonts for the pages (no auth, no library data)
-
-// ---------- JSON API ----------
-// GET  /api/session                -> WebShareSession (works unauthenticated: { paired:false })
-// POST /api/pair    PairRequest    -> PairResponse (sets cookie on success)
-// POST /api/unpair                 -> { ok: true } (revokes this device, clears cookie)
-// POST /api/invite  ScreenInviteRequest -> ScreenInviteResponse (player role: "Connect a phone" QR)
-// POST /api/connect ConnectRequest -> ConnectResponse (redeems a screen invite; sets cookie when it pairs)
-// GET  /api/library                -> WebShareLibrary              (any paired role)
-// GET  /api/screens                -> WebShareScreen[]             (any paired role)
-// POST /api/command WebShareCommand -> { ok: boolean; error?: string } (remote role; also player for its own screen)
-// POST /api/state   WebSharePlayerState -> { ok: true }            (player role, reports its own state)
-// GET  /api/events  (text/event-stream, Server-Sent Events)        (any paired role)
-//        event: "state"   data: WebSharePlayerState   (to remotes; latest per screen)
-//        event: "command" data: WebShareCommand       (to the targeted player only)
-//        event: "screens" data: WebShareScreen[]
-//        event: "library" data: {}                    (library changed, e.g. upload finished)
-//        event: "revoked" data: {}                    (then the stream closes)
-//        event: "phoneConnected" data: { name: string } (to the player whose invite was just used)
-// GET  /api/stream/:movieId        -> WebShareStreamToken (player role). The token is bound to this device
-//        and movie and to the current sharing session. It expires after 10 idle minutes unless the
-//        player's event stream stays connected, and after 12 hours at most.
-// GET  /s/:token/media/:movieId     byte-range video (app clients only, never a browser; MP4/M4V)
-//
-//
-// ---- Pass 2 additions ----
-// GET  /api/movie/:movieId         -> WebShareMovieInfo           (any paired role; may probe on first call)
-// GET  /s/:token/hls/:movieId/master.m3u8?audio=<trackId>   HLS master playlist (player role)
-//        Optional: &quality=<WebShareQuality> &video=h264 &sound=flac (lossless tracks only).
-// GET  /s/:token/hls/:movieId/<anything the playlists reference>  init segment, media playlists, fMP4 segments
-//        Paths after /hls/:movieId/ are host-generated and relative, so they keep the token.
-//        Each request rechecks share + role, like /media.
-// GET  /s/:token/subs/:movieId/:trackId.vtt  WebVTT text subtitles (player role)
-// GET  /s/:token/subs/:movieId/:trackId.pgs?page=N  Paged JSON/PNG PGS image subtitles (player role)
-//        A missing, expired or foreign token answers 403 { error: "stream_token" }.
-// GET  /api/poster/:movieId        poster image (any paired role), referenced by WebShareMovie.posterUrl
-// GET  /i/:imageToken/poster/:movieId        the same poster, authorized by the session's imageToken
-// GET  /i/:imageToken/art/:movieId/:kind     the same art as /api/art/..., authorized by the imageToken
-//        For <img> tags that cannot send a credential (the TV app). Cached for a day (private); a
-//        missing or revoked token answers 401 { error: "unpaired" }.
-//
-// ---- App clients (Samsung TV app, tv/tizen/) ----
-// They run from their own origin, so instead of the cookie they send `Authorization: Bearer <credential>`
-// (CORS allowed without credentials; OPTIONS preflights answered for /api/ and stream paths). They pair
-// with `Authorization: Bearer new` and receive `credential` in the PairResponse. A rotated credential
-// arrives in the `X-Lumex-Credential` response header. Stream tokens they get are standalone: the
-// native player fetches /s/:token/... without any credential.
-// GET  /s/:token/file/:movieId      the original file in any video container (MKV too), byte ranges
-// /api/movie/:movieId, /s/:token/file/ and /s/:token/live/ take ?quality=<WebShareQuality> too. The movie
-//        info then describes the stream at that quality and repeats it as WebShareMovieInfo.quality.
-// POST /api/tracks  WebShareTrackChoice -> { ok: true }  (player role; shares the desktop player's
-//        per-movie track memory, read back as WebShareMovieInfo.remembered)
-//
-// Errors: 401 { error: "unpaired" }, 403 { error: "forbidden" }, 429 { error: "rate_limited" }.
 
 export interface WebShareStreamToken {
   token: string;
   idleTimeoutSec: number;
 }
 
-export interface WebShareSession {
-  paired: boolean;
-  /** Private phone pairing only. Browser playback uses the password gateway. */
-  remoteOnly?: boolean;
-  role?: WebShareRole;
-  deviceId?: string;
-  deviceName?: string;
-  /** Present when paired; echo it in WEB_SHARE_CSRF_HEADER on POSTs. */
-  csrfToken?: string;
-  hostName: string;
-  /** Guest sessions can browse and play but not change Favorites or the Watchlist. */
-  guest?: boolean;
-  /**
-   * Present when paired: an opaque token for /i/:imageToken/poster/... and /i/:imageToken/art/... image
-   * URLs that work without a credential. Stable for the device for the whole sharing session; dies when
-   * the device is revoked or sharing stops.
-   */
-  imageToken?: string;
-}
-
-export interface PairRequest {
-  code: string;
-  role: WebShareRole;
-  /** User-facing name, e.g. "MacBook" or "Lukas's phone". Trimmed, max 40 chars. */
-  deviceName: string;
-  /** Guest sessions expire when sharing stops; trusted ones survive a normal stop. */
-  guest?: boolean;
-}
-
-export type PairResponse =
-  | {
-    ok: true;
-    session: WebShareSession;
-    /** App clients only (paired with `Authorization: Bearer new`): send it back as `Bearer <credential>`. */
-    credential?: string;
-  }
-  | { ok: false; error: "invalid_code" | "expired" | "rate_limited" | "bad_request" };
-
-/**
- * Pairing links. The desktop QR opens `<url>#pair=<code>` and pairs the phone as a Remote; a screen's
- * QR opens `<origin>/#connect=<invite>` and also opens the remote for that screen. Secrets stay in the
- * URL fragment (never sent to the host or kept in history: the page strips it before anything else).
- */
-export const PAIR_LINK_PARAM = "pair";
-export const CONNECT_LINK_PARAM = "connect";
-
 /** SVG drawing of a QR code: one path of dark modules in a `0 0 size size` viewBox (quiet zone included). */
 export interface WebShareQr {
   size: number;
   path: string;
 }
-
-/** POST /api/invite body. `cancel: true` drops the screen's live invite (the QR dialog closed). */
-export interface ScreenInviteRequest {
-  cancel?: boolean;
-}
-
-export type ScreenInviteResponse =
-  | { ok: true; url: string; expiresAt: string; qr: WebShareQr }
-  | { ok: true; cancelled: true }
-  | { ok: false; error: "forbidden" | "bad_request" };
-
-export interface ConnectRequest {
-  invite: string;
-  /** Used only when this browser is not paired yet. */
-  deviceName: string;
-}
-
-export type ConnectResponse =
-  | { ok: true; session: WebShareSession; screenId: string }
-  | { ok: false; error: "invalid_code" | "expired" | "rate_limited" | "bad_request" };
 
 export interface WebShareMovie {
   id: string; // opaque host-issued id; never a Drive path
@@ -167,7 +36,7 @@ export interface WebShareMovie {
   resumeSec?: number;
   /** Whether a client can play it. Browsers play only delivery "hls". */
   playable: boolean;
-  /** Pass 2. "original" -> /media/:id byte ranges; "hls" -> /hls/:id/master.m3u8. Absent = "original" when playable. */
+  /** "original" -> byte ranges of the file; "hls" -> /hls/:id/master.m3u8. Absent = "original" when playable. */
   delivery?: WebShareDelivery;
   /** Short reason shown when not playable, e.g. "Unsupported video codec (VC-1)". */
   unplayableReason?: string;
@@ -224,8 +93,7 @@ export interface WebShareEpisode {
 
 export type WebShareDelivery = "original" | "hls";
 /**
- * `?quality=`: "auto" follows the host's TV Sharing cap (if any), "original" skips any cap
- * (video copied), "1080p" (15 Mbps) / "720p" (8 Mbps) cap resolution and bitrate, and "<N>mbps"
+ * `?quality=`: "auto" and "original" have no cap (video copied when the browser can play it), "1080p" (15 Mbps) / "720p" (8 Mbps) cap resolution and bitrate, and "<N>mbps"
  * (integer 2-100) caps bitrate while keeping the source resolution (e.g. 4K at 40 Mbps).
  */
 export type WebShareQuality = "auto" | "original" | "1080p" | "720p" | `${number}mbps`;
@@ -274,8 +142,6 @@ export interface WebShareSubtitleTrack extends WebShareTrack {
   forced?: boolean;
   /** Indexed PGS image subtitles can be fetched as transparent PNG cues (/subs/:movieId/:trackId.pgs?page=N). */
   pgsOverlay?: boolean;
-  /** Only the continuous TV stream can draw this image track into the video. */
-  burnIn?: boolean;
   /** Indexed text or PGS can be requested one page at a time with ?page=N, in movie time. */
   pageSeconds?: number;
   /** A text track is available as WebVTT. */
@@ -293,8 +159,6 @@ export interface WebSharePlaybackInfo {
   hdr?: "SDR" | "HDR10" | "HDR10+" | "HLG" | "Dolby Vision";
   bitrateKbps?: number;
   deliveredVideoCodec?: string;
-  /** The chosen quality (the host's TV Sharing cap on "auto") applies: only the converted stream respects it, so clients skip the original file. */
-  capped?: { maxBitrateMbps: number; maxResolution?: number };
 }
 
 export interface WebShareMovieInfo {
@@ -303,8 +167,6 @@ export interface WebShareMovieInfo {
   audioTracks: WebShareAudioTrack[];
   subtitleTracks: WebShareSubtitleTrack[];
   playback: WebSharePlaybackInfo;
-  /** The `?quality=` this info describes. Absent from hosts that cannot change it per TV. */
-  quality?: WebShareQuality;
   /** Present for HLS delivery: lets the player request `?video=h264` before it hits a decode error. */
   sourceVideo?: WebShareSourceVideo;
   /**
@@ -312,16 +174,6 @@ export interface WebShareMovieInfo {
    * subtitleTrackId null = subtitles were turned off. Absent = nothing remembered.
    */
   remembered?: { audioTrackId?: string; subtitleTrackId?: string | null };
-  /** The desktop player's subtitle height for this movie (mpv sub-pos, 20-100; 100 = bottom). */
-  subtitlePosition?: number;
-}
-
-/** POST /api/tracks (player role, not guests): remember this movie's audio/subtitle choice for every player. */
-export interface WebShareTrackChoice {
-  movieId: string;
-  audioTrackId?: string;
-  /** null = subtitles off. */
-  subtitleTrackId?: string | null;
 }
 
 export interface WebShareLibrary {
@@ -343,64 +195,11 @@ export interface WebShareHomeShelf {
   movieIds: string[];
 }
 
-export interface WebShareMovieProgressUpdate {
-  movieId: string;
-  /** Resumable position in seconds, or 0 when cleared / finished. */
-  resumeSec: number;
-  durationSec?: number;
-  watched: boolean;
-}
-
-/** SSE "progress" event pushed to players when watch progress changes on this host or another synced device. */
-export interface WebShareProgressUpdate {
-  updates: WebShareMovieProgressUpdate[];
-  continueWatching: string[];
-}
-
-/** POST /api/favorite and /api/watchlist body. Guests may not change the owner's lists. */
+/** POST /api/favorite and /api/watchlist body. */
 export interface WebShareListToggle {
   movieId: string;
   on: boolean;
 }
-
-export interface WebShareScreen {
-  deviceId: string;
-  name: string;
-  online: boolean;
-}
-
-export type WebShareCommand =
-  | { type: "play"; screenId: string; movieId: string; startSec?: number }
-  | { type: "pause"; screenId: string }
-  | { type: "resume"; screenId: string }
-  | { type: "seek"; screenId: string; positionSec: number }
-  | { type: "volume"; screenId: string; level: number; muted?: boolean } // level 0..1
-  | { type: "stop"; screenId: string }
-  // Pass 2: the player reloads the HLS master with ?audio=<id> at the current position.
-  | { type: "audio"; screenId: string; trackId: string }
-  | { type: "subtitle"; screenId: string; trackId: string | null };
-
-export type WebSharePlaybackStatus = "idle" | "ready" | "loading" | "playing" | "paused" | "buffering" | "ended" | "error";
-
-export interface WebSharePlayerState {
-  screenId: string; // filled in by the host from the authenticated device
-  /** Monotonic per-player session counter; the host ignores reports for an older movie/session. */
-  sessionSeq: number;
-  movieId?: string;
-  status: WebSharePlaybackStatus;
-  positionSec: number;
-  durationSec?: number;
-  volume: number;
-  muted: boolean;
-  /** Set when the browser blocked autoplay/fullscreen and needs a local "Play fullscreen" tap. */
-  needsGesture?: boolean;
-  error?: string;
-  /** Pass 2 */
-  audioTrackId?: string;
-  subtitleTrackId?: string | null;
-}
-
-// ---------- Desktop (host) side: settings + status for the Electron renderer ----------
 
 export interface WebShareTrustedDevice {
   deviceId: string;
@@ -410,26 +209,3 @@ export interface WebShareTrustedDevice {
   pairedAt: string; // ISO
   lastSeenAt?: string;
 }
-
-export interface WebShareState {
-  running: boolean;
-  port?: number;
-  /** LAN URLs to show the user, e.g. ["http://192.168.1.20:47100/"]. */
-  urls: string[];
-  pairingCode?: string;
-  pairingCodeExpiresAt?: string; // ISO
-  /** urls[0] + "#pair=<code>": opens on a phone and pairs it as a Remote in one step. */
-  pairingLink?: string;
-  pairingQr?: WebShareQr;
-  devices: WebShareTrustedDevice[];
-  error?: string;
-}
-
-/** IPC channels (main <-> desktop renderer), all handleTrusted in ipc.ts. */
-export const WEB_SHARE_IPC = {
-  getState: "lumex:getWebShareState",
-  setRunning: "lumex:setWebShareRunning", // (running: boolean) -> WebShareState
-  newPairingCode: "lumex:newWebSharePairingCode", // () -> WebShareState
-  revokeDevice: "lumex:revokeWebShareDevice", // (deviceId: string) -> WebShareState
-  stateEvent: "lumex:web-share-state", // main -> renderer push: WebShareState
-} as const;

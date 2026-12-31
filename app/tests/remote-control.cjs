@@ -75,7 +75,7 @@ test("the host runs the actions meant for a host only, and reports how each went
 test("a report carries what the panel needs, within the server's limits", async (t) => {
   const tv = (i, over) => ({ ip: `192.168.1.${i}`, name: "TV", ...over });
   const extras = {
-    pairingCode: "123456", limit: { maxBitrateMbps: 20, maxResolution: 0 }, publicUrl: "https://lumex.example/",
+    limit: { maxBitrateMbps: 20, maxResolution: 0 }, publicUrl: "https://lumex.example/",
     health: { driveBitsPerSecond: 5, conversions: 1, maxConversions: 1 }, macs: ["3c:22:fb:01:0a:ff"],
   };
   const { reports } = setup(t, () => ({}), {
@@ -140,18 +140,22 @@ test("what the server says about other computers is reduced to known fields", ()
   assert.deepEqual(parseRemoteHosts("nope"), []);
 
   assert.deepEqual(host.pending, []);
-  for (const key of ["pairingCode", "limit", "health", "publicUrl", "macs"]) assert.equal(key in host, false, `${key} is unknown for an older host`);
+  for (const key of ["limit", "health", "publicUrl", "macs"]) assert.equal(key in host, false, `${key} is unknown for an older host`);
   const parse = (state) => parseRemoteHosts([{ deviceId: "pc", state }])[0];
   const good = {
-    pairingCode: "123456", pending: [{ ip: "172.16.0.9", name: "LG TV" }], limit: { maxBitrateMbps: 200, maxResolution: 720 },
+    pending: [{ ip: "172.16.0.9", name: "LG TV" }], limit: { maxBitrateMbps: 200, maxResolution: 720 },
     health: { driveBitsPerSecond: 5, conversions: 0, maxConversions: 1 }, publicUrl: "https://lumex.example/",
   };
-  const pick = ({ pairingCode, pending, limit, health, publicUrl }) => ({ pairingCode, pending, limit, health, publicUrl });
+  const pick = ({ pending, limit, health, publicUrl }) => ({ pending, limit, health, publicUrl });
   assert.deepEqual(pick(parse({ ...good, limit: { ...good.limit, extra: 1 } })), good);
-  const none = { pairingCode: undefined, pending: [], limit: undefined, health: undefined, publicUrl: undefined };
+  const none = { pending: [], limit: undefined, health: undefined, publicUrl: undefined };
   for (const bad of [
-    { pairingCode: "<b>", pending: [{ ip: "8.8.8.8" }, { ip: "10.0.0.256" }, null], limit: { maxBitrateMbps: 7, maxResolution: 0 }, health: { conversions: 1 }, publicUrl: "http://lumex.example/" },
-    { pairingCode: 123456, pending: {}, limit: { maxBitrateMbps: 20, maxResolution: 480 }, health: "ok", publicUrl: "https://me:secret@lumex.example/" },
+    { pending: [{ ip: "8.8.8.8" }, { ip: "10.0.0.256" }, null], limit: { maxBitrateMbps: 7, maxResolution: 0 }, health: { conversions: 1 }, publicUrl: "http://lumex.example/" },
+    { pending: {}, limit: { maxBitrateMbps: 20, maxResolution: 480 }, health: "ok", publicUrl: "https://me:secret@lumex.example/" },
     { limit: { maxBitrateMbps: 8.5, maxResolution: 0 }, publicUrl: "https://lumex.example/" + "a".repeat(300) },
   ]) assert.deepEqual(pick(parse(bad)), none);
+
+  // An older Lumex can still share to the removed TV app: its switch and streams stay readable, its pairing code is dropped.
+  const older = parse({ pairingCode: "123456", switches: { tv: { on: true, busy: false } }, streams: [{ id: "t", source: "tv", delivery: "remux", title: "Dune" }] });
+  assert.deepEqual([older.switches.tv.on, older.streams.map((s) => s.source), "pairingCode" in older], [true, ["tv"], false]);
 });

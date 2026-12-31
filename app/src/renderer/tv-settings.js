@@ -1,5 +1,5 @@
 /**
- * TV Sharing (DLNA), the Settings dialog, and Web Sharing. Extracted from app.js; app.js calls
+ * TV Sharing (DLNA) and the Settings dialog. Extracted from app.js; app.js calls
  * `window.LumexTvSettings.init(host)` at the point where this code used to run, so listeners are
  * registered in the same order. Returns the actions the library card menu needs.
  */
@@ -25,11 +25,6 @@ const {
 let highQualityVideo = true;
 const defaultSubtitleAppearance = { scale: 1, yellow: false, background: false };
 let savedSubtitleAppearance = defaultSubtitleAppearance;
-
-// TV app providers backed by the local Web Share server. Peer TV OS lab keys
-// (e.g. "appleTv", "androidTv") can be added alongside "tizenTv".
-const TV_APP_LAB_KEYS = ["tizenTv"];
-const isTvAppEnabled = () => (window.LumexLabs ? TV_APP_LAB_KEYS.some((k) => window.LumexLabs.isEnabled(k)) : true);
 
 function readSubtitleForm() {
   return {
@@ -88,8 +83,6 @@ function renderTrackLanguages(onRemove) {
   }
 }
 
-const sharingToggleBtn = $("sharingToggleBtn");
-const sharingToggleLabel = $("sharingToggleLabel");
 const sharingDlnaToggleBtn = $("sharingDlnaToggleBtn");
 const dlnaApprovalBanner = $("dlnaApprovalBanner");
 const dlnaPendingList = $("dlnaPendingList");
@@ -138,8 +131,6 @@ let dlnaSettings = {
   blockedIps: [],
 };
 let dlnaState = { status: "stopped", name: dlnaName };
-let showingSharingStop = false;
-let webShareTransition = null;
 let dlnaTransition = null;
 let prevDlnaStatus = "stopped";
 let prevDlnaStopReason = null;
@@ -211,10 +202,10 @@ function renderDlnaMaxBitrateReadout(mbps, valueEl = dlnaMaxBitrateValue, hintEl
     const isMainSettings = hintEl === dlnaMaxBitrateHint;
     hintEl.textContent = mbps <= 0
       ? isMainSettings
-        ? "Web Sharing always transcodes at constant quality; TV (DLNA) streams the original file."
+        ? "TV (DLNA) streams the original file."
         : "Streams the original file without bitrate-based transcoding."
       : isMainSettings
-        ? `Maximum bitrate ceiling (${mbps} Mbps). Web Sharing always transcodes up to this limit; TV (DLNA) transcodes above it.`
+        ? `Maximum bitrate ceiling (${mbps} Mbps). TV (DLNA) transcodes above it.`
         : `Transcodes videos above ${mbps} Mbps to fit TV bandwidth.`;
   }
 }
@@ -444,9 +435,6 @@ function renderDlnaDeviceLists(settings = dlnaSettings) {
   }
 }
 
-let webShareRunning = false;
-let webShareUrl = "";
-
 /** Start TV (DLNA) sharing with the saved settings (Sharing page DLNA toggle). */
 async function startDlnaWithSettings() {
   await loadDlnaSettings();
@@ -469,31 +457,7 @@ function renderDlnaState(state = dlnaState) {
   const rawDlnaStatus = state.status || "stopped";
   const effectiveDlnaStatus = dlnaTransition || rawDlnaStatus;
   const dlnaRunning = rawDlnaStatus === "running";
-  const localStopping = showingSharingStop || webShareTransition === "stopping";
-  const localStarting = !localStopping && webShareTransition === "starting";
-  const localOn = !localStopping && webShareRunning;
   const pendingCount = Array.isArray(state.pendingDevices) ? state.pendingDevices.length : 0;
-
-  sharingToggleBtn.classList.toggle("is-running", localOn);
-  sharingToggleBtn.classList.toggle("is-stopping", localStopping);
-  sharingToggleBtn.disabled = localStarting || localStopping;
-  const localLabel = localStopping
-    ? "Stopping…"
-    : localStarting
-      ? "Starting…"
-      : localOn
-        ? "Disable TV access"
-        : "Enable TV access";
-  (sharingToggleLabel || sharingToggleBtn).textContent = localLabel;
-  sharingToggleBtn.title = localOn
-    ? (webShareUrl || "Stop the TV app and phone remotes from connecting")
-    : "Let the TV app and phone remotes connect on your home network";
-
-  const localPill = $("sharingLocalStatusPill");
-  if (localPill) {
-    localPill.textContent = localStarting ? "Starting…" : localStopping ? "Stopping…" : localOn ? "On" : "Off";
-    localPill.dataset.state = localOn ? "on" : (localStarting || localStopping) ? "warn" : "off";
-  }
 
   if (sharingDlnaToggleBtn) {
     const dlnaStarting = effectiveDlnaStatus === "starting";
@@ -1234,7 +1198,7 @@ if (settingsDialog) {
   $("settingsForm").addEventListener("submit", (event) => event.preventDefault());
 }
 
-if (sharingToggleBtn && lumex.getDlnaState) {
+if (lumex.getDlnaState) {
   loadDlnaSettings().catch(() => {});
   lumex.onDlnaState((state) => {
     const wasStatus = prevDlnaStatus;
@@ -1264,35 +1228,6 @@ if (sharingToggleBtn && lumex.getDlnaState) {
     prevDlnaError = state.error || null;
     renderDlnaState(state);
   }).catch(() => {});
-  sharingToggleBtn.addEventListener("click", async () => {
-    if (!isTvAppEnabled()) return;
-    const stopping = webShareRunning;
-    const stopAnimation = stopping ? new Promise((resolve) => setTimeout(resolve, 500)) : null;
-    if (stopping) {
-      showingSharingStop = true;
-      webShareTransition = "stopping";
-    } else {
-      webShareTransition = "starting";
-    }
-    renderDlnaState();
-    try {
-      if (typeof lumex.setWebShareRunning !== "function") {
-        throw new Error("TV app & remote sharing is unavailable");
-      }
-      const nextWeb = await lumex.setWebShareRunning(!stopping);
-      if (nextWeb && typeof nextWeb.running === "boolean") {
-        webShareRunning = nextWeb.running;
-        webShareUrl = nextWeb.running && Array.isArray(nextWeb.urls) && nextWeb.urls[0] ? nextWeb.urls[0] : "";
-      }
-    } catch (err) {
-      showToast(err?.message || "Could not change TV app sharing state", "err");
-    } finally {
-      if (stopAnimation) await stopAnimation;
-      showingSharingStop = false;
-      webShareTransition = null;
-      renderDlnaState();
-    }
-  });
   sharingDlnaToggleBtn?.addEventListener("click", async () => {
     const stopping = dlnaState.status === "running" || dlnaState.status === "starting";
     dlnaTransition = stopping ? "stopping" : "starting";
@@ -1311,160 +1246,6 @@ if (sharingToggleBtn && lumex.getDlnaState) {
       showToast(err?.message || "Could not change TV (DLNA) state", "err");
     }
   });
-}
-
-// Web Sharing pairing card and address (Sharing page): state comes from the main process via
-// lumex:web-share-state. Paired devices are listed by sharing-page.js next to live activity.
-{
-  const wsCard = $("webShareCard");
-  if (wsCard && typeof lumex.getWebShareState === "function") {
-    const wsError = $("webShareError");
-    const wsOffHint = $("webShareOffHint");
-    const wsDetails = $("webShareDetails");
-    const wsUrls = $("webShareUrls");
-    const wsLanRow = $("webShareLanRow");
-    const wsLanUrl = $("webShareLanUrl");
-    const wsCode = $("webShareCode");
-    const wsCodeHint = $("webShareCodeHint");
-    const wsExpiry = $("webShareCodeExpiry");
-    const wsNewCode = $("webShareNewCodeBtn");
-    const wsCopy = $("webShareCopyBtn");
-    const wsQr = $("webShareQr");
-    let wsQrPath = "";
-    // One-scan pairing: the host draws the QR (pairingQr) for pairingLink, which carries the code in
-    // its #fragment and pairs the phone as a Remote. Drawn with createElementNS and setAttribute only.
-    const renderQr = (qr) => {
-      const path = qr && typeof qr.path === "string" && Number(qr.size) > 0 ? qr.path : "";
-      wsQr.hidden = !path;
-      if (path === wsQrPath) return;
-      wsQrPath = path;
-      if (!path) {
-        wsQr.replaceChildren();
-        return;
-      }
-      const ns = "http://www.w3.org/2000/svg";
-      const size = String(Number(qr.size));
-      const svg = document.createElementNS(ns, "svg");
-      svg.setAttribute("viewBox", `0 0 ${size} ${size}`);
-      svg.setAttribute("shape-rendering", "crispEdges");
-      svg.setAttribute("role", "img");
-      svg.setAttribute("aria-label", "QR code: scan with your phone to pair it as a remote");
-      const bg = document.createElementNS(ns, "rect");
-      bg.setAttribute("width", size);
-      bg.setAttribute("height", size);
-      bg.setAttribute("fill", "#fff");
-      const dots = document.createElementNS(ns, "path");
-      dots.setAttribute("d", path);
-      dots.setAttribute("fill", "#000");
-      svg.append(bg, dots);
-      wsQr.replaceChildren(svg);
-    };
-    let wsState = null;
-    let wsTimer = null;
-    let copyResetTimer = null;
-
-    const wsTick = () => {
-      const exp = wsState?.running && wsState.pairingCode && wsState.pairingCodeExpiresAt
-        ? Date.parse(wsState.pairingCodeExpiresAt)
-        : NaN;
-      if (!Number.isFinite(exp)) {
-        wsExpiry.textContent = "";
-        return;
-      }
-      const left = Math.max(0, Math.round((exp - Date.now()) / 1000));
-      wsExpiry.textContent = left > 0
-        ? `Expires in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}.`
-        : "Expired. Press New code.";
-    };
-    const wsRender = (state) => {
-      wsState = state;
-      const running = !!state.running;
-      webShareRunning = running;
-      webShareUrl = running && Array.isArray(state.urls) && state.urls[0] ? state.urls[0] : "";
-      renderDlnaState();
-      wsCard.classList.toggle("is-running", running);
-      wsError.textContent = state.error || "";
-      wsOffHint.hidden = running;
-      wsDetails.hidden = !running;
-      const display = webShareUrl.replace(/^https?:\/\//, "").replace(/\/$/, "");
-      wsUrls.textContent = running ? display || `Port ${state.port ?? ""}`.trim() : "Off";
-      wsUrls.title = (state.urls || []).join("\n");
-      // The raw LAN IP (for typing on a TV) when the primary link is a name (lumex.local).
-      const lanUrl = running && Array.isArray(state.urls)
-        ? state.urls.find((u) => u !== webShareUrl && /^http:\/\/\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\/$/.test(u)) || ""
-        : "";
-      wsLanUrl.textContent = lanUrl.replace(/^http:\/\//, "").replace(/\/$/, "");
-      wsLanUrl.title = lanUrl;
-      wsLanRow.hidden = !lanUrl;
-      wsCopy.disabled = !webShareUrl;
-      const hasCode = Boolean(state.pairingCode);
-      wsCode.textContent = hasCode ? state.pairingCode.replace(/^(\d{3})(\d{3})$/, "$1 $2") : "––– –––";
-      wsCode.classList.toggle("is-empty", !hasCode);
-      renderQr(running && hasCode ? state.pairingQr : null);
-      wsCodeHint.textContent = hasCode
-        ? (state.pairingQr
-          ? "Scan with your phone to use it as a remote, or open the link on any device and enter the code."
-          : "Open the link on your device and enter the code.")
-        : "Get a one-time code, then enter it on the device.";
-      wsNewCode.textContent = hasCode ? "New code" : "Get code";
-      wsTick();
-      if (running && !wsTimer) wsTimer = setInterval(wsTick, 1000);
-      if (!running && wsTimer) {
-        clearInterval(wsTimer);
-        wsTimer = null;
-      }
-    };
-
-    wsCopy.addEventListener("click", async () => {
-      if (!webShareUrl) return;
-      try {
-        await navigator.clipboard.writeText(webShareUrl);
-        wsCopy.textContent = "Copied";
-        clearTimeout(copyResetTimer);
-        copyResetTimer = setTimeout(() => { wsCopy.textContent = "Copy link"; }, 1400);
-      } catch {
-        showToast("Could not copy address", "err");
-      }
-    });
-    wsNewCode.addEventListener("click", async () => {
-      if (!isTvAppEnabled()) return;
-      wsNewCode.disabled = true;
-      try {
-        wsRender(await lumex.newWebSharePairingCode());
-      } catch (err) {
-        showToast(err?.message || "Could not create a new code", "err");
-      } finally {
-        wsNewCode.disabled = false;
-      }
-    });
-    const syncTvAppCard = () => {
-      const enabled = isTvAppEnabled();
-      wsCard.hidden = !enabled;
-      if (!enabled) {
-        if (wsTimer) {
-          clearInterval(wsTimer);
-          wsTimer = null;
-        }
-        webShareRunning = false;
-        webShareUrl = "";
-        renderDlnaState();
-      }
-    };
-    syncTvAppCard();
-    lumex.onWebShareState((state) => {
-      if (!isTvAppEnabled()) return;
-      wsRender(state);
-    });
-    if (isTvAppEnabled()) {
-      lumex.getWebShareState().then(wsRender).catch(() => {});
-    }
-    window.LumexLabs?.onChange?.((_features, _state, changed) => {
-      syncTvAppCard();
-      if (Array.isArray(changed) && changed.some((k) => TV_APP_LAB_KEYS.includes(k)) && isTvAppEnabled()) {
-        lumex.getWebShareState().then(wsRender).catch(() => {});
-      }
-    });
-  }
 }
 
 return { shareMovieToTv };

@@ -24,13 +24,12 @@ function fakeSource(overrides = {}) {
     async lookup(entry) { log.push(`lookup ${entry}`); known.add(entry); },
     async downloadArt(entries) { if (entries.length) log.push(`art ${entries}`); },
     async downloadPosters(entries) { if (entries.length) log.push(`posters ${entries}`); },
-    onFound: () => log.push("found"),
     ...overrides,
   };
   return { source, log, known };
 }
 
-test("a movie added while sharing gets its details, then art, then its poster, and is announced", async () => {
+test("a movie added while sharing gets its details, then art, then its poster", async () => {
   const { source, log } = fakeSource();
   const fill = createSharedArtworkFiller(source);
   await fill();
@@ -38,7 +37,7 @@ test("a movie added while sharing gets its details, then art, then its poster, a
   source.library.push("new");
   await fill();
   const forNew = log.filter((line) => !line.endsWith("old"));
-  assert.deepEqual(forNew, ["lookup new", "art new", "posters new", "found"]);
+  assert.deepEqual(forNew, ["lookup new", "art new", "posters new"]);
 });
 
 test("a movie that finishes during a pass is picked up by one more pass", async () => {
@@ -57,11 +56,11 @@ test("a movie that finishes during a pass is picked up by one more pass", async 
   assert.deepEqual(log.filter((line) => line.startsWith("lookup")), ["lookup first", "lookup second"]);
 });
 
-test("failed lookups are not announced, and nothing is looked up once sharing stops", async () => {
+test("a failed lookup does not stop the pass, and nothing is looked up once sharing stops", async () => {
   const failed = fakeSource({ async lookup() { throw new Error("offline"); } });
   failed.source.library = ["new"];
   await createSharedArtworkFiller(failed.source)();
-  assert.equal(failed.log.includes("found"), false);
+  assert.deepEqual(failed.log, ["art new", "posters new"]);
 
   const stopped = fakeSource();
   stopped.source.library = ["new"];

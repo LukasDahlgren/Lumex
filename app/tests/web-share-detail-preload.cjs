@@ -255,7 +255,7 @@ describe("Web Sharing detail-page preload lifecycle & lease safety", () => {
     let tokens = 0;
     const preloader = createDetailPreloader({
       getBufferProfile: () => ({ kind: "desktop" }),
-      capabilities: () => ({ authenticated: true, isBrowser: true, canPlay: true }),
+      capabilities: () => ({ authenticated: true, canPlay: true }),
       resolvePlan: () => plan.promise,
       acquireToken: async () => { tokens++; return null; },
       releaseToken: async () => {},
@@ -318,7 +318,7 @@ describe("Web Sharing detail-page preload lifecycle & lease safety", () => {
     // skips 3rd (remaining ~8 MiB < 12 MiB * 0.85) without starting and aborting it.
     const preloader = createDetailPreloader({
       getBufferProfile: () => ({ kind: "mobile" }),
-      capabilities: () => ({ authenticated: true, canPlay: true, isBrowser: true }),
+      capabilities: () => ({ authenticated: true, canPlay: true }),
       resolvePlan: async (item) => ({
         eligible: true,
         startSec: 18,
@@ -389,7 +389,7 @@ describe("Web Sharing detail-page preload lifecycle & lease safety", () => {
       let tokenCalls = 0;
       const preloader = createDetailPreloader({
         getBufferProfile: () => ({ kind: "mobile" }),
-        capabilities: () => ({ authenticated: true, canPlay: true, isBrowser: true }),
+        capabilities: () => ({ authenticated: true, canPlay: true }),
         resolvePlan: async (item) => ({
           eligible: true,
           warmOnly: true,
@@ -454,7 +454,7 @@ describe("Web Sharing detail-page preload lifecycle & lease safety", () => {
 
     const preloader = createDetailPreloader({
       getBufferProfile: () => ({ kind: "mobile" }),
-      capabilities: () => ({ authenticated: true, canPlay: true, isBrowser: true }),
+      capabilities: () => ({ authenticated: true, canPlay: true }),
       resolvePlan: async (item) => ({
         eligible: true,
         startSec: 18,
@@ -571,7 +571,7 @@ describe("Web Sharing detail-page preload lifecycle & lease safety", () => {
 
     const preloader = createDetailPreloader({
       getBufferProfile: () => ({ kind: "desktop" }),
-      capabilities: () => ({ authenticated: true, canPlay: true, isBrowser: true }),
+      capabilities: () => ({ authenticated: true, canPlay: true }),
       resolvePlan: async (item) => ({
         eligible: true,
         startSec: 120,
@@ -623,7 +623,7 @@ describe("Web Sharing detail-page preload lifecycle & lease safety", () => {
 
     const preloader = createDetailPreloader({
       getBufferProfile: () => ({ kind: "desktop" }),
-      capabilities: () => ({ authenticated: true, canPlay: true, isBrowser: true }),
+      capabilities: () => ({ authenticated: true, canPlay: true }),
       resolvePlan: async (item) => ({
         eligible: true,
         startSec: 0,
@@ -802,7 +802,7 @@ describe("Web Sharing detail-page preload lifecycle & lease safety", () => {
     // 1. Direct/original/native HLS (resolvePlan returns eligible: false) -> never acquires stream token.
     const directPreloader = createDetailPreloader({
       getBufferProfile: () => ({ kind: "desktop" }),
-      capabilities: () => ({ authenticated: true, canPlay: true, isBrowser: true }),
+      capabilities: () => ({ authenticated: true, canPlay: true }),
       resolvePlan: async () => ({ eligible: false }),
       acquireToken: async () => { tokenCalls += 1; return { token: "nope" }; },
       baseOrigin: ORIGIN,
@@ -819,7 +819,7 @@ describe("Web Sharing detail-page preload lifecycle & lease safety", () => {
     let busyAttempts = 0;
     const busyPreloader = createDetailPreloader({
       getBufferProfile: () => ({ kind: "desktop" }),
-      capabilities: () => ({ authenticated: true, canPlay: true, isBrowser: true }),
+      capabilities: () => ({ authenticated: true, canPlay: true }),
       resolvePlan: async (item) => ({ eligible: true, startSec: 0, masterUrlForToken: (t) => `/s/${t}/hls/${item.id}/master.m3u8` }),
       acquireToken: async () => {
         busyAttempts += 1;
@@ -847,7 +847,7 @@ describe("Web Sharing detail-page preload lifecycle & lease safety", () => {
     const authErrors = [];
     const authPreloader = createDetailPreloader({
       getBufferProfile: () => ({ kind: "desktop" }),
-      capabilities: () => ({ authenticated: true, canPlay: true, isBrowser: true }),
+      capabilities: () => ({ authenticated: true, canPlay: true }),
       resolvePlan: async (item) => ({ eligible: true, startSec: 0, masterUrlForToken: (t) => `/s/${t}/hls/${item.id}/master.m3u8` }),
       acquireToken: async () => {
         const err = new Error("unauthenticated");

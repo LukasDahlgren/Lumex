@@ -95,7 +95,7 @@ A cleaned movie holds plain text subtitles only. Wanted PGS and ASS/SSA tracks b
 
 Lumex cannot sandbox the viewer's browser; it controls what the browser receives.
 
-- **No original files**: browsers only get HLS, whose container the sandboxed FFmpeg writes. The LAN listener refuses `/media` and `/file` to cookie clients, and the gateway refuses them to any request with `Sec-Fetch-Dest`, which browsers send over HTTPS and page scripts cannot remove. The desktop and TV apps still stream originals into their own players.
+- **No original files**: browsers only get HLS, whose container the sandboxed FFmpeg writes. The gateway refuses `/media` and `/file` to any request with `Sec-Fetch-Dest`, which browsers send over HTTPS and page scripts cannot remove. The desktop app still streams originals into its own player.
 - **Stream limits**: movies above the upload limits (8192×4320, 240 fps, 16 audio channels) are not playable in Web Sharing.
 - **Page policy**: the CSP allows no inline or third-party script and no workers, and requires Trusted Types, with one policy that can load only the vendored `hls.js`. `Permissions-Policy` turns off device access and screen capture.
 - **What remains**: compressed video is copied unchanged, so a crafted bitstream still reaches the browser's decoder. The browser's own sandbox and its updates are the protection there.

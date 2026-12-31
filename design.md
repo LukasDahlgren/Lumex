@@ -24,7 +24,7 @@ Menus, dropdowns, toasts, dialogs and the player's track menus share one look, l
 - Shortcuts, timecodes, track notes and section labels use `--font-mono` at 11px in sentence case, not tracked uppercase.
 - Buttons inside popups use `--pop-control-radius` (2px); in Settings, where they sit in rows, they keep `--radius-sm`. Sliders, the seek bar and the player's transport buttons keep their own look.
 - Quick toggles (Watched, Favorite, Watchlist) are one row of icon buttons, not a text row each; the row names the hovered icon.
-- The Windows player paints the same look; the macOS player keeps Liquid Glass. The Tizen TV app keeps its own focus-driven style.
+- The Windows player paints the same look; the macOS player keeps Liquid Glass.
 
 ## Movie page hero
 
@@ -50,7 +50,6 @@ Quiet: the artwork carries the page, and the text sits on it with as few parts a
 - Settings save as they change; only text fields have a Save button.
 - Reversible actions apply immediately and offer Undo in a toast; actions that delete files or library entries confirm first.
 - Icons: small SVG line icons with `currentColor`. Icon-only buttons need accessible names.
-- TV app (`tv/tizen/`): the remote has no hover, so focus is the hover style made louder (light `--accent` fill on buttons, a white ring and slight scale on cards). Its tokens mirror styles.css.
 
 ## Native players
 

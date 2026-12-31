@@ -1716,27 +1716,9 @@ body.keyboard-nav .btn-ghost:focus-visible {
   color: var(--text);
 }
 
-#sharingToggleBtn:disabled,
 #sharingDlnaToggleBtn:disabled {
   opacity: 0.6;
   cursor: default;
-}
-
-/* Running state shows as the section's status dot; the Stop buttons stay plain secondary buttons. */
-#sharingToggleBtn.is-stopping::after {
-  content: "";
-  width: 11px;
-  height: 11px;
-  border: 2px solid var(--border-strong);
-  border-top-color: currentColor;
-  border-radius: 50%;
-  flex-shrink: 0;
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  #sharingToggleBtn.is-stopping::after {
-    animation: spin 0.45s linear infinite;
-  }
 }
 
 .dlna-approval-banner {
@@ -2470,7 +2452,7 @@ body.keyboard-nav .filter-chip:focus-visible svg { color: var(--text); }
   flex-shrink: 0;
 }
 
-/* Web Sharing pairing card (Sharing page rail); also the Settings "Open Sharing" row */
+/* The Settings "Open Sharing" row */
 .web-share-status-row {
   flex-direction: row;
   align-items: center;
@@ -2483,43 +2465,6 @@ body.keyboard-nav .filter-chip:focus-visible svg { color: var(--text); }
   font-size: 12px;
 }
 .web-share-error:empty { display: none; }
-
-.web-share-details {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.web-share-details[hidden] { display: none; }
-
-.web-share-code {
-  font-family: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 24px;
-  line-height: 1.15;
-  letter-spacing: 0.12em;
-  font-weight: 650;
-  color: var(--text);
-  font-variant-numeric: tabular-nums;
-  user-select: all;
-}
-.web-share-code.is-empty { color: var(--muted); user-select: none; }
-
-/* QR codes need dark modules on a light field; the drawing includes its own quiet zone. */
-.web-share-qr {
-  width: 148px;
-  max-width: 100%;
-  margin: 2px 0 10px;
-}
-.web-share-qr svg {
-  display: block;
-  width: 100%;
-  height: auto;
-  border-radius: var(--radius-sm);
-}
-
-.web-share-expiry {
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-}
 
 
 .dlna-add-device-row {
@@ -7418,7 +7363,7 @@ body.keyboard-nav .setup-choice:focus-visible { background: var(--surface-hover)
   .setup-spinner { animation: none; }
 }
 
-/* Sharing page: Browser access, TV access (LAN), DLNA. Each service is a section with the
+/* Sharing page: Browser access and DLNA. Each service is a section with the
    same head (icon tile, title, dot status, actions) over one settings card. No outlined pills:
    state is a dot plus text, tags are plain mono text, row actions stay bare until hover. */
 .sharing-page { min-width: 0; }
@@ -7483,7 +7428,6 @@ body.keyboard-nav .setup-choice:focus-visible { background: var(--surface-hover)
   gap: 6px;
   flex-shrink: 0;
 }
-.sharing-toggle-btn { gap: 8px; }
 .sharing-refresh-btn svg { width: 15px; height: 15px; }
 
 /* Status: a small dot and plain text. Color sits on the dot; warnings and errors also tint the text. */
@@ -7702,8 +7646,6 @@ body.keyboard-nav .sharing-client:focus-within {
   background: var(--surface-hover);
 }
 .sharing-client-art img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.sharing-client.is-offline .sharing-client-art,
-.sharing-client.is-offline .sharing-client-main { opacity: 0.55; }
 
 .sharing-client-main {
   display: flex;
@@ -7811,14 +7753,6 @@ body.keyboard-nav .sharing-row-action.is-danger:focus-visible:not(:disabled) {
   font-variant-numeric: tabular-nums;
 }
 .sharing-facts dd.sharing-mono { font-size: 11.5px; }
-.sharing-facts-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding-top: 12px;
-  border-top: 1px solid var(--divider);
-}
-.sharing-facts-stack > div { display: flex; flex-direction: column; gap: 2px; }
 
 /* Browser access: viewer password */
 .sharing-setting-row {
@@ -7881,24 +7815,6 @@ body.keyboard-nav .web-share-password-input:focus-visible,
   gap: 8px;
 }
 
-/* TV access: devices beside the pairing card */
-.sharing-layout {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 260px;
-  gap: 12px;
-  align-items: start;
-}
-.sharing-pair-card {
-  gap: 10px;
-  padding: 14px;
-}
-.sharing-pair-card .web-share-qr { margin: 2px 0 4px; }
-.sharing-pair-actions {
-  display: flex;
-  gap: 8px;
-}
-.sharing-pair-actions .btn-primary { flex: 1; }
-
 /* DLNA */
 .sharing-dlna-off { padding: 14px; }
 .sharing-steps {
@@ -7939,6 +7855,7 @@ body.keyboard-nav .web-share-password-input:focus-visible,
   padding: 14px;
 }
 .sharing-dlna-facts > div { display: flex; flex-direction: column; gap: 3px; }
+.sharing-dlna-facts + .sharing-block { border-top: 1px solid var(--divider); }
 .sharing-dlna-pending {
   display: flex;
   align-items: center;
@@ -7961,7 +7878,6 @@ body.keyboard-nav .web-share-password-input:focus-visible,
 .sidebar-sharing-live[hidden] { display: none; }
 
 @media (max-width: 860px) {
-  .sharing-layout { grid-template-columns: minmax(0, 1fr); }
   .sharing-block-grid { grid-template-columns: minmax(0, 1fr); }
   .sharing-block-grid > .sharing-block + .sharing-block {
     border-left: 0;
@@ -7996,7 +7912,7 @@ body.keyboard-nav .web-share-password-input:focus-visible,
 
 .subtitle-preview > span {
   padding: 0.13em 0.39em;
-  /* The player's subtitle look (the TV app's .sub-text) at 18 px instead of 46 px. */
+  /* The player's subtitle look at 18 px instead of 46 px. */
   border-radius: 3px;
   font: 18px/1.25 "Subtitle Preview", sans-serif;
   color: #fff;

@@ -2,7 +2,7 @@
  * Phase 2 frontend track tests (headless, mocked API responses only).
  * Covers:
  * - Login page template, CSP hygiene, anonymous assets, gateway interface doc, and login.js controller
- * - BrowserSession (viewer) vs legacy paired capabilities in api.js & bridge.js
+ * - BrowserSession (viewer) capabilities in api.js & bridge.js
  * - Viewer home UI (app.js): shared lists, playback launch, suppression of transfers/private calls,
  *   sign-out (POST /logout), session expiry cleanup -> /login
  * - Viewer player UI (player.js): viewer playback, busy (429/503) & unavailable states, expired session
@@ -628,49 +628,27 @@ test("login.js handles invalid_credentials, rate_limited countdown, forbidden, u
 
 // ---------- 3. Session capabilities, api.js, bridge.js, and view.js ----------
 
-test("api.js capability model separates viewer and legacy paired sessions", async () => {
+test("api.js grants what the viewer session allows, and nothing to any other session", async () => {
   const api = await loadWebShare("assets/api.js", "?run=caps-1");
 
   const viewerCaps = api.getSessionCapabilities(VIEWER_SESSION);
   assert.equal(viewerCaps.authenticated, true);
-  assert.equal(viewerCaps.isBrowser, true);
-  assert.equal(viewerCaps.isViewer, true);
   assert.equal(viewerCaps.canBrowse, true);
   assert.equal(viewerCaps.canPlay, true);
   assert.equal(viewerCaps.canEditFavorites, true);
   assert.equal(viewerCaps.canEditWatchlist, true);
-  assert.equal(viewerCaps.useEvents, false);
-  assert.equal(viewerCaps.reportState, false);
-  assert.equal(viewerCaps.usePrefetch, false);
-  assert.equal(viewerCaps.persistTrackChoices, false);
   assert.equal(viewerCaps.rememberTracks, true);
   assert.equal(viewerCaps.allowHistory, true);
-  assert.equal(viewerCaps.allowRemoteControls, false);
-  assert.equal(viewerCaps.authRedirectUrl, "/login");
 
   // No other role is a browser session.
   assert.equal(api.getSessionCapabilities({ ...VIEWER_SESSION, role: "admin" }).authenticated, false);
 
-  // Legacy paired player preserves native compatibility.
-  const legacyPlayer = api.getSessionCapabilities({
+  // The removed TV app and phone remotes signed in with a paired session.
+  const paired = api.getSessionCapabilities({
     paired: true, role: "player", deviceId: "d1", deviceName: "TV", csrfToken: "c1", hostName: "Home",
   });
-  assert.equal(legacyPlayer.authenticated, true);
-  assert.equal(legacyPlayer.isBrowser, false);
-  assert.equal(legacyPlayer.canPlay, true);
-  assert.equal(legacyPlayer.useEvents, true);
-  assert.equal(legacyPlayer.reportState, true);
-  assert.equal(legacyPlayer.usePrefetch, true);
-  assert.equal(legacyPlayer.allowHistory, true);
-
-  // In gateway mode the legacy listener keeps phones as remote-only controllers: no list edits or history.
-  const remoteOnly = api.getSessionCapabilities({
-    paired: true, role: "remote", deviceId: "d2", deviceName: "Phone", csrfToken: "c2", hostName: "Home", remoteOnly: true,
-  });
-  assert.equal(remoteOnly.allowRemoteControls, true);
-  assert.equal(remoteOnly.canEditFavorites, false);
-  assert.equal(remoteOnly.canEditWatchlist, false);
-  assert.equal(remoteOnly.allowHistory, false);
+  assert.equal(paired.authenticated, false);
+  assert.equal(paired.canPlay, false);
 
   // Error classifier covers busy, rate_limited, expired, unavailable, not_found
   assert.equal(api.classifyPlaybackError({ status: 401, code: "unauthenticated" }).kind, "expired");
@@ -812,22 +790,14 @@ async function runAppScenario(runId, { fetchHandler, initialSearch = "", initial
     searchKbd: "span",
     phoneSearchSlot: "div",
     tabBar: "nav",
-    connectPhoneBtn: { tag: "button", hidden: true },
-    screenChip: { tag: "button", hidden: true },
-    screenChipName: "span",
-    screenChipDot: "span",
     menuBtn: "button",
     menu: { tag: "div", hidden: true },
     menuDeviceName: "strong",
     menuHostName: "span",
     avatarInitial: "span",
-    modeLink: { tag: "a", hidden: true },
-    modeLinkLabel: "span",
     settingsBtn: "button",
     disconnectBtn: "button",
     disconnectBtnLabel: "span",
-    connectionStatus: "p",
-    connectionText: "span",
     mainPane: "div",
     libraryView: "div",
     pageTitle: "h2",
@@ -842,30 +812,11 @@ async function runAppScenario(runId, { fetchHandler, initialSearch = "", initial
     subtitleColor: { tag: "select", value: "white" },
     subtitleBackground: { tag: "input", type: "checkbox", checked: false },
     subtitleSettingsError: { tag: "p", hidden: true },
-    screenDialog: "dialog",
-    screenDialogClose: "button",
-    screenChoices: "div",
-    screenChoicesEmpty: { tag: "p", hidden: true },
-    connectDialog: "dialog",
-    connectDialogClose: "button",
-    connectQr: "div",
-    connectExpiry: "p",
-    pairDialog: "dialog",
-    pairForm: "form",
-    pairHostSubtitle: "p",
-    pairCodeInput: "input",
-    rolePlayerCard: "label",
-    roleRemoteCard: "label",
-    rolePlayerInput: { tag: "input", type: "radio" },
-    roleRemoteInput: { tag: "input", type: "radio" },
-    deviceNameInput: "input",
-    guestCheckbox: { tag: "input", type: "checkbox" },
-    pairError: { tag: "p", hidden: true },
-    pairSubmitBtn: "button",
     toast: "div",
     toastText: "span",
   });
 
+  byId.get("disconnectBtnLabel").textContent = "Sign out"; // app.html's own text
   const mockFetch = makeMockFetch(fetchHandler);
   const localStorage = createFakeStorage();
   const sessionStorage = createFakeStorage();
@@ -1052,14 +1003,6 @@ test("app.js viewer session: shared lists work, transfers/private calls suppress
   });
 
   try {
-    // Viewer UI hides remote controls, connect phone, and SSE status; menu says Sign out.
-    assert.equal(h.byId.get("connectPhoneBtn").hidden, true);
-    assert.equal(h.byId.get("screenChip").hidden, true);
-    assert.equal(h.byId.get("modeLink").hidden, true);
-    assert.equal(h.byId.get("connectionStatus").hidden, true);
-    assert.equal(h.byId.get("disconnectBtnLabel").textContent, "Sign out");
-    assert.equal(h.byId.get("pairDialog").open, false);
-
     // Shared progress is visible and resumes from the movie page.
     const rows = h.byId.get("home").querySelectorAll("section");
     assert.equal(rows.some((r) => r.dataset.homeRow === "continue"), true, "Continue Watching for viewer");
@@ -1269,7 +1212,6 @@ test("app.js redirects to /login and clears view when GET /api/session returns 4
   });
   try {
     assert.deepEqual(h.navigated, ["/login"]);
-    assert.equal(h.byId.get("pairDialog").open, false);
     assert.equal(h.byId.get("home").children.length, 0);
     assert.equal(h.mockFetch.calls.map((c) => c.url).join(","), "/api/session");
   } finally {
@@ -1340,7 +1282,6 @@ test("app.js on a phone: a Home / Search / Me tab bar, with the lists and settin
 
 async function runPlayerScenario(runId, { search = "?movieId=m1", fetchHandler, hostFrame = null, canPlayType, userAgent = "Mozilla/5.0" }) {
   const { doc, byId } = createFakeDocument({
-    roleMismatchView: { tag: "main", hidden: true },
     playerStage: { tag: "main", hidden: true },
     videoEl: "video",
     subtitleOverlay: "div",
@@ -1525,7 +1466,6 @@ test("player.js viewer playback starts HLS without SSE, /api/state, or localStor
   });
 
   try {
-    assert.equal(h.byId.get("roleMismatchView").hidden, true, "viewer role is accepted by player");
     assert.equal(h.byId.get("playerStage").hidden, false);
     assert.equal(h.byId.get("hudMovieTitle").textContent, "Arrival");
     assert.match(h.byId.get("videoEl").src, /^\/s\/stream-tok-xyz\/hls\/m1\/master\.m3u8\?/);
@@ -1656,8 +1596,8 @@ test("player.js stops playback, clears view, and returns to /login on session ex
   }
 });
 
-test("app.js handles embedded player expiry, unavailable library retry, and legacy paired compatibility", async () => {
-  // 1. Embedded player sends lumex-player-expired -> closes frame, clears view, redirects to /login.
+test("app.js handles embedded player expiry, and unavailable library retry", async () => {
+  // Embedded player sends lumex-player-expired -> closes frame, clears view, redirects to /login.
   let libraryDown = true;
   const h = await runAppScenario("app-unavailable-and-expiry-1", {
     fetchHandler: (url) => {
@@ -1700,38 +1640,6 @@ test("app.js handles embedded player expiry, unavailable library retry, and lega
     assert.deepEqual(h.navigated, ["/login"]);
   } finally {
     h.cleanup();
-  }
-
-  // 2. Legacy paired player preserves native features.
-  const legacy = await runAppScenario("app-legacy-compat-1", {
-    fetchHandler: (url) => {
-      if (url === "/api/session") {
-        return makeJsonResponse(200, {
-          paired: true,
-          role: "player",
-          deviceId: "dev1",
-          deviceName: "Living Room TV",
-          csrfToken: "legacy-csrf",
-          hostName: "Studio",
-        });
-      }
-      if (url === "/api/library") {
-        return makeJsonResponse(200, {
-          movies: [{ id: "m1", title: "Heat", year: 1995, durationSec: 10200, resumeSec: 1200, playable: true }],
-          continueWatching: ["m1"],
-          watchlist: [],
-        });
-      }
-      return makeJsonResponse(404, { ok: false, error: "not_found" });
-    },
-  });
-  try {
-    assert.equal(legacy.byId.get("connectPhoneBtn").hidden, false, "legacy player keeps Connect phone");
-    assert.equal(legacy.byId.get("disconnectBtnLabel").textContent, "Disconnect");
-    assert.equal(legacy.sseUrls.includes("/api/events"), true, "legacy player keeps SSE events");
-    assert.equal(legacy.byId.get("home").querySelectorAll('[data-home-row="continue"]').length, 1, "legacy player keeps Continue Watching");
-  } finally {
-    legacy.cleanup();
   }
 });
 

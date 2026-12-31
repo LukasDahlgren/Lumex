@@ -575,67 +575,6 @@
           </div>
         </section>
 
-        <section class="sharing-section" id="sharingLocalSection" aria-labelledby="sharingLocalTitle" data-lab="tizenTv">
-          <header class="sharing-section-head">
-            <span class="sharing-section-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4.5" width="15" height="10" rx="1.5"/><path d="M6.5 18.5h7"/><rect x="18" y="9" width="4" height="10.5" rx="1.2"/></svg></span>
-            <div class="sharing-section-text">
-              <div class="sharing-section-title-row">
-                <h3 class="sharing-section-title" id="sharingLocalTitle">TV access</h3>
-                <span class="sharing-state" id="sharingLocalStatusPill" data-state="off">Off</span>
-                <span class="sharing-state" id="tvElsewherePill" data-state="on" hidden></span>
-              </div>
-              <p class="sharing-section-hint">The Lumex Samsung TV app and phone remotes. Works on your home network only, never over the internet.</p>
-            </div>
-            <div class="sharing-head-actions">
-              <button class="btn sharing-toggle-btn" id="sharingToggleBtn" type="button" title="Let the TV app and phone remotes connect on your home network"><span id="sharingToggleLabel">Enable TV access</span></button>
-            </div>
-          </header>
-
-          <div class="settings-card sharing-card" id="tvElsewhere" hidden>
-            <div id="tvElsewhereHosts"></div>
-            <div class="sharing-card-foot">
-              <span>TV access is off on this computer.</span>
-              <button class="btn btn-ghost sharing-row-action" id="tvElsewhereToggle" type="button">Show this computer</button>
-            </div>
-          </div>
-          <div class="sharing-layout" id="tvLocalBody">
-            <div class="settings-card sharing-card sharing-devices-card">
-              <div class="sharing-block">
-                <div class="sharing-block-head">
-                  <h4 class="sharing-label" id="sharingClientsTitle">Online now</h4>
-                </div>
-                <div class="sharing-rows sharing-clients" id="sharingClients"></div>
-              </div>
-              <div class="sharing-block sharing-paired" id="sharingPairedGroup" hidden>
-                <div class="sharing-block-head">
-                  <h4 class="sharing-label" id="sharingPairedTitle">Paired</h4>
-                </div>
-                <div class="sharing-rows" id="webShareDevices"></div>
-                <button class="sharing-more" id="sharingPairedMore" type="button" hidden></button>
-              </div>
-            </div>
-
-            <aside class="settings-card sharing-card sharing-pair-card web-share-card" id="webShareCard" aria-labelledby="webSharePairTitle">
-              <h4 class="sharing-label" id="webSharePairTitle">Pair a device</h4>
-              <p class="folder-error web-share-error" id="webShareError" role="alert"></p>
-              <p class="sharing-section-hint" id="webShareOffHint">Enable TV access to pair a Samsung TV or phone remote.</p>
-              <div class="web-share-details" id="webShareDetails" hidden>
-                <div class="web-share-qr" id="webShareQr" hidden></div>
-                <strong id="webShareCode" class="web-share-code" aria-live="polite">------</strong>
-                <p class="sharing-section-hint"><span id="webShareCodeHint">Open the link on your device and enter the code.</span> <span id="webShareCodeExpiry" class="web-share-expiry"></span></p>
-                <div class="sharing-pair-actions">
-                  <button class="btn btn-primary" id="webShareCopyBtn" type="button">Copy link</button>
-                  <button class="btn" id="webShareNewCodeBtn" type="button">New code</button>
-                </div>
-              </div>
-              <dl class="sharing-facts sharing-facts-stack">
-                <div><dt>Address</dt><dd id="webShareUrls" class="sharing-mono">Off</dd></div>
-                <div id="webShareLanRow" hidden><dt>TV address</dt><dd id="webShareLanUrl" class="sharing-mono"></dd></div>
-              </dl>
-            </aside>
-          </div>
-        </section>
-
         <section class="sharing-section sharing-dlna" id="sharingDlnaCard" aria-labelledby="sharingAddressesTitle">
           <header class="sharing-section-head">
             <span class="sharing-section-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8V6.5A1.5 1.5 0 0 1 4.5 5h15A1.5 1.5 0 0 1 21 6.5v11a1.5 1.5 0 0 1-1.5 1.5H14"/><path d="M3 19h.01"/><path d="M3 15.5a3.5 3.5 0 0 1 3.5 3.5"/><path d="M3 12a7 7 0 0 1 7 7"/></svg></span>
@@ -645,7 +584,7 @@
                 <span class="sharing-state" id="sharingDlnaStatus" data-state="off">Off</span>
                 <span class="sharing-state" id="dlnaElsewherePill" data-state="on" hidden></span>
               </div>
-              <p class="sharing-section-hint" id="sharingDlnaHint">Lets any TV's built-in media player browse your library. Rarely needed with the Lumex TV app.</p>
+              <p class="sharing-section-hint" id="sharingDlnaHint">Lets any TV's built-in media player browse your library.</p>
             </div>
             <div class="sharing-head-actions">
               <button class="btn" id="sharingDlnaToggleBtn" type="button" title="Turn on TV (DLNA) sharing">Start DLNA</button>
@@ -673,6 +612,12 @@
               <div><dt>Library</dt><dd id="sharingDlnaMode">All movies</dd></div>
               <div><dt>TVs</dt><dd id="sharingDlnaTvs">None yet</dd></div>
             </dl>
+            <div class="sharing-block" id="sharingDlnaClients" hidden>
+              <div class="sharing-block-head">
+                <h4 class="sharing-label" id="sharingClientsTitle">Online now</h4>
+              </div>
+              <div class="sharing-rows sharing-clients" id="sharingClients"></div>
+            </div>
             <div class="sharing-dlna-pending" id="sharingDlnaPending" hidden>
               <span class="sharing-state" data-state="warn" id="sharingDlnaNote"></span>
               <button class="btn btn-primary sharing-row-action" id="sharingDlnaReviewBtn" type="button" data-open-tv-settings>Review</button>
@@ -1058,7 +1003,7 @@
                   <span>Original</span>
                 </div>
               </div>
-              <p class="folder-hint" id="dlnaMaxBitrateHint">Streams the original file without bitrate-based transcoding. Applies to Web Sharing and TV (DLNA).</p>
+              <p class="folder-hint" id="dlnaMaxBitrateHint">TV (DLNA) streams the original file.</p>
             </div>
             <div class="settings-card-row">
               <label class="settings-action-row">
@@ -1261,15 +1206,6 @@
                   <span class="folder-hint">Let another app on this computer (like Fleet) check and toggle Lumex sharing.</span>
                 </span>
                 <input id="labToggleLocalControl" type="checkbox" data-lab-toggle="localControl" />
-              </label>
-            </div>
-            <div class="settings-card-row">
-              <label class="settings-check-row">
-                <span class="settings-check-text">
-                  <strong>Samsung / Tizen TV</strong>
-                  <span class="folder-hint">Pair and stream to the Lumex app on a Samsung TV. Standard DLNA TV sharing works without this.</span>
-                </span>
-                <input id="labToggleTizenTv" type="checkbox" data-lab-toggle="tizenTv" />
               </label>
             </div>
             <div class="settings-card-row">

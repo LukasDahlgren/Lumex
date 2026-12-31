@@ -672,22 +672,16 @@ describe("work limiter", () => {
 });
 
 describe("HLS cleanup hook", () => {
-  test("cancelClient drops only that client's sessions and live work", () => {
+  test("cancelClient drops only that client's sessions", () => {
     const { WebShareHls } = require(path.join(distMain, "web-share-hls.js"));
     const hls = new WebShareHls({ openSource: async () => null, ffmpegPath: null, ffprobePath: null, detectEncoder: async () => "libx264" });
     const dropped = [];
     const fakeSession = (client) => ({ client, movieId: "m", isPrewarm: false, destroy: () => dropped.push(client) });
     hls.sessions.add(fakeSession("p1"));
     hls.sessions.add(fakeSession("p2"));
-    const live1 = new AbortController();
-    const live2 = new AbortController();
-    hls.activeClientLive.set("p1", live1);
-    hls.activeClientLive.set("p2", live2);
     hls.cancelClient("p1");
     hls.cancelClient("");
     assert.deepEqual(dropped, ["p1"]);
-    assert.equal(live1.signal.aborted, true);
-    assert.equal(live2.signal.aborted, false);
     assert.equal(hls.sessions.size, 1);
     hls.close();
   });

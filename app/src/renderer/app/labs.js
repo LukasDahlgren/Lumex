@@ -6,7 +6,6 @@
     "trackTools",
     "publicGateway",
     "localControl",
-    "tizenTv",
     "diagnostics",
   ];
 
@@ -17,7 +16,6 @@
     trackTools: false,
     publicGateway: false,
     localControl: false,
-    tizenTv: false,
     diagnostics: false,
   });
 

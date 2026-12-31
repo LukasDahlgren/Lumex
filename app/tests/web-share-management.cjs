@@ -578,11 +578,9 @@ test("renderer sharing-page management controls handle toggle, password, revocat
   const calls = [];
   const toasts = [];
   const lumex = {
-    getSharingActivity: async () => ({ generatedAt: now, dlnaRunning: false, webRunning: false, totals: {}, clients: [] }),
+    getSharingActivity: async () => ({ generatedAt: now, dlnaRunning: false, totals: {}, clients: [] }),
     getDlnaState: async () => ({ status: "stopped" }),
     onDlnaState: () => () => {},
-    getWebShareState: async () => ({ running: false, urls: [], devices: [] }),
-    onWebShareState: () => () => {},
     getWebShareManagementState: async () => { calls.push(["getState"]); return state; },
     setWebShareViewerEnabled: async (enabled) => {
       calls.push(["setEnabled", enabled]);
@@ -851,7 +849,6 @@ test("renderer sharing-page renders browser dashboard stats, live streams, and s
   const activity = {
     generatedAt: now,
     dlnaRunning: false,
-    webRunning: false,
     totals: { activeStreams: 1, bitsPerSecond: 14_500_000, bytesSent: 52_428_800, clientsOnline: 0 },
     clients: [],
     browser: {
@@ -934,8 +931,6 @@ test("renderer sharing-page renders browser dashboard stats, live streams, and s
       getSharingActivity: async () => activity,
       getDlnaState: async () => ({ status: "stopped" }),
       onDlnaState: () => () => {},
-      getWebShareState: async () => ({ running: false, urls: [], devices: [] }),
-      onWebShareState: () => () => {},
       getWebShareManagementState: async () => mgmt,
       stopWebShareBrowserStream: async (id) => { stoppedIds.push(id); return { ok: true, stopped: true }; },
     },

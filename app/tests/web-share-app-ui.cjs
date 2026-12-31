@@ -113,8 +113,8 @@ test("home page uses the desktop layout: a sidebar beside a raised pane", () => 
   assert.match(APP_HTML, /<div class="main-pane" id="mainPane" tabindex="-1">/);
   assert.doesNotMatch(APP_HTML, /class="topbar/);
   for (const id of [
-    "searchInput", "sidebarNav", "sidebarBackBtn", "sidebarOpenBtn", "sidebarCloseBtn", "sidebarScrim", "screenChip", "menuBtn",
-    "modeLink", "disconnectBtn", "settingsBtn", "pageTitle", "home", "moviePage", "moviePageContent", "screenDialog", "toast",
+    "searchInput", "sidebarNav", "sidebarBackBtn", "sidebarOpenBtn", "sidebarCloseBtn", "sidebarScrim", "menuBtn",
+    "disconnectBtn", "settingsBtn", "pageTitle", "home", "moviePage", "moviePageContent", "toast",
   ]) {
     assert.match(APP_HTML, new RegExp(`id="${id}"`), id);
   }
@@ -147,7 +147,7 @@ test("every api.js export the page imports exists", async () => {
   assert.ok(block, "app.js imports api.js");
   const names = block[1].split(",").map((n) => n.trim()).filter(Boolean);
   assert.ok(names.length >= 5);
-  for (const name of names) assert.ok(typeof api[name] === "function" || name === "PAIRING_CODE_LENGTH", `api.js exports ${name}`);
+  for (const name of names) assert.equal(typeof api[name], "function", `api.js exports ${name}`);
 });
 
 test("every class the page uses is styled", () => {
@@ -164,7 +164,7 @@ test("every class the page uses is styled", () => {
     for (const [, name] of src.matchAll(/className = "([a-z0-9 -]+)"/g)) add(name);
   }
   // Hooks that exist for scripts and tests only.
-  for (const hook of ["icon", "has-hero", "detail-open", "screen-choice-text", "menu-wrap"]) classes.delete(hook);
+  for (const hook of ["icon", "has-hero", "detail-open", "menu-wrap"]) classes.delete(hook);
   const missing = [...classes].filter((c) => !new RegExp(`\\.${c.replace(/-/g, "\\-")}(?![\\w-])`).test(STYLES));
   assert.deepEqual(missing, [], `unstyled: ${missing.join(", ")}`);
   assert.ok(classes.size > 40, `scanned ${classes.size} classes`);
@@ -253,14 +253,14 @@ test("bridge movie info validates ids, treats 404 as none and surfaces auth erro
   const { createWebBridge } = await load("web-share/app-ui/bridge.js");
   const fetch = fakeFetch({
     "/api/movie/a1": { body: { movieId: "a1", playback: { width: 3840, hdr: "HDR10" } } },
-    "/api/library": { status: 401, body: { error: "unpaired" } },
+    "/api/library": { status: 401, body: { error: "unauthenticated" } },
   });
   const bridge = createWebBridge({ fetch });
   assert.equal((await bridge.getMovieInfo("a1")).playback.width, 3840);
   assert.equal(await bridge.getMovieInfo("zz"), null);
   await assert.rejects(bridge.getMovieInfo("../../api/unpair"), { code: "bad_movie_id" });
   await assert.rejects(bridge.getMovieInfo("a/b"), { code: "bad_movie_id" });
-  await assert.rejects(bridge.getLibrary(), { status: 401, code: "unpaired" });
+  await assert.rejects(bridge.getLibrary(), { status: 401, code: "unauthenticated" });
   assert.deepEqual(fetch.calls.map((c) => c.url), ["/api/movie/a1", "/api/movie/zz", "/api/library"]);
 });
 
@@ -416,7 +416,7 @@ test("movie page shows the desktop hero, facts and About the movie", async () =>
       { name: "Val Kilmer", photoUrl: "https://image.tmdb.org/t/p/w185/x.jpg" },
     ],
   });
-  const page = view.buildMoviePage(doc, heat, { role: "player", canEdit: true });
+  const page = view.buildMoviePage(doc, heat, { canEditFavorites: true, canEditWatchlist: true });
   const backdrops = page.find("movie-page-backdrop");
   assert.equal(backdrops.length, 2, "every TMDB backdrop, deduplicated");
   assert.ok(backdrops[0].classList.contains("is-active"));
@@ -446,22 +446,19 @@ test("movie page shows the desktop hero, facts and About the movie", async () =>
 test("movie page shows list toggles only when the device may edit", async () => {
   const view = await load("web-share/app-ui/view.js");
   const { heat, xss } = await items();
-  const owner = view.buildMoviePage(doc, heat, { role: "player", canEdit: true });
+  const owner = view.buildMoviePage(doc, heat, { canEditFavorites: true, canEditWatchlist: true });
   assert.equal(owner.action("favorite").attributes["aria-pressed"], "true");
   assert.equal(owner.action("favorite").attributes["aria-label"], "Favorite");
   assert.equal(owner.action("favorite").title, "Remove from Favorites");
   assert.equal(owner.action("watchlist").attributes["aria-pressed"], "false");
   assert.equal(owner.action("watchlist").attributes["aria-label"], "Add to Watchlist");
   assert.ok(owner.action("play-start"), "resume offers start over");
-  assert.equal(owner.action("choose-screen"), null, "players don't pick screens");
 
-  const guest = view.buildMoviePage(doc, heat, { role: "remote", canEdit: false, screen: { name: "TV", online: true } });
+  const guest = view.buildMoviePage(doc, heat, {});
   assert.equal(guest.action("favorite"), null);
   assert.equal(guest.action("watchlist"), null);
-  assert.equal(guest.action("choose-screen").attributes["aria-label"], "Play on TV");
-  assert.match(guest.find("movie-page-screen")[0].textContent, /Plays on TV/);
 
-  const unplayable = view.buildMoviePage(doc, xss, { canEdit: true });
+  const unplayable = view.buildMoviePage(doc, xss, {});
   assert.equal(unplayable.action("play").disabled, true);
   assert.equal(unplayable.find("movie-page-notice").length, 1);
 });
@@ -485,13 +482,12 @@ test("pure helpers: resume rules, recently added, search", async () => {
   assert.equal(view.synopsisExcerpt("x".repeat(300)).length <= view.SYNOPSIS_EXCERPT + 1, true);
 });
 
-test("app glue wires toggles, guests and resume", () => {
+test("app glue resumes from Continue Watching cards", () => {
   const glue = read("web-share/app-ui/app.js");
-  assert.match(glue, /state\.session\?\.guest !== true/);
   assert.match(glue, /card\.dataset\.resume === "true"/);
 });
 
-test("Play on a Player device opens a fullscreen frame inside the click", () => {
+test("Play opens a fullscreen frame inside the click", () => {
   const glue = read("web-share/app-ui/app.js");
   // Navigating to /player would drop the click's user activation (paused, not fullscreen).
   const fn = glue.slice(glue.indexOf("function openEmbeddedPlayer"), glue.indexOf("function closeEmbeddedPlayer"));
@@ -503,7 +499,7 @@ test("Play on a Player device opens a fullscreen frame inside the click", () => 
   assert.match(fn, /searchParams\.set\("movieId", movie\.id\)/);
   assert.deepEqual([...fn.matchAll(/searchParams\.set\("([^"]+)"/g)].map((match) => match[1]), ["movieId", "startSec"]);
   assert.match(fn, /frame\.requestFullscreen\?\.\(\)/);
-  assert.match(glue, /state\.session\?\.role === "player"\) \{\s*openEmbeddedPlayer\(item, startSec, tapAt\);/);
+  assert.match(glue, /openEmbeddedPlayer\(item, startSec, tapAt\);/);
 });
 
 test("iPhone Play hands the tap to a preloaded player frame, which plays inline in our HUD", () => {
@@ -610,205 +606,6 @@ test("player.js picks inline pseudo-fullscreen only on iPhone-like feature sets"
   // iPad Safari has webkitRequestFullscreen, so it must not count as iPhone-only.
   const player = read("web-share/assets/player.js");
   assert.match(player, /const nativeFullscreenOnly = typeof fullscreenTarget\.requestFullscreen !== "function" &&\s*typeof fullscreenTarget\.webkitRequestFullscreen !== "function" &&\s*typeof video\.webkitEnterFullscreen === "function";/);
-});
-
-// ---------- prefetch.js (warm playback before Play) ----------
-
-/** Fake timers plus a recorder for the POST /api/prefetch bodies. */
-async function prefetchHarness({ role = "player", fail = null, hlsParams = null } = {}) {
-  const { createPrefetcher, DETAIL_PREFETCH_DWELL_MS, HLS_PREWARM_KEEPALIVE_MS } = await load("web-share/app-ui/prefetch.js");
-  const timers = new Map();
-  let nextId = 1;
-  let now = 0;
-  const sent = [];
-  const h = {
-    role,
-    hidden: false,
-    sent,
-    DETAIL_PREFETCH_DWELL_MS,
-    HLS_PREWARM_KEEPALIVE_MS,
-    advance(ms) {
-      const end = now + ms;
-      for (;;) {
-        const due = [...timers].filter(([, t]) => t.at <= end).sort((a, b) => a[1].at - b[1].at)[0];
-        if (!due) break;
-        const [id, t] = due;
-        now = t.at;
-        if (t.every) t.at += t.every;
-        else timers.delete(id);
-        t.fn();
-      }
-      now = end;
-    },
-    pendingTimers: () => timers.size,
-  };
-  h.prefetcher = createPrefetcher({
-    post: (body) => {
-      sent.push(body);
-      return fail ? Promise.reject(Object.assign(new Error(fail.code), { status: fail.status })) : Promise.resolve({ ok: true });
-    },
-    role: () => h.role,
-    hidden: () => h.hidden,
-    setTimer: (fn, ms) => {
-      const id = nextId++;
-      timers.set(id, { fn, at: now + ms });
-      return id;
-    },
-    clearTimer: (id) => timers.delete(id),
-    setRepeat: (fn, ms) => {
-      const id = nextId++;
-      timers.set(id, { fn, at: now + ms, every: ms });
-      return id;
-    },
-    clearRepeat: (id) => timers.delete(id),
-    ...(hlsParams ? { hlsParams } : {}),
-  });
-  return h;
-}
-
-/** Let the async hlsParams() promise chain settle. */
-const settle = () => new Promise((resolve) => setImmediate(resolve));
-
-const movie = (id, playable = true) => ({ id, playable });
-
-test("prefetch: the TV's movie-page dwell", async () => {
-  const h = await prefetchHarness();
-  assert.equal(h.DETAIL_PREFETCH_DWELL_MS, 350);
-  const tv = fs.readFileSync(path.join(__dirname, "..", "..", "tv", "tizen", "js", "app.js"), "utf8");
-  assert.match(tv, /DETAIL_PREFETCH_DWELL_MS = 350;/);
-});
-
-test("prefetch: a Player device warms the movie after the detail dwell", async () => {
-  const h = await prefetchHarness();
-  h.prefetcher.detailOpened(movie("m1"), () => true);
-  h.advance(h.DETAIL_PREFETCH_DWELL_MS - 1);
-  assert.deepEqual(h.sent, [], "nothing before the dwell");
-  h.advance(1);
-  assert.deepEqual(h.sent, [{ movieId: "m1", reason: "page" }]);
-  assert.equal(h.prefetcher.activeId, "m1");
-});
-
-test("prefetch: remotes, unplayable movies and a hidden page never ask", async () => {
-  const remote = await prefetchHarness({ role: "remote" });
-  remote.prefetcher.detailOpened(movie("m1"), () => true);
-  assert.equal(remote.pendingTimers(), 0, "a remote never arms the timer");
-  remote.advance(5000);
-  remote.prefetcher.detailClosed();
-  assert.deepEqual(remote.sent, []);
-
-  const unplayable = await prefetchHarness();
-  unplayable.prefetcher.detailOpened(movie("m1", false), () => true);
-  unplayable.advance(5000);
-  unplayable.prefetcher.detailOpened({ id: "../etc", playable: true }, () => true);
-  unplayable.advance(5000);
-  assert.deepEqual(unplayable.sent, []);
-
-  const hidden = await prefetchHarness();
-  hidden.hidden = true;
-  hidden.prefetcher.detailOpened(movie("m1"), () => true);
-  hidden.advance(5000);
-  assert.deepEqual(hidden.sent, []);
-});
-
-test("prefetch: closing the sheet cancels; closing inside the dwell sends nothing", async () => {
-  const h = await prefetchHarness();
-  h.prefetcher.detailOpened(movie("m1"), () => true);
-  h.advance(100);
-  h.prefetcher.detailClosed();
-  h.advance(5000);
-  assert.deepEqual(h.sent, [], "left before the dwell: no prefetch and nothing to cancel");
-
-  h.prefetcher.detailOpened(movie("m2"), () => true);
-  h.advance(h.DETAIL_PREFETCH_DWELL_MS);
-  h.prefetcher.detailClosed();
-  assert.deepEqual(h.sent, [{ movieId: "m2", reason: "page" }, { movieId: "m2", cancel: true }]);
-  assert.equal(h.prefetcher.activeId, "");
-  h.prefetcher.detailClosed();
-  assert.equal(h.sent.length, 2, "cancels once");
-});
-
-test("prefetch: opening another movie cancels the previous one", async () => {
-  const h = await prefetchHarness();
-  h.prefetcher.detailOpened(movie("m1"), () => true);
-  h.advance(h.DETAIL_PREFETCH_DWELL_MS);
-  h.prefetcher.detailOpened(movie("m2"), () => true);
-  h.advance(h.DETAIL_PREFETCH_DWELL_MS);
-  assert.deepEqual(h.sent, [
-    { movieId: "m1", reason: "page" },
-    { movieId: "m1", cancel: true },
-    { movieId: "m2", reason: "page" },
-  ]);
-});
-
-test("prefetch: a dwell for a sheet that is no longer showing is dropped", async () => {
-  const h = await prefetchHarness();
-  let open = true;
-  h.prefetcher.detailOpened(movie("m1"), () => open);
-  open = false;
-  h.advance(h.DETAIL_PREFETCH_DWELL_MS);
-  assert.deepEqual(h.sent, []);
-});
-
-test("prefetch: Play keeps the host warming that movie", async () => {
-  const h = await prefetchHarness();
-  h.prefetcher.detailOpened(movie("m1"), () => true);
-  h.advance(h.DETAIL_PREFETCH_DWELL_MS);
-  h.prefetcher.playing(movie("m1"));
-  h.prefetcher.detailClosed();
-  assert.deepEqual(h.sent, [{ movieId: "m1", reason: "page" }], "never cancelled after Play");
-});
-
-test("prefetch: reopening the same movie does not ask twice", async () => {
-  const h = await prefetchHarness();
-  h.prefetcher.detailOpened(movie("m1"), () => true);
-  h.advance(h.DETAIL_PREFETCH_DWELL_MS);
-  h.prefetcher.detailOpened(movie("m1"), () => true);
-  h.advance(5000);
-  assert.deepEqual(h.sent, [{ movieId: "m1", reason: "page" }]);
-});
-
-test("prefetch: Play on another movie cancels the one being warmed", async () => {
-  const h = await prefetchHarness();
-  h.prefetcher.detailOpened(movie("m1"), () => true);
-  h.advance(h.DETAIL_PREFETCH_DWELL_MS);
-  h.prefetcher.playing(movie("m2"));
-  assert.deepEqual(h.sent, [{ movieId: "m1", reason: "page" }, { movieId: "m1", cancel: true }]);
-});
-
-test("prefetch: going to the background drops a pending dwell", async () => {
-  const h = await prefetchHarness();
-  h.prefetcher.detailOpened(movie("m1"), () => true);
-  h.prefetcher.paused();
-  h.advance(5000);
-  assert.deepEqual(h.sent, []);
-});
-
-test("prefetch: stops asking once the host refuses", async () => {
-  const h = await prefetchHarness({ fail: { status: 403, code: "forbidden" } });
-  h.prefetcher.detailOpened(movie("m1"), () => true);
-  h.advance(h.DETAIL_PREFETCH_DWELL_MS);
-  await new Promise((resolve) => setImmediate(resolve));
-  h.prefetcher.detailOpened(movie("m2"), () => true);
-  h.advance(5000);
-  assert.equal(h.sent.filter((b) => b.reason).length, 1);
-});
-
-test("app glue warms on the detail sheet, cancels on close, keeps it on Play", () => {
-  const glue = read("web-share/app-ui/app.js");
-  const open = glue.slice(glue.indexOf("function openDetail"), glue.indexOf("function closeDetail"));
-  assert.match(open, /prefetcher\.detailOpened\(item, /);
-  const close = glue.slice(glue.indexOf("function closeDetail"), glue.indexOf("function navigateBack"));
-  assert.match(close, /prefetcher\.detailClosed\(\)/);
-  const play = glue.slice(glue.indexOf("async function play("), glue.indexOf("// ---------- Screens"));
-  assert.match(play, /prefetcher\.playing\(item\)/);
-  assert.match(glue, /role: \(\) => state\.session\?\.role/);
-  assert.match(glue, /apiFetch\("\/api\/prefetch", \{ method: "POST"/);
-  assert.match(glue, /visibilityState === "hidden"\) return prefetcher\.paused\(\)/);
-  const player = read("web-share/assets/player.js");
-  // The player asks for info and its first token alongside the library, and uses that token once.
-  const begin = player.slice(player.indexOf("async function beginPlayback"));
-  assert.ok(begin.indexOf("primeStart(initialMovieId)") < begin.indexOf("await getLibrary()"));
-  assert.match(player, /await \(takePrimedToken\(movieId\) \|\| getStreamToken\(movieId\)\)/);
 });
 
 // ---------- web-share-tmdb.ts (compiled; skipped without a build) ----------
@@ -952,132 +749,30 @@ test("the base layer's glow is visible and matches the desktop's tones", async (
   assert.match(ambientTones(pixels, 4, 4)[1], /^hsl\(228 /, "the vivid pixel tints the middle blob");
 });
 
-test("subtitle appearance round-trips and applies the same styles to preview and player", async () => {
-  const values = new Map();
-  const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
-  Object.defineProperty(globalThis, "localStorage", {
-    configurable: true, value: {
-      getItem: (key) => values.get(key),
-      setItem: (key, value) => values.set(key, value),
-    },
-  });
-  try {
-    const { readSubtitleAppearance, renderSubtitleAppearance, saveSubtitleAppearance } =
-      await load("web-share/assets/subtitle-appearance.js");
-    assert.equal(readSubtitleAppearance(), null);
-    const appearance = { color: "yellow", background: true };
-    saveSubtitleAppearance(appearance);
-    assert.deepEqual(readSubtitleAppearance(), appearance);
-    const properties = new Map();
-    const classes = new Set();
-    const target = {
-      style: { setProperty: (key, value) => properties.set(key, value) },
-      classList: { toggle: (key, active) => active ? classes.add(key) : classes.delete(key) },
-    };
-    renderSubtitleAppearance(target, { ...readSubtitleAppearance(), size: 1.5 });
-    assert.equal(properties.get("--sub-scale"), "1.5");
-    assert.deepEqual([...classes], ["sub-yellow", "sub-background"]);
-    saveSubtitleAppearance({ color: "white", background: false });
-    renderSubtitleAppearance(target, readSubtitleAppearance());
-    assert.deepEqual([...classes], []);
-  } finally {
-    if (previous) Object.defineProperty(globalThis, "localStorage", previous);
-    else delete globalThis.localStorage;
-  }
+test("the preview and player draw subtitles from the same appearance settings", async () => {
+  const { renderSubtitleAppearance } = await load("web-share/assets/subtitle-appearance.js");
+  const properties = new Map();
+  const classes = new Set();
+  const target = {
+    style: { setProperty: (key, value) => properties.set(key, value) },
+    classList: { toggle: (key, active) => active ? classes.add(key) : classes.delete(key) },
+  };
+  renderSubtitleAppearance(target, { color: "yellow", background: true, size: 1.5 });
+  assert.equal(properties.get("--sub-scale"), "1.5");
+  assert.deepEqual([...classes], ["sub-yellow", "sub-background"]);
+  renderSubtitleAppearance(target, { color: "white", background: false });
+  assert.deepEqual([...classes], []);
 });
 
-// ---------- HLS prewarm (exact pipeline before Play) ----------
+// ---------- HLS stream choice ----------
 
-const HLS = { start: 754, audio: "a0", quality: "auto", video: "auto", sound: "auto" };
-
-test("prefetch: after the Drive warm-up it asks for the exact HLS pipeline and keeps it alive", async () => {
-  const asked = [];
-  const h = await prefetchHarness({ hlsParams: async (item) => { asked.push(item.id); return HLS; } });
-  h.prefetcher.detailOpened(movie("m1"), () => true);
-  h.advance(h.DETAIL_PREFETCH_DWELL_MS);
-  await settle();
-  assert.deepEqual(asked, ["m1"]);
-  assert.deepEqual(h.sent, [{ movieId: "m1", reason: "page" }, { movieId: "m1", reason: "page", hls: HLS }]);
-  // Re-sent before the host's 25 s prewarm TTL runs out.
-  assert.ok(h.HLS_PREWARM_KEEPALIVE_MS < 25_000);
-  h.advance(h.HLS_PREWARM_KEEPALIVE_MS * 2);
-  assert.equal(h.sent.filter((b) => b.hls).length, 3);
-  assert.deepEqual(h.sent.at(-1), { movieId: "m1", reason: "page", hls: HLS });
-});
-
-test("prefetch: the HLS keepalive stops on Play, close, another movie and a hidden page", async () => {
-  const params = async () => HLS;
-  const keepalives = (h) => h.sent.filter((b) => b.hls).length;
-
-  const play = await prefetchHarness({ hlsParams: params });
-  play.prefetcher.detailOpened(movie("m1"), () => true);
-  play.advance(play.DETAIL_PREFETCH_DWELL_MS);
-  await settle();
-  play.prefetcher.playing(movie("m1"));
-  play.advance(play.HLS_PREWARM_KEEPALIVE_MS * 3);
-  assert.equal(keepalives(play), 1, "the player claims the prewarm; no more keepalives");
-  assert.ok(!play.sent.some((b) => b.cancel), "Play never cancels the warm movie");
-
-  const close = await prefetchHarness({ hlsParams: params });
-  close.prefetcher.detailOpened(movie("m1"), () => true);
-  close.advance(close.DETAIL_PREFETCH_DWELL_MS);
-  await settle();
-  close.prefetcher.detailClosed();
-  close.advance(close.HLS_PREWARM_KEEPALIVE_MS * 3);
-  assert.equal(keepalives(close), 1);
-  assert.deepEqual(close.sent.at(-1), { movieId: "m1", cancel: true });
-
-  const other = await prefetchHarness({ hlsParams: params });
-  other.prefetcher.detailOpened(movie("m1"), () => true);
-  other.advance(other.DETAIL_PREFETCH_DWELL_MS);
-  await settle();
-  other.prefetcher.detailOpened(movie("m2"), () => true);
-  other.advance(other.HLS_PREWARM_KEEPALIVE_MS);
-  await settle();
-  assert.ok(!other.sent.some((b) => b.hls && b.movieId === "m1" && other.sent.indexOf(b) > 2), "no m1 keepalive after switching");
-
-  const hidden = await prefetchHarness({ hlsParams: params });
-  hidden.prefetcher.detailOpened(movie("m1"), () => true);
-  hidden.advance(hidden.DETAIL_PREFETCH_DWELL_MS);
-  await settle();
-  hidden.prefetcher.paused();
-  hidden.advance(hidden.HLS_PREWARM_KEEPALIVE_MS * 3);
-  assert.equal(keepalives(hidden), 1);
-  // Back in the foreground with the sheet still open: the keepalive resumes.
-  hidden.prefetcher.detailOpened(movie("m1"), () => true);
-  await settle();
-  assert.equal(keepalives(hidden), 2);
-});
-
-test("prefetch: no HLS body for non-HLS movies or when the info request fails", async () => {
-  const none = await prefetchHarness({ hlsParams: async () => null });
-  none.prefetcher.detailOpened(movie("m1"), () => true);
-  none.advance(none.DETAIL_PREFETCH_DWELL_MS);
-  await settle();
-  none.advance(none.HLS_PREWARM_KEEPALIVE_MS * 2);
-  assert.deepEqual(none.sent, [{ movieId: "m1", reason: "page" }]);
-
-  const failing = await prefetchHarness({ hlsParams: async () => { throw new Error("offline"); } });
-  failing.prefetcher.detailOpened(movie("m1"), () => true);
-  failing.advance(failing.DETAIL_PREFETCH_DWELL_MS);
-  await settle();
-  assert.deepEqual(failing.sent, [{ movieId: "m1", reason: "page" }]);
-});
-
-test("home page and player choose the HLS stream with the same shared helpers", () => {
+test("the player chooses its HLS stream with the shared helpers", () => {
   const player = read("web-share/assets/player.js");
-  const app = read("web-share/app-ui/app.js");
   const choice = read("web-share/assets/hls-choice.js");
-  assert.match(player, /import \{[^}]*\bloadQuality\b[^}]*\bpickDefaultAudio\b[^}]*\} from "\/assets\/hls-choice\.js"/);
-  assert.doesNotMatch(player, /^function (loadQuality|pickDefaultAudio)\b/m, "no private copies in the player");
+  assert.match(player, /import \{[^}]*\bpickDefaultAudio\b[^}]*\} from "\/assets\/hls-choice\.js"/);
+  assert.doesNotMatch(player, /^function pickDefaultAudio\b/m, "no private copy in the player");
   assert.match(player, /function videoFormatEnv\(\) \{\s*return mediaEnv\(video, window\);/);
-  assert.match(app, /hlsPrewarmParams\(info, startSec, loadQuality\(\), mediaEnv\(/);
-  // The prewarm start is the start Play uses.
-  assert.match(app, /const startSec = Math\.floor\(view\.resumePosition\(item\.progress\)\);\s*return hlsPrewarmParams/);
-  assert.match(app, /const startSec = fromStart \? 0 : Math\.floor\(view\.resumePosition\(item\.progress\)\);/);
-  // Body shape the host validates (web-share.ts handlePrefetch `hls`).
-  assert.match(choice, /!env.nativeHls .*aacOnly: true/);
-  assert.match(choice, /\} else if \(!nativeHls\) params\.push\("aacOnly=1"\);/);
+  assert.match(choice, /if \(!copyDolby\) params\.push\("aacOnly=1"\);/);
   assert.match(player, /hlsMasterQuery\(\{[\s\S]*?nativeHls: isNativeHlsPreferred\(video\),/);
   assert.match(player, /hlsUrl\(movieId, state.audioTrackId, state.quality, state.videoFormat, state.audioFormat, startSec\)/);
   assert.match(player, /startPosition: startSec > 0 \? startSec : -1/);
@@ -1095,17 +790,17 @@ test("Browser access preloads request the exact master query the player will (hl
   const hlsJs = { nativeHls: false, MediaSource, canPlayType: () => "" };
   const safari = { nativeHls: true, iphoneHls: true, canPlayType: () => "" };
   const playerQuery = (env) => hlsMasterQuery({
-    startSec: 754, isBrowser: true, copyDolby: false, nativeHls: env.nativeHls, audioTrackId: "a1",
+    startSec: 754, copyDolby: false, nativeHls: env.nativeHls, audioTrackId: "a1",
     quality: "auto", info, videoFormat: "auto", audioFormat: "auto",
   });
 
-  const js = await planHlsPreload(info, { startSec: 754, isBrowser: true, env: hlsJs, movieId: "m1" });
+  const js = await planHlsPreload(info, { startSec: 754, env: hlsJs, movieId: "m1" });
   assert.equal(js.warmOnly, false);
   assert.equal(js.query, playerQuery(hlsJs));
   assert.equal(js.query, "start=754.000&aacOnly=1&audio=a1");
 
   // Safari plays HLS itself: the preload only warms the host, with the player's ?quality=original.
-  const native = await planHlsPreload(info, { startSec: 754, isBrowser: true, env: safari, movieId: "m1" });
+  const native = await planHlsPreload(info, { startSec: 754, env: safari, movieId: "m1" });
   assert.equal(native.warmOnly, true);
   assert.equal(native.query, playerQuery(safari));
   assert.equal(native.query, "start=754.000&aacOnly=1&audio=a1&quality=original");
@@ -1135,7 +830,6 @@ test("the player shows a spinner from first paint and times start-up from the ta
   assert.match(html, /<div class="stage-center-status" id="bootSpinner" role="status" aria-label="Loading">/);
   assert.doesNotMatch(html, /id="bootSpinner"[^>]*hidden/);
   assert.match(player, /if \(hasMovie\) hideBootSpinner\(\);/);
-  assert.equal((player.match(/hideBootSpinner\(\);\s*\$\("roleMismatchView"\)\.hidden = false;/g) || []).length, 2);
   assert.match(player, /takeHostTap\(movieId\);/);
   assert.match(stats, /sinceTapMs: Math\.max\(0, Date\.now\(\) - meta\.tapAt\)/);
 });

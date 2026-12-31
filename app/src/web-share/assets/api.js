@@ -1,18 +1,14 @@
 /**
- * Shared client API, SSE manager, and UI helpers for Lumex Web Sharing.
- * Strictly follows app/src/shared/web-share-protocol.ts.
+ * Shared client API and UI helpers for Lumex Web Sharing.
+ * Strictly follows app/src/shared/web-share-browser.ts.
  */
 
 export const CSRF_HEADER = "x-lumex-csrf";
-export const PAIRING_CODE_LENGTH = 6;
-export const DEVICE_NAME_MAX_LENGTH = 40;
 export const LOGIN_NOTICE_KEY = "lumex_web_share_login_notice";
-
-const SVG_NS = "http://www.w3.org/2000/svg";
 
 let cachedSession = null;
 let csrfToken = null;
-let unpairedHandler = null;
+let unauthorizedHandler = null;
 
 export class ApiError extends Error {
   constructor(status, code, body, retryAfterSec = 0) {
@@ -44,82 +40,22 @@ export function isBrowserSession(session) {
 }
 
 export function isAuthenticatedSession(session) {
-  if (!session || typeof session !== "object") return false;
-  if (isBrowserSession(session)) {
-    return typeof session.csrfToken === "string" && session.csrfToken.length > 0;
-  }
-  return session.paired === true;
+  return isBrowserSession(session) && typeof session.csrfToken === "string" && session.csrfToken.length > 0;
 }
 
-/**
- * Derive effective frontend capabilities from either a BrowserSession (viewer)
- * or a legacy paired WebShareSession (player / remote).
- */
+/** Derive effective frontend capabilities from a BrowserSession (viewer). */
 export function getSessionCapabilities(session) {
-  if (!isAuthenticatedSession(session)) {
-    return Object.freeze({
-      authenticated: false,
-      isBrowser: false,
-      isViewer: false,
-      canBrowse: false,
-      canPlay: false,
-      canEditFavorites: false,
-      canEditWatchlist: false,
-      useEvents: false,
-      reportState: false,
-      usePrefetch: false,
-      persistTrackChoices: false,
-      rememberTracks: false,
-      allowHistory: false,
-      allowRemoteControls: false,
-      authRedirectUrl: "/",
-    });
-  }
-
-  if (isBrowserSession(session)) {
-    const perms = new Set(session.permissions.filter((p) => typeof p === "string"));
-    const isViewer = session.role === "viewer";
-    return Object.freeze({
-      authenticated: true,
-      isBrowser: true,
-      isViewer,
-      canBrowse: perms.has("browse"),
-      canPlay: perms.has("play"),
-      canEditFavorites: perms.has("editFavorites"),
-      canEditWatchlist: perms.has("editWatchlist"),
-      useEvents: false,
-      reportState: false,
-      usePrefetch: false,
-      persistTrackChoices: false,
-      // Web Share is for the owner: a browser shares the desktop's per-movie track memory.
-      rememberTracks: perms.has("play"),
-      allowHistory: perms.has("browse"),
-      allowRemoteControls: false,
-      authRedirectUrl: "/login",
-    });
-  }
-
-  const isPlayer = session.role === "player";
-  const isRemote = session.role === "remote";
-  // Gateway mode leaves paired phones as remote-only controllers without list or history access.
-  const remoteOnly = session.remoteOnly === true;
-  const editable = session.guest !== true && !remoteOnly;
+  const authenticated = isAuthenticatedSession(session);
+  const perms = new Set(authenticated ? session.permissions.filter((p) => typeof p === "string") : []);
   return Object.freeze({
-    authenticated: true,
-    isBrowser: false,
-    isViewer: false,
-    canBrowse: true,
-    canPlay: isPlayer,
-    canEditFavorites: editable,
-    canEditWatchlist: editable,
-    useEvents: true,
-    reportState: isPlayer,
-    usePrefetch: isPlayer,
-    persistTrackChoices: isPlayer,
-    rememberTracks: isPlayer && session.guest !== true && !remoteOnly,
-    allowHistory: !remoteOnly,
-    allowRemoteControls: isRemote,
-    authRedirectUrl: "/",
+    authenticated,
+    canBrowse: perms.has("browse"),
+    canPlay: perms.has("play"),
+    canEditFavorites: perms.has("editFavorites"),
+    canEditWatchlist: perms.has("editWatchlist"),
+    // Web Share is for the owner: a browser shares the desktop's per-movie track memory.
+    rememberTracks: perms.has("play"),
+    allowHistory: perms.has("browse"),
   });
 }
 
@@ -139,7 +75,7 @@ export function classifyPlaybackError(err, fallbackTitle = "Playback error", fal
     Math.ceil(Number((err && err.retryAfterSec) || (body && body.retryAfterSec) || 0)) || 0
   );
 
-  if (status === 401 || code === "unauthenticated" || code === "unpaired") {
+  if (status === 401 || code === "unauthenticated") {
     return {
       kind: "expired",
       title: "Session expired",
@@ -199,8 +135,8 @@ export function classifyPlaybackError(err, fallbackTitle = "Playback error", fal
   };
 }
 
-export function onUnpaired(fn) {
-  unpairedHandler = typeof fn === "function" ? fn : null;
+export function onUnauthorized(fn) {
+  unauthorizedHandler = typeof fn === "function" ? fn : null;
 }
 
 export function getCachedSession() {
@@ -221,8 +157,8 @@ export function clearSessionState() {
 
 function handleUnauthorized(err) {
   clearSessionState();
-  if (unpairedHandler) {
-    unpairedHandler(err);
+  if (unauthorizedHandler) {
+    unauthorizedHandler(err);
   }
 }
 
@@ -250,7 +186,7 @@ async function parseJsonSafe(response) {
 }
 
 export async function apiFetch(path, options = {}) {
-  const { method = "GET", body, skipUnpairedRedirect = false, signal } = options;
+  const { method = "GET", body, skipLoginRedirect = false, signal } = options;
   const upperMethod = method.toUpperCase();
   const headers = {
     Accept: "application/json",
@@ -284,8 +220,8 @@ export async function apiFetch(path, options = {}) {
     }
   }
   if (response.status === 401) {
-    const err = new ApiError(401, (data && data.error) || "unpaired", data, retryAfterSec);
-    if (!skipUnpairedRedirect) {
+    const err = new ApiError(401, (data && data.error) || "unauthenticated", data, retryAfterSec);
+    if (!skipLoginRedirect) {
       handleUnauthorized(err);
     }
     throw err;
@@ -299,137 +235,14 @@ export async function apiFetch(path, options = {}) {
 }
 
 export async function getSession() {
-  const session = await apiFetch("/api/session", { skipUnpairedRedirect: true });
+  const session = await apiFetch("/api/session", { skipLoginRedirect: true });
   setCachedSession(session);
   return session;
 }
 
-export async function pairDevice({ code, role, deviceName, guest }) {
-  const payload = {
-    code: String(code || "").trim(),
-    role,
-    deviceName: String(deviceName || "").trim().slice(0, DEVICE_NAME_MAX_LENGTH),
-    guest: Boolean(guest),
-  };
-
-  const headers = {
-    Accept: "application/json",
-    "Content-Type": "application/json",
-  };
-  if (csrfToken) {
-    headers[CSRF_HEADER] = csrfToken;
-  }
-
-  const response = await fetch("/api/pair", {
-    method: "POST",
-    credentials: "same-origin",
-    headers,
-    body: JSON.stringify(payload),
-  });
-
-  const data = await parseJsonSafe(response);
-
-  if (data && data.ok === true && data.session) {
-    setCachedSession(data.session);
-    return data;
-  }
-
-  if (data && data.ok === false && data.error) {
-    return data;
-  }
-
-  if (response.status === 429) {
-    return { ok: false, error: "rate_limited" };
-  }
-  if (data && typeof data.error === "string") {
-    return { ok: false, error: data.error };
-  }
-  return { ok: false, error: "bad_request" };
-}
-
-/** Redeem a screen's "Connect a phone" invite (POST /api/connect). Pairs this browser as a Remote if needed. */
-export async function connectWithInvite({ invite, deviceName }) {
-  const headers = { Accept: "application/json", "Content-Type": "application/json" };
-  if (csrfToken) headers[CSRF_HEADER] = csrfToken;
-  const response = await fetch("/api/connect", {
-    method: "POST",
-    credentials: "same-origin",
-    headers,
-    body: JSON.stringify({
-      invite: String(invite || ""),
-      deviceName: String(deviceName || "").trim().slice(0, DEVICE_NAME_MAX_LENGTH),
-    }),
-  });
-  const data = await parseJsonSafe(response);
-  if (data && data.ok === true && data.session) {
-    setCachedSession(data.session);
-    return data;
-  }
-  if (data && data.ok === false && data.error) return data;
-  if (response.status === 429) return { ok: false, error: "rate_limited" };
-  return { ok: false, error: "bad_request" };
-}
-
-/** Player screens: get a one-use QR invite for a phone, or cancel the live one. */
-export async function requestScreenInvite({ cancel = false } = {}) {
-  return apiFetch("/api/invite", { method: "POST", body: cancel ? { cancel: true } : {} });
-}
-
-/**
- * Read and remove a pairing secret from the URL fragment (`#pair=<code>` or `#connect=<invite>`).
- * The fragment is never sent to the host; stripping it right away keeps the secret out of history,
- * bookmarks and anything shared from the address bar.
- */
-export function takeLinkSecret() {
-  const hash = window.location.hash.replace(/^#/, "");
-  if (!hash) return null;
-  const params = new URLSearchParams(hash);
-  const pair = params.get("pair");
-  const connect = params.get("connect");
-  if (pair === null && connect === null) return null;
-  try {
-    history.replaceState(history.state, "", window.location.pathname + window.location.search);
-  } catch {
-    window.location.hash = "";
-  }
-  if (connect && /^[A-Za-z0-9_-]{43}$/.test(connect)) return { kind: "connect", invite: connect };
-  const code = String(pair || "").replace(/\D/g, "");
-  if (code.length === PAIRING_CODE_LENGTH) return { kind: "pair", code };
-  return { kind: "invalid" };
-}
-
-/** Draw a host-supplied QR ({ size, path }) as an inline SVG: dark modules on a white card. */
-export function createQrSvg(qr, label) {
-  const svg = document.createElementNS(SVG_NS, "svg");
-  const size = Number(qr && qr.size) || 0;
-  svg.setAttribute("viewBox", `0 0 ${size} ${size}`);
-  svg.setAttribute("class", "qr-code");
-  svg.setAttribute("role", "img");
-  svg.setAttribute("shape-rendering", "crispEdges");
-  if (label) svg.setAttribute("aria-label", label);
-  const bg = document.createElementNS(SVG_NS, "rect");
-  bg.setAttribute("width", String(size));
-  bg.setAttribute("height", String(size));
-  bg.setAttribute("fill", "#fff");
-  const path = document.createElementNS(SVG_NS, "path");
-  path.setAttribute("d", String((qr && qr.path) || ""));
-  path.setAttribute("fill", "#000");
-  svg.append(bg, path);
-  return svg;
-}
-
-export async function unpairDevice() {
-  try {
-    await apiFetch("/api/unpair", { method: "POST", body: {}, skipUnpairedRedirect: true });
-  } finally {
-    clearSessionState();
-    clearMovieInfoCache();
-  }
-}
-
 export async function logoutSession() {
   try {
-    await apiFetch("/logout", { method: "POST", skipUnpairedRedirect: true });
+    await apiFetch("/logout", { method: "POST", skipLoginRedirect: true });
   } finally {
     clearSessionState();
     clearMovieInfoCache();
@@ -440,7 +253,7 @@ export async function logoutSession() {
 export const ORIGINAL_ONLY_REASON =
   "MP4 files must be cleaned before they play in a browser. On the host, upload the file if it is local, then choose Clean movie.";
 
-/** Desktop and TV apps play original files, so the host lists them as playable; a browser must not. */
+/** The host lists original files as playable; a browser must not open them. */
 export function forBrowser(movie) {
   return movie && movie.playable === true && movie.delivery === "original"
     ? { ...movie, playable: false, unplayableReason: ORIGINAL_ONLY_REASON }
@@ -477,17 +290,6 @@ export async function getStreamToken(movieId) {
   return apiFetch(`/api/stream/${encodeURIComponent(String(movieId))}`);
 }
 
-export async function getScreens() {
-  return apiFetch("/api/screens");
-}
-
-export async function sendCommand(command) {
-  return apiFetch("/api/command", {
-    method: "POST",
-    body: command,
-  });
-}
-
 /**
  * Remember an audio ({ audioTrackId }) or subtitle ({ subtitleTrackId }, null = off) choice for this
  * movie on every Lumex player. The cached movie info is refreshed so a replay in this page uses it.
@@ -498,187 +300,6 @@ export async function saveTrackChoice(movieId, choice) {
   const result = await apiFetch("/api/tracks", { method: "POST", body: { movieId: key, ...choice }, keepalive: true });
   movieInfoCache.delete(key);
   return result;
-}
-
-export async function postPlayerState(state) {
-  return apiFetch("/api/state", {
-    method: "POST",
-    body: state,
-  });
-}
-
-/**
- * Subscribe to GET /api/events (SSE) with exponential backoff reconnect.
- * Handles `state`, `command`, `screens`, and `revoked` events.
- */
-export function connectEvents(handlers = {}) {
-  let source = null;
-  let closed = false;
-  let reconnectTimer = null;
-  let retryDelayMs = 1000;
-  const MAX_DELAY_MS = 15000;
-
-  function clearTimer() {
-    if (reconnectTimer !== null) {
-      window.clearTimeout(reconnectTimer);
-      reconnectTimer = null;
-    }
-  }
-
-  function closeSource() {
-    if (source) {
-      source.close();
-      source = null;
-    }
-  }
-
-  function safeParse(event) {
-    try {
-      return event.data ? JSON.parse(event.data) : {};
-    } catch {
-      return null;
-    }
-  }
-
-  function scheduleReconnect() {
-    if (closed || reconnectTimer !== null) return;
-    const jitter = Math.round(Math.random() * 400);
-    const delay = retryDelayMs + jitter;
-    retryDelayMs = Math.min(MAX_DELAY_MS, retryDelayMs * 2);
-    reconnectTimer = window.setTimeout(() => {
-      reconnectTimer = null;
-      verifyAndReconnect();
-    }, delay);
-  }
-
-  async function verifyAndReconnect() {
-    if (closed) return;
-    try {
-      const session = await getSession();
-      if (closed) return;
-      if (!session || !session.paired) {
-        closed = true;
-        closeSource();
-        clearSessionState();
-        if (handlers.onRevoked) {
-          handlers.onRevoked();
-        } else {
-          handleUnauthorized();
-        }
-        return;
-      }
-      openSource();
-    } catch {
-      if (!closed) {
-        scheduleReconnect();
-      }
-    }
-  }
-
-  function openSource() {
-    if (closed) return;
-    closeSource();
-    clearTimer();
-
-    const es = new EventSource("/api/events");
-    source = es;
-
-    es.onopen = () => {
-      retryDelayMs = 1000;
-      if (handlers.onConnectionChange) {
-        handlers.onConnectionChange(true);
-      }
-    };
-
-    es.addEventListener("state", (event) => {
-      const data = safeParse(event);
-      if (data && handlers.onState) {
-        handlers.onState(data);
-      }
-    });
-
-    es.addEventListener("command", (event) => {
-      const data = safeParse(event);
-      if (data && handlers.onCommand) {
-        handlers.onCommand(data);
-      }
-    });
-
-    es.addEventListener("phoneConnected", (event) => {
-      const data = safeParse(event);
-      if (data && handlers.onPhoneConnected) {
-        handlers.onPhoneConnected(data);
-      }
-    });
-
-    es.addEventListener("screens", (event) => {
-      const data = safeParse(event);
-      if (Array.isArray(data) && handlers.onScreens) {
-        handlers.onScreens(data);
-      }
-    });
-
-    es.addEventListener("library", (event) => {
-      const data = safeParse(event);
-      if (handlers.onLibrary) {
-        handlers.onLibrary(data || {});
-      }
-    });
-
-    es.addEventListener("revoked", () => {
-      closed = true;
-      clearTimer();
-      closeSource();
-      clearSessionState();
-      if (handlers.onConnectionChange) {
-        handlers.onConnectionChange(false);
-      }
-      if (handlers.onRevoked) {
-        handlers.onRevoked();
-      } else {
-        handleUnauthorized();
-      }
-    });
-
-    es.onerror = () => {
-      if (closed) return;
-      closeSource();
-      if (handlers.onConnectionChange) {
-        handlers.onConnectionChange(false);
-      }
-      scheduleReconnect();
-    };
-  }
-
-  function onWake() {
-    if (closed) return;
-    if (!source || source.readyState === EventSource.CLOSED) {
-      retryDelayMs = 1000;
-      clearTimer();
-      verifyAndReconnect();
-    }
-  }
-
-  function onVisibilityChange() {
-    if (document.visibilityState === "visible") {
-      onWake();
-    }
-  }
-
-  window.addEventListener("online", onWake);
-  document.addEventListener("visibilitychange", onVisibilityChange);
-
-  openSource();
-
-  return {
-    close() {
-      closed = true;
-      clearTimer();
-      closeSource();
-      window.removeEventListener("online", onWake);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-    },
-  };
 }
 
 /**
@@ -717,70 +338,6 @@ export function formatClock(seconds, forceHours = false) {
   return `${m}:${pad2(s)}`;
 }
 
-export function formatDurationHuman(seconds) {
-  if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds <= 0) {
-    return "";
-  }
-  const mins = Math.max(1, Math.round(seconds / 60));
-  const h = Math.floor(mins / 60);
-  const m = mins % 60;
-  if (h > 0 && m > 0) return `${h}h ${m}m`;
-  if (h > 0) return `${h}h`;
-  return `${m}m`;
-}
-
-/** Validate host-relative image URL so we never load external or unsafe schemes. */
-export function safeHostUrl(url) {
-  if (typeof url !== "string") return "";
-  const trimmed = url.trim();
-  if (!trimmed.startsWith("/") || trimmed.startsWith("//")) return "";
-  return trimmed;
-}
-
-export function defaultDeviceName(role) {
-  const ua = navigator.userAgent || "";
-  if (role === "remote") {
-    if (/iPhone/i.test(ua)) return "iPhone";
-    if (/iPad/i.test(ua)) return "iPad";
-    if (/Android/i.test(ua)) return "Android phone";
-    return "Phone remote";
-  }
-  // Phone UAs also say "Mac OS X" (iPhone) or "Linux" (Android), so check them first.
-  if (/iPhone/i.test(ua)) return "iPhone";
-  // iPadOS reports a desktop Mac user agent; touch support tells them apart.
-  if (/iPad/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1)) return "iPad";
-  if (/AppleTV|SmartTV|TV/i.test(ua)) return "Living Room TV";
-  if (/Android/i.test(ua)) return /Mobile/i.test(ua) ? "Android phone" : "Android tablet";
-  if (/Macintosh|Mac OS X/i.test(ua)) return "MacBook";
-  if (/Windows/i.test(ua)) return "Windows PC";
-  return "Web player";
-}
-
-export function createSvgIcon(elements, options = {}) {
-  const { viewBox = "0 0 24 24", className = "icon", width, height } = options;
-  const svg = document.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("viewBox", viewBox);
-  svg.setAttribute("aria-hidden", "true");
-  if (className) svg.setAttribute("class", className);
-  if (width) svg.setAttribute("width", String(width));
-  if (height) svg.setAttribute("height", String(height));
-
-  for (const spec of elements) {
-    const el = document.createElementNS(SVG_NS, spec.tag);
-    for (const [k, v] of Object.entries(spec.attrs || {})) {
-      el.setAttribute(k, String(v));
-    }
-    svg.appendChild(el);
-  }
-  return svg;
-}
-
-export function createCheckIcon() {
-  return createSvgIcon([
-    { tag: "path", attrs: { d: "m5 12 5 5L20 7" } },
-  ]);
-}
-
 export function setRangeFill(input) {
   const min = Number(input.min) || 0;
   const max = Number(input.max) || 100;
@@ -813,21 +370,4 @@ export function showToast(message, kind = "") {
     toastTimer = null;
     region.replaceChildren();
   }, 3200);
-}
-
-export function describePairError(code) {
-  switch (code) {
-    case "invalid_code":
-      return "Incorrect pairing code. Check the 6-digit code shown on the host.";
-    case "invite_used":
-      return "That QR code was already used or has expired. Show a new one on the screen.";
-    case "expired":
-      return "That pairing code has expired. Generate a fresh code in Lumex.";
-    case "rate_limited":
-      return "Too many failed attempts. Wait a moment or generate a new code on the host.";
-    case "bad_request":
-      return "Enter a 6-digit code and a device name.";
-    default:
-      return "Could not pair with the host. Check your connection and try again.";
-  }
 }

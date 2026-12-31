@@ -1,8 +1,8 @@
 """Builds fonts/LumexSubtitles.ttf, the desktop players' subtitle font, from fonts/Inter.ttf.
 
-The Samsung TV app shows subtitles as Inter at font-weight 600. Its browser (Chromium 47 on Tizen 3)
-cannot select an instance of the variable font, so it draws Inter's default instance (Regular,
-opsz 14) and fakes the bold: Skia's FreeType backend runs FT_Outline_Embolden with em / 24 on each
+The look comes from the former Samsung TV app: Inter at font-weight 600. That TV's browser (Chromium 47)
+could not select an instance of the variable font, so it drew Inter's default instance (Regular,
+opsz 14) and faked the bold: Skia's FreeType backend runs FT_Outline_Embolden with em / 24 on each
 glyph and keeps the Regular advances. libass in mpv cannot reproduce that (its own synthetic bold is
 weaker), so this bakes the same outlines into a static font under its own family name.
 

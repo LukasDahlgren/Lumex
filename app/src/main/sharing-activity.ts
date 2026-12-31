@@ -1,5 +1,5 @@
 /**
- * Live Sharing activity for the host dashboard: which DLNA / Web Sharing clients are connected,
+ * Live Sharing activity for the host dashboard: which DLNA clients are connected,
  * what they stream, and how many bytes they pull. Pure bookkeeping (no Electron, no I/O) so the
  * rate math can be unit-tested with an injected clock. Totals live until that source stops.
  */
@@ -21,12 +21,11 @@ export const DLNA_STREAM_CONFIRM_MS = 4_000;
 
 export interface SharingStreamInfo {
   source: SharingSource;
-  /** DLNA: client IP. Web: paired device id. */
+  /** Client IP. */
   clientKey: string;
   ip?: string;
   userAgent?: string;
   relPath?: string;
-  movieId?: string;
   delivery?: SharingDelivery;
 }
 
@@ -52,13 +51,10 @@ interface ClientRecord {
   /** [bucket start ms, bytes] for the rate window, oldest first. */
   buckets: Array<[number, number]>;
   streams: Set<StreamRecord>;
-  last?: { relPath?: string; movieId?: string; delivery?: SharingDelivery; at: number };
+  last?: { relPath?: string; delivery?: SharingDelivery; at: number };
 }
 
-export interface TrackerClientSnapshot
-  extends Omit<SharingActivityClient, "online" | "name" | "role" | "player" | "deliveredCodec"> {
-  movieId?: string;
-}
+export type TrackerClientSnapshot = Omit<SharingActivityClient, "online">;
 
 function clientId(source: SharingSource, key: string): string {
   return `${source}:${key}`;
@@ -151,7 +147,6 @@ export class SharingActivityTracker {
         bytesSent: c.bytesSent,
         bitsPerSecond: Math.round((windowBytes * 8 * 1000) / RATE_WINDOW_MS),
         ...(shown?.relPath ? { relPath: shown.relPath } : {}),
-        ...(shown?.movieId ? { movieId: shown.movieId } : {}),
         ...(shown?.delivery ? { delivery: shown.delivery } : {}),
       });
     }
@@ -179,7 +174,7 @@ export class SharingActivityTracker {
     if (t - s.startedAt < minMs) return false;
     s.confirmed = true;
     if (!c.last || s.startedAt >= c.last.at) {
-      c.last = { relPath: s.info.relPath, movieId: s.info.movieId, delivery: s.info.delivery, at: s.startedAt };
+      c.last = { relPath: s.info.relPath, delivery: s.info.delivery, at: s.startedAt };
     }
     return true;
   }

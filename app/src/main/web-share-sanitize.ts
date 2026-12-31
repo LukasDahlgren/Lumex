@@ -1,95 +1,20 @@
-import { isSubtitlePosition } from "./subtitle-position";
-// Validates what browsers send to Web Sharing and trims what the host sends back to them.
+// Trims what the host sends to browsers to the fields of the contract.
 import {
-  type WebShareCommand,
   type WebShareHomeShelf,
   type WebShareLibrary,
   type WebShareMovie,
   type WebShareMovieInfo,
-  type WebSharePlaybackStatus,
-  type WebSharePlayerState,
 } from "../shared/web-share-protocol";
 
 export const MOVIE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
-const DEVICE_ID_RE = /^[A-Za-z0-9_-]{16,64}$/;
-
 const TRACK_ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
 
 const DELIVERIES = new Set(["original", "hls"]);
 const HDR_LABELS = new Set(["SDR", "HDR10", "HDR10+", "HLG", "Dolby Vision"]);
 const PLAYBACK_MODES = new Set(["original", "compatible", "transcoded"]);
 
-const STATUSES = new Set<WebSharePlaybackStatus>(["idle", "ready", "loading", "playing", "paused", "buffering", "ended", "error"]);
-
 function finiteNonNeg(v: unknown): v is number {
   return typeof v === "number" && Number.isFinite(v) && v >= 0;
-}
-
-export function parseCommand(body: unknown): WebShareCommand | null {
-  if (!body || typeof body !== "object" || Array.isArray(body)) return null;
-  const b = body as Record<string, unknown>;
-  const screenId = b.screenId;
-  if (typeof screenId !== "string" || !DEVICE_ID_RE.test(screenId)) return null;
-  switch (b.type) {
-    case "play": {
-      if (typeof b.movieId !== "string" || !MOVIE_ID_RE.test(b.movieId)) return null;
-      if (b.startSec !== undefined && !finiteNonNeg(b.startSec)) return null;
-      return { type: "play", screenId, movieId: b.movieId, ...(b.startSec !== undefined ? { startSec: b.startSec as number } : {}) };
-    }
-    case "pause":
-    case "resume":
-    case "stop":
-      return { type: b.type, screenId };
-    case "seek":
-      if (!finiteNonNeg(b.positionSec)) return null;
-      return { type: "seek", screenId, positionSec: b.positionSec };
-    case "volume": {
-      if (!finiteNonNeg(b.level) || (b.level as number) > 1) return null;
-      if (b.muted !== undefined && typeof b.muted !== "boolean") return null;
-      return { type: "volume", screenId, level: b.level as number, ...(b.muted !== undefined ? { muted: b.muted } : {}) };
-    }
-    case "audio":
-      if (typeof b.trackId !== "string" || !TRACK_ID_RE.test(b.trackId)) return null;
-      return { type: "audio", screenId, trackId: b.trackId };
-    case "subtitle":
-      if (b.trackId !== null && (typeof b.trackId !== "string" || !TRACK_ID_RE.test(b.trackId))) return null;
-      return { type: "subtitle", screenId, trackId: b.trackId as string | null };
-    default:
-      return null;
-  }
-}
-
-/** Validate a player report. screenId is always overwritten by the host. */
-export function parsePlayerState(body: unknown, screenId: string): WebSharePlayerState | null {
-  if (!body || typeof body !== "object" || Array.isArray(body)) return null;
-  const b = body as Record<string, unknown>;
-  if (typeof b.sessionSeq !== "number" || !Number.isSafeInteger(b.sessionSeq) || b.sessionSeq < 0) return null;
-  if (typeof b.status !== "string" || !STATUSES.has(b.status as WebSharePlaybackStatus)) return null;
-  if (!finiteNonNeg(b.positionSec)) return null;
-  if (!finiteNonNeg(b.volume) || (b.volume as number) > 1) return null;
-  if (typeof b.muted !== "boolean") return null;
-  if (b.movieId !== undefined && (typeof b.movieId !== "string" || !MOVIE_ID_RE.test(b.movieId))) return null;
-  if (b.durationSec !== undefined && !finiteNonNeg(b.durationSec)) return null;
-  if (b.needsGesture !== undefined && typeof b.needsGesture !== "boolean") return null;
-  if (b.error !== undefined && typeof b.error !== "string") return null;
-  if (b.audioTrackId !== undefined && (typeof b.audioTrackId !== "string" || !TRACK_ID_RE.test(b.audioTrackId))) return null;
-  if (b.subtitleTrackId !== undefined && b.subtitleTrackId !== null &&
-      (typeof b.subtitleTrackId !== "string" || !TRACK_ID_RE.test(b.subtitleTrackId))) return null;
-  const state: WebSharePlayerState = {
-    screenId,
-    sessionSeq: b.sessionSeq,
-    status: b.status as WebSharePlaybackStatus,
-    positionSec: b.positionSec,
-    volume: b.volume as number,
-    muted: b.muted,
-  };
-  if (b.movieId !== undefined) state.movieId = b.movieId as string;
-  if (b.durationSec !== undefined) state.durationSec = b.durationSec as number;
-  if (b.needsGesture !== undefined) state.needsGesture = b.needsGesture as boolean;
-  if (typeof b.error === "string") state.error = b.error.replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 200);
-  if (b.audioTrackId !== undefined) state.audioTrackId = b.audioTrackId as string;
-  if (b.subtitleTrackId !== undefined) state.subtitleTrackId = b.subtitleTrackId as string | null;
-  return state;
 }
 
 /** Copy only contract fields so integrator mistakes cannot leak Drive paths or internal URLs. */
@@ -249,16 +174,7 @@ export function sanitizeMovieInfo(info: WebShareMovieInfo, movieId: string): Web
   if (typeof p.hdr === "string" && HDR_LABELS.has(p.hdr)) playback.hdr = p.hdr as WebShareMovieInfo["playback"]["hdr"];
   const delivered = cleanLabel(p.deliveredVideoCodec, 60);
   if (delivered) playback.deliveredVideoCodec = delivered;
-  // AVPlay selects the continuous stream from this flag, including uncapped or resolution-only transcodes.
-  const cap = info.playback?.capped;
-  if (info.delivery === "hls" && playback.mode === "transcoded" && cap) {
-    const { maxBitrateMbps, maxResolution } = cap;
-    const validHeight = Number.isSafeInteger(maxResolution) && (maxResolution ?? 0) > 0;
-    if (Number.isSafeInteger(maxBitrateMbps) && maxBitrateMbps >= 0) {
-      playback.capped = { maxBitrateMbps, ...(validHeight ? { maxResolution } : {}) };
-    }
-  }
-  const out: WebShareMovieInfo = {
+  return {
     movieId,
     delivery: info.delivery,
     audioTracks: sanitizeTracks(info.audioTracks, (t) => {
@@ -273,24 +189,9 @@ export function sanitizeMovieInfo(info: WebShareMovieInfo, movieId: string): Web
     subtitleTracks: sanitizeTracks(info.subtitleTracks, (t) => ({
       available: t.available === true,
       ...(t.pgsOverlay === true ? { pgsOverlay: true } : {}),
-      ...(t.burnIn === true ? { burnIn: true } : {}),
       ...(t.pageSeconds === 30 ? { pageSeconds: 30 } : {}),
       ...(t.forced === true ? { forced: true } : {}),
     })),
     playback,
   };
-  const r = info.remembered;
-  if (r && typeof r === "object") {
-    const remembered: NonNullable<WebShareMovieInfo["remembered"]> = {};
-    if (typeof r.audioTrackId === "string" && out.audioTracks.some((t) => t.id === r.audioTrackId)) {
-      remembered.audioTrackId = r.audioTrackId;
-    }
-    if (r.subtitleTrackId === null) remembered.subtitleTrackId = null;
-    else if (typeof r.subtitleTrackId === "string" && out.subtitleTracks.some((t) => t.id === r.subtitleTrackId)) {
-      remembered.subtitleTrackId = r.subtitleTrackId;
-    }
-    if (Object.keys(remembered).length) out.remembered = remembered;
-  }
-  if (isSubtitlePosition(info.subtitlePosition)) out.subtitlePosition = info.subtitlePosition;
-  return out;
 }

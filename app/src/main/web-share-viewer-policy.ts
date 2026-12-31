@@ -86,7 +86,7 @@ export type ViewerRouteDecision =
 
 /**
  * Exact paths below /assets/ that the viewer shell (app.html and player.html) loads, directly or
- * through module imports and stylesheets. The remote-control page and its assets are not included.
+ * through module imports and stylesheets.
  * tests/web-share-viewer.cjs fails when the pages' asset graph drifts from this list.
  */
 export const VIEWER_STATIC_ASSETS: readonly string[] = Object.freeze([
@@ -96,7 +96,6 @@ export const VIEWER_STATIC_ASSETS: readonly string[] = Object.freeze([
   "app-ui/app.css",
   "app-ui/app.js",
   "app-ui/bridge.js",
-  "app-ui/prefetch.js",
   "app-ui/view.js",
   "audio-format.js",
   "detail-preload.js",

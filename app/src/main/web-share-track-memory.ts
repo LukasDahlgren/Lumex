@@ -1,5 +1,5 @@
 // Bridges Web Sharing track ids ("a0", "s2") and the desktop player's per-movie track memory
-// (movie-playback-settings.ts), so a choice made on the TV app or the desktop carries over to the other.
+// (movie-playback-settings.ts), so a choice made in a browser or on the desktop carries over to the other.
 import type { WebShareAudioTrack, WebShareSubtitleTrack } from "../shared/web-share-protocol";
 import { cleanTrackName, sameLanguage, type NamedTrack, type TrackChoice, type TrackName } from "./movie-playback-settings";
 

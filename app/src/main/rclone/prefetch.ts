@@ -574,8 +574,6 @@ async function prefetchSidecarFile(relPath: string, movieRelPath: string, signal
 }
 
 export interface PrefetchTargetOptions {
-  /** Fill local RAM without reading or populating the shared cache. */
-  memoryOnly?: boolean;
   /** A credits preload must leave room for the current player. */
   nextEpisode?: boolean;
   /** Expected playback start position in seconds (0 for beginning). */
@@ -625,7 +623,7 @@ export async function prefetchPlaybackTarget(relPath: string, options: PrefetchT
   }
   try {
     // Let a complete shared or disk hit warm RAM without even starting the Drive backend.
-    const shared = options.memoryOnly ? undefined : mediaCache(libraryVersions.get(clean));
+    const shared = mediaCache(libraryVersions.get(clean));
     const disk = onDisk(clean);
     if ((!shared && !(disk && disk.cache.coveredTo(disk.version, 0) > 0)) || isStreamServerRunning()) {
       const ensured = await streamState.ensureStreamServer("", 180);

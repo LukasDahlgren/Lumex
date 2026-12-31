@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#090909" />
   <meta name="referrer" content="no-referrer" />
   <title>Lumex</title>
-  <!-- Home Screen web app. iOS keeps a separate cookie jar for it, so it pairs once on its own. -->
+  <!-- Home Screen web app. iOS keeps a separate cookie jar for it, so it signs in once on its own. -->
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -57,15 +57,6 @@
       <nav class="sidebar-nav" id="sidebarNav" aria-label="Library"></nav>
     </div>
     <div class="sidebar-footer">
-      <button class="sidebar-item" id="screenChip" type="button" aria-haspopup="dialog" title="Choose the screen to play on" hidden>
-        <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="7" width="20" height="15" rx="2"/><path d="m17 2-5 5-5-5"/></svg>
-        <span class="sidebar-item-label" id="screenChipName">No screens</span>
-        <span class="status-dot" id="screenChipDot" aria-hidden="true"></span>
-      </button>
-      <button class="sidebar-item" id="connectPhoneBtn" type="button" aria-haspopup="dialog" title="Show a QR code that turns a phone into a remote for this screen" hidden>
-        <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="2" width="10" height="20" rx="2.5"/><path d="M11 18h2"/></svg>
-        <span class="sidebar-item-label">Connect phone</span>
-      </button>
       <div class="sidebar-footer-row">
         <button class="sidebar-item" id="settingsBtn" type="button" aria-haspopup="dialog">
           <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
@@ -77,18 +68,13 @@
           </button>
           <div class="menu" id="menu" role="menu" hidden>
             <div class="menu-head">
-              <strong id="menuDeviceName">This device</strong>
-              <span id="menuHostName">Lumex</span>
+              <strong id="menuDeviceName">Shared viewer</strong>
+              <span id="menuHostName">Shared library</span>
             </div>
-            <a class="menu-item" id="modeLink" href="/remote" role="menuitem" hidden>
-              <svg class="icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m10 8 6 4-6 4Z"/></svg>
-              <span id="modeLinkLabel">Open Remote</span>
-            </a>
             <button class="menu-item" id="disconnectBtn" type="button" role="menuitem">
               <svg class="icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg>
-              <span id="disconnectBtnLabel">Disconnect</span>
+              <span id="disconnectBtnLabel">Sign out</span>
             </button>
-            <p class="menu-status" id="connectionStatus" data-tone="idle"><span class="status-dot" aria-hidden="true"></span><span id="connectionText">Connecting</span></p>
           </div>
         </div>
       </div>
@@ -156,84 +142,7 @@
       <span>Dark background</span>
       <input id="subtitleBackground" type="checkbox" />
     </label>
-    <p id="subtitleSettingsError" role="alert" hidden></p>
     <button class="btn btn-primary" type="submit">Save</button>
-  </form>
-</dialog>
-
-<dialog class="screen-dialog" id="screenDialog" aria-labelledby="screenDialogHeading">
-  <div class="screen-dialog-head">
-    <h3 id="screenDialogHeading">Play on</h3>
-    <button class="btn btn-icon dialog-close" id="screenDialogClose" type="button" aria-label="Close">
-      <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
-    </button>
-  </div>
-  <div class="screen-choices" id="screenChoices"></div>
-  <p class="screen-empty" id="screenChoicesEmpty" hidden>No player screens are paired yet. Open this site on a TV or computer and pair it as a Player.</p>
-</dialog>
-
-<dialog class="screen-dialog connect-dialog" id="connectDialog" aria-labelledby="connectDialogHeading" aria-describedby="connectDialogHint">
-  <div class="screen-dialog-head">
-    <h3 id="connectDialogHeading">Use your phone as a remote</h3>
-    <button class="btn btn-icon dialog-close" id="connectDialogClose" type="button" aria-label="Close">
-      <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
-    </button>
-  </div>
-  <div class="connect-qr" id="connectQr" aria-live="polite"></div>
-  <p class="connect-hint" id="connectDialogHint">Scan with your phone's camera. It pairs the phone and opens the remote for this screen.</p>
-  <p class="connect-expiry" id="connectExpiry"></p>
-</dialog>
-
-<dialog class="pair-dialog" id="pairDialog" aria-labelledby="pairHeading" aria-describedby="pairHostSubtitle">
-  <form class="pair-form" id="pairForm" novalidate>
-    <div class="pair-header">
-      <h2 id="pairHeading">Pair this device</h2>
-      <p class="pair-subtitle" id="pairHostSubtitle">Enter the 6-digit code shown on the Lumex host.</p>
-    </div>
-
-    <div class="field">
-      <label class="field-label" for="pairCodeInput">6-digit pairing code</label>
-      <input id="pairCodeInput" class="field-input pair-code-input" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" placeholder="000000" required />
-    </div>
-
-    <fieldset class="role-fieldset">
-      <legend class="field-label">How will you use this device?</legend>
-      <div class="role-grid">
-        <label class="role-option" id="rolePlayerCard">
-          <input type="radio" name="role" value="player" id="rolePlayerInput" checked />
-          <svg class="icon role-option-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="14" rx="2.5"/><path d="M8 21h8"/></svg>
-          <span class="role-option-copy">
-            <strong>Player</strong>
-            <small>Watch movies on this screen</small>
-          </span>
-        </label>
-        <label class="role-option" id="roleRemoteCard">
-          <input type="radio" name="role" value="remote" id="roleRemoteInput" />
-          <svg class="icon role-option-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="2" width="10" height="20" rx="2.5"/><path d="M11 18h2"/></svg>
-          <span class="role-option-copy">
-            <strong>Remote</strong>
-            <small>Pick movies and control a screen</small>
-          </span>
-        </label>
-      </div>
-    </fieldset>
-
-    <div class="field">
-      <label class="field-label" for="deviceNameInput">Device name</label>
-      <input id="deviceNameInput" class="field-input" type="text" maxlength="40" autocomplete="off" placeholder="MacBook" required />
-    </div>
-
-    <label class="guest-check">
-      <input id="guestCheckbox" type="checkbox" />
-      <span class="guest-check-copy">
-        <strong>Guest session</strong>
-        <small>Expires when Web Sharing stops on the host.</small>
-      </span>
-    </label>
-
-    <p class="pair-error" id="pairError" role="alert" hidden></p>
-
-    <button class="btn btn-primary pair-submit" id="pairSubmitBtn" type="submit">Pair device</button>
   </form>
 </dialog>
 

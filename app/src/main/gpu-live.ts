@@ -309,15 +309,13 @@ export function startDlnaGpuTranscode(o: {
   outputTsOffsetSec: number;
   /** Image subtitle to burn in; the caller passes decoder "cpu" with it. */
   burnSubtitle?: { ordinal: number; width: number; height: number };
-  /** Reserve ~10% of maxBitrateMbps for audio + MPEG-TS + HTTP pacer headroom (Web Sharing live). */
-  pacedCeiling?: boolean;
 }): LiveGpuTranscode {
   const { probe } = o;
   const startSec = Number.isFinite(o.startSec) && o.startSec > 0 ? o.startSec : 0;
   const offset = Number.isFinite(o.outputTsOffsetSec) && o.outputTsOffsetSec > 0 ? o.outputTsOffsetSec : 0;
   const zeroCopy = o.decoder === "nvdec" && (!o.video.filter || liveCudaScale(o.bin, o.video)) && !o.burnSubtitle;
   const videoSource = liveVideoFromDlnaProbe(probe);
-  const rateArgs = liveRateArgs(o.maxBitrateMbps, "hevc_nvenc", false, Boolean(o.pacedCeiling));
+  const rateArgs = liveRateArgs(o.maxBitrateMbps, "hevc_nvenc");
   const encoderArgs = zeroCopy
     ? liveZeroCopyNvencArgs(videoSource, rateArgs, startSec, undefined, o.video)
     : liveNvencArgs(videoSource, o.video.geometry, rateArgs);

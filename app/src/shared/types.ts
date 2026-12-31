@@ -1,4 +1,3 @@
-import type { WebShareState } from "./web-share-protocol";
 import type { RemoteHostSharing } from "./sharing-panel";
 import type { EpisodeInfo, MediaClassification } from "./episodes";
 import type { LabsSettings, LabsState } from "./labs";
@@ -1141,20 +1140,17 @@ export interface DlnaState {
   stopReason?: DlnaStopReason;
 }
 
-export type SharingSource = "dlna" | "web";
+export type SharingSource = "dlna";
 /** direct = original bytes, remux = repackaged (e.g. MKV to HLS), transcode = re-encoded video. */
 export type SharingDelivery = "direct" | "remux" | "transcode";
 
-/** One connected DLNA renderer (keyed by IP) or paired Web Sharing device (keyed by device id). */
+/** One connected DLNA renderer, keyed by IP. */
 export interface SharingActivityClient {
   source: SharingSource;
   key: string;
-  /** Web Sharing device name. DLNA clients have none; the renderer uses the allowed-device label or user agent. */
-  name?: string;
-  role?: "player" | "remote";
   ip?: string;
   userAgent?: string;
-  /** Web: has a live event connection. DLNA: streaming now or made a request in the last minute. */
+  /** Streaming now or made a request in the last minute. */
   online: boolean;
   firstSeenAt?: number; // epoch ms, this sharing session
   lastSeenAt?: number;
@@ -1166,9 +1162,6 @@ export interface SharingActivityClient {
   /** Library path of what it is (or last was) streaming. */
   relPath?: string;
   delivery?: SharingDelivery;
-  deliveredCodec?: string;
-  /** Web players report playback state; DLNA renderers do not. */
-  player?: { status: string; positionSec: number; durationSec?: number; error?: string };
 }
 
 export interface BrowserViewerStream {
@@ -1218,7 +1211,6 @@ export interface BrowserViewerActivity {
 export interface SharingActivity {
   generatedAt: number;
   dlnaRunning: boolean;
-  webRunning: boolean;
   totals: { activeStreams: number; bitsPerSecond: number; bytesSent: number; clientsOnline: number };
   clients: SharingActivityClient[];
   browser?: BrowserViewerActivity;
@@ -1369,11 +1361,6 @@ export interface LumexBridge {
   getDlnaState: () => Promise<DlnaState>;
   setDlnaRunning: (running: boolean, options?: string | DlnaStartOptions) => Promise<void>;
   onDlnaState: (cb: (state: DlnaState) => void) => () => void;
-  getWebShareState: () => Promise<WebShareState>;
-  setWebShareRunning: (running: boolean) => Promise<WebShareState>;
-  newWebSharePairingCode: () => Promise<WebShareState>;
-  revokeWebShareDevice: (deviceId: string) => Promise<WebShareState>;
-  onWebShareState: (cb: (state: WebShareState) => void) => () => void;
   getWebShareManagementState: () => Promise<WebShareManagementState>;
   setWebShareViewerEnabled: (enabled: boolean) => Promise<WebShareManagementActionResult>;
   onWebShareViewerChanged: (cb: (enabled: boolean) => void) => () => void;

@@ -373,7 +373,7 @@ test("Windows TV Sharing unscaled NVDEC GPU transcode uses 3-worker zero-copy CU
   const live = require(path.join(dist, "main/gpu-live.js"));
   const video = live.liveGpuVideoPlan(live.liveVideoFromDlnaProbe(HDR_PROBE), 0, "lanczos");
   const workers = captureLiveWorkers(t, () => live.startDlnaGpuTranscode({
-    bin: "ffmpeg", probe: HDR_PROBE, video, decoder: "nvdec", maxBitrateMbps: 66, pacedCeiling: true, startSec: 2.5, outputTsOffsetSec: 602.5 }));
+    bin: "ffmpeg", probe: HDR_PROBE, video, decoder: "nvdec", maxBitrateMbps: 66, startSec: 2.5, outputTsOffsetSec: 602.5 }));
   assert.deepEqual(workers.map((w) => [w.mode, w.stdio]), [["--remux-pipe", 4], ["--nvdec", 3], ["--remux-pipe", 4]]);
   const [demux, gpu, muxer] = workers.map((w) => w.args);
   assert.equal(demux[demux.indexOf("-format_whitelist") + 1], "matroska,webm,mov,avi,asf,mpegts");
@@ -381,7 +381,7 @@ test("Windows TV Sharing unscaled NVDEC GPU transcode uses 3-worker zero-copy CU
   assert.deepEqual(gpu.slice(gpu.indexOf("-protocol_whitelist"), gpu.indexOf("-i") + 2), ["-protocol_whitelist", "pipe",
     "-format_whitelist", "matroska", "-hwaccel:v:0", "cuda", "-hwaccel_output_format:v:0", "cuda", "-i", "pipe:0"]);
   assert.deepEqual(gpu.slice(gpu.indexOf("-i") + 2, gpu.indexOf("-map_metadata")), ["-ss", "2.500", "-map", "0:v:0", "-an", "-sn",
-    "-c:v", "hevc_nvenc", "-preset", "p4", "-tune", "hq", "-rc", "vbr", "-b:v", "53M", "-maxrate", "59M", "-bufsize", "118M",
+    "-c:v", "hevc_nvenc", "-preset", "p4", "-tune", "hq", "-rc", "vbr", "-b:v", "53M", "-maxrate", "66M", "-bufsize", "132M",
     "-g", "48", "-bf", "0", "-surfaces", "8", "-rc-lookahead", "0", "-profile:v", "main10", "-tier", "high",
     "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc", "-color_range", "tv"]);
   assert.ok(!gpu.includes("-pix_fmt") && !gpu.includes("hwdownload"));

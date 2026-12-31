@@ -468,17 +468,9 @@ struct SharingPopoverView: View {
         .padding(.bottom, 4)
     }
 
-    private var sendsToTv: Bool { store.isSwitchOn(.tv) || store.isSwitchOn(.dlna) }
-
-    /// What is active inside the folded TV section. The pairing code comes first so it is never cut off.
+    /// What is active inside the folded TV section.
     private var tvSummary: String {
-        var parts: [String] = []
-        if !sendsToTv { parts.append("Off") }
-        if store.isSwitchOn(.tv) {
-            let code = store.state.pairingCode ?? ""
-            parts.append(code.isEmpty ? "TV on" : "TV on, code \(code)")
-        }
-        if store.isSwitchOn(.dlna) { parts.append("DLNA on") }
+        var parts = [store.isSwitchOn(.dlna) ? "DLNA on" : "Off"]
         if let limit = store.effectiveLimit {
             if limit.maxBitrateMbps > 0 { parts.append("\(limit.maxBitrateMbps) Mbps") }
             if limit.maxResolution > 0 { parts.append("\(limit.maxResolution)p") }
@@ -490,7 +482,7 @@ struct SharingPopoverView: View {
     private var tvSection: some View {
         VStack(alignment: .leading, spacing: 0) {
             Separator()
-            DisclosureRow(title: "TV and phone", summary: tvSummary, expanded: store.tvSettingsExpanded) {
+            DisclosureRow(title: "TV", summary: tvSummary, expanded: store.tvSettingsExpanded) {
                 withAnimation(.tabSwitch(reduceMotion: reduceMotion)) {
                     store.tvSettingsExpanded.toggle()
                 }
@@ -498,13 +490,11 @@ struct SharingPopoverView: View {
 
             if store.tvSettingsExpanded {
                 VStack(alignment: .leading, spacing: 2) {
-                    let code = store.isSwitchOn(.tv) ? (store.state.pairingCode ?? "") : ""
-                    switchRow(.tv, title: "TV app and phone remotes", hint: code.isEmpty ? "On your home network" : "Pairing code \(code)")
-                    switchRow(.dlna, title: "TV (DLNA)", hint: "For TVs without the Lumex app")
+                    switchRow(.dlna, title: "TV (DLNA)", hint: "For your TV's media player")
 
-                    if sendsToTv, let limit = store.effectiveLimit {
+                    if store.isSwitchOn(.dlna), let limit = store.effectiveLimit {
                         limitControls(limit: limit, local: isLocal)
-                    } else if sendsToTv && !isLocal {
+                    } else if store.isSwitchOn(.dlna) && !isLocal {
                         Text("To set the bitrate for TVs from here, update Lumex on the host and your sync server.")
                             .font(Theme.sub)
                             .foregroundStyle(Theme.text2)
@@ -685,7 +675,7 @@ struct SharingPopoverView: View {
                 .animation(.tabSwitch(reduceMotion: reduceMotion), value: limit.maxResolution)
             }
 
-            Text("The TV app and browsers set to Auto follow it too. \(local ? "This Mac" : "The host") converts movies above it, one at a time.")
+            Text("\(local ? "This Mac" : "The host") converts movies above it, one at a time.")
                 .font(Theme.sub)
                 .foregroundStyle(Theme.text2)
                 .fixedSize(horizontal: false, vertical: true)

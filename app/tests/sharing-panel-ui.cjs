@@ -93,7 +93,7 @@ const STREAM = { id: "s1", source: "browser", title: "Test Movie", device: "Brow
 const local = (over) => ({ computers: [], computer: "", switches: { browser: OFF, tv: OFF, dlna: OFF }, pending: [], streams: [], transfers: [], bitsPerSecond: 0, ...over });
 const hosted = (over) => local({
   computers: [{ id: "pc", name: "TEST-PC", online: true }, { id: "", name: "This Mac" }],
-  computer: "pc", host: { name: "TEST-PC", online: true }, switches: { browser: ON, tv: ON, dlna: OFF }, pairingCode: "123456",
+  computer: "pc", host: { name: "TEST-PC", online: true }, switches: { browser: ON, tv: OFF, dlna: ON },
   limit: { maxBitrateMbps: 0, maxResolution: 0 }, publicUrl: "https://example.invalid", ...over,
 });
 const settle = () => new Promise(setImmediate);
@@ -135,9 +135,9 @@ test("an online host shows browser access, streams with posters, health, and fol
     hidden("computers", "offline", "transfers", "pending", "streamsSection", "streamsHead", "browserSection", "copyLink", "settings", "settingsBody"),
     [false, true, true, true, false, false, false, false, false, true],
   );
-  assert.equal($("settingsSummary").textContent, "TV on, code 123456");
+  assert.equal($("settingsSummary").textContent, "DLNA on");
   const inside = (id, name) => $(id).querySelectorAll("[data-switch]").some((n) => n.dataset.switch === name);
-  assert.deepEqual(["browser", "tv", "dlna"].map((name) => [inside("browserSection", name), inside("settingsBody", name)]), [[true, false], [false, true], [false, true]]);
+  assert.deepEqual(["browser", "tv", "dlna"].map((name) => [inside("browserSection", name), inside("settingsBody", name)]), [[true, false], [false, false], [false, true]]);
 
   $("panel").scrollHeight = 600;
   $("settingsToggle").click();
@@ -272,7 +272,7 @@ test("a host that cannot report its limit says what to update", async () => {
   assert.deepEqual(hidden("limit", "limitMissing"), [true, false]);
   env.push(hosted());
   assert.deepEqual(hidden("limit", "limitMissing"), [false, true]);
-  assert.match($("limitNote").textContent, /browsers set to Auto/);
+  assert.match($("limitNote").textContent, /^The host converts movies above it/);
   env.push(hosted({ limit: undefined, switches: { browser: ON, tv: OFF, dlna: OFF } }));
   assert.deepEqual(hidden("limit", "limitMissing"), [true, true]);
 });
@@ -285,8 +285,8 @@ test("the other controls send their action for the computer shown", async () => 
   const take = async () => { await settle(); return env.sent.splice(0).map(([action, computer]) => { assert.equal(computer, "pc"); return action; }); };
   $("pending").children[0]._buttons[1].click();
   assert.deepEqual(await take(), [{ type: "answer-tv", ip: "192.0.2.7", decision: "remember" }]);
-  document.querySelectorAll("[data-switch]").find((n) => n.dataset.switch === "tv").click();
-  assert.deepEqual(await take(), [{ type: "switch", name: "tv", on: false }]);
+  document.querySelectorAll("[data-switch]").find((n) => n.dataset.switch === "dlna").click();
+  assert.deepEqual(await take(), [{ type: "switch", name: "dlna", on: false }]);
   $("copyLink").click();
   assert.deepEqual(await take(), [{ type: "copy-link" }]);
   assert.equal($("copyLink").textContent, "Copied");

@@ -1,4 +1,4 @@
-// FFmpeg transcode helpers shared by Web Sharing (HLS / live MPEG-TS), GPU live encoding, custom downloads and DLNA.
+// FFmpeg transcode helpers shared by Web Sharing (HLS), GPU live encoding, custom downloads and DLNA.
 import { cudaJitCacheReady, warmCudaJitCache } from "./cuda-jit-cache";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
@@ -451,15 +451,11 @@ export function liveAudioCodecArgs(probe?: LiveMediaProbe | null): string[] {
 }
 
 /** Video rate control for a DLNA transcode (bitrate cap, or constant quality without one). */
-export function liveRateArgs(maxBitrateMbps: number, encoder: LiveVideoEncoder, networkOnly = false, pacedCeiling = false): string[] {
+export function liveRateArgs(maxBitrateMbps: number, encoder: LiveVideoEncoder): string[] {
   const maxMbps = Math.max(8, Math.min(200, Math.round(maxBitrateMbps)));
   const targetMbps = Math.max(6, Math.round(maxMbps * 0.8));
-  if (networkOnly && encoder === "hevc_videotoolbox" && maxBitrateMbps > 0) return ["-b:v", `${targetMbps}M`];
-  // When the HTTP response is paced at maxMbps, reserve ~10% of the wire ceiling for audio,
-  // MPEG-TS mux overhead, and timer headroom so sustained high-complexity scenes never outrun the pacer.
-  const peakMbps = pacedCeiling ? Math.max(targetMbps, Math.floor(maxMbps * 0.9)) : maxMbps;
   return maxBitrateMbps > 0
-    ? ["-b:v", `${targetMbps}M`, "-maxrate", `${peakMbps}M`, "-bufsize", `${peakMbps * 2}M`]
+    ? ["-b:v", `${targetMbps}M`, "-maxrate", `${maxMbps}M`, "-bufsize", `${maxMbps * 2}M`]
     : encoder === "hevc_videotoolbox"
       ? ["-q:v", "65"]
       : encoder === "hevc_nvenc" ? ["-cq", "23", "-b:v", "0"] : ["-crf", "23"];
@@ -534,8 +530,6 @@ function livePipeInputArgs(startSec: number, inputOptions: string[] = [], videoM
  * Build ffmpeg CLI arguments to transcode a high-bitrate video into a TV-friendly live MPEG-TS stream.
  */
 export function buildLiveTranscodeArgs(opts: {
-  /** Use only the average VideoToolbox target when the Samsung live response is paced. */
-  networkOnly?: boolean;
   maxBitrateMbps: number;
   maxResolution?: number;
   encoder: LiveVideoEncoder;
@@ -551,7 +545,7 @@ export function buildLiveTranscodeArgs(opts: {
 }): string[] {
   const rateArgs = opts.encoder === "hevc_nvenc" && opts.maxBitrateMbps <= 0
     ? ["-crf", "23"]
-    : liveRateArgs(opts.maxBitrateMbps, opts.encoder, opts.networkOnly);
+    : liveRateArgs(opts.maxBitrateMbps, opts.encoder);
   const maxResolution = opts.maxResolution ?? 0;
   const scaling = shouldScaleLiveVideo(opts.probe, maxResolution);
   // VideoToolbox decode keeps 4K HEVC off the CPU (and out of the worker CPU-rate throttle).

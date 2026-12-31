@@ -1,10 +1,10 @@
-import { readSubtitleAppearance, renderSubtitleAppearance } from "./subtitle-appearance.js";
+import { renderSubtitleAppearance } from "./subtitle-appearance.js";
 /**
- * Lumex Web Sharing — Receiving Screen Player (GET /player).
+ * Lumex Web Sharing — player page (GET /player).
  * Plays /s/:token/hls/:movieId/master.m3u8?audio=&quality=&video= (delivery "hls" only: original files
  * are never opened in a browser; the per-stream token comes from GET /api/stream/:movieId;
- * native in Safari, vendored hls.js elsewhere), obeys SSE `command` events, renders subtitles in
- * its own overlay, and reports confirmed WebSharePlayerState via POST /api/state.
+ * native in Safari, vendored hls.js elsewhere), renders subtitles in its own overlay,
+ * and reports progress with the stream's lease (POST /api/playback).
  */
 
 import {
@@ -12,7 +12,6 @@ import {
   classifyPlaybackError,
   clearMovieInfoCache,
   clearSessionState,
-  connectEvents,
   formatClock,
   getLibrary,
   ORIGINAL_ONLY_REASON,
@@ -21,8 +20,7 @@ import {
   getSession,
   getSessionCapabilities,
   isBrowserSession,
-  onUnpaired,
-  postPlayerState,
+  onUnauthorized,
   saveTrackChoice,
   setLoginNotice,
   setRangeFill,
@@ -44,11 +42,9 @@ import { chooseVideoFormat, h264DeliveryLabel, h264ReasonText } from "/assets/vi
 import { chooseAudioFormat, canCopyDolby, dolbyCodec } from "/assets/audio-format.js";
 import {
   DEFAULT_CUSTOM_BITRATE_MBPS,
-  QUALITY_KEY,
   hlsMasterQuery,
   formatCustomQuality,
   isValidQuality,
-  loadQuality,
   mediaEnv,
   iphoneFlacFailed,
   rememberIphoneFlacFailure,
@@ -79,8 +75,7 @@ const MUTED_PATH = "M16 9l6 6m0-6-6 6";
 const FS_ENTER_PATH = "M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3";
 const FS_EXIT_PATH = "M8 3v3a2 2 0 0 1-2 2H3m18 0h-3a2 2 0 0 1-2-2V3m0 18v-3a2 2 0 0 1 2-2h3M3 16h3a2 2 0 0 1 2 2v3";
 
-const HEARTBEAT_MS = 2000;
-// WebShareQuality: "auto" follows the host's TV Sharing cap; the others are fixed per-browser choices.
+// WebShareQuality: "auto" has no bitrate cap; the others are fixed per-browser choices.
 const QUALITY_OPTIONS = [
   { value: "auto", label: "Auto", note: "Host setting" },
   { value: "original", label: "Original", note: "No re-encode" },
@@ -122,7 +117,6 @@ const state = {
   session: null,
   capabilities: getSessionCapabilities(null),
   moviesById: new Map(),
-  events: null,
   sessionExpiryTimer: null,
   sessionSeq: 0,
   movieId: null,
@@ -139,9 +133,6 @@ const state = {
   seekLoadTimer: null,
   hoveringSeek: false,
   hudTimer: null,
-  heartbeatTimer: null,
-  statePostInFlight: false,
-  statePostQueued: false,
   // Pass 2
   streamToken: null, // per-stream token for /s/:token/... URLs (current movie only)
   hls: null, // active hls.js instance (null for native HLS / original)
@@ -161,9 +152,10 @@ const state = {
   delivery: "original",
   audioTrackId: null,
   subtitleTrackId: null,
-  quality: loadQuality(),
-  customBitrateMbps: parseCustomBitrateMbps(loadQuality()) ?? DEFAULT_CUSTOM_BITRATE_MBPS,
-  customBitrateDraftMbps: parseCustomBitrateMbps(loadQuality()) ?? DEFAULT_CUSTOM_BITRATE_MBPS,
+  // Quality and subtitle choices stay in page memory only (no shared-browser persistence).
+  quality: "auto",
+  customBitrateMbps: DEFAULT_CUSTOM_BITRATE_MBPS,
+  customBitrateDraftMbps: DEFAULT_CUSTOM_BITRATE_MBPS,
   customQualityOpen: false,
   // WebShareVideoFormat for HLS: "h264" when this browser can't decode the source or show its HDR.
   videoFormat: "auto",
@@ -239,10 +231,6 @@ function notifyHost(type, detail = {}) {
   window.parent.postMessage({ ...detail, type }, window.location.origin);
 }
 
-function canPersistLocalPrefs() {
-  return Boolean(state.capabilities.persistTrackChoices);
-}
-
 /** A track the viewer picked: remember it for this movie on every Lumex player. Best effort (older hosts refuse it). */
 function rememberTrackChoice(movieId, choice) {
   if (!movieId || !state.capabilities?.rememberTracks) return;
@@ -300,7 +288,6 @@ function handleSessionExpired() {
   state.streamToken = null;
   state.lastPositionSec = 0;
   state.moviesById.clear();
-  primedToken = null;
   cancelNudge();
   endSeekLoad();
   closeMenus();
@@ -313,10 +300,6 @@ function handleSessionExpired() {
   const topTitle = $("hudTopTitle");
   if (topTitle) topTitle.textContent = "";
   $("infoRows").replaceChildren();
-  if (state.events) {
-    state.events.close();
-    state.events = null;
-  }
   state.session = null;
   state.capabilities = getSessionCapabilities(null);
   clearSessionState();
@@ -328,22 +311,6 @@ function handleSessionExpired() {
     setLoginNotice("expired");
     window.location.replace("/login");
   }
-}
-
-function redirectToPairing(err) {
-  if (state.capabilities.isBrowser || (err && err.code === "unauthenticated")) {
-    handleSessionExpired();
-    return;
-  }
-  clearExpiryTimer();
-  clearHlsPreload("expired");
-  stopMediaElement();
-  if (state.events) {
-    state.events.close();
-    state.events = null;
-  }
-  if (hostFrame) notifyHost("lumex-player-unpaired");
-  else window.location.replace("/?role=player");
 }
 
 function getFiniteDuration() {
@@ -365,83 +332,13 @@ function reportedPosition() {
   return Number.isFinite(video.currentTime) ? Math.max(0, video.currentTime) : 0;
 }
 
-function buildStatePayload() {
-  const duration = getFiniteDuration();
-  const payload = {
-    screenId: (state.session && state.session.deviceId) || "",
-    sessionSeq: state.sessionSeq,
-    status: state.status,
-    positionSec: reportedPosition(),
-    volume: Number.isFinite(video.volume) ? Math.max(0, Math.min(1, video.volume)) : 1,
-    muted: Boolean(video.muted),
-  };
-
-  if (state.movieId) {
-    payload.movieId = state.movieId;
-  }
-  if (duration !== null) {
-    payload.durationSec = duration;
-  }
-  if (state.movieId) {
-    if (state.audioTrackId) payload.audioTrackId = state.audioTrackId;
-    // null (not undefined) means "subtitles off"; undefined means unknown.
-    payload.subtitleTrackId = state.subtitleTrackId;
-  }
-  if (state.needsGesture) {
-    payload.needsGesture = true;
-  }
-  if (state.error) {
-    payload.error = state.error;
-  }
-  return payload;
-}
-
-async function flushStateReport() {
-  if (!state.session || !state.session.paired || state.session.role !== "player") return;
-  if (state.statePostInFlight) {
-    state.statePostQueued = true;
-    return;
-  }
-  state.statePostInFlight = true;
-  try {
-    await postPlayerState(buildStatePayload());
-  } catch (err) {
-    if (err && err.status === 401) {
-      return;
-    }
-  } finally {
-    state.statePostInFlight = false;
-    if (state.statePostQueued) {
-      state.statePostQueued = false;
-      flushStateReport();
-    }
-  }
-}
-
-function syncHeartbeat() {
-  if (state.status === "playing") {
-    if (state.heartbeatTimer === null) {
-      state.heartbeatTimer = window.setInterval(() => {
-        if (state.status === "playing") {
-          flushStateReport();
-        }
-      }, HEARTBEAT_MS);
-    }
-  } else if (state.heartbeatTimer !== null) {
-    window.clearInterval(state.heartbeatTimer);
-    state.heartbeatTimer = null;
-  }
-}
-
 function setStatus(nextStatus, errorMsg = null, errorTitle = "Playback error") {
   const changed = state.status !== nextStatus;
   state.status = nextStatus;
   if (changed) reportViewerState(nextStatus === "paused" || nextStatus === "ended");
   state.error = errorMsg;
   state.errorTitle = errorTitle || "Playback error";
-  syncHeartbeat();
   updatePlaybackUi();
-  flushStateReport();
   keepAwake.refresh();
   syncMediaSession();
 }
@@ -449,7 +346,7 @@ function setStatus(nextStatus, errorMsg = null, errorTitle = "Playback error") {
 // ---------- Screen wake lock + Media Session (keyboard media keys, OS media overlays) ----------
 
 // Browsers keep the screen on for playing video anyway; the wake lock also covers loading and
-// buffering. Native only: secure contexts (the HTTPS domain), no hidden-video fallback on a TV.
+// buffering. Secure contexts only (the HTTPS domain).
 const keepAwake = createKeepAwake({
   wanted: () => Boolean(state.movieId) && ["loading", "buffering", "playing"].includes(state.status),
 });
@@ -891,7 +788,7 @@ function clearHlsPreload(reason = "clear") {
   } catch {
     // Ignore store clear errors
   }
-  if (preload.streamToken && state.capabilities?.isBrowser) {
+  if (preload.streamToken) {
     const token = preload.streamToken;
     preload.streamToken = null;
     void apiFetch("/api/playback", { method: "POST", body: { token, stop: true }, keepalive: true }).catch(() => {});
@@ -1017,7 +914,6 @@ function hlsUrl(movieId, audioTrackId, quality, videoFormat, audioFormat, startS
   const base = streamUrl("hls", movieId, "/master.m3u8");
   const query = hlsMasterQuery({
     startSec,
-    isBrowser: Boolean(state.capabilities.isBrowser),
     copyDolby: state.copyDolby,
     nativeHls: isNativeHlsPreferred(video),
     audioTrackId,
@@ -1026,7 +922,7 @@ function hlsUrl(movieId, audioTrackId, quality, videoFormat, audioFormat, startS
     videoFormat,
     audioFormat,
     // Older public gateways reject unknown query keys before Safari can load the playlist.
-    videoReason: state.videoFormatReason && (!state.capabilities.isBrowser || state.session?.supportsVideoReason === true)
+    videoReason: state.videoFormatReason && state.session?.supportsVideoReason === true
       ? (state.videoProbe || state.videoFormatReason)
       : null,
   });
@@ -1165,7 +1061,7 @@ async function postViewerLease(body, keepalive = false) {
 }
 
 function reportViewerState(keepalive = false) {
-  if (!state.capabilities.isBrowser || !state.streamToken) return;
+  if (!state.streamToken) return;
   const body = viewerLease(state.streamToken, false);
   if (body.status) void postViewerLease(body, keepalive).catch(() => {});
 }
@@ -1177,7 +1073,7 @@ document.addEventListener("visibilitychange", () => {
 function releaseViewerPlayback() {
   window.clearInterval(leaseTimer);
   leaseTimer = null;
-  if (!state.capabilities.isBrowser || !state.streamToken) return;
+  if (!state.streamToken) return;
   const token = state.streamToken;
   state.streamToken = null;
   return postViewerLease(viewerLease(token, true), true).catch(() => {});
@@ -1458,7 +1354,7 @@ async function attachHlsJs(movieId, url, startSec, seq) {
     const httpErr = parseHlsHttpError(data);
     if (httpErr && httpErr.status === 401) {
       teardownHls();
-      redirectToPairing({ status: 401, code: httpErr.code || "unauthenticated" });
+      handleSessionExpired();
       return;
     }
     // Like the desktop player, Auto never steps down to a transcode on its own: it buffers instead.
@@ -1477,7 +1373,7 @@ async function attachHlsJs(movieId, url, startSec, seq) {
         return;
       }
     }
-    if (httpErr && httpErr.status === 403 && state.capabilities.isBrowser) {
+    if (httpErr && httpErr.status === 403) {
       teardownHls();
       getSession().then(() => {
         if (seq === state.sessionSeq) {
@@ -1549,30 +1445,13 @@ async function attachHlsJs(movieId, url, startSec, seq) {
  * The first stream token for a movie, requested while the player page is still loading the library
  * (see beginPlayback). Taken once, by that movie's first attach, seconds after it was issued.
  */
-let primedToken = null;
-
-function primeStart(movieId) {
-  if (!movieId) return;
-  // Cached per page: startMovie's own getMovieInfo call picks up this request.
-  getMovieInfo(movieId).catch(() => {});
-  const request = getStreamToken(movieId);
-  request.catch(() => {});
-  primedToken = { movieId, request };
-}
-
-function takePrimedToken(movieId) {
-  const primed = primedToken;
-  primedToken = null;
-  return primed && primed.movieId === movieId ? primed.request : null;
-}
-
 /** Point the <video> at the right source for the current movie/delivery/audio track. */
 async function attachSource(startSec, seq) {
   const movieId = state.movieId;
   // A browser playback keeps one admission slot across track and quality changes.
   let token = null;
   let tokenErr = null;
-  const reused = state.capabilities.isBrowser && state.streamToken;
+  const reused = state.streamToken;
   const handedToken = !reused && state.hlsPreload && state.hlsPreload.movieId === movieId && state.hlsPreload.streamToken
     ? state.hlsPreload.streamToken
     : null;
@@ -1582,18 +1461,18 @@ async function attachSource(startSec, seq) {
       ? { token: state.streamToken }
       : handedToken
         ? { token: handedToken }
-        : await (takePrimedToken(movieId) || getStreamToken(movieId));
+        : await getStreamToken(movieId);
     token = answer && typeof answer.token === "string" ? answer.token : null;
   } catch (err) {
     if (err && err.status === 401) {
-      redirectToPairing(err);
+      handleSessionExpired();
       return;
     }
     tokenErr = err;
   }
   if (seq !== state.sessionSeq || state.movieId !== movieId) {
     // Stop or a movie switch won the race: give back the slot this request just took.
-    if (token && !reused && state.capabilities.isBrowser && token !== state.streamToken) {
+    if (token && !reused && token !== state.streamToken) {
       void apiFetch("/api/playback", { method: "POST", body: { token, stop: true }, keepalive: true }).catch(() => {});
     }
     return;
@@ -1606,29 +1485,27 @@ async function attachSource(startSec, seq) {
       "Could not start the stream. The movie may no longer be shared."
     );
     if (classified.kind === "expired") {
-      redirectToPairing(tokenErr);
+      handleSessionExpired();
       return;
     }
     failPlayback(classified.message, classified.title);
     return;
   }
   state.streamToken = token;
-  if (state.capabilities.isBrowser) {
-    if (!reused) reportViewerState();
-    window.clearInterval(leaseTimer);
-    leaseTimer = window.setInterval(() => {
-      void postViewerLease(viewerLease(token, false, true)).catch((err) => {
-        if (state.streamToken !== token || err.status !== 403) return;
-        clearHlsPreload("expired");
-  stopMediaElement();
-        failPlayback("Start playback again to renew this stream.");
-      });
-    }, 12000);
-  }
+  if (!reused) reportViewerState();
+  window.clearInterval(leaseTimer);
+  leaseTimer = window.setInterval(() => {
+    void postViewerLease(viewerLease(token, false, true)).catch((err) => {
+      if (state.streamToken !== token || err.status !== 403) return;
+      clearHlsPreload("expired");
+      stopMediaElement();
+      failPlayback("Start playback again to renew this stream.");
+    });
+  }, 12000);
   teardownHls(true);
   video.removeAttribute("src");
   const env = videoFormatEnv();
-  state.copyDolby = state.capabilities.isBrowser && !state.dolbyFailed &&
+  state.copyDolby = !state.dolbyFailed &&
     state.delivery === "hls" && canCopyDolby(audioTrackById(state.audioTrackId), env);
   renderInfoPanel();
   streamStats.start({
@@ -1694,7 +1571,7 @@ async function startMovie(movieId, startSec = 0) {
   closeMenus();
   removeSubtitleTrackElement();
   renderCue(null);
-  loadSubtitleStyle(movieId);
+  loadSubtitleStyle();
 
   video.preload = "auto";
   renderMovieHeader(movieId);
@@ -1705,7 +1582,7 @@ async function startMovie(movieId, startSec = 0) {
     info = await getMovieInfo(movieId);
   } catch (err) {
     if (err && err.status === 401) {
-      redirectToPairing(err);
+      handleSessionExpired();
       return;
     }
     const classified = classifyPlaybackError(err);
@@ -1719,7 +1596,7 @@ async function startMovie(movieId, startSec = 0) {
   if (seq !== state.sessionSeq || state.movieId !== movieId) return;
 
   state.info = info;
-  applySubtitlePosition(readLocalSubtitlePosition(movieId) ?? (info && info.subtitlePosition), false);
+  applySubtitlePosition(state.localSubPos?.movieId === movieId ? state.localSubPos.pos : undefined, false);
   state.delivery = deliveryFor(movieId, info);
   if (state.delivery !== "hls") {
     // The host never sends a browser an original file: its container would reach the browser's parsers unchecked.
@@ -1765,13 +1642,6 @@ async function switchQuality(quality) {
   if (!isValidQuality(quality) || quality === state.quality) return;
   const customMbps = parseCustomBitrateMbps(quality);
   if (customMbps !== null) state.customBitrateMbps = customMbps;
-  if (canPersistLocalPrefs()) {
-    try {
-      localStorage.setItem(QUALITY_KEY, quality);
-    } catch {
-      // Storage blocked: the choice still applies to this page.
-    }
-  }
   if (!state.movieId || state.delivery !== "hls") {
     state.quality = quality;
     renderTrackMenus();
@@ -1839,7 +1709,6 @@ async function stopPlayback() {
   state.showAllAudio = false;
   state.showAllSubs = false;
   state.streamToken = null;
-  primedToken = null;
   cancelNudge();
   endSeekLoad();
   closeMenus();
@@ -1852,26 +1721,13 @@ async function stopPlayback() {
   // Let the parent reload the library after the host has stored the final resume point.
   if (finalReport) await Promise.race([finalReport, new Promise(resolve => setTimeout(resolve, 1200))]);
 
-  // Tell the host (and any remote) playback stopped before leaving, then go back to the home page.
   state.status = "ready";
-  syncHeartbeat();
-  if (state.session && state.session.paired && state.session.role === "player") {
-    try {
-      await postPlayerState(buildStatePayload());
-    } catch {
-      // The home page reconnects either way.
-    }
-  }
   goHome();
 }
 
 /** The player page only exists while a movie is on screen; otherwise this device is on the home page. */
 function goHome() {
   clearExpiryTimer();
-  if (state.events) {
-    state.events.close();
-    state.events = null;
-  }
   if (hostFrame) notifyHost("lumex-player-closed");
   else window.location.replace("/");
 }
@@ -1942,7 +1798,6 @@ function seekTo(positionSec, { fast = false } = {}) {
     video.currentTime = target;
   }
   updateTimelineUi(target);
-  flushStateReport();
 }
 
 /** Time bubble above the scrubber at targetSec (positioned over the range, not the whole row). */
@@ -2011,7 +1866,6 @@ function applyVolume(level, muted) {
     video.muted = false;
   }
   updateVolumeUi();
-  flushStateReport();
 }
 
 function toggleMute() {
@@ -2039,49 +1893,6 @@ async function togglePlayPause() {
     await attemptPlay();
   } else {
     pausePlayback();
-  }
-}
-
-async function handleCommand(cmd) {
-  if (!cmd || typeof cmd.type !== "string") return;
-  if (cmd.screenId && state.session && cmd.screenId !== state.session.deviceId) {
-    return;
-  }
-
-  switch (cmd.type) {
-    case "play":
-      await startMovie(cmd.movieId, Number(cmd.startSec) || 0);
-      break;
-    case "pause":
-      if (state.movieId) {
-        pausePlayback();
-      }
-      break;
-    case "resume":
-      if (state.movieId) {
-        if (video.ended) {
-          seekTo(0);
-        }
-        await attemptPlay();
-      }
-      break;
-    case "seek":
-      seekTo(Number(cmd.positionSec));
-      break;
-    case "volume":
-      applyVolume(Number(cmd.level), cmd.muted);
-      break;
-    case "stop":
-      await stopPlayback();
-      break;
-    case "audio":
-      await switchAudio(String(cmd.trackId || ""));
-      break;
-    case "subtitle":
-      selectSubtitle(typeof cmd.trackId === "string" ? cmd.trackId : null);
-      break;
-    default:
-      break;
   }
 }
 
@@ -2126,7 +1937,6 @@ function bindVideoEvents() {
     updateBufferedUi();
     applySubtitleTrack();
     syncSubtitlesForTime(reportedPosition());
-    flushStateReport();
     checkStartupHold();
   });
 
@@ -2169,7 +1979,6 @@ function bindVideoEvents() {
     endSeekLoad();
     updateTimelineUi();
     syncSubtitlesForTime(reportedPosition());
-    flushStateReport();
     checkStartupHold();
   });
 
@@ -2197,7 +2006,6 @@ function bindVideoEvents() {
       state.lastNonZeroVolume = video.volume;
     }
     updateVolumeUi();
-    flushStateReport();
   });
 
   // A source swap or failure ends any seek in flight (seeked will not come).
@@ -2212,36 +2020,31 @@ function bindVideoEvents() {
     if ((code === 3 || code === 4) && (fallBackFromFlac() || fallBackToH264())) return;
     state.needsGesture = false;
     const message = describeMediaError(video.error);
-    if (state.capabilities.isBrowser) {
-      const seq = state.sessionSeq;
-      getSession().then(() => {
-        if (seq === state.sessionSeq && state.movieId) {
-          failPlayback(message);
-        }
-      }).catch((err) => {
-        if (err && err.status === 401) {
-          handleSessionExpired();
-        } else if (seq === state.sessionSeq && state.movieId) {
-          const classified = classifyPlaybackError(err, "Playback error", message);
-          failPlayback(classified.message, classified.title);
-        }
-      });
-      return;
-    }
-    failPlayback(message);
+    const seq = state.sessionSeq;
+    getSession().then(() => {
+      if (seq === state.sessionSeq && state.movieId) {
+        failPlayback(message);
+      }
+    }).catch((err) => {
+      if (err && err.status === 401) {
+        handleSessionExpired();
+      } else if (seq === state.sessionSeq && state.movieId) {
+        const classified = classifyPlaybackError(err, "Playback error", message);
+        failPlayback(classified.message, classified.title);
+      }
+    });
   });
 }
 
 function bindControls() {
   setupKeyboardNav();
-  onUnpaired(redirectToPairing);
+  onUnauthorized(handleSessionExpired);
 
   // Gesture overlay: single "Play fullscreen" button
   $("playFullscreenBtn").addEventListener("click", async () => {
     state.needsGesture = false;
     await enterFullscreen();
     await attemptPlay();
-    flushStateReport();
   });
 
   $("retryBtn").addEventListener("click", () => {
@@ -2336,10 +2139,10 @@ function bindControls() {
     onCancel: () => finishSeek(false),
   });
   bindRotatedRangeTouch($("subSize"), {
-    onInput: () => applySubtitleStyle({ size: Number($("subSize").value) / 100 }, true),
+    onInput: () => applySubtitleStyle({ size: Number($("subSize").value) / 100 }),
   });
   bindRotatedRangeTouch($("subBrightness"), {
-    onInput: () => applySubtitleStyle({ brightness: Number($("subBrightness").value) / 100 }, true),
+    onInput: () => applySubtitleStyle({ brightness: Number($("subBrightness").value) / 100 }),
   });
   bindRotatedRangeTouch($("subHeight"), {
     onInput: () => applySubtitlePosition(100 - Number($("subHeight").value), true),
@@ -2547,7 +2350,6 @@ function bindControls() {
 
 // ---------- Subtitles (cues rendered in our own overlay) ----------
 
-const SUB_STYLE_KEY_PREFIX = "lumex.webshare.subtitleStyle.";
 const SUB_PAGE_RETRY_MS = 5000;
 
 function clampNumber(value, min, max, fallback) {
@@ -2877,7 +2679,7 @@ function mergePgsCues(cues) {
 async function fetchSubtitleVtt(url, signal) {
   const res = await fetch(url, { credentials: "same-origin", signal });
   if (res.status === 401) {
-    redirectToPairing({ status: 401, code: "unauthenticated" });
+    handleSessionExpired();
     return null;
   }
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -3001,7 +2803,6 @@ function selectSubtitle(trackId) {
   applySubtitleTrack();
   renderTrackMenus();
   renderInfoPanel();
-  flushStateReport();
 }
 
 function toggleSubtitlesQuick() {
@@ -3015,20 +2816,7 @@ function toggleSubtitlesQuick() {
   selectSubtitle((remembered || usable.find((t) => t.default) || usable[0]).id);
 }
 
-/** The desktop player's height for this movie (mpv sub-pos: 100 = bottom, lower raises by that % of the frame). */
-// A height picked in this browser wins over the desktop's for the same movie.
-const SUB_POS_KEY_PREFIX = "lumex.webshare.subtitlePosition.";
-
-function readLocalSubtitlePosition(movieId) {
-  if (!canPersistLocalPrefs()) return state.localSubPos?.movieId === movieId ? state.localSubPos.pos : undefined;
-  try {
-    const pos = Number(localStorage.getItem(SUB_POS_KEY_PREFIX + movieId));
-    return localStorage.getItem(SUB_POS_KEY_PREFIX + movieId) !== null && pos >= SUB_POS_MIN && pos <= SUB_POS_MAX ? pos : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
+// Subtitle height, 100 = bottom, lower raises by that % of the frame.
 function applySubtitlePosition(pos, persist) {
   const valid = Number.isFinite(pos) && pos >= SUB_POS_MIN && pos <= SUB_POS_MAX;
   const raise = valid ? Math.round(100 - pos) : 0;
@@ -3037,33 +2825,15 @@ function applySubtitlePosition(pos, persist) {
   $("subHeightOut").textContent = `${raise}%`;
   setRangeFill($("subHeight"));
   if (!persist || !state.movieId) return;
-  if (!canPersistLocalPrefs()) {
-    state.localSubPos = { movieId: state.movieId, pos: 100 - raise };
-    return;
-  }
-  try {
-    localStorage.setItem(SUB_POS_KEY_PREFIX + state.movieId, String(100 - raise));
-  } catch {
-    // Storage may be blocked; the height still applies for this session.
-  }
+  state.localSubPos = { movieId: state.movieId, pos: 100 - raise };
 }
 
-function loadSubtitleStyle(movieId) {
-  if (!canPersistLocalPrefs()) {
-    const fromHost = hostFrame && hostFrame.lumexSubtitleAppearance ? hostFrame.lumexSubtitleAppearance : null;
-    applySubtitleStyle({ size: 1, brightness: 1, color: "white", background: false, ...state.subStyle, ...fromHost }, false);
-    return;
-  }
-  let stored = null;
-  try {
-    stored = JSON.parse(localStorage.getItem(SUB_STYLE_KEY_PREFIX + movieId) || "null");
-  } catch {
-    stored = null;
-  }
-  applySubtitleStyle({ size: 1, brightness: 1, color: "white", background: false, ...stored, ...readSubtitleAppearance() }, false);
+function loadSubtitleStyle() {
+  const fromHost = hostFrame && hostFrame.lumexSubtitleAppearance ? hostFrame.lumexSubtitleAppearance : null;
+  applySubtitleStyle({ size: 1, brightness: 1, color: "white", background: false, ...state.subStyle, ...fromHost });
 }
 
-function applySubtitleStyle(next, persist) {
+function applySubtitleStyle(next) {
   const size = clampNumber(next && next.size, SUB_SIZE_MIN, SUB_SIZE_MAX, state.subStyle.size);
   const brightness = clampNumber(next && next.brightness, SUB_BRIGHTNESS_MIN, SUB_BRIGHTNESS_MAX, state.subStyle.brightness);
   const color = (next?.color ?? state.subStyle.color) === "yellow" ? "yellow" : "white";
@@ -3081,13 +2851,6 @@ function applySubtitleStyle(next, persist) {
   $("subBrightness").value = String(Math.round(brightness * 100));
   $("subBrightnessOut").textContent = `${Math.round(brightness * 100)}%`;
   setRangeFill($("subBrightness"));
-  if (persist && state.movieId && canPersistLocalPrefs()) {
-    try {
-      localStorage.setItem(SUB_STYLE_KEY_PREFIX + state.movieId, JSON.stringify({ size, brightness }));
-    } catch {
-      // Storage may be blocked; the style still applies for this session.
-    }
-  }
 }
 
 // ---------- Audio / subtitle menus and playback information ----------
@@ -3449,7 +3212,7 @@ function liveInfoRows() {
 
 /** The selected track as the info panel should describe it: "→ FLAC" while lossless is in use. */
 function deliveredAudioTrack(track) {
-  if (state.capabilities.isBrowser && state.delivery === "hls" && dolbyCodec(track) && !state.copyDolby) {
+  if (state.delivery === "hls" && dolbyCodec(track) && !state.copyDolby) {
     return { ...track, delivered: "aac" };
   }
   if (!track || state.delivery !== "hls" || state.audioFormat !== "flac") return track;
@@ -3660,11 +3423,11 @@ function bindTrackControls() {
   const subSize = $("subSize");
   if (subSize) {
     subSize.addEventListener("input", () => {
-      applySubtitleStyle({ size: Number(subSize.value) / 100 }, true);
+      applySubtitleStyle({ size: Number(subSize.value) / 100 });
     });
   }
   $("subBrightness").addEventListener("input", () => {
-    applySubtitleStyle({ brightness: Number($("subBrightness").value) / 100 }, true);
+    applySubtitleStyle({ brightness: Number($("subBrightness").value) / 100 });
   });
   $("subHeight").addEventListener("input", () => {
     applySubtitlePosition(100 - Number($("subHeight").value), true);
@@ -3719,8 +3482,8 @@ async function init() {
       $("errorOverlay").hidden = false;
       return;
     }
-    showToast("Could not connect to the Lumex host.", "error");
-    redirectToPairing(err);
+    if (hostFrame) handleSessionExpired();
+    else window.location.replace("/");
     return;
   }
 
@@ -3728,24 +3491,14 @@ async function init() {
   state.capabilities = caps;
 
   if (!caps.authenticated) {
-    redirectToPairing();
+    handleSessionExpired();
     return;
   }
-
-  if (caps.isBrowser) {
-    // Viewer sessions keep quality and track choices in page memory only.
-    state.quality = "auto";
-    if (!caps.canPlay) {
-      hideBootSpinner();
-      $("roleMismatchView").hidden = false;
-      return;
-    }
-    scheduleExpiryCheck(session);
-  } else if (session.role !== "player") {
-    hideBootSpinner();
-    $("roleMismatchView").hidden = false;
+  if (!caps.canPlay) {
+    goHome();
     return;
   }
+  scheduleExpiryCheck(session);
 
   const query = new URLSearchParams(window.location.search);
   if (hostFrame && query.get("standby") === "1") {
@@ -3784,9 +3537,6 @@ function unlockInlinePlayback() {
 
 async function beginPlayback(session, initialMovieId, initialStartSec) {
   state.session = session;
-  // Start the authorized movie-info and token requests before any metadata lookup.
-  if (!state.capabilities?.isBrowser) primeStart(initialMovieId);
-
   const initialMovie = hostFrame?.lumexInitialMovie;
   if (initialMovie && initialMovie.id === initialMovieId) {
     state.moviesById.set(initialMovieId, initialMovie);
@@ -3798,22 +3548,10 @@ async function beginPlayback(session, initialMovieId, initialStartSec) {
       }
     } catch (err) {
       if (err && err.status === 401) {
-        redirectToPairing(err);
+        handleSessionExpired();
         return;
       }
     }
-  }
-
-  if (session && session.paired && session.role === "player") {
-    state.events = connectEvents({
-      onCommand: (cmd) => {
-        handleCommand(cmd);
-      },
-      onRevoked: () => {
-        showToast("This screen was disconnected by the host.", "error");
-        redirectToPairing();
-      },
-    });
   }
 
   updateVolumeUi();

@@ -19,7 +19,6 @@ const DELIVERY = {
 function init({ $, lumex, el, setArt, formatRate, formatClock, isOff, onChange }) {
   const services = [
     { name: "browser", title: "Browser access", prefix: "browserElsewhere", localBody: "webShareLocalBody", localPill: "webShareViewerStatusPill" },
-    { name: "tv", title: "TV access", prefix: "tvElsewhere", localBody: "tvLocalBody", localPill: "sharingLocalStatusPill" },
     { name: "dlna", title: "DLNA", prefix: "dlnaElsewhere", localBody: "dlnaLocalBody", localPill: "sharingDlnaStatus" },
   ].filter((s) => $(s.prefix)).map((s) => ({ ...s, shown: false, localOpen: false, sig: "" }));
   let hosts = [];

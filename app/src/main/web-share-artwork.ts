@@ -15,8 +15,6 @@ export interface SharedArtworkSource<T> {
   lookup(entry: T): Promise<unknown>;
   downloadArt(entries: T[]): Promise<void>;
   downloadPosters(entries: T[]): Promise<void>;
-  /** A movie that had no metadata now has some. */
-  onFound(): void;
 }
 
 async function fillOnce<T>(source: SharedArtworkSource<T>): Promise<void> {
@@ -36,7 +34,6 @@ async function fillOnce<T>(source: SharedArtworkSource<T>): Promise<void> {
     // Posters last: a movie page reloads its details when the poster appears, so the rest must be ready.
     await source.downloadArt(queue);
     await source.downloadPosters(queue);
-    if (source.isActive() && queue.some((entry) => !source.needsLookup(entry))) source.onFound();
   }
   await downloads;
 }

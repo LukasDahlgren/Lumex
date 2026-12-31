@@ -23,12 +23,11 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { PassThrough, Readable } from "node:stream";
+import type { Readable } from "node:stream";
 import type { WebShareMovieInfo, WebShareQuality } from "../shared/web-share-protocol";
-import { findFfmpeg, findFfprobe, isDevPlayback } from "./config";
+import { findFfmpeg, findFfprobe } from "./config";
 import { diagnosticLog } from "./diagnostic-log";
-import { codecNameFromLabel } from "./web-share-track-memory";
-import { DLNA_IMAGE_SUBTITLE_DECODERS, liveBurnInCodecs, buildLiveRemuxSeekArgs, buildLiveTranscodeArgs, detectLiveVideoEncoder, type LiveMediaProbe, type LiveVideoEncoder } from "./live-transcode";
+import { detectLiveVideoEncoder, type LiveVideoEncoder } from "./live-transcode";
 import { HEADER_BYTES, assertVideoHeader } from "./media-safety";
 import {
   isNvdecStartupError,
@@ -37,10 +36,8 @@ import {
   type NvdecSource,
   type VideoHwDecode,
 } from "./nvdec";
-import { REMUX_ALLOCATION_ARGS } from "./remux-input";
 import {
   LiveGpuTranscode,
-  startDlnaGpuTranscode,
   liveGpuVideoPlan,
   liveCudaScale,
   prewarmLiveGpu,
@@ -54,7 +51,7 @@ import {
 import { canEncodeRawNvenc } from "./gpu-encode";
 import { detectToneMapSupport, hdrTransferOf, hdrToSdrFilters } from "./hdr-tonemap";
 import { detectFlacSupport } from "./flac-support";
-import type { HlsPrewarmParams, WebShareStreaming, WebShareStreamCall, WebShareStreamResult } from "./web-share";
+import type { WebShareViewerStreamCall, WebShareViewerStreaming, WebShareViewerStreamResult } from "./web-share-viewer";
 import {
   buildMoviePlan,
   classifyWebShareMovie,
@@ -146,9 +143,9 @@ export interface WebShareSource {
   };
 }
 
-export interface WebShareQualityCap {
-  maxBitrateMbps?: number;
-  maxResolution?: 0 | 720 | 1080;
+interface WebShareQualityCap {
+  maxBitrateMbps: number;
+  maxResolution: 0 | 720 | 1080;
 }
 
 /** A text subtitle file next to the movie (e.g. `Movie.en.srt` in the same Drive folder). */
@@ -170,8 +167,6 @@ export interface WebShareHlsOptions {
   /** Override how workers start (tests). Defaults to the media sandbox (launchRemuxTool, or the
    * `--nvdec` worker when `nvdec` is set for an NVDEC segment transcode). */
   launch?(bin: string, args: string[], kind: "probe" | "segment" | "subtitle", nvdec?: boolean): WorkerLaunch;
-  /** Optional quality cap (reused from TV Sharing's maxBitrateMbps / maxResolution settings). */
-  getQualityCap?(): WebShareQualityCap;
   /** Optional sidecar `.srt` files for a movie (works for local and cloud/Drive movies). */
   listSidecarSubtitles?(movieId: string): Promise<WebShareSidecarSubtitle[]>;
   /** Override encoder detection (tests). Defaults to detectLiveVideoEncoder. */
@@ -190,7 +185,7 @@ export interface WebShareHlsOptions {
    * playback worker pool.
    */
   maxShortWorkers?: number;
-  /** Override how long an unclaimed browser HLS prewarm lives (tests). Defaults to the TV prewarm TTL. */
+  /** Override how long an unclaimed browser HLS prewarm lives (tests). Defaults to PREWARM_TTL_MS. */
   prewarmTtlMs?: number;
 }
 
@@ -204,7 +199,7 @@ const INIT_INPUT_BYTES = 8 * 1024 * 1024;
 const MAX_INIT_BYTES = 4 * 1024 * 1024;
 
 const SUBTITLE_TIMEOUT_MS = 10 * 60_000;
-/** Length of one paged subtitle request for a remote Matroska track (the TV app reads it from movie info). */
+/** Length of one paged subtitle request for a remote Matroska track (clients read it from movie info). */
 const SUBTITLE_PAGE_SEC = 30;
 /** Pages the host extracts ahead of a requested one (after the foreground page settles). */
 const SUBTITLE_PAGES_AHEAD = 1;
@@ -214,10 +209,8 @@ const SUBTITLE_READ_CONCURRENCY = 4;
 const MOVIE_CACHE_ENTRIES = 8;
 const DEFAULT_MAX_WORKERS = 4;
 const DEFAULT_MAX_WORKERS_PER_MOVIE = 2;
-/** Pre-warmed live MPEG-TS head buffer (~2-4 s of capped HEVC); backpressure pauses FFmpeg once full. */
-const PREWARM_LIVE_BUFFER_BYTES = 4 * 1024 * 1024;
-/** Abandon an unclaimed pre-warmed live worker after this long so idle movie pages never leak FFmpeg. */
-const PREWARM_LIVE_TTL_MS = 25_000;
+/** Abandon an unclaimed prewarm after this long so a player that left never leaks FFmpeg. */
+const PREWARM_TTL_MS = 25_000;
 /** How long a detail-page preload's handed-off pipeline waits for the same viewer's Play. */
 export const HANDOFF_IDLE_MS = 60_000;
 /** An unclaimed browser HLS prewarm buffers its start segment plus this many more, then backpressures. */
@@ -231,7 +224,7 @@ const SIDECAR_ID_RE = /^sc\d{1,2}$/;
 const MAX_SIDECAR_TRACKS = 32;
 /** Raw SRT accepted from a sidecar before conversion (WebVTT output is capped at MAX_SUBTITLE_BYTES). */
 const MAX_SIDECAR_SRT_CHARS = 8 * 1024 * 1024;
-/** Browser-selected quality presets (`?quality=`); "auto" follows the host's TV Sharing cap. */
+/** Browser-selected quality presets (`?quality=`); "auto" and "original" have no cap. */
 const QUALITY_PRESETS: Record<"1080p" | "720p", { maxResolution: 720 | 1080; maxBitrateMbps: number }> = {
   "1080p": { maxResolution: 1080, maxBitrateMbps: 15 },
   "720p": { maxResolution: 720, maxBitrateMbps: 8 },
@@ -352,16 +345,17 @@ class PrioritySemaphore {
   }
 }
 
-export type HlsCallOptions = WebShareStreamCall;
+export type HlsCallOptions = WebShareViewerStreamCall;
 
-export interface LivePrewarmParams {
-  start?: number;
-  audio?: string;
-  subtitle?: string;
-  quality?: WebShareQuality;
+/** The master playlist choices whose pipeline startHlsPrewarm starts early. */
+interface HlsPrewarmParams extends StreamChoice {
+  start: number;
+  /** Track id; empty = the default track. */
+  audio: string;
+  preferAac: boolean;
 }
 
-/** A browser movie page's speculative HLS warm-up (see WebShareHls.prewarmHls). */
+/** A pipeline started for a master playlist, before its first segment request. */
 interface PrewarmedHls {
   client: string;
   movieId: string;
@@ -387,42 +381,23 @@ interface WebTiming {
   earlyLogged?: boolean;
 }
 
-interface PrewarmedLive {
-  maxMbps?: number;
-  quality: WebShareQuality;
-  movieId: string;
-  audio: string;
-  subtitle: string;
-  start: number;
-  snappedStart?: number;
-  client?: string;
-  abort: AbortController;
-  output?: PassThrough;
-  ready: Promise<{ output: PassThrough; startSec: number; paced: boolean } | null>;
-  ttl: NodeJS.Timeout;
-  taken: boolean;
-}
-
-// AVPlay can lose sound while the picture continues. Avoid offering Dolby passthrough
+// Native players can lose sound while the picture continues. Avoid offering Dolby passthrough
 // alongside AAC at the same bandwidth. Keep native AAC copied and the cached plan intact.
-function hlsAudioTrack(track: AudioPlan, call: HlsCallOptions): AudioPlan {
-  return call.preferAac && track.variants.includes("aac") && track.variants.includes("copy")
+function hlsAudioTrack(track: AudioPlan, preferAac: boolean): AudioPlan {
+  return preferAac && track.variants.includes("aac") && track.variants.includes("copy")
     ? { ...track, variants: ["aac"], delivered: "aac" }
     : track;
 }
 
 /**
  * The media side of Web Sharing: movie info, HLS playlists/segments and WebVTT subtitles.
- * web-share.ts calls it through the WebShareStreaming interface and stays free of FFmpeg details.
+ * The viewer server calls it through WebShareViewerStreaming and stays free of FFmpeg details.
  */
-export class WebShareHls implements WebShareStreaming {
+export class WebShareHls implements WebShareViewerStreaming {
   private readonly movies = new Map<string, MovieEntry>();
   private readonly global: Semaphore;
   private readonly short: Semaphore | null;
   private readonly perMovie = new Map<string, Semaphore>();
-  private readonly liveStreams = new Set<PassThrough>();
-  private readonly activeClientLive = new Map<string, AbortController>();
-  private prewarmedLive: PrewarmedLive | null = null;
   private readonly prewarmedHls = new Map<string, PrewarmedHls>();
   private readonly webTimings = new Map<string, WebTiming>();
   private readonly sessions = new Set<ContinuousHlsSession>();
@@ -449,12 +424,8 @@ export class WebShareHls implements WebShareStreaming {
 
   /** Cancel all work and drop caches (sharing stopped). The instance stays usable. */
   close(): void {
-    this.cancelPrewarmLive();
     for (const pw of [...this.prewarmedHls.values()]) this.discardHlsPrewarm(pw, "closed");
     this.webTimings.clear();
-    for (const abort of [...this.activeClientLive.values()]) abort.abort();
-    this.activeClientLive.clear();
-    for (const stream of this.liveStreams) stream.destroy();
     for (const s of [...this.sessions]) this.dropSession(s);
     for (const entry of this.movies.values()) {
       entry.closed = true;
@@ -467,28 +438,12 @@ export class WebShareHls implements WebShareStreaming {
     this.subLookahead.clear();
   }
 
-  private cancelClientLive(client: string): void {
-    const prev = this.activeClientLive.get(client);
-    if (!prev) return;
-    this.activeClientLive.delete(client);
-    prev.abort();
-  }
-
   /** Classification from a completed probe, for the library listing (undefined until probed). */
   cachedClassification(movieId: string): WebShareClassification | undefined {
     return this.classifications.get(movieId);
   }
 
-  // ----- public API used by web-share.ts -----
-
-  /** True when this quality ("auto" = the TV Sharing cap) converts the movie, so its original file must not be served. */
-  async overQualityCap(movieId: string, quality: WebShareQuality = "auto"): Promise<boolean> {
-    const source = await this.opts.openSource(movieId);
-    if (!source) return false;
-    const plan = await this.entry(movieId, source).plan.join();
-    const delivery = plan.classification.delivery ?? (plan.container === "MP4" || plan.container === "M4V" ? "original" : "hls");
-    return plan.classification.playable && delivery === "hls" && this.activeCapDecision(plan, quality) !== null;
-  }
+  // ----- public API used by the viewer server -----
 
   async movieInfo(movieId: string, call: HlsCallOptions = {}): Promise<WebShareMovieInfo | null> {
     const source = await this.opts.openSource(movieId);
@@ -520,20 +475,15 @@ export class WebShareHls implements WebShareStreaming {
   private async inspectMovie(movieId: string, source: WebShareSource, call: HlsCallOptions, read?: InspectionRead): Promise<WebShareMovieInfo> {
     const entry = this.entry(movieId, source, read);
     const plan = await entry.plan.join(call.signal);
-    const quality = call.quality ?? "auto";
     const sidecars = await this.sidecars(movieId);
     const { text: readable, pgs: readablePgs } = await this.readableSubtitleOrdinals(entry, source, plan, call.signal, read);
     call.signal?.throwIfAborted();
     const delivery = plan.classification.delivery ?? (plan.container === "MP4" || plan.container === "M4V" ? "original" : "hls");
     const flac = delivery === "hls" && plan.audio.some((a) => a.lossless) && await this.flacSupported();
-    const audio = delivery === "hls" && call.preferAac ? plan.audio.map(track => hlsAudioTrack(track, call)) : plan.audio;
-    const burnable = delivery === "hls" && plan.video?.width && plan.video.height && this.activeCapDecision(plan, quality)
-      && plan.subtitles.some(t => DLNA_IMAGE_SUBTITLE_DECODERS[t.codec])
-      ? await liveBurnInCodecs(this.ffmpeg()) : undefined;
     const info: WebShareMovieInfo = {
       movieId,
       delivery,
-      audioTracks: audio.map(({ id, label, language, default: def, codec, channels, delivered, lossless }) => ({
+      audioTracks: plan.audio.map(({ id, label, language, default: def, codec, channels, delivered, lossless }) => ({
         id, label, codec, delivered,
         ...(language ? { language } : {}),
         ...(def ? { default: true } : {}),
@@ -541,13 +491,12 @@ export class WebShareHls implements WebShareStreaming {
         ...(lossless && flac ? { lossless: true } : {}),
       })),
       subtitleTracks: [
-        ...plan.subtitles.map(({ id, label, language, default: def, forced, available, ordinal, codec }) => {
+        ...plan.subtitles.map(({ id, label, language, default: def, forced, available, ordinal }) => {
           const isPgsOverlay = readablePgs.has(ordinal);
           const isPagedText = !source.local && readable.has(ordinal);
           return {
             id, label, available: available || readable.has(ordinal),
             ...(isPgsOverlay ? { pgsOverlay: true } : {}),
-            ...(burnable?.has(codec) ? { burnIn: true } : {}),
             ...(isPgsOverlay || isPagedText ? { pageSeconds: SUBTITLE_PAGE_SEC } : {}),
             ...(language ? { language } : {}),
             ...(def ? { default: true } : {}),
@@ -561,7 +510,7 @@ export class WebShareHls implements WebShareStreaming {
           ...(forced ? { forced: true } : {}),
         })),
       ],
-      playback: playbackInfoFor({ ...plan, audio }, undefined, { flac }),
+      playback: playbackInfoFor(plan, undefined, { flac }),
     };
     if (plan.video && delivery === "hls") {
       const v = plan.video;
@@ -575,20 +524,6 @@ export class WebShareHls implements WebShareStreaming {
       };
     }
     if (plan.classification.playable && delivery === "hls") {
-      const cap = this.activeCapDecision(plan, quality);
-      if (cap) {
-        const parts: string[] = [];
-        if (cap.scale && cap.maxResolution > 0) parts.push(`${cap.maxResolution}p`);
-        if (cap.overBitrate && cap.configuredBitrateMbps > 0) parts.push(`${Math.round(cap.configuredBitrateMbps)} Mbps`);
-        info.playback.mode = "transcoded";
-        info.playback.deliveredVideoCodec = "HEVC";
-        if (parts.length) info.playback.reason = `Capped to ${parts.join(" · ")}`;
-        else delete info.playback.reason;
-        info.playback.capped = {
-          maxBitrateMbps: Math.round(cap.configuredBitrateMbps),
-          ...(cap.scale && cap.maxResolution > 0 ? { maxResolution: cap.maxResolution } : {}),
-        };
-      }
       try {
         await this.layout(entry, source, plan, call.signal, movieId, read);
       } catch (err) {
@@ -600,156 +535,21 @@ export class WebShareHls implements WebShareStreaming {
     return info;
   }
 
-  /** Cancel a speculative pre-warmed live MPEG-TS worker (e.g. when leaving the TV movie page). */
-  cancelPrewarmLive(movieId?: string, client?: string): void {
-    const pw = this.prewarmedLive;
-    if (!pw || pw.taken) return;
-    if (movieId !== undefined && pw.movieId !== movieId) return;
-    if (client !== undefined && pw.client && pw.client !== client) return;
-    clearTimeout(pw.ttl);
-    this.prewarmedLive = null;
-    pw.abort.abort();
-    if (pw.output && !pw.output.destroyed) pw.output.destroy();
-  }
-
   /**
-   * Speculatively start the capped MPEG-TS worker for a TV movie page so Play immediately bursts
-   * already-encoded bytes from RAM instead of waiting for FFmpeg + first-GOP hardware encoding.
-   */
-  prewarmLive(movieId: string, params: LivePrewarmParams, client?: string): void {
-    if (this.liveStreams.size > 0 || this.activeClientLive.size > 0 || [...this.sessions].some((s) => !s.isPrewarm)) return;
-    const start = typeof params.start === "number" && Number.isFinite(params.start) && params.start >= 0 && params.start <= 86400
-      ? params.start
-      : 0;
-    const audio = typeof params.audio === "string" ? params.audio : "";
-    const subtitle = typeof params.subtitle === "string" ? params.subtitle : "";
-    const quality = params.quality ?? "auto";
-    const maxMbps = this.qualityCap(quality)?.maxBitrateMbps;
-    const existing = this.prewarmedLive;
-    const existingMatchesStart = existing
-      ? Math.abs(existing.start - start) <= 0.5 ||
-        (existing.snappedStart !== undefined && Math.abs(existing.snappedStart - start) <= 0.5)
-      : false;
-    if (
-      existing &&
-      !existing.taken &&
-      existing.maxMbps === maxMbps &&
-      existing.quality === quality &&
-      existing.movieId === movieId &&
-      existing.audio === audio &&
-      existing.subtitle === subtitle &&
-      existingMatchesStart &&
-      (!existing.output || (!existing.output.destroyed && !existing.output.writableEnded))
-    ) {
-      clearTimeout(existing.ttl);
-      existing.ttl = setTimeout(() => {
-        if (this.prewarmedLive === existing) this.cancelPrewarmLive();
-      }, PREWARM_LIVE_TTL_MS);
-      existing.ttl.unref?.();
-      return;
-    }
-    this.cancelPrewarmLive();
-
-    const abort = new AbortController();
-    const pw: PrewarmedLive = {
-      maxMbps,
-      quality,
-      movieId,
-      audio,
-      subtitle,
-      start,
-      client,
-      abort,
-      taken: false,
-      ready: Promise.resolve(null),
-      ttl: setTimeout(() => {
-        if (this.prewarmedLive === pw) this.cancelPrewarmLive();
-      }, PREWARM_LIVE_TTL_MS),
-    };
-    pw.ttl.unref?.();
-    this.prewarmedLive = pw;
-
-    const query = new URLSearchParams();
-    query.set("start", start.toFixed(3));
-    if (audio) query.set("audio", audio);
-    if (subtitle) query.set("subtitle", subtitle);
-    if (quality !== "auto") query.set("quality", quality);
-
-    pw.ready = this.spawnLiveStream(movieId, query, { signal: abort.signal, client }, {
-      highWaterMark: PREWARM_LIVE_BUFFER_BYTES,
-      trackAsActive: false,
-      onStartSec: (startSec) => { pw.snappedStart = startSec; },
-    })
-      .then((spawned) => {
-        if (!spawned || abort.signal.aborted) {
-          if (spawned) spawned.output.destroy();
-          if (this.prewarmedLive === pw) {
-            clearTimeout(pw.ttl);
-            this.prewarmedLive = null;
-          }
-          return null;
-        }
-        pw.output = spawned.output;
-        pw.snappedStart = spawned.startSec;
-        if (pw.taken) return spawned;
-        spawned.output.once("close", () => {
-          if (this.prewarmedLive === pw && !pw.taken) {
-            clearTimeout(pw.ttl);
-            this.prewarmedLive = null;
-          }
-        });
-        return spawned;
-      })
-      .catch(() => {
-        if (this.prewarmedLive === pw) {
-          clearTimeout(pw.ttl);
-          this.prewarmedLive = null;
-        }
-        return null;
-      });
-  }
-
-  /**
-   * Browser movie page (`POST /api/prefetch { reason: "page", hls }`): warm what Play will need.
-   * Always the probe, Matroska index, init segment and codec string (cheap: what the master
-   * playlist needs). When the movie is transcoded (quality cap or `?video=h264`), also start the
-   * continuous HLS pipeline at the segment holding `start`, buffering at most
-   * 1 + PREWARM_HLS_SEGMENTS segments. A matching segment request claims it; anything else, the TTL
-   * or a cancel discards it. Never on hover: each pipeline is a full FFmpeg (4 sandboxed workers
-   * for Windows NVENC).
-   */
-  prewarmHls(movieId: string, params: HlsPrewarmParams, client: string | undefined, reason: "page" | "hover" = "page"): void {
-    if (reason === "page" && client) this.startHlsPrewarm(movieId, params, client, false);
-  }
-
-  /**
-   * `fromMaster`: the player asked for a transcoded master playlist and will read the segment at
+   * The player asked for a transcoded master playlist and will read the segment at
    * `start` next. The playlist needs the init segment, so start that pipeline now and take the init
    * from it, rather than run one encoder for the init and then a second one for the segment. This
    * also covers a quality switch, where the client still has a pipeline for the previous quality.
    */
-  private startHlsPrewarm(movieId: string, params: HlsPrewarmParams, client: string, fromMaster: boolean): PrewarmedHls | undefined {
-    const start = typeof params.start === "number" && Number.isFinite(params.start) && params.start >= 0 && params.start <= 86400
-      ? params.start
-      : 0;
-    const quality = parseQuality(params.quality ?? null);
-    const video = parseVideoFormat(params.video ?? null);
-    const sound = parseAudioFormat(params.sound ?? null);
-    const audio = typeof params.audio === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(params.audio) ? params.audio : "";
-    if (!quality || !video || !sound) return;
-    const signature = JSON.stringify([movieId, start, audio, quality, video, sound, params.preferAac === true]);
+  private startHlsPrewarm(movieId: string, params: HlsPrewarmParams, client: string): PrewarmedHls {
+    const { start, audio, quality, video, sound, preferAac } = params;
+    const signature = JSON.stringify([movieId, start, audio, quality, video, sound, preferAac]);
     const existing = this.prewarmedHls.get(client);
     if (existing && existing.signature === signature && (!existing.session || existing.session.isPrewarm)) {
       this.armHlsPrewarmTtl(existing);
       return existing;
     }
     if (existing) this.discardHlsPrewarm(existing, "replaced");
-    // This client is (or just was) playing the movie: its session serves Play, idle ones expire on their own.
-    const playing = [...this.sessions].some((s) => s.client === client && !s.isPrewarm && s.movieId === movieId);
-    if ((playing && !fromMaster) || this.activeClientLive.has(client)) {
-      webHlsLog(`prewarm-skip movie=${movieId} reason=playing`);
-      return;
-    }
     while (this.prewarmedHls.size >= MAX_HLS_PREWARMS) {
       const oldest = this.prewarmedHls.values().next().value as PrewarmedHls;
       this.discardHlsPrewarm(oldest, "evicted");
@@ -766,10 +566,10 @@ export class WebShareHls implements WebShareStreaming {
     };
     this.prewarmedHls.set(client, pw);
     this.armHlsPrewarmTtl(pw);
-    webHlsLog(`prewarm-start movie=${movieId} start=${start.toFixed(1)}s quality=${quality} video=${video}${fromMaster ? " via=master" : ""}`);
+    webHlsLog(`prewarm-start movie=${movieId} start=${start.toFixed(1)}s quality=${quality} video=${video}`);
     let markReady!: () => void;
     pw.ready = new Promise<void>((resolve) => { markReady = resolve; });
-    void this.runHlsPrewarm(pw, start, audio, { quality, video, sound }, params.preferAac === true, markReady, fromMaster)
+    void this.runHlsPrewarm(pw, start, audio, { quality, video, sound }, preferAac, markReady)
       .catch((err) => {
         if (this.prewarmedHls.get(client) !== pw) return;
         const name = (err as Error | null)?.name;
@@ -779,13 +579,10 @@ export class WebShareHls implements WebShareStreaming {
     return pw;
   }
 
-  /** `POST /api/prefetch { cancel: true }`: drop this client's unclaimed HLS prewarm (optionally only for movieId). */
-  cancelPrewarmHls(movieId?: string, client?: string): void {
-    for (const pw of [...this.prewarmedHls.values()]) {
-      if (movieId !== undefined && pw.movieId !== movieId) continue;
-      if (client !== undefined && pw.client !== client) continue;
-      this.discardHlsPrewarm(pw, "cancel");
-    }
+  /** Drop this client's unclaimed HLS prewarm. */
+  private cancelPrewarmHls(client: string): void {
+    const pw = this.prewarmedHls.get(client);
+    if (pw) this.discardHlsPrewarm(pw, "cancel");
   }
 
   /**
@@ -797,9 +594,7 @@ export class WebShareHls implements WebShareStreaming {
    */
   handOffClient(client: string, owner: string): void {
     if (!client || !owner) return this.cancelClient(client);
-    this.cancelClientLive(client);
-    this.cancelPrewarmHls(undefined, client);
-    if (this.prewarmedLive?.client === client) this.cancelPrewarmLive(undefined, client);
+    this.cancelPrewarmHls(client);
     for (const session of [...this.sessions]) {
       if (session.client !== client) continue;
       if (session.isPrewarm || session.requestedSegments > HANDOFF_MAX_SEGMENTS) this.dropSession(session, "cancel");
@@ -808,15 +603,12 @@ export class WebShareHls implements WebShareStreaming {
   }
 
   /**
-   * Stop all work started for one client (public playbacks use their playbackId): live streams,
-   * HLS prewarms and continuous sessions. For release and revocation, so FFmpeg does not outlive
+   * Stop all work started for one client (public playbacks use their playbackId): HLS prewarms and continuous sessions. For release and revocation, so FFmpeg does not outlive
    * the playback until the idle timeout.
    */
   cancelClient(client: string): void {
     if (!client) return;
-    this.cancelClientLive(client);
-    this.cancelPrewarmHls(undefined, client);
-    if (this.prewarmedLive?.client === client) this.cancelPrewarmLive(undefined, client);
+    this.cancelPrewarmHls(client);
     for (const session of [...this.sessions]) if (session.client === client) this.dropSession(session, "cancel");
   }
 
@@ -845,7 +637,7 @@ export class WebShareHls implements WebShareStreaming {
     if (pw.ttl) clearTimeout(pw.ttl);
     pw.ttl = setTimeout(() => {
       if (this.prewarmedHls.get(pw.client) === pw) this.discardHlsPrewarm(pw, "ttl");
-    }, this.opts.prewarmTtlMs ?? PREWARM_LIVE_TTL_MS);
+    }, this.opts.prewarmTtlMs ?? PREWARM_TTL_MS);
     pw.ttl.unref?.();
   }
 
@@ -856,7 +648,6 @@ export class WebShareHls implements WebShareStreaming {
     choice: StreamChoice,
     preferAac: boolean,
     markReady: () => void,
-    fromMaster = false,
   ): Promise<void> {
     const signal = pw.abort.signal;
     const { movieId, client } = pw;
@@ -870,20 +661,11 @@ export class WebShareHls implements WebShareStreaming {
     }
     const found = audio ? plan.audio.find((a) => a.id === audio) : plan.audio.find((a) => a.default) ?? plan.audio[0];
     if (audio && !found) return this.discardHlsPrewarm(pw, "audio");
-    const track = found && hlsAudioTrack(found, { preferAac });
+    const track = found && hlsAudioTrack(found, preferAac);
     const layout = await this.layout(entry, source, plan, signal, movieId);
     const tc = await this.resolveTranscode(entry, plan, choice);
     signal.throwIfAborted();
-    if (!tc) {
-      // Stream copy: segments cost little to start, so warming the master is the whole job.
-      markReady();
-      await this.masterPlaylist(entry, source, plan, track, choice, signal, movieId);
-      if (this.prewarmedHls.get(client) === pw) {
-        webHlsLog(`prewarm-ready movie=${movieId} mode=copy ms=${Math.round(performance.now() - pw.startedAt)}`);
-        this.discardHlsPrewarm(pw, "done", undefined, true);
-      }
-      return;
-    }
+    if (!tc) return this.discardHlsPrewarm(pw, "copy", undefined, true); // Stream copies start fast enough.
     const modes = await this.variantModes(track, choice);
     const variant = firstVariant(track, modes);
     const seg = layout.segments.reduce((prev, next) => next.start <= start ? next : prev);
@@ -895,19 +677,17 @@ export class WebShareHls implements WebShareStreaming {
     }
     signal.throwIfAborted();
     if (this.prewarmedHls.get(client) !== pw) return;
-    if (fromMaster) {
-      const own = [...this.sessions].filter((s) => s.client === client && !s.isPrewarm);
-      const entryKey = entry.key;
-      if (own.some((s) => s.matches(client, movieId, entryKey, variantName(variant), tc.capKey) && s.canServe(seg.index))) {
-        return this.discardHlsPrewarm(pw, "playing", undefined, true); // A reload: the running pipeline serves it.
-      }
-      // The player has left its previous quality or movie. A transcode always stops first: a scaled
-      // GPU worker started beside another one hung for 15-40 s in a third of the switches measured on
-      // an RTX 3070 (2026-12-22). A stream copy gives way only if slots are short.
-      for (const session of own) {
-        if (session.capKey === "copy" && this.global.hasAvailable() && this.semaphoreFor(movieId).hasAvailable()) continue;
-        this.dropSession(session, "quality");
-      }
+    const own = [...this.sessions].filter((s) => s.client === client && !s.isPrewarm);
+    const entryKey = entry.key;
+    if (own.some((s) => s.matches(client, movieId, entryKey, variantName(variant), tc.capKey) && s.canServe(seg.index))) {
+      return this.discardHlsPrewarm(pw, "playing", undefined, true); // A reload: the running pipeline serves it.
+    }
+    // The player has left its previous quality or movie. A transcode always stops first: a scaled
+    // GPU worker started beside another one hung for 15-40 s in a third of the switches measured on
+    // an RTX 3070 (2026-12-22). A stream copy gives way only if slots are short.
+    for (const session of own) {
+      if (session.capKey === "copy" && this.global.hasAvailable() && this.semaphoreFor(movieId).hasAvailable()) continue;
+      this.dropSession(session, "quality");
     }
     // Never queue a speculative pipeline ahead of real playback.
     if (!this.global.hasAvailable() || !this.semaphoreFor(movieId).hasAvailable()) {
@@ -1075,299 +855,7 @@ export class WebShareHls implements WebShareStreaming {
     webHlsLog(`first-segment movie=${movieId} index=${index} via=${served.via} waitMs=${Math.round(now - requestedAt)} sinceMasterMs=${Math.round(now - t.masterAt)}${served.adopted ? " adopted=1" : ""}${served.prewarmAgeMs !== undefined ? ` prewarmAgeMs=${served.prewarmAgeMs}` : ""}`);
   }
 
-  /** One chunked MPEG-TS response for AVPlay. Reuse the DLNA encoder and the Web Sharing source. */
-  async live(movieId: string, query: URLSearchParams, head: boolean, call: HlsCallOptions): Promise<WebShareStreamResult | null> {
-    const start = Number(query.get("start") ?? 0);
-    const quality = parseQuality(query.get("quality"));
-    if (!quality || !Number.isFinite(start) || start < 0 || start > 86400) return null;
-    const contentType = "video/mpeg";
-    if (head) {
-      const source = await this.opts.openSource(movieId);
-      if (!source) return null;
-      const entry = this.entry(movieId, source);
-      const plan = await entry.plan.join(call.signal);
-      const v = plan.video;
-      if (!v || !plan.classification.playable || plan.classification.delivery !== "hls" ||
-          (plan.durationSec && start >= plan.durationSec)) return null;
-      const id = query.get("audio");
-      const track = id ? plan.audio.find(a => a.id === id) : plan.audio.find(a => a.default) ?? plan.audio[0];
-      if (id && !track) return null;
-      const subId = query.get("subtitle");
-      const sub = subId ? plan.subtitles.find(t => t.id === subId) : undefined;
-      if (subId && (!this.activeCapDecision(plan, quality) || !sub || !v.width || !v.height || !(await liveBurnInCodecs(this.ffmpeg())).has(sub.codec))) return null;
-      let actualStart = start;
-      if (start > 0 && !this.activeCapDecision(plan, quality)) {
-        const layout = await this.layout(entry, source, plan, call.signal, movieId);
-        const seg = layout.segments.reduce((prev, next) => next.start <= start ? next : prev);
-        actualStart = seg?.start ?? 0;
-      }
-      return { contentType, body: Buffer.alloc(0), headers: { "X-Lumex-Start-Sec": actualStart.toFixed(3) } };
-    }
-
-    const client = call.client;
-    if (client) this.cancelClientLive(client);
-    const liveAbort = new AbortController();
-    if (client) this.activeClientLive.set(client, liveAbort);
-    const onCallerAbort = () => liveAbort.abort();
-    if (call.signal) {
-      if (call.signal.aborted) liveAbort.abort();
-      else call.signal.addEventListener("abort", onCallerAbort, { once: true });
-    }
-    const releaseClientLive = once(() => {
-      call.signal?.removeEventListener("abort", onCallerAbort);
-      if (client && this.activeClientLive.get(client) === liveAbort) {
-        this.activeClientLive.delete(client);
-      }
-    });
-    const liveSignal = liveAbort.signal;
-
-    try {
-      if (liveSignal.aborted) throw abortError();
-      const audio = query.get("audio") ?? "";
-      const subtitle = query.get("subtitle") ?? "";
-      const liveMaxMbps = this.qualityCap(quality)?.maxBitrateMbps;
-      const pw = this.prewarmedLive;
-      const pwMatchesStart = pw
-        ? Math.abs(pw.start - start) <= 0.5 ||
-          (pw.snappedStart !== undefined && Math.abs(pw.snappedStart - start) <= 0.5)
-        : false;
-      if (
-        pw &&
-        !pw.taken &&
-        pw.maxMbps === liveMaxMbps &&
-        pw.quality === quality &&
-        pw.movieId === movieId &&
-        pw.audio === audio &&
-        pw.subtitle === subtitle &&
-        pwMatchesStart
-      ) {
-        pw.taken = true;
-        clearTimeout(pw.ttl);
-        this.prewarmedLive = null;
-        const abortPrewarm = () => pw.abort.abort();
-        liveSignal.addEventListener("abort", abortPrewarm, { once: true });
-        let spawned: { output: PassThrough; startSec: number; paced: boolean } | null;
-        try {
-          spawned = await pw.ready;
-        } finally {
-          liveSignal.removeEventListener("abort", abortPrewarm);
-        }
-        if (liveSignal.aborted) {
-          if (spawned && !spawned.output.destroyed) spawned.output.destroy();
-          throw abortError();
-        }
-        if (spawned && !spawned.output.destroyed && !spawned.output.writableEnded) {
-          const { output, startSec, paced } = spawned;
-          if (isDevPlayback()) {
-            diagnosticLog("app", `${new Date().toISOString()} [TV live] claim-prewarm movie=${movieId} start=${startSec.toFixed(1)}s bufferedBytes=${output.readableLength}`);
-          }
-          for (const session of [...this.sessions]) if (client && session.client === client) this.dropSession(session, "live");
-          this.liveStreams.add(output);
-          const stop = () => output.destroy();
-          liveSignal.addEventListener("abort", stop, { once: true });
-          output.once("close", () => {
-            liveSignal.removeEventListener("abort", stop);
-            this.liveStreams.delete(output);
-            releaseClientLive();
-          });
-          return { contentType, ...(paced ? { liveMaxMbps } : {}), body: output, headers: { "X-Lumex-Start-Sec": startSec.toFixed(3) } };
-        }
-        if (spawned && !spawned.output.destroyed) spawned.output.destroy();
-      } else if (pw && !pw.taken) {
-        this.cancelPrewarmLive();
-      }
-
-      const spawned = await this.spawnLiveStream(movieId, query, { ...call, signal: liveSignal }, { trackAsActive: true });
-      if (!spawned) {
-        releaseClientLive();
-        return null;
-      }
-      spawned.output.once("close", releaseClientLive);
-      return { contentType, ...(spawned.paced ? { liveMaxMbps } : {}), body: spawned.output, headers: { "X-Lumex-Start-Sec": spawned.startSec.toFixed(3) } };
-    } catch (err) {
-      releaseClientLive();
-      throw err;
-    }
-  }
-
-  private async spawnLiveStream(
-    movieId: string,
-    query: URLSearchParams,
-    call: HlsCallOptions,
-    streamOpts: { highWaterMark?: number; trackAsActive: boolean; onStartSec?: (startSec: number) => void },
-  ): Promise<{ output: PassThrough; startSec: number; paced: boolean } | null> {
-    const start = Number(query.get("start") ?? 0);
-    const quality = parseQuality(query.get("quality"));
-    if (!quality || !Number.isFinite(start) || start < 0 || start > 86400) return null;
-    const source = await this.opts.openSource(movieId);
-    if (!source) return null;
-    const entry = this.entry(movieId, source);
-    const plan = await entry.plan.join(call.signal);
-    const v = plan.video;
-    if (!v || !plan.classification.playable || plan.classification.delivery !== "hls" ||
-        (plan.durationSec && start >= plan.durationSec)) return null;
-    const id = query.get("audio");
-    const track = id ? plan.audio.find(a => a.id === id) : plan.audio.find(a => a.default) ?? plan.audio[0];
-    if (id && !track) return null;
-    const subId = query.get("subtitle");
-    const sub = subId ? plan.subtitles.find(t => t.id === subId) : undefined;
-    const tc = await this.resolveTranscode(entry, plan, { quality, video: "auto" });
-    if (tc?.options.encoder === "libx264") return null;
-    if (subId && (!tc || !sub || !v.width || !v.height || !(await liveBurnInCodecs(this.ffmpeg())).has(sub.codec))) return null;
-    const burnSubtitle = sub ? { ordinal: sub.ordinal, codec: sub.codec, forced: !!sub.forced, default: !!sub.default,
-      width: v.width!, height: v.height! } : undefined;
-    const probe: LiveMediaProbe = {
-      ...v, videoCodec: v.codec, width: v.width ?? 0, height: v.height ?? 0, is10Bit: !!v.is10Bit,
-      isHdr: !!v.hdr, hasDynamicHdr: !!v.dolbyVision, durationSec: plan.durationSec ?? 0,
-      bitrateMbps: (plan.bitrateKbps ?? 0) / 1000,
-      audioCodec: track ? codecNameFromLabel(track.codec) || "unknown" : "", audioChannels: track?.channels ?? 2,
-    };
-    // From zero, pipe the original bytes straight through. On resume, start at the preceding
-    // indexed keyframe. When stream-copying video (!tc), start cleanly at seg.start with no
-    // mid-GOP -ss; when transcoding (tc), discard only the short remainder before start.
-    const layout = start > 0 ? await this.layout(entry, source, plan, call.signal, movieId) : undefined;
-    const seg = layout?.segments.reduce((prev, next) => next.start <= start ? next : prev);
-    const actualStart = !tc && start > 0 && seg ? seg.start : start;
-    streamOpts.onStartSec?.(actualStart);
-    const options = { probe, burnSubtitle, audioOrdinal: track?.ordinal, maxBitrateMbps: tc?.options.maxBitrateMbps ?? 0,
-      startSec: start - (seg?.start ?? 0), outputTsOffsetSec: 0 };
-    const signal = call.signal ?? new AbortController().signal;
-    signal.throwIfAborted();
-    if (streamOpts.trackAsActive) {
-      for (const session of [...this.sessions]) if (call.client && session.client === call.client) this.dropSession(session, "live");
-    }
-    const release = await this.acquireSessionSlots(movieId, signal);
-    let activeInput: Readable | undefined;
-    let activeWorker: Worker | undefined;
-    let output: PassThrough | undefined;
-    try {
-      signal.throwIfAborted();
-      const bin = this.ffmpeg();
-      const out = new PassThrough({ highWaterMark: streamOpts.highWaterMark || 256 * 1024 });
-      output = out;
-      if (streamOpts.trackAsActive) this.liveStreams.add(out);
-      const stop = () => out.destroy();
-      const timer = setTimeout(stop, SEGMENT_FIRST_BYTE_TIMEOUT_MS);
-      const devLog = isDevPlayback();
-      const startedAt = performance.now();
-      let retriedCpu = false;
-
-      out.once("close", () => {
-        clearTimeout(timer);
-        this.liveStreams.delete(out);
-        signal.removeEventListener("abort", stop);
-        if (devLog) {
-          const stderr = activeWorker?.stderr().slice(-240).replace(/\s+/g, " ") ?? "";
-          diagnosticLog("app", `${new Date().toISOString()} [TV live] close movie=${movieId} elapsedMs=${Math.round(performance.now() - startedAt)} bufferedBytes=${out.readableLength} aborted=${signal.aborted}${stderr ? ` stderr=${stderr}` : ""}`);
-        }
-        activeInput?.destroy();
-        activeWorker?.kill();
-      });
-      signal.addEventListener("abort", stop, { once: true });
-      out.on("error", () => {}); // Can fail before the HTTP pipeline attaches.
-
-      const startAttempt = async (allowNvdec: boolean): Promise<void> => {
-        signal.throwIfAborted();
-        const attemptInput = await source.createStream(seg?.byteStart ?? 0, source.size - 1);
-        if (signal.aborted || out.destroyed) {
-          attemptInput.destroy();
-          release();
-          return;
-        }
-        activeInput = attemptInput;
-        let attemptWorker: Worker;
-        if (!tc) {
-          // Under the quality cap and no burn-in: stream-copy the original video and convert only incompatible audio (e.g. TrueHD/DTS -> AC-3).
-          // BlockSlicer already starts cleanly on the IDR keyframe seg.start, so pass startSec: 0 (no mid-GOP -ss).
-          const args = buildLiveRemuxSeekArgs({
-            startSec: 0,
-            outputTsOffsetSec: 0,
-            probe,
-            audioOrdinal: track?.ordinal,
-          });
-          attemptWorker = startWorker(this.launch(bin, [...REMUX_ALLOCATION_ARGS, ...args], "segment"), "segment");
-        } else {
-          const { gpu, hwDecode, hardwareDecode, maxResolution, encoder } = tc.options;
-          if (encoder === "libx264" || encoder === "h264_nvenc") throw new Error("Unsupported live encoder");
-          const useNvdec = allowNvdec && !burnSubtitle && hwDecode === "nvdec";
-          if (gpu) {
-            const decoder = useNvdec ? "nvdec" : "cpu";
-            attemptWorker = gpuWorker(startDlnaGpuTranscode({ ...options, bin, video: gpu, decoder, pacedCeiling: true }));
-          } else {
-            // The live HTTP response paces the entire TS stream. A second peak limit
-            // makes VideoToolbox undershoot its average target on macOS.
-            const networkOnly = process.platform === "darwin" && encoder === "hevc_videotoolbox" && options.maxBitrateMbps > 0;
-            const args = buildLiveTranscodeArgs({
-              ...options, networkOnly, encoder, maxResolution, hwDecode: hardwareDecode ? "videotoolbox" : useNvdec ? "nvdec" : undefined,
-            });
-            attemptWorker = startWorker(this.launch(bin, [...REMUX_ALLOCATION_ARGS, ...args], "segment", useNvdec && usesNvdec(tc.options)), "segment");
-          }
-        }
-        activeWorker = attemptWorker;
-        if (devLog) {
-          const mode = !tc ? "copy" : `${tc.options.encoder}/${allowNvdec && !burnSubtitle && tc.options.hwDecode === "nvdec" ? "nvdec" : tc.options.hardwareDecode ? "vt" : "cpu"}`;
-          diagnosticLog("app", `${new Date().toISOString()} [TV live] start movie=${movieId} mode=${mode} start=${actualStart.toFixed(1)}s prewarm=${!streamOpts.trackAsActive}`);
-        }
-        let gotData = false;
-        const stdout = attemptWorker.proc.stdout!;
-        stdout.once("data", () => {
-          gotData = true;
-          clearTimeout(timer);
-          if (devLog) {
-            diagnosticLog("app", `${new Date().toISOString()} [TV live] first-byte movie=${movieId} elapsedMs=${Math.round(performance.now() - startedAt)}`);
-          }
-        });
-        const canFallbackNvdec = allowNvdec && !retriedCpu && !burnSubtitle && tc?.options.hwDecode === "nvdec" && Boolean(tc.nvdecSource);
-        stdout.on("error", () => {
-          if (!gotData && canFallbackNvdec) return;
-          stop();
-        });
-        stdout.pipe(out, { end: false });
-        const slicer = layout && seg ? new BlockSlicer({ videoTracks: layout.videoTracks, startTicks: seg.startTicks,
-          onEnd: () => attemptInput.destroy() }) : undefined;
-        attemptInput.once("error", () => {
-          if (activeInput === attemptInput) stop();
-        });
-        feedWorker(attemptWorker, layout?.headerFeed ?? Buffer.alloc(0), attemptInput, slicer);
-        attemptWorker.exited.then(code => {
-          stdout.unpipe(out);
-          if (devLog && code !== 0 && !signal.aborted && !out.destroyed) {
-            const detail = attemptWorker.stderr().slice(-300);
-            diagnosticLog("app", `${new Date().toISOString()} [TV live] worker-exit movie=${movieId} code=${code} gotData=${gotData} elapsedMs=${Math.round(performance.now() - startedAt)}${detail ? ` stderr=${detail}` : ""}`);
-          }
-          if (code === 0) {
-            release();
-            out.end();
-            return;
-          }
-          if (!gotData && canFallbackNvdec && !signal.aborted && !out.destroyed && isNvdecStartupError(attemptWorker.stderr())) {
-            retriedCpu = true;
-            attemptInput.destroy();
-            reportNvdecStartupFailure(bin, tc!.nvdecSource!);
-            entry.softwareDecode = true;
-            void startAttempt(false).catch(() => {
-              release();
-              out.destroy(new Error("TV stream stopped"));
-            });
-            return;
-          }
-          release();
-          out.destroy(new Error("TV stream stopped"));
-        });
-      };
-
-      await startAttempt(true);
-      return { output: out, startSec: actualStart, paced: Boolean(tc) };
-    } catch (err) {
-      output?.destroy();
-      activeInput?.destroy();
-      activeWorker?.kill();
-      release();
-      throw err;
-    }
-  }
-
-  async hls(movieId: string, subPath: string, query: URLSearchParams, call: HlsCallOptions = {}): Promise<WebShareStreamResult | null> {
+  async hls(movieId: string, subPath: string, query: URLSearchParams, call: HlsCallOptions = {}): Promise<WebShareViewerStreamResult | null> {
     const req = parseHlsPath(subPath);
     if (!req) return null;
     const source = await this.opts.openSource(movieId);
@@ -1403,7 +891,7 @@ export class WebShareHls implements WebShareStreaming {
         track = plan.audio.find((a) => a.default) ?? plan.audio[0];
       }
       const requestedAt = performance.now();
-      const preferAac = call.preferAac || query.get("aacOnly") === "1";
+      const preferAac = query.get("aacOnly") === "1";
       const tc = call.client && rawStart !== null ? await this.resolveTranscode(entry, plan, choice) : null;
       if (call.client && tc) {
         const start = Number(rawStart);
@@ -1412,16 +900,16 @@ export class WebShareHls implements WebShareStreaming {
         if (page?.movieId === movieId) await waitWithSignal(page.ready, call.signal);
         const layout = await this.layout(entry, source, plan, call.signal, movieId);
         const seg = layout.segments.reduce((prev, next) => next.start <= start ? next : prev);
-        const audio = track && hlsAudioTrack(track, { preferAac });
+        const audio = track && hlsAudioTrack(track, preferAac);
         const vName = variantName(firstVariant(audio, await this.variantModes(audio, choice)));
         const warm = page?.session;
         if (!warm?.isPrewarm || !warm.matches(call.client, movieId, entry.key, vName, tc.capKey) || !warm.canServe(seg.index)) {
-          const early = this.startHlsPrewarm(movieId, { start, audio: audioParam ?? "", quality, video, sound, preferAac }, call.client, true);
+          const early = this.startHlsPrewarm(movieId, { start, audio: audioParam ?? "", quality, video, sound, preferAac }, call.client);
           // Once the pipeline exists, the playlist waits for its init instead of starting an encoder.
-          if (early) await waitWithSignal(early.ready, call.signal);
+          await waitWithSignal(early.ready, call.signal);
         }
       }
-      const master = await this.masterPlaylist(entry, source, plan, track && hlsAudioTrack(track, { preferAac }), choice, call.signal, movieId, rawStart === null ? undefined : Number(rawStart), !call.preferAac);
+      const master = await this.masterPlaylist(entry, source, plan, track && hlsAudioTrack(track, preferAac), choice, call.signal, movieId, rawStart === null ? undefined : Number(rawStart));
       this.traceMaster(call.client ?? "", movieId, requestedAt);
       return { contentType: "application/vnd.apple.mpegurl", body: Buffer.from(master, "utf8") };
     }
@@ -1462,7 +950,7 @@ export class WebShareHls implements WebShareStreaming {
     return { contentType: "video/mp4", body };
   }
 
-  async subtitle(movieId: string, trackId: string, call: HlsCallOptions = {}): Promise<WebShareStreamResult | null> {
+  async subtitle(movieId: string, trackId: string, call: HlsCallOptions = {}): Promise<WebShareViewerStreamResult | null> {
     const m = TRACK_ID_RE.exec(trackId);
     if (!m || m[1] === "a") return null;
     const source = await this.opts.openSource(movieId);
@@ -1620,7 +1108,7 @@ export class WebShareHls implements WebShareStreaming {
     })();
   }
 
-  private async sidecarSubtitle(movieId: string, source: WebShareSource, trackId: string, call: HlsCallOptions): Promise<WebShareStreamResult | null> {
+  private async sidecarSubtitle(movieId: string, source: WebShareSource, trackId: string, call: HlsCallOptions): Promise<WebShareViewerStreamResult | null> {
     const track = (await this.sidecars(movieId)).find((t) => t.id === trackId);
     call.signal?.throwIfAborted();
     if (!track) return null;
@@ -1910,10 +1398,9 @@ export class WebShareHls implements WebShareStreaming {
     return waitWithSignal(entry.layout, signal);
   }
 
-  /** The limits behind a quality choice: "auto" is the host's TV Sharing cap, "original" has none. */
+  /** The limits behind a quality choice: "auto" and "original" have none. */
   private qualityCap(quality: WebShareQuality): WebShareQualityCap | undefined {
-    if (quality === "original") return undefined;
-    if (quality === "auto") return this.opts.getQualityCap?.();
+    if (quality === "original" || quality === "auto") return undefined;
     const customMbps = parseCustomBitrateMbps(quality);
     return customMbps !== null
       ? { maxBitrateMbps: customMbps, maxResolution: 0 }
@@ -1924,24 +1411,14 @@ export class WebShareHls implements WebShareStreaming {
   private activeCapDecision(
     plan: MoviePlan,
     quality: WebShareQuality,
-  ): { maxBitrateMbps: number; configuredBitrateMbps: number; overBitrate: boolean; maxResolution: number; scale: boolean; capKey: string } | null {
-    const raw = this.qualityCap(quality);
-    if (!raw) return null;
-    const configuredBitrateMbps = typeof raw.maxBitrateMbps === "number" && Number.isFinite(raw.maxBitrateMbps) && raw.maxBitrateMbps > 0
-      ? raw.maxBitrateMbps
-      : 0;
-    const maxResolution = raw.maxResolution === 720 || raw.maxResolution === 1080 ? raw.maxResolution : 0;
+  ): { maxBitrateMbps: number; maxResolution: number; scale: boolean; capKey: string } | null {
+    const cap = this.qualityCap(quality);
+    if (!cap) return null;
+    const { maxBitrateMbps, maxResolution } = cap;
     const scale = maxResolution > 0 && typeof plan.video?.height === "number" && plan.video.height > maxResolution;
-    const overBitrate = configuredBitrateMbps > 0 && typeof plan.bitrateKbps === "number" && plan.bitrateKbps > configuredBitrateMbps * 1000;
+    const overBitrate = typeof plan.bitrateKbps === "number" && plan.bitrateKbps > maxBitrateMbps * 1000;
     if (!scale && !overBitrate) return null;
-    return {
-      maxBitrateMbps: configuredBitrateMbps,
-      configuredBitrateMbps,
-      overBitrate,
-      maxResolution,
-      scale,
-      capKey: `tc-${Math.round(configuredBitrateMbps)}-${scale ? maxResolution : 0}`,
-    };
+    return { maxBitrateMbps, maxResolution, scale, capKey: `tc-${maxBitrateMbps}-${scale ? maxResolution : 0}` };
   }
 
   private async resolveTranscode(
@@ -2055,7 +1532,7 @@ export class WebShareHls implements WebShareStreaming {
     };
   }
 
-  private async masterPlaylist(entry: MovieEntry, source: WebShareSource, plan: MoviePlan, track: AudioPlan | undefined, choice: StreamChoice, signal?: AbortSignal, movieId?: string, start?: number, adaptive = true): Promise<string> {
+  private async masterPlaylist(entry: MovieEntry, source: WebShareSource, plan: MoviePlan, track: AudioPlan | undefined, choice: StreamChoice, signal?: AbortSignal, movieId?: string, start?: number): Promise<string> {
     const layout = await this.layout(entry, source, plan, signal, movieId);
     const tc = await this.resolveTranscode(entry, plan, choice);
     const capKey = tc?.capKey ?? "copy";
@@ -2097,8 +1574,8 @@ export class WebShareHls implements WebShareStreaming {
       });
     }
     // All rungs address the same cached Matroska segment plan. Only advertise a lower rung
-    // when Auto copies the source, so no host cap is exceeded and no extra encoder is probed.
-    if (adaptive && !tc && choice.quality === "auto" && (plan.bitrateKbps ?? 0) > 25_000) {
+    // when Auto copies the source, so no extra encoder is probed.
+    if (!tc && choice.quality === "auto" && (plan.bitrateKbps ?? 0) > 25_000) {
       const avc = video.startsWith("avc1");
       const lower: StreamChoice = { ...choice, quality: "1080p", video: avc ? "h264" : "auto" };
       const height = outHeight && Math.min(1080, outHeight);
@@ -2330,7 +1807,6 @@ export class WebShareHls implements WebShareStreaming {
     const capKey = tc?.capKey ?? "copy";
     const vName = variantName(variant);
     const client = call.client ?? "";
-    if (client) this.cancelClientLive(client);
 
     const pending = client ? this.prewarmedHls.get(client) : undefined;
     if (pending && pending.movieId !== movieId) {

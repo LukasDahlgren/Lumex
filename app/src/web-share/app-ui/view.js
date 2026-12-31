@@ -33,10 +33,8 @@ const ICON_PATHS = Object.freeze({
   chevronRight: { sw: 2.2, d: ["m9 18 6-6-6-6"] },
   sectionChevron: { sw: 2, d: ["m9 18 6-6-6-6"] },
   back: { sw: 2, d: ["m15 18-6-6 6-6"] },
-  tv: { sw: 1.9, d: ["M4 7h16a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z", "m17 2-5 5-5-5"] },
   restart: { sw: 2, d: ["M3 12a9 9 0 1 0 3-6.7L3 8", "M3 3v5h5"] },
   close: { sw: 2, d: ["M18 6 6 18", "M6 6l12 12"] },
-  phone: { sw: 1.8, d: ["M9.5 2h5A2.5 2.5 0 0 1 17 4.5v15a2.5 2.5 0 0 1-2.5 2.5h-5A2.5 2.5 0 0 1 7 19.5v-15A2.5 2.5 0 0 1 9.5 2Z", "M11 18h2"] },
   captions: { sw: 1.8, d: ["M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z", "M7 15h4", "M14 15h3", "M7 11h2", "M12 11h5"] },
   signOut: { sw: 1.9, d: ["M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4", "m16 17 5-5-5-5", "M21 12H9"] },
 });
@@ -279,15 +277,13 @@ export function buildSidebarNav(doc, { active = "all", counts = {}, show = {}, l
 
 // ---------- Me (the phone tab that replaces the sidebar's lists and footer) ----------
 
-function meRow(doc, { label, iconName, detail = "", online = null, chevron = false, danger = false, href = "" }) {
-  const row = href ? el(doc, "a", "me-row") : button(doc, "me-row");
-  if (href) row.href = href;
+function meRow(doc, { label, iconName, detail = "", chevron = false, danger = false }) {
+  const row = button(doc, "me-row");
   if (danger) row.classList.add("is-danger");
   row.append(icon(doc, iconName, 18), el(doc, "span", "me-row-label", label));
-  if (detail || online !== null) {
+  if (detail) {
     const info = el(doc, "span", "me-row-detail");
-    if (online !== null) info.append(el(doc, "span", online ? "status-dot is-online" : "status-dot"));
-    if (detail) info.append(el(doc, "span", "me-row-detail-text", detail));
+    info.append(el(doc, "span", "me-row-detail-text", detail));
     row.append(info);
   }
   if (chevron) row.append(icon(doc, "chevronRight", 14, "me-row-chevron"));
@@ -305,8 +301,8 @@ function meGroup(doc, title, rows, extraClass = "") {
 
 /**
  * The Me page: who this is, the Library lists, then this device's settings and sign-out.
- * `lists` rows carry { id, label, iconName, count }; `settings` rows { action | href, label, iconName,
- * detail?, online? }; `signOut` the last row's label.
+ * `lists` rows carry { id, label, iconName, count }; `settings` rows { action, label, iconName };
+ * `signOut` the last row's label.
  */
 export function buildMePage(doc, { account = {}, lists = [], settings = [], signOut = "" } = {}) {
   const page = el(doc, "div", "me-page");
@@ -317,12 +313,6 @@ export function buildMePage(doc, { account = {}, lists = [], settings = [], sign
   const text = el(doc, "div", "me-account-text");
   text.append(el(doc, "strong", "me-account-name", account.name || "This device"));
   if (account.host) text.append(el(doc, "span", "me-account-host", account.host));
-  if (account.status) {
-    const status = el(doc, "span", "me-account-status");
-    status.dataset.tone = account.status.tone || "idle";
-    status.append(el(doc, "span", "status-dot"), el(doc, "span", "", account.status.text || ""));
-    text.append(status);
-  }
   head.append(avatar, text);
   page.append(head);
 
@@ -686,14 +676,14 @@ export function movieBackdrops(item) {
 /**
  * The desktop movie page (app/movie-page.js): backdrop hero with a 1 / N counter, title, genres, the
  * mono facts line, synopsis with More, Play plus bare icon toggles, Starring, and About the movie.
- * `ctx`: { role, screen, canEdit, canEditFavorites, canEditWatchlist, allowHistory, busy, synopsisExpanded,
+ * `ctx`: { canEditFavorites, canEditWatchlist, allowHistory, synopsisExpanded,
  * castExpanded, studiosExpanded, backdrops, backdropIndex }. Actions carry data-action: play, play-start, favorite,
- * watchlist, choose-screen, close, toggle-synopsis, toggle-cast, toggle-studios, backdrop-next, search-person.
+ * watchlist, close, toggle-synopsis, toggle-cast, toggle-studios, backdrop-next, search-person.
  */
 export function buildMoviePage(doc, item, ctx = {}) {
   const allowHistory = ctx.allowHistory !== false;
-  const canEditWatchlist = ctx.canEditWatchlist !== undefined ? Boolean(ctx.canEditWatchlist) : Boolean(ctx.canEdit);
-  const canEditFavorites = ctx.canEditFavorites !== undefined ? Boolean(ctx.canEditFavorites) : Boolean(ctx.canEdit);
+  const canEditWatchlist = Boolean(ctx.canEditWatchlist);
+  const canEditFavorites = Boolean(ctx.canEditFavorites);
   const title = displayTitle(item);
   // The page passes its own (shuffled) order; it holds the same images as movieBackdrops(item).
   const backdrops = Array.isArray(ctx.backdrops) ? ctx.backdrops : movieBackdrops(item);
@@ -759,13 +749,11 @@ export function buildMoviePage(doc, item, ctx = {}) {
   const resume = allowHistory ? resumePosition(item.progress) : 0;
   const play = button(doc, "btn btn-primary");
   play.dataset.action = "play";
-  play.disabled = !item.playable || Boolean(ctx.busy);
-  if (ctx.busy) play.setAttribute("aria-busy", "true");
+  play.disabled = !item.playable;
   play.append(icon(doc, "play", 12), el(doc, "span", "", allowHistory ? playLabel(item) : "Play"));
   actions.append(play);
   if (resume && item.playable) {
     const restart = heroIconButton(doc, "play-start", "Play from the beginning", "restart", "Restart");
-    restart.disabled = Boolean(ctx.busy);
     actions.append(restart);
   }
   if (canEditFavorites) {
@@ -779,19 +767,7 @@ export function buildMoviePage(doc, item, ctx = {}) {
     const label = on ? "Remove from Watchlist" : "Add to Watchlist";
     actions.append(heroToggle(doc, "watchlist", on, { label, title: label, iconName: on ? "bookmarkFill" : "bookmark", caption: "Watchlist" }));
   }
-  if (ctx.role === "remote") {
-    actions.append(heroIconButton(doc, "choose-screen", ctx.screen?.name ? `Play on ${ctx.screen.name}` : "Choose a screen", "tv", "Screen"));
-  }
   summary.append(actions);
-  if (ctx.role === "remote") {
-    const line = el(doc, "p", "movie-page-meta movie-page-screen");
-    const name = ctx.screen?.name || "";
-    line.append(
-      el(doc, "span", ctx.screen?.online ? "status-dot is-online" : "status-dot"),
-      el(doc, "span", "", name ? `Plays on ${name}${ctx.screen.online ? "" : " (offline)"}` : "Choose a screen to play on"),
-    );
-    summary.append(line);
-  }
   if (!item.playable) {
     summary.append(el(doc, "p", "movie-page-meta movie-page-notice", item.unplayableReason || "This movie can't play in a browser."));
   }
@@ -803,21 +779,6 @@ export function buildMoviePage(doc, item, ctx = {}) {
   const about = buildMovieAbout(doc, item, ctx);
   if (about) overview.append(about);
   return overview;
-}
-
-// ---------- Dialogs ----------
-
-export function buildScreenChoice(doc, screen, selected) {
-  const label = el(doc, "label", "screen-choice");
-  const input = el(doc, "input");
-  input.type = "radio";
-  input.name = "screen";
-  input.value = screen.deviceId;
-  input.checked = Boolean(selected);
-  const text = el(doc, "span", "screen-choice-text");
-  text.append(el(doc, "strong", "", screen.name), el(doc, "small", "", screen.online ? "Online" : "Offline"));
-  label.append(input, text, el(doc, "span", screen.online ? "status-dot is-online" : "status-dot"));
-  return label;
 }
 
 const BYTE_UNITS = ["B", "KB", "MB", "GB", "TB"];

@@ -673,7 +673,7 @@ export function createDetailPreloader({
   let dwellTimer = null;
   let maxDurationTimer = null;
   let cooldownUntil = 0;
-  let active = null; // { seq, movieId, startSec, isBrowser, store, liveToken, abortController, stopped }
+  let active = null; // { seq, movieId, startSec, store, liveToken, abortController, stopped }
 
   function clearDwellTimer() {
     if (dwellTimer !== null) {
@@ -693,7 +693,7 @@ export function createDetailPreloader({
     if (!run || !run.liveToken) return;
     const token = run.liveToken;
     run.liveToken = null;
-    if (run.isBrowser && typeof releaseToken === "function") {
+    if (typeof releaseToken === "function") {
       try {
         Promise.resolve(releaseToken(token)).catch(() => {});
       } catch {
@@ -734,7 +734,7 @@ export function createDetailPreloader({
   function isEligibleItem(item) {
     if (typeof fetchFn !== "function") return false;
     const caps = typeof capabilities === "function" ? capabilities() : capabilities;
-    if (!caps?.isBrowser || !caps.authenticated || !caps.canPlay) return false;
+    if (!caps?.authenticated || !caps.canPlay) return false;
     if (!item || item.playable !== true || typeof item.id !== "string" || !MOVIE_ID_RE.test(item.id)) return false;
     const policy = currentPolicy();
     return policy.enabled && policy.budgetBytes > 0;
@@ -897,8 +897,6 @@ export function createDetailPreloader({
     if (runSeq !== seq || hidden() || (isOpen && !isOpen()) || !isEligibleItem(item)) return;
     if (nowFn() < cooldownUntil) return;
 
-    const caps = typeof capabilities === "function" ? capabilities() : capabilities;
-    const isBrowser = Boolean(caps && caps.isBrowser);
     const policy = currentPolicy();
     if (!policy.enabled || policy.budgetBytes <= 0) return;
 
@@ -925,7 +923,6 @@ export function createDetailPreloader({
       seq: runSeq,
       movieId: item.id,
       startSec,
-      isBrowser,
       store,
       liveToken: null,
       abortController,
@@ -948,7 +945,7 @@ export function createDetailPreloader({
     }
 
     if (!token || runSeq !== seq || active !== run || run.stopped || hidden() || (isOpen && !isOpen())) {
-      if (token && isBrowser && typeof releaseToken === "function") {
+      if (token && typeof releaseToken === "function") {
         Promise.resolve(releaseToken(token)).catch(() => {});
       }
       if (active === run) {
@@ -1177,14 +1174,14 @@ export function createDetailPreloader({
           if (consumed) return;
           consumed = true;
           run.store.clear("unclaimed");
-          if (handedToken && run.isBrowser && typeof releaseToken === "function") {
+          if (handedToken && typeof releaseToken === "function") {
             Promise.resolve(releaseToken(handedToken)).catch(() => {});
           }
         },
       };
     },
 
-    /** Clear everything (logout, expiry, unpair, teardown). */
+    /** Clear everything (logout, expiry, teardown). */
     clear(reason = "clear") {
       clearActive(reason);
     },

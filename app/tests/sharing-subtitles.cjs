@@ -381,38 +381,3 @@ test("TV Sharing transcodes just to burn in a default PGS track, and the setting
   assert.equal(original.status, 200);
   assert.ok(original.body.equals(mkv), "with the setting off the original file is sent");
 });
-
-test("capped Tizen stream burns the chosen PGS track into actual frames", { skip: !hasFfmpeg || process.platform !== "darwin", timeout: 60000 }, async t => {
-  const bin = process.env.LUMEX_TEST_FFMPEG || path.resolve(__dirname, "../resources-bin/ffmpeg");
-  if (!(await transcode.liveBurnInCodecs(bin)).has("hdmv_pgs_subtitle")) return t.skip("rebuild Mac FFmpeg for PGS");
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-tv-pgs-"));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const sup = path.join(dir, "test.sup");
-  fs.writeFileSync(sup, buildSup(320, 180, [[0.5, 2.5], [4, 5]]));
-  const file = path.join(dir, "movie.mkv");
-  const made = spawnSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-t", "6", "-i", "color=black:size=320x180:rate=25",
-    "-i", sup, "-map", "0", "-map", "1", "-c:v", "libx264", "-g", "25", "-c:s", "copy", file]);
-  assert.equal(made.status, 0, String(made.stderr));
-  const host = new hls.WebShareHls({
-    openSource: async () => ({ size: fs.statSync(file).size, name: "movie.mkv", local: true,
-      createStream: (start, end) => fs.createReadStream(file, { start, end }) }),
-    ffmpegPath: bin, ffprobePath: path.join(path.dirname(bin), "ffprobe"),
-    getQualityCap: () => ({ maxBitrateMbps: 0.001 }),
-  });
-  t.after(() => host.close());
-  const info = await host.movieInfo("movie");
-  assert.equal(info.subtitleTracks[0].burnIn, true, JSON.stringify(info));
-  assert.equal(await host.live("movie", new URLSearchParams("subtitle=s9"), false, {}), null);
-  const stream = await host.live("movie", new URLSearchParams("subtitle=s0"), false, {});
-  const chunks = [];
-  for await (const chunk of stream.body) chunks.push(chunk);
-  const ts = Buffer.concat(chunks);
-  const brightness = sec => {
-    const frame = spawnSync("ffmpeg", ["-v", "error", "-i", "pipe:0", "-ss", String(sec), "-vf", "crop=150:12:85:138",
-      "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"], { input: ts });
-    assert.equal(frame.stdout.length, 1800, String(frame.stderr));
-    return frame.stdout.reduce((sum, n) => sum + n, 0) / frame.stdout.length;
-  };
-  assert.ok(brightness(1.5) > 200);
-  assert.ok(brightness(3.2) < 30);
-});

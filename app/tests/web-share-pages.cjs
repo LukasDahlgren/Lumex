@@ -8,7 +8,7 @@ const appRoot = path.resolve(__dirname, "..");
 const webShareDir = path.join(appRoot, "src", "web-share");
 const assetsDir = path.join(webShareDir, "assets");
 // app.html (the home page) maps build-copied assets and has its own checks in web-share-app-ui.cjs.
-const htmlFiles = ["player.html", "remote.html"];
+const htmlFiles = ["player.html"];
 
 function readText(filePath) {
   return fs.readFileSync(filePath, "utf8");
@@ -28,7 +28,7 @@ function listFilesByExt(dir, ext) {
 }
 
 describe("Web Sharing browser pages", () => {
-  it("contains app.html, player.html, and remote.html", () => {
+  it("contains app.html and player.html", () => {
     for (const file of ["app.html", ...htmlFiles]) {
       const fullPath = path.join(webShareDir, file);
       assert.ok(fs.existsSync(fullPath), `Expected ${file} to exist at ${fullPath}`);
@@ -99,7 +99,7 @@ describe("Web Sharing browser pages", () => {
 
   it("parses all JS modules cleanly and avoids unsafe DOM/eval APIs", () => {
     const jsFiles = listFilesByExt(assetsDir, ".js");
-    assert.ok(jsFiles.length >= 4, "Expected api.js, hls-loader.js, player.js, remote.js");
+    assert.ok(jsFiles.length >= 4, "Expected api.js, hls-loader.js, player.js");
 
     for (const jsPath of jsFiles) {
       // Syntax-check each module via `node --check`.
@@ -114,31 +114,15 @@ describe("Web Sharing browser pages", () => {
     }
   });
 
-  it("matches web-share-protocol routes, CSRF header, and SSE events", () => {
+  it("api.js calls only the viewer routes, with the CSRF header", () => {
     const apiCode = readText(path.join(assetsDir, "api.js"));
-    const remoteCode = readText(path.join(assetsDir, "remote.js"));
-
     assert.match(apiCode, /"x-lumex-csrf"/);
-    for (const route of [
-      "/api/session",
-      "/api/pair",
-      "/api/unpair",
-      "/api/library",
-      "/api/screens",
-      "/api/command",
-      "/api/state",
-      "/api/events",
-    ]) {
-      assert.ok(apiCode.includes(`"${route}"`), `api.js should reference ${route}`);
+    for (const route of ["/api/session", "/api/library", "/api/stream/", "/api/movie/"]) {
+      assert.ok(apiCode.includes(route), `api.js should reference ${route}`);
     }
-    for (const sseEvent of ["state", "command", "screens", "revoked"]) {
-      assert.ok(apiCode.includes(`"${sseEvent}"`), `api.js should handle SSE event "${sseEvent}"`);
+    for (const file of listFilesByExt(webShareDir, ".js")) {
+      assert.doesNotMatch(readText(file), /["'`]\/(?:remote\b|api\/(?:pair|unpair|connect|invite|screens|command|state|events|prefetch|transfers)\b)/, path.basename(file));
     }
-
-    assert.ok(apiCode.includes("/api/stream/"), "api.js should request stream tokens");
-
-    assert.ok(remoteCode.includes("onState"), "remote.js should render confirmed state from SSE state events");
-    assert.ok(remoteCode.includes("jumpForm"), "remote.js should support Jump to exact time dialog");
   });
 
   it("vendors hls.js locally: pinned dependency, copied by copy-renderer, no CDN references", () => {
@@ -169,7 +153,6 @@ describe("Web Sharing browser pages", () => {
       "/s/${",
       "enableWorker: false",
       "Not available in browser",
-      "localStorage",
       "can't decode",
     ]) {
       const haystack = needle === "can't decode"
@@ -189,9 +172,6 @@ describe("Web Sharing browser pages", () => {
     assert.match(player, /el\.track\.mode = state\.nativeFullscreen \? "showing" : "disabled";/);
     // Subtitle brightness floor from the protocol.
     assert.match(player, /SUB_BRIGHTNESS_MIN = 0\.2/);
-    // localStorage access is wrapped in try/catch.
-    assert.match(player, /try \{\s*stored = JSON\.parse\(localStorage/);
-    assert.match(player, /try \{\s*localStorage\.setItem/);
     // Info panel keyboard toggle and HTML hooks.
     assert.match(player, /case "i":/);
     const html = readText(path.join(webShareDir, "player.html"));
@@ -220,12 +200,12 @@ describe("Web Sharing browser pages", () => {
       assert.ok(player.includes(`value: ${value}`), `quality option ${value}`);
     }
     assert.ok(player.includes("Host setting") && player.includes("15 Mbps") && player.includes("8 Mbps"));
-    // Reloads the master with ?quality= next to ?audio=, keeping position, and remembers the choice.
+    // Reloads the master with ?quality= next to ?audio=, keeping position.
     const choice = readText(path.join(assetsDir, "hls-choice.js"));
     assert.match(player, /function hlsUrl[\s\S]*?hlsMasterQuery\(/);
     assert.match(choice, /params\.push\(`audio=/);
     assert.match(choice, /params\.push\(`quality=/);
-    assert.match(player, /async function switchQuality[\s\S]*?try \{\s*localStorage\.setItem\(QUALITY_KEY/);
+    assert.match(player, /async function switchQuality[\s\S]*?reloadHls\(/);
     assert.match(player, /async function reloadHls[\s\S]*?reportedPosition\(\)[\s\S]*?resumePlaying/);
     assert.match(player, /\["audio", "quality", "subtitle"\]/);
     // Buffered bar: video.buffered -> --buffered custom property via CSSOM (no inline style attributes).
@@ -236,10 +216,9 @@ describe("Web Sharing browser pages", () => {
     assert.match(css, /\.timeline-range \{\s*--buffered: 0%;[\s\S]*?var\(--buffered\)/);
   });
 
-  it("builds menus, info rows, and library/remote extras with DOM text APIs only", async () => {
+  it("builds menus, and info rows with DOM text APIs only", async () => {
     const player = readText(path.join(assetsDir, "player.js"));
     const info = readText(path.join(assetsDir, "playback-info.js"));
-    const remote = readText(path.join(assetsDir, "remote.js"));
     const api = readText(path.join(assetsDir, "api.js"));
 
     assert.match(player, /function appendOption[\s\S]*?textContent = label/);
@@ -247,8 +226,6 @@ describe("Web Sharing browser pages", () => {
     assert.ok(info.includes('"Display output", "Unknown"'), "display output must stay Unknown");
 
     assert.ok(api.includes("/api/movie/"), "api.js should expose getMovieInfo");
-    assert.ok(remote.includes('type: "audio"') && remote.includes('type: "subtitle"'), "remote should send audio and subtitle commands");
-    assert.ok(remote.includes("confirmed.audioTrackId") && remote.includes("confirmed.subtitleTrackId"), "remote reflects confirmed track ids");
 
     // The playback-info helper is pure; exercise it.
     const m = await import(require("node:url").pathToFileURL(path.join(assetsDir, "playback-info.js")).href);
@@ -392,14 +369,10 @@ describe("Web Sharing browser pages", () => {
   });
 });
 
-it("sandboxed preload requires only electron and mirrors WEB_SHARE_IPC", () => {
-  const fs = require("node:fs");
-  const path = require("node:path");
+it("sandboxed preload requires only electron", () => {
   const src = fs.readFileSync(path.join(__dirname, "../src/preload/index.ts"), "utf8");
   const valueImports = [...src.matchAll(/^import\s+(?!type\b)[^;]*from\s+"([^"]+)"/gm)].map((m) => m[1]);
   assert.deepEqual(valueImports.filter((m) => m !== "electron"), [], "sandboxed preload cannot require local modules");
-  const proto = fs.readFileSync(path.join(__dirname, "../src/shared/web-share-protocol.ts"), "utf8");
-  for (const channel of proto.matchAll(/"(lumex:[\w-]+)"/g)) assert.ok(src.includes(`"${channel[1]}"`), `preload missing ${channel[1]}`);
 });
 
 it("starts from the matching frame movie and looks up other movies on demand", async () => {
@@ -415,12 +388,10 @@ it("starts from the matching frame movie and looks up other movies on demand", a
     const state = { moviesById: new Map() };
     const vmContext = vm.createContext({
       state, hostFrame,
-      primeStart: (id) => calls.push(["prime", id]),
       getLibrary: async () => {
         calls.push(["library"]);
         return { movies: [selected, remote] };
       },
-      connectEvents: () => calls.push(["events"]),
       updateVolumeUi() {},
       startMovie: async (id, seconds) => {
         await vmContext.ensureMovieKnown(id);
@@ -428,14 +399,12 @@ it("starts from the matching frame movie and looks up other movies on demand", a
       },
     });
     vm.runInContext(ensure + begin, vmContext);
-    const session = { paired: true, role: "player" };
+    const session = { authenticated: true, role: "viewer" };
     await vmContext.beginPlayback(session, selected.id, 12);
     assert.equal(state.session, session);
     const matching = hostFrame?.lumexInitialMovie === selected;
     assert.deepEqual(calls, [
-      ["prime", selected.id],
       ...(matching ? [] : [["library"]]),
-      ["events"],
       ["play", selected, 12],
     ]);
     calls.length = 0;

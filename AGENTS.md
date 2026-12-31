@@ -10,7 +10,6 @@ When the user says one of these names (with or without the `@`), they mean that 
 | @browser | `app/src/web-share/` (Web Share / Browser access: player, app-ui, login) plus the `web-share-*.ts` files in `app/src/main/` |
 | @gateway | `gateway/`: login and routing gateway for Web Share |
 | @server | `server/`: Python backend (sync, shared cache) |
-| @tv | `tv/tizen/`: Samsung TV app |
 | @native | `app/native/`: native player code (windows, mac, libmpv) |
 | @tests | `app/tests/` |
 | @docs | `docs/` |

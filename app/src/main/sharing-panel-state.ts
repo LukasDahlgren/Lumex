@@ -1,6 +1,5 @@
 /** Turns live sharing activity into the menu bar panel's view. Pure, so it can be tested without Electron. */
 import type { BrowserAccessMode, DlnaState, SharingActivity, SharingActivityClient, TransferJob } from "../shared/types";
-import type { WebShareState } from "../shared/web-share-protocol";
 import { WEB_SHARE_BROWSER_DEFAULTS } from "../shared/web-share-browser";
 import { normalizeMac } from "./lan-mac";
 import type {
@@ -17,7 +16,6 @@ export interface PanelMovie {
 export interface SharingPanelInput {
   activity: SharingActivity;
   dlna: DlnaState;
-  web: WebShareState;
   browserOn: boolean;
   /** Switches with a change still in flight. */
   busy: ReadonlySet<SharingPanelSwitch>;
@@ -29,7 +27,6 @@ export interface SharingPanelInput {
   driveBitsPerSecond: number;
 }
 
-const WATCHING = new Set(["playing", "paused", "buffering", "loading"]);
 const STATUS_LABEL: Record<string, string> = {
   playing: "Playing",
   paused: "Paused",
@@ -70,25 +67,22 @@ function movieFields(relPath: string | undefined, movie: SharingPanelInput["movi
 }
 
 function clientStream(c: SharingActivityClient, input: SharingPanelInput): SharingPanelStream | null {
-  const status = c.player?.status;
-  if (!(c.activeStreams > 0 || (status && WATCHING.has(status))) || !c.relPath) return null;
+  if (!(c.activeStreams > 0) || !c.relPath) return null;
   const { title, ...specs } = movieFields(c.relPath, input.movie);
   return {
     id: `${c.source}:${c.key}`,
-    source: c.source === "dlna" ? "dlna" : "tv",
+    source: "dlna",
     title: title || "Movie",
-    device: c.source === "dlna" ? tvName(c.key, c.userAgent, input.dlna) : c.name || "Unnamed device",
-    status: (status && STATUS_LABEL[status]) || "Streaming",
+    device: tvName(c.key, c.userAgent, input.dlna),
+    status: "Streaming",
     delivery: c.delivery ?? "direct",
     ...specs,
     bitsPerSecond: c.bitsPerSecond,
-    ...(c.player ? { positionSec: c.player.positionSec } : {}),
-    ...(c.player?.durationSec ? { durationSec: c.player.durationSec } : {}),
   };
 }
 
 export function buildSharingPanelState(input: SharingPanelInput): HostSharing {
-  const { activity, dlna, web, browserOn, busy } = input;
+  const { activity, dlna, browserOn, busy } = input;
   const streams: SharingPanelStream[] = [];
   for (const s of activity.browser?.streams ?? []) {
     // A movie page loads ahead before anyone presses Play.
@@ -118,14 +112,14 @@ export function buildSharingPanelState(input: SharingPanelInput): HostSharing {
   return {
     switches: {
       browser: { on: browserOn, busy: busy.has("browser") },
-      tv: { on: web.running, busy: busy.has("tv"), ...(web.error ? { error: web.error } : {}) },
+      // The removed TV app's switch. Fleet and Lumex versions that still have it read this.
+      tv: { on: false, busy: false },
       dlna: {
         on: dlna.status === "running" || dlna.status === "starting",
         busy: busy.has("dlna") || dlna.status === "starting" || dlna.status === "stopping",
         ...(dlna.error ? { error: dlna.error } : {}),
       },
     },
-    ...(web.running && web.pairingCode ? { pairingCode: web.pairingCode } : {}),
     pending: (dlna.pendingDevices ?? []).map((d) => ({ ip: d.ip, name: tvName(d.ip, d.userAgent, dlna) })),
     streams,
     bitsPerSecond: activity.totals.bitsPerSecond,
@@ -183,7 +177,7 @@ function parseMacs(raw: unknown): string[] {
  * The parts of a report that came after its first version, within the sync server's limits. A host uses it
  * on what it sends too: the server refuses a whole report for one bad field.
  */
-export function parseHostDetails(raw: unknown): Pick<HostSharing, "pairingCode" | "pending" | "limit" | "health" | "accessMode" | "publicUrl" | "macs"> {
+export function parseHostDetails(raw: unknown): Pick<HostSharing, "pending" | "limit" | "health" | "accessMode" | "publicUrl" | "macs"> {
   const state = record(raw);
   const limit = parseSharingLimit(state.limit);
   const health = parseHealth(state.health);
@@ -191,7 +185,6 @@ export function parseHostDetails(raw: unknown): Pick<HostSharing, "pairingCode" 
   const publicUrl = httpsUrl(state.publicUrl);
   const macs = parseMacs(state.macs);
   return {
-    ...(/^[0-9]{4,12}$/.test(text(state.pairingCode)) ? { pairingCode: text(state.pairingCode) } : {}),
     pending: (Array.isArray(state.pending) ? state.pending : []).map(record)
       .filter((d) => LAN_IP_RE.test(text(d.ip))).slice(0, MAX_PENDING)
       .map((d) => ({ ip: text(d.ip), name: [...text(d.name)].slice(0, 100).join("") || `TV at ${text(d.ip)}` })),

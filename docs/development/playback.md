@@ -27,7 +27,7 @@ From `app/`, run `npm run dev -- --profile-windows` on Windows and follow the sa
 
 ## Web Share streaming profile
 
-Browser playback uses the authenticated HTTPS gateway even on the host PC. Browsers always play HLS: video is copied, not re-encoded, unless a quality cap or compatibility needs it. They never get the original file, so MP4/M4V must be cleaned (which makes an MKV) first; the desktop and TV apps still stream originals. The browser network log should show only token-scoped `/hls/` and `/subs/` requests. Avoid sharing the token in diagnostics.
+Browser playback uses the authenticated HTTPS gateway even on the host PC. Browsers always play HLS: video is copied, not re-encoded, unless a quality cap or compatibility needs it. They never get the original file, so MP4/M4V must be cleaned (which makes an MKV) first; the desktop app still streams originals. The browser network log should show only token-scoped `/hls/` and `/subs/` requests. Avoid sharing the token in diagnostics.
 
 The host sends up to 256 KiB per delivery chunk, with smaller reservations at low bandwidth limits. HLS workers share up to 16 MiB of recent Drive input in memory. A seek or track change may still start a new FFmpeg worker. A cache hit saves the overlapping Drive read.
 

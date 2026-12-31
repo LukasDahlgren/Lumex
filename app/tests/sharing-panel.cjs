@@ -11,7 +11,7 @@ const { buildPanelTransfers, buildSharingPanelState, parseSharingPanelAction } =
 
 const DUNE = "Movies/Dune.2021.mkv";
 const activity = (over = {}) => ({
-  generatedAt: 0, dlnaRunning: false, webRunning: false, clients: [],
+  generatedAt: 0, dlnaRunning: false, clients: [],
   totals: { activeStreams: 0, bitsPerSecond: 0, bytesSent: 0, clientsOnline: 0 }, ...over,
 });
 const build = (over = {}) => buildSharingPanelState({
@@ -26,10 +26,9 @@ const browserStream = (over) => ({
 });
 
 test("switches follow each service, and a change in flight is busy", () => {
-  const s = build({ browserOn: true, busy: ["tv"], dlna: { status: "starting" }, web: { pairingCode: "123456" } });
-  assert.deepEqual(s.switches, { browser: { on: true, busy: false }, tv: { on: false, busy: true }, dlna: { on: true, busy: true } });
-  assert.equal(s.pairingCode, undefined, "no pairing code while TV access is off");
-  assert.equal(build({ web: { running: true, pairingCode: "123456" } }).pairingCode, "123456");
+  const s = build({ browserOn: true, busy: ["browser"], dlna: { status: "starting" } });
+  assert.deepEqual(s.switches, { browser: { on: true, busy: true }, tv: { on: false, busy: false }, dlna: { on: true, busy: true } },
+    "the removed TV app's switch is still reported, always off, for older remotes");
   assert.equal(build({ dlna: { error: "No network" } }).switches.dlna.error, "No network");
 });
 
@@ -57,21 +56,19 @@ test("browser streams carry the movie's format and say when the video is convert
   assert.deepEqual([streams[1].delivery, streams[1].target, streams[1].status], ["transcode", "20 Mbps", "Paused"]);
 });
 
-test("TVs and paired devices appear while they play, with the name they were given", () => {
-  const client = (over) => ({ source: "web", key: "k", online: true, activeStreams: 0, bytesSent: 0, bitsPerSecond: 0, relPath: DUNE, ...over });
+test("TVs appear while they play, with the name they were given", () => {
+  const client = (over) => ({ source: "dlna", key: "k", online: true, activeStreams: 0, bytesSent: 0, bitsPerSecond: 0, relPath: DUNE, ...over });
   const { streams } = build({
     dlna: { allowedIps: [{ ip: "192.168.1.9", label: "Bedroom", addedAt: "" }] },
     activity: { clients: [
-      client({ key: "tv", name: "Living room", player: { status: "paused", positionSec: 5, durationSec: 100 }, delivery: "remux" }),
-      client({ key: "idle", name: "Phone", player: { status: "idle", positionSec: 0 } }),
-      client({ source: "dlna", key: "192.168.1.9", activeStreams: 1 }),
-      client({ source: "dlna", key: "192.168.1.8", activeStreams: 1, userAgent: "SEC_HHP Samsung", relPath: "Movies/Heat.mkv" }),
+      client({ key: "192.168.1.9", activeStreams: 1 }),
+      client({ key: "192.168.1.8", activeStreams: 1, userAgent: "SEC_HHP Samsung", relPath: "Movies/Heat.mkv" }),
     ] },
   });
   assert.deepEqual(streams.map((s) => [s.source, s.device, s.title, s.status]), [
-    ["tv", "Living room", "Dune", "Paused"], ["dlna", "Bedroom", "Dune", "Streaming"], ["dlna", "Samsung TV", "Heat", "Streaming"],
+    ["dlna", "Bedroom", "Dune", "Streaming"], ["dlna", "Samsung TV", "Heat", "Streaming"],
   ]);
-  assert.equal(streams[2].resolution, undefined, "an unprobed movie claims no format");
+  assert.equal(streams[1].resolution, undefined, "an unprobed movie claims no format");
 });
 
 test("only well-formed panel actions are accepted", () => {
@@ -157,7 +154,7 @@ function loadPanel(controller, remote = {}, dir = fs.mkdtempSync(path.join(os.tm
     },
     "./tray": { resolveIconPath: () => null },
     "./sharing-dashboard": { getSharingActivity: () => activity() },
-    "./web-share-host": { getWebShareHostState: () => ({ running: false, urls: [], devices: [] }), isWebShareViewerEnabled: () => false },
+    "./web-share-host": { isWebShareViewerEnabled: () => false },
   };
   const file = path.join(distMain, "sharing-panel.js");
   const instance = new Module(file, module);

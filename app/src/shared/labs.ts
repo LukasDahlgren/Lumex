@@ -5,7 +5,6 @@ export type LabsFeatureKey =
   | "trackTools"
   | "publicGateway"
   | "localControl"
-  | "tizenTv"
   | "diagnostics";
 
 export interface LabsSettings {
@@ -15,7 +14,6 @@ export interface LabsSettings {
   trackTools: boolean;
   publicGateway: boolean;
   localControl: boolean;
-  tizenTv: boolean;
   diagnostics: boolean;
 }
 
@@ -32,7 +30,6 @@ export const LABS_FEATURE_KEYS: readonly LabsFeatureKey[] = [
   "trackTools",
   "publicGateway",
   "localControl",
-  "tizenTv",
   "diagnostics",
 ] as const;
 
@@ -43,7 +40,6 @@ export const DEFAULT_LABS_SETTINGS: Readonly<LabsSettings> = Object.freeze({
   trackTools: false,
   publicGateway: false,
   localControl: false,
-  tizenTv: false,
   diagnostics: false,
 });
 
@@ -54,7 +50,6 @@ export const LABS_FEATURE_LABELS: Readonly<Record<LabsFeatureKey, string>> = Obj
   trackTools: "Track Tools",
   publicGateway: "Public Web Share Gateway",
   localControl: "External Local Control",
-  tizenTv: "Samsung / Tizen TV",
   diagnostics: "Diagnostics & Tracing",
 });
 
@@ -72,7 +67,6 @@ export function normalizeLabsSettings(raw: unknown): LabsSettings {
     trackTools: Boolean(src.trackTools ?? src.deepCleanTools),
     publicGateway: Boolean(src.publicGateway),
     localControl: Boolean(src.localControl),
-    tizenTv: Boolean(src.tizenTv),
     diagnostics: Boolean(src.diagnostics),
   };
 }

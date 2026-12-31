@@ -366,19 +366,17 @@ function healthText({ health, streams }) {
   return `Reading from Drive ${formatRate(health.driveBitsPerSecond)}${conversions}`;
 }
 
-/** What is active inside the folded TV section. The pairing code comes first so it is never cut off. */
+/** What is active inside the folded TV section. */
 function tvSummary(state, shown) {
   const { maxBitrateMbps, maxResolution } = pendingAction("set-limit") ?? state.limit ?? {};
   return [
-    !shown.tv && !shown.dlna && "Off",
-    shown.tv && (state.pairingCode ? `TV on, code ${state.pairingCode}` : "TV on"),
-    shown.dlna && "DLNA on",
+    shown.dlna ? "DLNA on" : "Off",
     maxBitrateMbps && `${maxBitrateMbps} Mbps`,
     maxResolution && `${maxResolution}p`,
   ].filter(Boolean).join(" · ");
 }
 
-/** Browser access is always in view. The TV and phone controls fold away at the end of the panel. */
+/** Browser access is always in view. The TV controls fold away at the end of the panel. */
 function renderSettings(state) {
   const local = !state.host;
   $("browserSection").hidden = $("settings").hidden = !local && !state.host.online;
@@ -392,9 +390,8 @@ function renderSettings(state) {
     const on = shown[name] = pending ? pending.on : state.switches[name].on;
     node.setAttribute("aria-checked", String(on));
     setBusy(node, Boolean(pending) || state.switches[name].busy);
-    const code = name === "tv" && on && state.pairingCode;
     const access = name === "browser" && ACCESS_HINTS[accessMode];
-    setText(node.querySelector("[data-hint]"), code ? `Pairing code ${state.pairingCode}` : access || HINTS[name]);
+    setText(node.querySelector("[data-hint]"), access || HINTS[name]);
   }
   setText($("settingsSummary"), tvSummary(state, shown));
 
@@ -408,12 +405,11 @@ function renderSettings(state) {
     );
   }
 
-  const sendsToTv = shown.tv || shown.dlna;
-  $("limit").hidden = !state.limit || !sendsToTv;
-  $("limitMissing").hidden = local || Boolean(state.limit) || !sendsToTv;
+  $("limit").hidden = !state.limit || !shown.dlna;
+  $("limitMissing").hidden = local || Boolean(state.limit) || !shown.dlna;
   if (state.limit) renderLimit(state.limit);
   else dropDraft();
-  setText($("limitNote"), `The TV app and browsers set to Auto follow it too. ${local ? "This Mac" : "The host"} converts movies above it, one at a time.`);
+  setText($("limitNote"), `${local ? "This Mac" : "The host"} converts movies above it, one at a time.`);
   $("copyLink").hidden = !state.publicUrl;
   setText($("copyLink"), copied ? "Copied" : "Copy browser link");
   setBusy($("copyLink"), Boolean(pendingAction("copy-link")));

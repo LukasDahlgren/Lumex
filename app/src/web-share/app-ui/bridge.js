@@ -3,8 +3,8 @@
  *
  * The desktop renderer talks to the main process through ~110 IPC methods (Drive deletion,
  * cleaning, downloads, settings…). None of those may be reachable from the LAN, so this bridge
- * implements only the browse calls plus the Favorites / Watchlist toggles, over the paired-device
- * JSON API (src/shared/web-share-protocol.ts). The host applies those toggles through the desktop's
+ * implements only the browse calls plus the Favorites / Watchlist toggles, over the
+ * JSON API (src/shared/web-share-browser.ts). The host applies those toggles through the desktop's
  * own Railway-synced stores. Every other name resolves to a function that rejects (or, for `on*`
  * subscriptions, a no-op) without touching the network.
  *
@@ -248,7 +248,7 @@ export function createWebBridge({ fetch: fetchImpl, csrfToken = () => "", refres
         : [];
       const watchlist = [...new Set((Array.isArray(data?.watchlist) ? data.watchlist : [])
         .filter((id) => typeof id === "string" && ids.has(id)))];
-      // The desktop's generated Home shelves (paired devices only; browser viewers never get them).
+      // The desktop's generated Home shelves.
       const homeShelves = [];
       for (const shelf of Array.isArray(data?.homeShelves) ? data.homeShelves : []) {
         if (!shelf || typeof shelf !== "object" || homeShelves.length >= 12) continue;

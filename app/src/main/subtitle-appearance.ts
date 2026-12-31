@@ -19,11 +19,11 @@ export function parseSubtitleAppearance(value: unknown): SubtitleAppearance | un
 }
 
 /**
- * mpv options that draw text subtitles like the Samsung TV app (tv/tizen/css/tv.css, .sub-text):
- * Inter with the TV browser's synthetic bold (fonts/LumexSubtitles.ttf, see
+ * mpv options that draw text subtitles in Lumex's own style:
+ * Inter with a synthetic bold (fonts/LumexSubtitles.ttf, see
  * scripts/build-subtitle-font.py), 46 px on a 1080-line screen, a soft shadow, wrapped 160 px from
  * the sides (inside the box's 18 px padding) and 90 px above the bottom. Every value was fitted
- * by rendering mpv and the TV page at 1080p; mpv's units here are not plain pixels.
+ * by rendering mpv next to a reference page at 1080p; mpv's units here are not plain pixels.
  * native/mac/main.m repeats these.
  */
 export const SUBTITLE_STYLE_ARGS: readonly string[] = [

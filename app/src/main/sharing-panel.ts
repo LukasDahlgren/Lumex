@@ -28,7 +28,7 @@ import { resolveIconPath } from "./tray";
 import { createNativeMacMenu, type NativeMacMenuEvent, type NativeMacMenuHandle } from "./native-mac-menu";
 import { fetchUpNextPosterBase64 } from "./up-next";
 import { lanMacs, sendMagicPackets } from "./wake-on-lan";
-import { getWebShareHostState, isWebShareViewerEnabled } from "./web-share-host";
+import { isWebShareViewerEnabled } from "./web-share-host";
 
 const WIDTH = 340;
 const MIN_HEIGHT = 120;
@@ -111,7 +111,6 @@ export function getLocalSharing(controller: SharingController | null | undefined
   const sharing = buildSharingPanelState({
     activity: getSharingActivity(),
     dlna: getDlnaState(),
-    web: getWebShareHostState(),
     browserOn: isWebShareViewerEnabled(),
     busy,
     movie: movieFor,
@@ -281,6 +280,8 @@ function stopRefreshing(): void {
 }
 
 async function setSwitch(controller: SharingController, name: SharingPanelSwitch, on: boolean): Promise<SharingPanelActionResult> {
+  // Older versions of Lumex can still ask for the removed TV app.
+  if (name === "tv") return on ? { ok: false, message: "This version of Lumex has no TV app." } : { ok: true };
   if (busy.has(name)) return { ok: false, message: "Still working on the last change." };
   busy.add(name);
   pushState();
@@ -288,10 +289,6 @@ async function setSwitch(controller: SharingController, name: SharingPanelSwitch
     if (name === "browser") {
       const result = await controller.setBrowserShareEnabled(on);
       return { ok: result.ok, ...(result.message ? { message: result.message } : {}) };
-    }
-    if (name === "tv") {
-      const state = await controller.setTvAccessRunning(on);
-      return { ok: state.running === on, ...(state.error ? { message: state.error } : {}) };
     }
     controller.setDlnaRunning(on);
     return { ok: true };

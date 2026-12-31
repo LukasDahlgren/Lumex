@@ -3,7 +3,7 @@ import { pathToFileURL } from "node:url";
 import { ipcMain, powerSaveBlocker, type BrowserWindow } from "electron";
 import { diagnosticLog } from "./diagnostic-log";
 import { getDlnaState } from "./dlna";
-import { getWebShareHostState, isWebShareViewerEnabled } from "./web-share-host";
+import { isWebShareViewerEnabled } from "./web-share-host";
 import type { IpcContext } from "./ipc/shared";
 import { registerAppIpcHandlers } from "./ipc/app";
 import { registerCloudIpcHandlers } from "./ipc/cloud";
@@ -36,11 +36,11 @@ let sharingPowerSaveBlockerId: number | null = null;
 
 /**
  * Keep the host awake (macOS `PreventUserIdleSystemSleep` / Windows `ES_SYSTEM_REQUIRED`)
- * while either Web Sharing or TV Sharing (DLNA) is active, letting the display sleep normally.
+ * while either browser access or TV Sharing (DLNA) is active, letting the display sleep normally.
  */
 export function syncSharingPowerSaveBlocker(active?: boolean): void {
   const shouldHold = active ?? (
-    getWebShareHostState().running || isWebShareViewerEnabled() ||
+    isWebShareViewerEnabled() ||
     getDlnaState().status === "running" ||
     getDlnaState().status === "starting"
   );

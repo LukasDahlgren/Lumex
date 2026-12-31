@@ -60,7 +60,7 @@ function hasNonEmptyObject(value: unknown): boolean {
 /**
  * Inspects an existing installation's data directory and environment (read-only)
  * to preserve already-configured Labs features on first upgrade.
- * On a fresh install, returns an empty list so all 8 toggles start off.
+ * On a fresh install, returns an empty list so all toggles start off.
  */
 export function detectExistingLabsFeatures(dataDir = getDataDir()): LabsFeatureKey[] {
   const detected: LabsFeatureKey[] = [];
@@ -149,13 +149,7 @@ export function detectExistingLabsFeatures(dataDir = getDataDir()): LabsFeatureK
     detected.push("localControl");
   }
 
-  // 7. Samsung / Tizen TV
-  const webShareTrust = readJsonFile<{ devices?: unknown }>(path.join(dataDir, "web-share-trust.json"));
-  if (hasNonEmptyArray(webShareTrust?.devices) || hasNonEmptyObject(webShareTrust?.devices)) {
-    detected.push("tizenTv");
-  }
-
-  // 8. Diagnostics & Tracing
+  // 7. Diagnostics & Tracing
   const videoDebugFile = path.join(dataDir, "mpv-debug-options.txt");
   if (
     envTruthy("LUMEX_TRACE_DRIVE") ||

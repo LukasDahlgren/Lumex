@@ -1231,7 +1231,7 @@ async function runPlayerHarness(runId, {
   const clock = makeFakeClock();
   const byId = new Map();
   const ids = [
-    ["roleMismatchView", "main", true], ["playerStage", "main", true], ["videoEl", "video", false],
+    ["playerStage", "main", true], ["videoEl", "video", false],
     ["subtitlePgsCanvas", "canvas", true], ["subtitleOverlay", "div", false], ["subtitleText", "div", true],
     ["infoPanel", "aside", true], ["infoClose", "button", false], ["infoRows", "dl", false],
     ["streamGraph", "canvas", false], ["streamLogCopy", "button", false], ["bufferingOverlay", "div", true],

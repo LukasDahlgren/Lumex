@@ -3,7 +3,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { getDataDir } from "./config";
-import { type WebSharePoster } from "./web-share";
+import type { WebShareViewerImage } from "./web-share-viewer";
 
 export const MAX_POSTER_BYTES = 4 * 1024 * 1024;
 
@@ -62,7 +62,7 @@ export async function readCachedPosterFile(
   cacheDir: string,
   fileName: string,
   maxBytes = MAX_POSTER_BYTES,
-): Promise<WebSharePoster | null> {
+): Promise<WebShareViewerImage | null> {
   if (!isSafePosterFileName(fileName)) return null;
   const cap = Math.max(1, maxBytes);
   let cacheRoot: string;

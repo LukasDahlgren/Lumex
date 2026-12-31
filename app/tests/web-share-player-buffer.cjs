@@ -262,7 +262,7 @@ async function runPlayerHarness(runId, {
   const clock = makeFakeClock();
   const byId = new Map();
   const ids = [
-    ["roleMismatchView", "main", true], ["playerStage", "main", true], ["videoEl", "video", false],
+    ["playerStage", "main", true], ["videoEl", "video", false],
     ["subtitlePgsCanvas", "canvas", true], ["subtitleOverlay", "div", false], ["subtitleText", "div", true],
     ["infoPanel", "aside", true], ["infoClose", "button", false], ["infoRows", "dl", false],
     ["streamGraph", "canvas", false], ["streamLogCopy", "button", false], ["bufferingOverlay", "div", true],
@@ -680,7 +680,7 @@ describe("Web Sharing #8: startup hold (first frame + 3 s buffered)", () => {
     });
   }
 
-  test("iPhone Auto skips FLAC and Original remembers a rejected track across launches and prewarm", async () => {
+  test("iPhone Auto skips FLAC and Original remembers a rejected track across launches and preloads", async () => {
     const data = new Map();
     const storage = { getItem: k => data.get(k) ?? null, setItem: (k,v) => data.set(k,v), removeItem: k => data.delete(k) };
     const options = { delivery: "hls", nativeHls: true, lossless: true, storage, userAgent: "iPhone Safari/604.1" };
@@ -698,9 +698,10 @@ describe("Web Sharing #8: startup hold (first frame + 3 s buffered)", () => {
       const m = await loadWebShare("assets/hls-choice.js");
       const env = m.mediaEnv(h.video);
       const info = { delivery: "hls", audioTracks: [{ id: "a0", lossless: true }] };
-      assert.equal((await m.hlsPrewarmParams(info, 0, "auto", env, "m2")).sound, "auto");
-      assert.equal((await m.hlsPrewarmParams(info, 0, "original", env, "m1")).sound, "auto");
-      assert.equal((await m.hlsPrewarmParams(info, 0, "original", env, "m2")).sound, "flac");
+      const plan = async (quality, movieId) => (await m.planHlsPreload(info, { startSec: 0, quality, env, movieId })).query;
+      assert.doesNotMatch(await plan("auto", "m2"), /sound=flac/);
+      assert.doesNotMatch(await plan("original", "m1"), /sound=flac/);
+      assert.match(await plan("original", "m2"), /sound=flac/);
       assert.equal(m.iphoneFlacFailed(env, "m1", "a1"), false);
     } finally { await h.cleanup(); }
     for (const device of ["iPhone", "Macintosh"]) {

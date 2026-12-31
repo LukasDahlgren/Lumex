@@ -15,6 +15,7 @@ const distMain = process.env.LUMEX_DIST_MAIN
   || (process.env.LUMEX_TEST_DIST && path.join(process.env.LUMEX_TEST_DIST, "main"))
   || path.resolve(__dirname, "../dist/main");
 
+const memory = require(path.join(distMain, "web-share-track-memory.js"));
 const policy = require(path.join(distMain, "web-share-viewer-policy.js"));
 const viewer = require(path.join(distMain, "web-share-viewer.js"));
 const { WEB_SHARE_PERMISSIONS, WEB_SHARE_PROFILE_ID } = require(path.join(distMain, "..", "shared", "web-share-browser.js"));
@@ -542,10 +543,12 @@ test("host viewer catalog shares synced favorites, watchlist and progress withou
   host.invalidateSharedEntriesCache();
   t.after(() => host.invalidateSharedEntriesCache());
 
-  const catalog = host.createWebShareViewerCatalog();
+  const { WebShareHls } = require(path.join(distMain, "web-share-hls.js"));
+  const streaming = new WebShareHls({ openSource: async () => null });
+  t.after(() => streaming.close());
+  const catalog = host.createWebShareViewerCatalog(streaming);
   assert.deepEqual(Object.keys(catalog).sort(), [...WEB_SHARE_VIEWER_CATALOG_KEYS].sort());
   assert.ok(Object.isFrozen(catalog));
-  assert.deepEqual(Object.keys(catalog.streaming).sort(), ["hls", "movieInfo", "subtitle"]);
   for (const forbidden of ["onProgress", "readTrackMemory", "saveTrackMemory", "setFavorite", "setWatchlist", "prefetch",
     "cancelPrefetch", "listTransfers", "uploadUrl", "cancelTransfer", "live"]) {
     assert.equal(forbidden in catalog || forbidden in catalog.streaming, false, forbidden);
@@ -563,8 +566,8 @@ test("host viewer catalog shares synced favorites, watchlist and progress withou
   assert.ok(lib.movies.every(m => m.resumeSec === 600 && m.watched));
   assert.equal(catalog.isShared(arrival), true);
   assert.equal(catalog.isShared("nope"), false);
-  // Streaming is inert while sharing is stopped.
-  assert.equal(await catalog.streaming.movieInfo(arrival), null);
+  // A movie that cannot be opened has no info.
+  assert.equal(await catalog.streaming.movieInfo(arrival, {}), null);
 
   // Reading the catalog never triggers writes or jobs.
   const readOnlyAllowed = new Set(["getProgress", "getPreferences", "getWatchlistItems"]);
@@ -614,4 +617,60 @@ test("viewer policy and service: POST /api/copy-url accepts valid desktop reques
   });
   assert.deepEqual(calls, [{ url: "https://cdn.example.test/film.mkv", dest: "Movies" }]);
   assert.throws(() => svc.copyUrl(SESSION, { url: "not-a-url" }), (e) => e instanceof ViewerApiError && e.status === 400);
+});
+
+// ---------- Track memory shared with the desktop player ----------
+
+const movieInfo = {
+  audioTracks: [
+    { id: "a0", label: "English · 7.1 · TrueHD Atmos", language: "eng", codec: "TrueHD Atmos", delivered: "aac", default: true },
+    { id: "a1", label: "English · 5.1 · AC-3", language: "eng", codec: "AC-3", delivered: "copy" },
+    { id: "a2", label: "Swedish · 5.1 · E-AC-3", language: "swe", codec: "E-AC-3", delivered: "copy" },
+  ],
+  subtitleTracks: [
+    { id: "s0", label: "English", language: "eng", available: true },
+    { id: "s1", label: "Swedish", language: "swe", available: true },
+    { id: "sc0", label: "Sidecar", language: "eng", available: true },
+  ],
+};
+
+test("track memory maps desktop (mpv) choices to web track ids and back", () => {
+  const tracks = movieInfo.audioTracks;
+  // The desktop chose mpv aid 2 (the AC-3 track).
+  assert.equal(memory.resolveWebTrack(tracks, "audio", { id: 2, lang: "eng", codec: "ac3", ordinal: 1, title: "Surround" }), "a1");
+  // The file changed order: matched by language and codec instead.
+  assert.equal(memory.resolveWebTrack(tracks, "audio", { id: 9, lang: "eng", codec: "ac3", ordinal: 1 }), "a1");
+  assert.equal(memory.resolveWebTrack(tracks, "audio", { id: 1, lang: "fin" }), undefined);
+  assert.equal(memory.resolveWebTrack(movieInfo.subtitleTracks, "sub", { off: true }), null);
+  assert.equal(memory.resolveWebTrack(movieInfo.subtitleTracks, "sub", { external: "Movie.en.srt" }), undefined);
+  assert.equal(memory.describeWebTrack(movieInfo.subtitleTracks, "sub", "sc0"), undefined);
+  // The desktop saves mpv's tags ("en-US", "sv"); the web tracks carry FFmpeg's ("eng", "swe").
+  assert.equal(memory.resolveWebTrack(tracks, "audio", { id: 2, lang: "en-US", codec: "ac3", ordinal: 1 }), "a1");
+  assert.equal(memory.codecNameFromLabel("E-AC-3 Atmos"), "eac3");
+  assert.equal(memory.codecNameFromLabel("DTS-HD MA"), "dts");
+  for (const t of tracks) {
+    const choice = memory.describeWebTrack(tracks, "audio", t.id);
+    assert.equal(memory.resolveWebTrack(tracks, "audio", choice), t.id);
+  }
+});
+
+test("track names from the desktop player replace the matching web labels", () => {
+  const name = (type, track, text) => ({ key: "0".repeat(32), type, track, name: text, updatedAt: "2026-12-25T12:00:00Z" });
+  const audio = memory.applyTrackNames(movieInfo.audioTracks, "audio", [
+    name("audio", { id: 2, lang: "en-US", codec: "ac3", ordinal: 1 }, "Commentary"),
+    name("audio", { id: 1, lang: "fin", ordinal: 0 }, "Not in this file"),
+    name("sub", { id: 3, lang: "eng", ordinal: 0 }, "A subtitle"),
+  ]);
+  assert.deepEqual(audio.filter((t) => t.renamed).map((t) => [t.id, t.label]), [["a1", "Commentary"]]);
+  assert.equal(movieInfo.audioTracks.some((t) => t.renamed), false, "the shared movie info must stay as it was");
+  const subs = memory.applyTrackNames(movieInfo.subtitleTracks, "sub", [
+    name("sub", { id: 2, lang: "sv", ordinal: 0 }, "Svenska"),
+    name("sub", { id: 1, external: "Movie.en.srt" }, "Sidecar"),
+    name("sub", { id: 1, lang: "eng", ordinal: 0 }, ""),
+  ]);
+  assert.deepEqual(subs.filter((t) => t.renamed).map((t) => [t.id, t.label]), [["s1", "Svenska"]]);
+  // Playing from a remote host: its names arrive by the ids mpv uses. Its own labels are not names.
+  assert.deepEqual(memory.hostTrackNames({ audioTracks: audio, subtitleTracks: subs }),
+    [{ type: "audio", id: 2, name: "Commentary" }, { type: "sub", id: 2, name: "Svenska" }]);
+  assert.deepEqual(memory.hostTrackNames(null), []);
 });

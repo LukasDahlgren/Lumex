@@ -1,6 +1,6 @@
 /**
- * Connects the Web Sharing server (web-share.ts) to the real library, Drive streams, posters,
- * TV Sharing share restrictions, header safety checks, progress, and mDNS (`lumex.local`).
+ * Connects the browser viewer server (web-share-viewer-server.ts) to the real library, Drive streams,
+ * posters, TV Sharing share restrictions, header safety checks and progress.
  */
 import crypto from "node:crypto";
 import { listenViewer } from "./web-share-viewer-server";
@@ -10,17 +10,8 @@ import path from "node:path";
 import type { Readable } from "node:stream";
 import type { BrowserViewerActivity, BrowserViewerStream, CopyUrlRequest, DlnaSettings, LibraryFacets, MediaMeta, MovieProgress, TransferJob } from "../shared/types";
 import { WEB_SHARE_BROWSER_DEFAULTS } from "../shared/web-share-browser";
-import {
-  PAIR_LINK_PARAM,
-  type WebShareHomeShelf,
-  type WebShareLibrary,
-  type WebShareMovie,
-  type WebShareMovieProgressUpdate,
-  type WebShareQuality,
-  type WebShareState,
-} from "../shared/web-share-protocol";
-import { qrSvgFor } from "./qr-code";
-import { recordPlayback, savePlaybackProgress, getPreferences, getProgress, notifyCloudChange, type CloudChange } from "./cloud-sync";
+import type { WebShareHomeShelf, WebShareLibrary, WebShareMovie } from "../shared/web-share-protocol";
+import { recordPlayback, savePlaybackProgress, getPreferences, getProgress, notifyCloudChange } from "./cloud-sync";
 import { getResumePoint } from "./resume-position";
 import { getDataDir } from "./config";
 import { readMoviePlaybackSettings, saveMoviePlaybackSettings, type TrackChoice } from "./movie-playback-settings";
@@ -40,7 +31,6 @@ import {
 } from "./media";
 import {
   cancelSpeculativeMoviePrefetch,
-  cancelTvEpisodePrefetch,
   noteMoviePlayed,
   isOnBattery,
   requestMoviePrefetch,
@@ -64,23 +54,9 @@ import {
   lookupMetaCached,
   readJsonFile,
   setMovieFavorite,
-  writeJsonAtomic,
 } from "./store";
 import { fetchPublicHttpsBuffer } from "./url-pipe";
 import { addToWatchlist, getWatchlistItems, removeFromWatchlist } from "./watchlist-store";
-import {
-  broadcastWebShareLibraryChanged,
-  broadcastWebShareProgress,
-  configureWebShareTrust,
-  getWebShareState,
-  isAnyTvAppProviderEnabled,
-  startWebShare,
-  stoppedTvAppState,
-  tvAppDisabledError,
-  type WebShareMediaSource,
-  type WebSharePoster,
-  type WebShareProgressMeta,
-} from "./web-share";
 import { isLabEnabled } from "./labs";
 import { enqueueCopyUrlJob, getMergedJobs, onJobsChanged } from "./jobs";
 import { isValidFilename, sanitizeOptionalFolderId, sanitizeOptionalSubdir } from "./ipc/shared";
@@ -93,11 +69,8 @@ import {
   resolveRichMovieMeta,
   warmArtDiskCache,
 } from "./web-share-tmdb";
-import { isRfc1918Ipv4 } from "./lan-network";
 import { normalizeCustomDomain } from "./web-share-http";
-import { startWebShareMdns, type WebShareMdnsHandle } from "./web-share-mdns";
-import type { WebShareTrustData, WebShareTrustStore } from "./web-share-pairing";
-import type { WebShareViewerCatalog, WebShareViewerStreaming } from "./web-share-viewer";
+import type { WebShareViewerCatalog, WebShareViewerImage, WebShareViewerMediaSource } from "./web-share-viewer";
 import { profileSourceBytes } from "./web-share-profile";
 import { hasActivePlayers } from "./player";
 import { sharingActivity } from "./sharing-activity";
@@ -108,10 +81,8 @@ import { HEADER_BYTES } from "./media-safety";
 import { sharedDerived } from "./shared-cache";
 import {
   ensureVerifiedHeader,
-  inFlightHeaderChecks,
   readPlaybackPrefix,
   readPlaybackText,
-  verifiedHeaders,
   verifyLocalVideoHeader,
   verifyStreamVideoHeader,
 } from "./web-share-host-media";
@@ -126,7 +97,7 @@ import {
 } from "./web-share-host-posters";
 
 const PLAYABLE_TYPES: Record<string, string> = { ".mp4": "video/mp4", ".m4v": "video/x-m4v" };
-/** Containers the TV app's native player opens as they are (served at /s/:token/file/). */
+/** Containers served as they are to another Lumex computer (/s/:token/file/). */
 const ORIGINAL_TYPES: Record<string, string> = {
   ...PLAYABLE_TYPES,
   ".mkv": "video/x-matroska",
@@ -432,7 +403,6 @@ function warmPosterDiskCache(entries: Iterable<SharedEntry>, cacheDir: string, a
   })();
 }
 
-/** One pass for both kinds of sharing: browser access can run without Start Sharing, and the other way round. */
 const fillSharedArtwork = createSharedArtworkFiller<SharedEntry>({
   isActive: isSharingActive,
   entries: () => Array.from(sharedEntries().values()),
@@ -443,10 +413,9 @@ const fillSharedArtwork = createSharedArtworkFiller<SharedEntry>({
   lookup: (entry) => fetchMissingMetadata(entry.relPath, entry.title, entry.localPath),
   downloadArt: (entries) => warmArtDiskCache(entries, getWebShareArtCacheDir(), isSharingActive),
   downloadPosters: (entries) => warmPosterDiskCache(entries, getWebSharePosterCacheDir(), isSharingActive),
-  onFound: broadcastWebShareLibraryChanged,
 });
 
-async function openPoster(movieId: string): Promise<WebSharePoster | null> {
+async function openPoster(movieId: string): Promise<WebShareViewerImage | null> {
   const entry = sharedEntry(movieId);
   if (!entry) return null;
   const { remotePosterUrl } = resolveMovieMetadata(entry);
@@ -528,20 +497,6 @@ function resumeSecForEntry(entry: SharedEntry, progress: ReturnType<typeof getPr
   return getResumePoint({ ...progress, ...(durationSec !== undefined ? { durationSec } : {}) });
 }
 
-function buildContinueWatchingIds(entries: Map<string, SharedEntry>): string[] {
-  const recent: Array<{ id: string; at: string }> = [];
-  for (const [id, entry] of entries) {
-    const progress = getProgress(entry.relPath);
-    if (!progress) continue;
-    const durationSec = durationForEntry(entry, progress.durationSec);
-    if (resumeSecForEntry(entry, progress, durationSec) > 0) {
-      recent.push({ id, at: progress.lastPlayedAt || "" });
-    }
-  }
-  recent.sort((a, b) => b.at.localeCompare(a.at));
-  return recent.slice(0, 20).map((r) => r.id);
-}
-
 /** The item fields home-shelves.js reads (a LibraryFilePayload subset); `path` carries the movie id. */
 interface ShelfItem {
   path: string;
@@ -590,12 +545,12 @@ function buildSharedHomeShelves(items: ShelfItem[], exclude: string[]): WebShare
   }
 }
 
-function classifySharedEntry(movieId: string, entry: SharedEntry, cachedMedia: MediaMeta | null | undefined, hls = activeHls) {
+function classifySharedEntry(movieId: string, entry: SharedEntry, cachedMedia: MediaMeta | null | undefined, hls: WebShareHls | null) {
   const fileName = entry.localPath ? path.basename(entry.localPath) : entry.title;
   return classifyForListing(hls, movieId, fileName, cachedMedia ?? undefined);
 }
 
-export function isSharedMoviePlayable(movieId: string, hls = activeHls): boolean {
+export function isSharedMoviePlayable(movieId: string, hls: WebShareHls | null): boolean {
   const candidate = sharedEntry(movieId);
   if (!candidate) return false;
 
@@ -620,7 +575,8 @@ export function isSharedMoviePlayable(movieId: string, hls = activeHls): boolean
     classifySharedEntry(movieId, entry, cachedMedia, hls).playable;
 }
 
-async function buildLibrary(hls = activeHls): Promise<WebShareLibrary> {
+/** Browser viewers share the desktop account's synced progress, favorites, watchlist, and Home shelves. */
+async function buildLibrary(hls: WebShareHls): Promise<WebShareLibrary> {
   const movies: WebShareMovie[] = [];
   const recent: Array<{ id: string; at: string }> = [];
   const cacheDir = getWebSharePosterCacheDir();
@@ -700,56 +656,7 @@ async function buildLibrary(hls = activeHls): Promise<WebShareLibrary> {
   return { movies, continueWatching, watchlist, ...(homeShelves.length ? { homeShelves } : {}) };
 }
 
-/**
- * Browser viewers (`history = true`) share the desktop account's synced progress, favorites,
- * watchlist, and Home shelves. Remote-only controllers (`history = false`) receive metadata only.
- */
-async function buildViewerCatalog(hls: WebShareHls | null, history = false): Promise<WebShareLibrary> {
-  if (history) return buildLibrary(hls);
-  const movies: WebShareMovie[] = [];
-  const cacheDir = getWebSharePosterCacheDir();
-  const posterFiles = listCacheFiles(cacheDir);
-  const artDir = getWebShareArtCacheDir();
-  const artFiles = listCacheFiles(artDir);
-  const entries = sharedEntries(true);
-  for (const [id, entry] of entries) {
-    const meta = resolveMovieMetadata(entry);
-    const hasPoster = meta.remotePosterUrl !== null && findCachedPosterFile(cacheDir, meta.remotePosterUrl, posterFiles) !== null;
-    const cachedMedia = lookupMetaCached(`${entry.relPath}|${entry.size}|${entry.modTime ?? ""}`);
-    const cls = classifySharedEntry(id, entry, cachedMedia, hls);
-    const durationSec = durationForEntry(entry, undefined);
-    const { remoteArtUrls: _remoteArtUrls, favorite: _ownerFavorite, ...richMeta } = resolveRichMovieMeta(entry, id, artDir, artFiles);
-    const episode = episodeForPath(entry.relPath, entry.localPath);
-    movies.push({
-      id,
-      title: meta.title,
-      ...(meta.year !== undefined ? { year: meta.year } : {}),
-      ...(hasPoster ? { posterUrl: `/api/poster/${id}` } : {}),
-      ...(meta.overview ? { overview: meta.overview } : {}),
-      ...(durationSec !== undefined ? { durationSec } : {}),
-      playable: cls.playable,
-      ...(cls.playable && cls.delivery ? { delivery: cls.delivery } : {}),
-      ...(!cls.playable && cls.unplayableReason ? { unplayableReason: cls.unplayableReason } : {}),
-      ...(cls.badges?.length ? { badges: cls.badges } : {}),
-      ...richMeta,
-      ...(episode
-        ? {
-          episode: {
-            show: episode.show,
-            showKey: episode.showYear ? `${episode.showKey}|${episode.showYear}` : episode.showKey,
-            season: episode.season,
-            episode: episode.episode,
-            ...(episode.episodeTitle ? { title: episode.episodeTitle } : {}),
-          },
-        }
-        : {}),
-    });
-  }
-  movies.sort((a, b) => a.title.localeCompare(b.title));
-  return { movies, continueWatching: [] };
-}
-
-async function openArt(movieId: string, kind: string): Promise<WebSharePoster | null> {
+async function openArt(movieId: string, kind: string): Promise<WebShareViewerImage | null> {
   if (!isWebShareArtKind(kind)) return null;
   const entry = sharedEntry(movieId);
   if (!entry) return null;
@@ -805,26 +712,20 @@ async function listSidecarSubtitles(movieId: string): Promise<WebShareSidecarSub
 
 // ---------- Media streaming + header safety check ----------
 
-function openMedia(movieId: string): Promise<WebShareMediaSource | null> {
+function openMedia(movieId: string): Promise<WebShareViewerMediaSource | null> {
   return openSharedFile(movieId, playableType);
-}
-
-async function openOriginal(movieId: string, quality?: WebShareQuality): Promise<WebShareMediaSource | null> {
-  // Over the TV's own quality choice (or the TV Sharing cap on Auto), the TV must take the capped HLS stream; a 404 makes its player fall back to it.
-  if (activeHls && await activeHls.overQualityCap(movieId, quality).catch(() => false)) return null;
-  return openSharedFile(movieId, originalType);
 }
 
 const originalType = (entry: SharedEntry) => ORIGINAL_TYPES[path.extname(entry.localPath || entry.relPath).toLowerCase()] ?? null;
 
-function openViewerOriginal(movieId: string): Promise<WebShareMediaSource | null> {
+function openOriginal(movieId: string): Promise<WebShareViewerMediaSource | null> {
   return openSharedFile(movieId, originalType);
 }
 
 async function openSharedFile(
   movieId: string,
   typeFor: (entry: SharedEntry) => string | null,
-): Promise<WebShareMediaSource | null> {
+): Promise<WebShareViewerMediaSource | null> {
   const entry = sharedEntry(movieId);
   const contentType = entry && typeFor(entry);
   if (!entry || !contentType) return null;
@@ -956,7 +857,7 @@ export function startHostCacheFilling(): void {
           version: cache.versionOf(entry.relPath, entry.size, entry.modTime!),
           name: path.posix.basename(entry.relPath),
           size: entry.size,
-          // Browsers and the TV app start on the whole second of the library's resume point.
+          // Browsers start on the whole second of the library's resume point.
           resumeSec: Math.floor(getResumePoint(getProgress(entry.relPath))),
           async open(start, end, signal) {
             const serve = await ensureStreamServer("", 300);
@@ -1021,35 +922,7 @@ export async function openHlsSource(
 
 // ---------- Browser viewer adapter ----------
 
-/** Read-only HLS and subtitles over the running sharing session's media pipeline. */
-const viewerStreaming: WebShareViewerStreaming = Object.freeze({
-  async movieInfo(movieId, call) {
-    const hls = activeHls;
-    if (!hls || !sharedEntry(movieId)) return null;
-    const info = await hls.movieInfo(movieId, { signal: call?.signal, client: call?.client });
-    const subtitlePosition = readSubtitlePosition(movieId);
-    return info && subtitlePosition !== undefined ? { ...info, subtitlePosition } : info;
-  },
-  async hls(movieId, subPath, query, call) {
-    const hls = activeHls;
-    return hls && sharedEntry(movieId)
-      ? hls.hls(movieId, subPath, query, { signal: call?.signal, client: call?.client, ...(call?.owner ? { owner: call.owner } : {}) })
-      : null;
-  },
-  async subtitle(movieId, trackId, call) {
-    const hls = activeHls;
-    return hls && sharedEntry(movieId)
-      ? hls.subtitle(movieId, trackId, {
-        signal: call?.signal,
-        client: call?.client,
-        ...(call?.subtitleFormat ? { subtitleFormat: call.subtitleFormat } : {}),
-        ...(call?.subtitlePage !== undefined ? { subtitlePage: call.subtitlePage } : {}),
-      })
-      : null;
-  },
-} satisfies WebShareViewerStreaming);
-
-/** Preload for another Lumex computer. The same Drive allowance and playback checks apply as for a TV. */
+/** Preload for another Lumex computer. The usual Drive allowance and playback checks apply. */
 function prefetchViewerMovie(movieId: string, reason?: "page" | "hover"): void {
   const entry = sharedEntry(movieId);
   if (!entry || entry.localPath) return;
@@ -1084,13 +957,13 @@ function enqueueViewerCopyUrl(req: CopyUrlRequest): { ok: true; jobId: string } 
   return { ok: true, jobId };
 }
 
-export function createWebShareViewerCatalog(streaming: WebShareViewerStreaming = viewerStreaming): WebShareViewerCatalog {
+export function createWebShareViewerCatalog(streaming: WebShareHls): WebShareViewerCatalog {
   return Object.freeze({
-    library: () => buildViewerCatalog(streaming instanceof WebShareHls ? streaming : null, true),
+    library: () => buildLibrary(streaming),
     isShared: (movieId: string) => typeof movieId === "string" && sharedEntry(movieId) !== undefined,
-    isMoviePlayable: (id: string) => isSharedMoviePlayable(id, streaming instanceof WebShareHls ? streaming : null),
+    isMoviePlayable: (id: string) => isSharedMoviePlayable(id, streaming),
     openMedia,
-    openOriginal: openViewerOriginal,
+    openOriginal,
     openPoster,
     openArt,
     streaming,
@@ -1165,7 +1038,7 @@ export function closeWebShareViewerNow(): void {
   endSharingWatch();
 }
 
-// Session-only opt-in. The gateway and native pairing service have independent lifecycles.
+// Session-only opt-in. The gateway has its own lifecycle.
 export function setWebShareViewerEnabled(enabled: boolean): Promise<void> {
   if (!enabled) {
     closeWebShareViewerNow();
@@ -1301,13 +1174,21 @@ export function setWebShareViewerEnabled(enabled: boolean): Promise<void> {
 
 // ---------- Progress ----------
 
+interface PlaybackProgressMeta {
+  screenId: string;
+  sessionSeq: number;
+  status: "playing" | "paused" | "ended";
+  /** True on pause or end, so the resume point is flushed to cloud sync immediately. */
+  final: boolean;
+}
+
 const progressSessions = new Map<string, string>();
 
 function onProgress(
   movieId: string,
   positionSec: number,
   durationSec: number | undefined,
-  meta?: WebShareProgressMeta,
+  meta?: PlaybackProgressMeta,
 ): void {
   const entry = sharedEntry(movieId);
   if (!entry) return;
@@ -1329,50 +1210,12 @@ function onProgress(
   if (ended) progressSessions.delete(sessionKey);
 }
 
-/**
- * Push live resume-position updates to connected Web Sharing players (such as the Tizen TV app)
- * whenever watch progress changes on this desktop or arrives from another device via cloud sync.
- */
-export function notifyWebShareCloudChange(change: CloudChange): void {
-  if (!isAnyTvAppProviderEnabled()) return;
-  if (!change?.progress || !getWebShareState().running) return;
-  const relPaths = Object.keys(change.progress);
-  if (!relPaths.length) return;
-  const entries = sharedEntries();
-  const byRelPath = new Map<string, { id: string; entry: SharedEntry }>();
-  for (const [id, entry] of entries) byRelPath.set(entry.relPath, { id, entry });
-  const updates: WebShareMovieProgressUpdate[] = [];
-  for (const relPath of relPaths) {
-    const match = byRelPath.get(relPath);
-    if (!match) continue;
-    const progress = change.progress[relPath];
-    const durationSec = durationForEntry(match.entry, progress?.durationSec);
-    const resumeSec = resumeSecForEntry(match.entry, progress ?? null, durationSec);
-    updates.push({
-      movieId: match.id,
-      resumeSec,
-      ...(durationSec !== undefined ? { durationSec } : {}),
-      watched: Boolean(progress?.watched),
-    });
-  }
-  if (!updates.length) return;
-  broadcastWebShareProgress({
-    updates,
-    continueWatching: buildContinueWatchingIds(entries),
-  });
-}
-
 function readTrackMemory(movieId: string): TrackMemory | null {
   const entry = sharedEntry(movieId);
   if (!entry) return null;
   const saved = readMoviePlaybackSettings(entry.relPath);
   return saved.audio || saved.subtitle || saved.trackNames
     ? { audio: saved.audio, subtitle: saved.subtitle, names: saved.trackNames } : null;
-}
-
-function readSubtitlePosition(movieId: string): number | undefined {
-  const entry = sharedEntry(movieId);
-  return entry ? readMoviePlaybackSettings(entry.relPath).subPos : undefined;
 }
 
 function saveTrackMemory(movieId: string, patch: { audio?: TrackChoice; subtitle?: TrackChoice }): boolean {
@@ -1382,72 +1225,14 @@ function saveTrackMemory(movieId: string, patch: { audio?: TrackChoice; subtitle
   return true;
 }
 
-// ---------- mDNS URL decoration & lifecycle ----------
+// ---------- Shared library watch ----------
 
-/** Extract the bound LAN IPv4 address and port from a running `WebShareState`. */
-export function extractBoundEndpoint(state: WebShareState): { address: string; port: number } | null {
-  if (!state.running) return null;
-  for (const rawUrl of state.urls) {
-    try {
-      const parsed = new URL(rawUrl);
-      const address = parsed.hostname;
-      if (!isRfc1918Ipv4(address)) continue;
-      const port = state.port ?? (parsed.port ? Number(parsed.port) : 80);
-      if (Number.isInteger(port) && port >= 1 && port <= 65535) {
-        return { address, port };
-      }
-    } catch {
-      // Skip malformed URLs.
-    }
-  }
-  return null;
-}
-
-/** Prepend `http://<hostName>:<port>/` in front of the IP URL when sharing is running and mDNS is active. */
-export function withMdnsUrl(state: WebShareState, hostName: string | null | undefined): WebShareState {
-  if (!state.running || !hostName) return withPairingLink(state);
-  const port = state.port ?? extractBoundEndpoint(state)?.port;
-  if (!port) return withPairingLink(state);
-  const mdnsUrl = port === 80 ? `http://${hostName}/` : `http://${hostName}:${port}/`;
-  return withPairingLink({
-    ...state,
-    urls: [mdnsUrl, ...state.urls.filter((u) => u !== mdnsUrl)],
-  });
-}
-
-/**
- * Add the one-scan pairing link and its QR drawing for the desktop pairing card. The link uses the
- * first (friendliest) address, normally `lumex.local`, so the phone's saved bookmark keeps working
- * when the host's IP changes. The code rides in the URL fragment, which browsers never send to the host.
- */
-export function withPairingLink(state: WebShareState): WebShareState {
-  const { pairingLink: _link, pairingQr: _qr, ...rest } = state;
-  if (!state.running || !state.pairingCode || !state.urls[0]) return rest;
-  let base: URL;
-  try {
-    base = new URL(state.urls[0]);
-  } catch {
-    return rest;
-  }
-  if (base.protocol !== "http:" && base.protocol !== "https:") return rest;
-  base.hash = `${PAIR_LINK_PARAM}=${encodeURIComponent(state.pairingCode)}`;
-  const link = base.toString();
-  try {
-    return { ...rest, pairingLink: link, pairingQr: qrSvgFor(link) };
-  } catch {
-    return { ...rest, pairingLink: link };
-  }
-}
-
-let activeMdns: WebShareMdnsHandle | null = null;
-let activeHls: WebShareHls | null = null;
 let unsubJobsChanged: (() => void) | null = null;
 const seenJobStatuses = new Map<string, TransferJob["status"]>();
-let hostGeneration = 0;
 
-/** True while Start Sharing or browser access runs. */
+/** True while browser access runs. */
 function isSharingActive(): boolean {
-  return Boolean(viewer || activeHls);
+  return Boolean(viewer);
 }
 
 /** Fill in missing artwork now and whenever a transfer finishes, until sharing stops. */
@@ -1495,23 +1280,11 @@ async function handleSharedJobsChanged(subscription: () => void): Promise<void> 
     if (completed) {
       invalidateSharedEntriesCache();
       movieRelPaths.clear();
-      broadcastWebShareLibraryChanged();
       void fillSharedArtwork();
     }
   } catch {
     // Best-effort job inspection.
   }
-}
-
-/** Decorate a WebShareState with the active mDNS URL (`lumex.local`) if mDNS is running. */
-export function withActiveMdnsUrl(state: WebShareState): WebShareState {
-  return withMdnsUrl(state, activeMdns?.hostName);
-}
-
-/** Current Web Sharing state including the active `lumex.local` URL when running. */
-export function getWebShareHostState(): WebShareState {
-  if (!isAnyTvAppProviderEnabled()) return stoppedTvAppState();
-  return withActiveMdnsUrl(getWebShareState());
 }
 
 /** movieId -> library path for the Sharing dashboard; refilled from the library only on a miss. */
@@ -1525,46 +1298,11 @@ export function resolveWebShareMovieRelPath(movieId: string): string | undefined
   return movieRelPaths.get(movieId) ?? undefined;
 }
 
-function clearSessionCaches(): void {
-  progressSessions.clear();
-  movieRelPaths.clear();
-  movieIdCache.clear();
-  cachedSharedEntries = null;
-  verifiedHeaders.clear();
-  inFlightHeaderChecks.clear();
-  const hls = activeHls;
-  activeHls = null;
-  endSharingWatch();
-  try {
-    hls?.close();
-  } catch {
-    // Best-effort cleanup.
-  }
-}
-
-export async function stopWebShareHostMdns(): Promise<void> {
-  const handle = activeMdns;
-  activeMdns = null;
-  if (handle) {
-    await handle.stop().catch(() => undefined);
-  }
-}
-
-// ---------- Trust store & entry points ----------
-
-const trustStore: WebShareTrustStore = {
-  load: () => readJsonFile<WebShareTrustData>(path.join(getDataDir(), "web-share-trust.json")),
-  save: (data) => writeJsonAtomic(path.join(getDataDir(), "web-share-trust.json"), data),
-};
-
-/** Call once at startup so the settings UI can list and revoke devices while sharing is off. */
-export function initWebShareTrust(): void {
-  configureWebShareTrust(trustStore);
-}
+// ---------- Host settings ----------
 
 /** Also holds `hostCacheGb` (web-share-host-cache-service.ts). */
 interface WebShareHostSettings {
-  /** Browser access hostname, only for showing its public link. The TV listener never uses it. */
+  /** Browser access hostname, only for showing its public link. */
   customDomain?: string;
   /** Cloudflare API token file (Zone DNS edit). When set, Lumex moves the web address with the access mode. */
   cloudflareTokenFile?: string;
@@ -1585,130 +1323,4 @@ export function getCloudflareTokenFile(): string | undefined {
   if (!isLabEnabled("publicGateway")) return undefined;
   const file = readHostSettings()?.cloudflareTokenFile;
   return typeof file === "string" && file.trim() ? file.trim() : undefined;
-}
-
-export async function startWebShareHost(
-  onState: (s: WebShareState) => void,
-): Promise<WebShareState> {
-  if (!isAnyTvAppProviderEnabled()) {
-    const disabled = stoppedTvAppState(tvAppDisabledError());
-    try { onState(disabled); } catch { /* renderer push failures are not fatal */ }
-    return disabled;
-  }
-  const generation = ++hostGeneration;
-  await stopWebShareHostMdns();
-  clearSessionCaches();
-
-  const wrappedOnState = (state: WebShareState): void => {
-    if (!state.running) {
-      if (generation === hostGeneration) hostGeneration += 1;
-      clearSessionCaches();
-      void stopWebShareHostMdns();
-      onState(state);
-      return;
-    }
-    onState(withMdnsUrl(state, activeMdns?.hostName));
-  };
-
-  const hls = new WebShareHls({
-    openSource: (id) => openHlsSource(id),
-    listSidecarSubtitles,
-    getQualityCap: () => {
-      const dlna = getDlnaSettings();
-      return {
-        maxBitrateMbps: dlna.maxBitrateMbps,
-        maxResolution: dlna.maxResolution,
-      };
-    },
-  });
-  activeHls = hls;
-  startHostCacheFilling();
-
-  const state = await startWebShare({
-    browserGatewayEnabled: () => true,
-    remoteLibrary: () => buildViewerCatalog(hls),
-    pagesDir: path.join(__dirname, "..", "web-share"),
-    trustStore,
-    library: buildLibrary,
-    isMoviePlayable: isSharedMoviePlayable,
-    openMedia,
-    openOriginal,
-    openPoster,
-    openArt,
-    streaming: hls,
-    onProgress,
-    readTrackMemory,
-    readSubtitlePosition,
-    saveTrackMemory,
-    setFavorite,
-    setWatchlist,
-    prefetch(movieId, reason, live, client, hlsPrewarm) {
-      const entry = sharedEntry(movieId);
-      if (reason === "episode") {
-        return entry ? Boolean(entry.localPath) || requestMoviePrefetch(entry.relPath, "tv-episode") : false;
-      }
-      if (!entry) return;
-      if (!entry.localPath) requestMoviePrefetch(entry.relPath, reason);
-      // On Windows, prewarming a capped live transcode spawns 4 AppContainer workers (and copies
-      // ffmpeg.exe for each), so keep Drive prefetch on Home hover but only prewarm live workers
-      // once the movie detail page is opened.
-      if (live && activeHls && !(process.platform === "win32" && reason === "hover")) {
-        activeHls.prewarmLive(movieId, live, client);
-      }
-      // Browser player: warm the HLS index and init, and for transcoded movies the pipeline at the
-      // resume point. prewarmHls ignores "hover" on every platform.
-      if (hlsPrewarm && activeHls) activeHls.prewarmHls(movieId, hlsPrewarm, client, reason);
-    },
-    cancelPrefetch(movieId, client, reason) {
-      if (reason === "episode") {
-        const entry = movieId === undefined ? undefined : sharedEntry(movieId);
-        if (entry && !entry.localPath) cancelTvEpisodePrefetch(entry.relPath);
-        return;
-      }
-      activeHls?.cancelPrewarmLive(movieId, client);
-      activeHls?.cancelPrewarmHls(movieId, client);
-      if (movieId !== undefined) {
-        const entry = sharedEntry(movieId);
-        if (entry && !entry.localPath) cancelSpeculativeMoviePrefetch(entry.relPath);
-        return;
-      }
-      cancelSpeculativeMoviePrefetch();
-    },
-    onState: wrappedOnState,
-  });
-
-  if (!state.running || generation !== hostGeneration) {
-    return state;
-  }
-
-  watchSharedLibrary();
-
-  const bound = extractBoundEndpoint(state);
-  if (!bound) return state;
-
-  let mdns: WebShareMdnsHandle | null = null;
-  try {
-    mdns = await startWebShareMdns({ address: bound.address, port: bound.port });
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    diagnosticLog("app", `[WebShare mDNS] Failed to start: ${msg}`);
-    return state;
-  }
-
-  if (!mdns) return state;
-
-  const latest = getWebShareState();
-  if (generation !== hostGeneration || !latest.running) {
-    await mdns.stop().catch(() => undefined);
-    return latest;
-  }
-
-  activeMdns = mdns;
-  const enriched = withMdnsUrl(latest, mdns.hostName);
-  try {
-    onState(enriched);
-  } catch {
-    // Renderer push failures are not fatal.
-  }
-  return enriched;
 }

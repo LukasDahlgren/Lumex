@@ -19,7 +19,6 @@ const distMain = process.env.LUMEX_DIST_MAIN
 
 const mdns = require(path.join(distMain, "web-share-mdns.js"));
 const host = require(path.join(distMain, "web-share-host.js"));
-const ws = require(path.join(distMain, "web-share.js"));
 const shareHttp = require(path.join(distMain, "web-share-http.js"));
 const hostRcloneStreamServer = require(path.join(distMain, "rclone", "stream-server.js"));
 const hostRclonePrefetch = require(path.join(distMain, "rclone", "prefetch.js"));
@@ -41,8 +40,6 @@ const {
 
 const {
   applyShareRestrictions,
-  extractBoundEndpoint,
-  withMdnsUrl,
 } = host;
 const { isRfc1918Ipv4 } = require(path.join(distMain, "lan-network.js"));
 const { verifyLocalVideoHeader, verifyStreamVideoHeader } = require(path.join(distMain, "web-share-host-media.js"));
@@ -629,7 +626,7 @@ test("poster disk reader enforces realpath containment, image magic bytes, exten
   }
 });
 
-// ---------- Share restrictions, header safety, and mDNS URL decoration ----------
+// ---------- Share restrictions, and header safety ----------
 
 test("applyShareRestrictions mirrors TV Sharing selectedOnly and cleanedOnly rules", () => {
   const entries = [
@@ -682,27 +679,6 @@ test("video header safety check accepts valid MP4 ftyp header and rejects spoofe
   assert.equal(await verifyLocalVideoHeader(badFile, "spoof.mp4"), false);
   assert.equal(await verifyStreamVideoHeader(async () => mp4Header, "drive.mp4"), true);
   assert.equal(await verifyStreamVideoHeader(async () => Buffer.from("not-an-mp4-header-at-all"), "drive.mp4"), false);
-});
-
-test("withMdnsUrl prepends http://<hostName>:<port>/ in front of the IP URL without duplicates", () => {
-  const running = {
-    running: true,
-    port: 47100,
-    urls: ["http://192.168.1.20:47100/"],
-    devices: [],
-  };
-  assert.deepEqual(extractBoundEndpoint(running), { address: "192.168.1.20", port: 47100 });
-  const decorated = withMdnsUrl(running, "lumex.local");
-  assert.deepEqual(decorated.urls, ["http://lumex.local:47100/", "http://192.168.1.20:47100/"]);
-  // Calling twice does not duplicate the mDNS URL.
-  assert.deepEqual(withMdnsUrl(decorated, "lumex.local").urls, ["http://lumex.local:47100/", "http://192.168.1.20:47100/"]);
-  // Port 80 omits the port.
-  const port80 = withMdnsUrl({ running: true, port: 80, urls: ["http://192.168.1.20/"], devices: [] }, "lumex.local");
-  assert.deepEqual(port80.urls, ["http://lumex.local/", "http://192.168.1.20/"]);
-  // Stopped state is left untouched.
-  const stopped = { running: false, urls: [], devices: [] };
-  assert.deepEqual(withMdnsUrl(stopped, "lumex.local"), stopped);
-  assert.equal(extractBoundEndpoint(stopped), null);
 });
 
 test("openPlaybackRangeStream serves ranges in-process without loopback proxy sockets and tracks active requests", async (t) => {
@@ -883,21 +859,21 @@ test("single-movie playability checks current Drive membership and restrictions 
   t.after(() => host.invalidateSharedEntriesCache());
 
   const id = host.movieIdFor(file.Path);
-  assert.equal(host.isSharedMoviePlayable(id), true);
+  assert.equal(host.isSharedMoviePlayable(id, null), true);
   current = null;
-  assert.equal(host.isSharedMoviePlayable(id), false);
+  assert.equal(host.isSharedMoviePlayable(id, null), false);
   assert.equal(snapshot.mock.callCount(), 1);
   current = file;
   settings = { selectedOnly: true, selectedPaths: ["Movies/Other.mp4"] };
-  assert.equal(host.isSharedMoviePlayable(id), false);
+  assert.equal(host.isSharedMoviePlayable(id, null), false);
   const cacheKey = `${file.Path}|${file.Size}|${file.ModTime}`;
   const sanitized = { version: 1, mode: "remux", cleanedAt: "2026-12-01T00:00:00Z" };
   store.setMetaEntry(cacheKey, { sanitized }, false, false);
   assert.equal(store.lookupMetaCached(cacheKey), null);
   settings = { cleanedOnly: true };
-  assert.equal(host.isSharedMoviePlayable(id), true);
+  assert.equal(host.isSharedMoviePlayable(id, null), true);
   const snapshotReads = snapshot.mock.callCount();
-  assert.equal(host.isSharedMoviePlayable(id), true);
+  assert.equal(host.isSharedMoviePlayable(id, null), true);
   assert.equal(snapshot.mock.callCount(), snapshotReads);
 
   store.setMetaEntry(cacheKey, {
@@ -907,12 +883,12 @@ test("single-movie playability checks current Drive membership and restrictions 
   }, false, false);
   assert.equal(store.lookupMetaCached(cacheKey), null);
   host.invalidateSharedEntriesCache();
-  assert.equal(host.isSharedMoviePlayable(id), true);
+  assert.equal(host.isSharedMoviePlayable(id, null), true);
   current = { ...file, ModTime: "2026-12-02T00:00:00Z" };
-  assert.equal(host.isSharedMoviePlayable(id), false);
+  assert.equal(host.isSharedMoviePlayable(id, null), false);
   settings = {};
   archived = true;
-  assert.equal(host.isSharedMoviePlayable(id), false);
+  assert.equal(host.isSharedMoviePlayable(id, null), false);
 });
 
 test("openPlaybackRangeStream readOnlyCache serves RAM hits, skips uncached fills, caps bounded sockets, and recovers after destroyBackendAgents", async (t) => {

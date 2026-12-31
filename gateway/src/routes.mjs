@@ -3,7 +3,7 @@
 // backslashes, empty or dot segments, so the gateway and host cannot disagree about normalization.
 
 const ID = "[A-Za-z0-9_-]{1,128}"; // MOVIE_ID_RE in app/src/main/web-share-sanitize.ts
-const STREAM_TOKEN = "[A-Za-z0-9_-]{32}"; // STREAM_TOKEN_PATH_RE in app/src/main/web-share.ts
+const STREAM_TOKEN = "[A-Za-z0-9_-]{32}"; // STREAM_TOKEN_RE in app/src/main/web-share-viewer-policy.ts
 const HLS_SUB = "(?:master\\.m3u8|(?:a\\d{1,2}-(?:copy|aac|flac)|noaudio)/(?:index\\.m3u8|init\\.mp4|\\d{1,6}\\.m4s))";
 const ASSET = "(?:[A-Za-z0-9_-]{1,64}/){0,2}[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}\\.(?:js|css|png|svg|ico|woff2|webmanifest)";
 

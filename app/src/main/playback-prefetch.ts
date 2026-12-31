@@ -15,7 +15,7 @@ import { getResumePoint, getResumeStart } from "./resume-position";
 import { findSidecarSubtitles } from "./sidecar-subtitles";
 import { getLibrarySnapshot, getLocalLibraryEntry, getLocalLibraryItemsWithStatus, getOverride } from "./store";
 
-export type PrefetchPriority = "play" | "episode" | "tv-episode" | "page" | "hover" | "peek" | "continue" | "favorite" | "seed";
+export type PrefetchPriority = "play" | "episode" | "page" | "hover" | "peek" | "continue" | "favorite" | "seed";
 type BackgroundPriority = "continue" | "favorite" | "seed";
 
 const PRIORITY_RANK: Record<PrefetchPriority, number> = {
@@ -23,7 +23,6 @@ const PRIORITY_RANK: Record<PrefetchPriority, number> = {
   seed: -1,
   favorite: 0,
   continue: 1,
-  "tv-episode": 2,
   hover: 3,
   /** Pointing at one of a show's episodes: just the header and seek index, unless it resumes partway. */
   peek: 3,
@@ -61,7 +60,6 @@ interface ActiveJob {
   abort: AbortController;
   origin: PrefetchPriority;
   compact: boolean;
-  tvReady?: Promise<boolean>;
   /** A page or Play request that arrived while its Favorite header was loading. */
   upgrade?: { startSec: number; sidecars: string[] };
 }
@@ -229,19 +227,15 @@ function hasActivePlayback(): boolean {
   return hasActivePlayers() || sharingActivity.hasActiveStreams();
 }
 
-function runPrefetch(relPath: string, startSec: number, priority: PrefetchPriority, sidecars: string[]): boolean | Promise<boolean> {
-  const tvEpisode = priority === "tv-episode";
-  const tvWindowBytes = 8 * 1024 * 1024;
-  if (tvEpisode && hasCachedPrefetchTarget(relPath, startSec, tvWindowBytes, sidecars)) return true;
-  if (isPlaybackBackedOff()) return false;
+function runPrefetch(relPath: string, startSec: number, priority: PrefetchPriority, sidecars: string[]): void {
+  if (isPlaybackBackedOff()) return;
   if (priority !== "play" && (isCoolingDown(relPath) ||
-      (priority === "episode" ? sharingActivity.hasActiveStreams() : hasActivePlayback()))) return false;
+      (priority === "episode" ? sharingActivity.hasActiveStreams() : hasActivePlayback()))) return;
   if (priority === "play") {
     hasPendingPlayStart = true;
     notePlayPrefetchStart(relPath, startSec);
   }
   let windowBytes = priority === "favorite" ? 0 : prefetchMemoryPlan().windowMiB * 1024 * 1024;
-  if (tvEpisode) windowBytes = tvWindowBytes;
   if (priority === "peek" && startSec === 0) {
     windowBytes = 0;
     sidecars = [];
@@ -252,20 +246,19 @@ function runPrefetch(relPath: string, startSec: number, priority: PrefetchPriori
   if (activeJob) {
     if (PRIORITY_RANK[priority] < PRIORITY_RANK[activeJob.priority]) {
       if (priority === "peek" && activeJob.priority === "page" && activeJob.relPath !== relPath) waitingPeek = relPath;
-      return false;
+      return;
     }
-    if (tvEpisode && activeJob.relPath === relPath) return activeJob.tvReady ?? false;
     // A seed only fills the bucket and then drops its RAM, so a page or Play replaces it.
     if (activeJob.relPath === relPath && activeJob.origin !== "seed") {
       if (activeJob.compact) {
         activeJob.upgrade = { startSec, sidecars };
         activeJob.priority = priority;
-        return false;
+        return;
       }
-      if (activeJob.startSec === startSec && activeJob.origin !== "tv-episode") {
+      if (activeJob.startSec === startSec) {
         activeJob.priority = priority;
         tracePlayback(`prefetch (${priority}): reusing in-flight ${relPath}`);
-        return false;
+        return;
       }
     }
   }
@@ -274,8 +267,8 @@ function runPrefetch(relPath: string, startSec: number, priority: PrefetchPriori
     activeJob = null;
   }
   // RAM coverage says nothing about the shared cache, so seeds always ask the bucket.
-  if (!tvEpisode && priority !== "seed" && hasCachedPrefetchTarget(relPath, startSec, windowBytes, sidecars)) {
-    return true;
+  if (priority !== "seed" && hasCachedPrefetchTarget(relPath, startSec, windowBytes, sidecars)) {
+    return;
   }
 
   let historyEntry: { at: number; bytes: number } | undefined;
@@ -286,7 +279,7 @@ function runPrefetch(relPath: string, startSec: number, priority: PrefetchPriori
     // When the remaining byte allowance cannot cover another full page, a header can
     // still save two round trips. The same per-path cooldown and start cap apply.
     if (delay && priority === "page" && !speculativeDelay(relPath, headerBytes)) {
-      if (hasCachedPrefetchTarget(relPath, 0, 0)) return false;
+      if (hasCachedPrefetchTarget(relPath, 0, 0)) return;
       windowBytes = 0;
       sidecars = [];
       delay = 0;
@@ -297,7 +290,7 @@ function runPrefetch(relPath: string, startSec: number, priority: PrefetchPriori
         backgroundQueue.push({ path: relPath, priority });
         scheduleNextBackground(delay);
       }
-      return false;
+      return;
     }
     // A compact header must not impose the full-window cooldown on its own movie page.
     historyEntry = recordSpeculativePrefetch(windowBytes ? relPath : undefined, windowBytes + headerBytes);
@@ -323,16 +316,15 @@ function runPrefetch(relPath: string, startSec: number, priority: PrefetchPriori
     : prefetchPlaybackTarget(relPath, {
       startSec, windowBytes, sidecars, signal: abort.signal,
       nextEpisode: priority === "episode",
-      memoryOnly: priority === "tv-episode",
     });
-  const completed = run.then((ok) => {
+  void run.then((ok) => {
     if (abort.signal.aborted) {
       if (historyEntry) historyEntry.bytes = Math.min(historyEntry.bytes, 16 * 1024 * 1024);
-      return false;
+      return;
     }
     const served = historyEntry ? takeCacheServed(relPath) : undefined;
     if (historyEntry && served?.bytes) refundCachedReads(historyEntry, served, ok);
-    if (activeJob !== job) return false;
+    if (activeJob !== job) return;
     activeJob = null;
     if (job.upgrade) {
       runPrefetch(relPath, job.upgrade.startSec, job.priority, job.upgrade.sidecars);
@@ -341,18 +333,7 @@ function runPrefetch(relPath: string, startSec: number, priority: PrefetchPriori
     }
     if (waitingPeek && !activeJob) requestMoviePrefetch(waitingPeek, "peek");
     scheduleNextBackground(BACKGROUND_GAP_MS);
-    return ok;
   });
-  if (!tvEpisode) return false;
-  job.tvReady = new Promise((resolve) => {
-    const onAbort = () => resolve(false);
-    abort.signal.addEventListener("abort", onAbort, { once: true });
-    void completed.then((ready) => {
-      abort.signal.removeEventListener("abort", onAbort);
-      resolve(ready);
-    });
-  });
-  return job.tvReady;
 }
 
 function scheduleNextBackground(delayMs: number): void {
@@ -390,22 +371,21 @@ export function requestMoviePrefetch(
   relPath: string,
   priority: PrefetchPriority,
   startOverride?: number,
-): boolean | Promise<boolean> {
-  if (!relPath) return false;
-  if (priority !== "play" && priority !== "episode" && priority !== "tv-episode" && hasActivePlayback()) return false;
-  if (getLocalLibraryEntry(relPath)) return false;
+): void {
+  if (!relPath) return;
+  if (priority !== "play" && priority !== "episode" && hasActivePlayback()) return;
+  if (getLocalLibraryEntry(relPath)) return;
   const libraryFiles = getLibrarySnapshot().files;
   const item = libraryFiles.find((entry) => entry.Path === relPath);
-  if (!item || !isVideoName(item.Name)) return false;
-  const startSec = priority === "tv-episode" ? 0
-    : startOverride !== undefined ? Math.max(0, startOverride) : getResumeStart(getProgress(relPath));
-  const sidecars = priority === "tv-episode" ? [] : findSidecarSubtitles(relPath, libraryFiles).map((sub) => sub.relPath);
+  if (!item || !isVideoName(item.Name)) return;
+  const startSec = startOverride !== undefined ? Math.max(0, startOverride) : getResumeStart(getProgress(relPath));
+  const sidecars = findSidecarSubtitles(relPath, libraryFiles).map((sub) => sub.relPath);
   waitingPeek = null;
   if (priority === "play") {
     clearBackgroundTimer();
     backgroundQueue = [];
   }
-  return runPrefetch(relPath, startSec, priority, sidecars);
+  runPrefetch(relPath, startSec, priority, sidecars);
 }
 
 /** Only a lead episode may compete with playback, and only while the player has headroom. */
@@ -535,13 +515,6 @@ export function scheduleContinueWatchingPrefetch(): void {
     activeJob = null;
   }
   scheduleNextBackground(BACKGROUND_START_DELAY_MS);
-}
-
-export function cancelTvEpisodePrefetch(relPath: string): void {
-  if (activeJob?.relPath !== relPath || activeJob.priority !== "tv-episode") return;
-  activeJob.abort.abort();
-  activeJob = null;
-  scheduleNextBackground(BACKGROUND_GAP_MS);
 }
 
 /** Cancels a speculative page/hover prefetch (e.g. when leaving a movie page immediately). */

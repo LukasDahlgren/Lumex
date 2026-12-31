@@ -24,7 +24,7 @@ import {
 } from "./media";
 import { getOverride, getPosterEntry } from "./store";
 import { fetchPublicHttpsBuffer } from "./url-pipe";
-import type { WebSharePoster } from "./web-share";
+import type { WebShareViewerImage } from "./web-share-viewer";
 import { findCachedPosterFile, posterFileStem, readCachedPosterFile, sniffPosterImageType } from "./web-share-host-posters";
 import { MOVIE_ID_RE } from "./web-share-sanitize";
 
@@ -371,7 +371,7 @@ export async function readCachedArtFile(
   cacheDir: string,
   fileName: string,
   maxBytes = MAX_ART_BYTES,
-): Promise<WebSharePoster | null> {
+): Promise<WebShareViewerImage | null> {
   return isSafeArtFileName(fileName) ? readCachedPosterFile(cacheDir, fileName, maxBytes) : null;
 }
 
@@ -384,7 +384,7 @@ export async function openCachedArt(
   kind: WebShareArtKind,
   entry: WebShareTmdbEntry | null | undefined,
   cacheDir: string = getWebShareArtCacheDir(),
-): Promise<WebSharePoster | null> {
+): Promise<WebShareViewerImage | null> {
   if (!entry || typeof movieId !== "string" || !MOVIE_ID_RE.test(movieId) || !isWebShareArtKind(kind)) return null;
   let url: string | null;
   try {

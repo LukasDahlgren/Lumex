@@ -38,7 +38,7 @@ function setup(t) {
     if (!nodes.has(id)) nodes.set(id, makeNode("div"));
     return nodes.get(id);
   };
-  const env = { hosts: [], off: new Set(["browser", "tv", "dlna"]), now: 1_000_000, fail: false, changes: 0, tick: null };
+  const env = { hosts: [], off: new Set(["browser", "dlna"]), now: 1_000_000, fail: false, changes: 0, tick: null };
   const document = { activeElement: null };
   const window = {};
   vm.runInNewContext(SOURCE, {
@@ -69,7 +69,6 @@ test("a service that only the other computer shares shows that computer instead 
     assert.ok(shown.includes(part), `${part} in ${shown}`);
   }
   assert.match(textOf($("dlnaElsewhereHosts")), /Nobody is watching/);
-  assert.deepEqual([$("tvLocalBody").hidden, $("tvElsewhere").hidden], [false, true], "a service that is off everywhere keeps its own setup");
   assert.equal(elsewhere.summary(), "DESKTOP-PC is sharing Browser access and DLNA.");
   assert.equal(env.changes, 1);
 
