@@ -4,12 +4,14 @@
  */
 import crypto from "node:crypto";
 import { listenViewer } from "./web-share-viewer-server";
-import { createPlaybackLimiters, PLAYBACK_CHUNK_BYTES, throttlePlayback } from "./web-share-playback-bandwidth";
+import { createPlaybackLimiters, mbpsToBytesPerSecond, PLAYBACK_CHUNK_BYTES, throttlePlayback } from "./web-share-playback-bandwidth";
+import type { PerformanceLimits } from "../shared/performance-settings";
+import { hostCacheFillMbps, sourceMbpsFor } from "./performance-defaults";
+import { conversionSlots, currentPerformanceLimits, detectConversionHardware, onPerformanceLimitsChanged } from "./performance-limits";
 import fs from "node:fs";
 import path from "node:path";
 import type { Readable } from "node:stream";
 import type { BrowserViewerActivity, BrowserViewerStream, CopyUrlRequest, DlnaSettings, LibraryFacets, MediaMeta, MovieProgress, TransferJob } from "../shared/types";
-import { WEB_SHARE_BROWSER_DEFAULTS } from "../shared/web-share-browser";
 import type { WebShareHomeShelf, WebShareLibrary, WebShareMovie } from "../shared/web-share-protocol";
 import { recordPlayback, savePlaybackProgress, getPreferences, getProgress, notifyCloudChange } from "./cloud-sync";
 import { getResumePoint } from "./resume-position";
@@ -866,6 +868,7 @@ export function startHostCacheFilling(): void {
           },
         }));
     },
+    fillMbps: () => hostCacheFillMbps(currentPerformanceLimits().sharingMbps),
     blocked: () => isOnBattery() || isPlaybackBackedOff() || hasActivePlayers()
       || sharingActivity.hasActiveStreams() || (viewer?.getActivity().streams.length ?? 0) > 0,
   });
@@ -999,13 +1002,14 @@ function configuredPublicViewerUrl(): string | undefined {
 export function getWebShareViewerActivity(): BrowserViewerActivity {
   const publicUrl = configuredPublicViewerUrl();
   if (!viewer) {
+    const { browserStreams, browserConversions } = currentPerformanceLimits();
     return {
       enabled: false,
       ...(publicUrl ? { publicUrl } : {}),
       streams: [],
       limits: {
-        maxStreams: WEB_SHARE_BROWSER_DEFAULTS.maxStreams,
-        maxTranscodes: WEB_SHARE_BROWSER_DEFAULTS.maxTranscodes,
+        maxStreams: browserStreams,
+        maxTranscodes: browserConversions,
       },
       totals: {
         activeStreams: 0,
@@ -1050,15 +1054,20 @@ export function setWebShareViewerEnabled(enabled: boolean): Promise<void> {
     const keyFile = viewerKeyFile();
     if (!keyFile) throw new Error("Configure the local Web Share gateway service key first.");
     const key = (await fs.promises.readFile(keyFile, "utf8")).replace(/^\uFEFF/, "").trim();
-    const limiters = createPlaybackLimiters({ sourceMbps: WEB_SHARE_BROWSER_DEFAULTS.sourceMbps });
+    void detectConversionHardware();
+    const { sharingMbps, browserStreams } = currentPerformanceLimits();
+    const limiters = createPlaybackLimiters({ aggregateMbps: sharingMbps, sourceMbps: sourceMbpsFor(sharingMbps) });
+    // Only grows: with a lowered stream limit, streams that already play still need room to seek.
+    let workers = browserStreams + 2;
     // Set once the listener exists: HLS input bytes count toward its Drive totals.
     let recordSourceBytes = (_n: number) => {};
     const hls = new WebShareHls({
       // One worker per stream plus two spare, so a track or quality switch can keep its old worker
       // while the new one starts. Everyone may watch the same movie, so the per-movie cap matches.
       // Probes and init segments get their own pool so another viewer browsing never evicts a stream.
-      maxConcurrentWorkers: WEB_SHARE_BROWSER_DEFAULTS.maxStreams + 2,
-      maxWorkersPerMovie: WEB_SHARE_BROWSER_DEFAULTS.maxStreams + 2,
+      maxConcurrentWorkers: () => workers,
+      maxWorkersPerMovie: () => workers,
+      conversions: { slots: conversionSlots, countedBy: "admission" },
       maxShortWorkers: 2, listSidecarSubtitles,
       async openSource(id) {
         // Viewer reads use the same RAM read-ahead as desktop and TV playback: Web Share is for the
@@ -1074,6 +1083,7 @@ export function setWebShareViewerEnabled(enabled: boolean): Promise<void> {
     try {
       const listener = await listenViewer({
         key, limiters, pagesDir: path.join(__dirname, "..", "web-share"),
+        maxStreams: browserStreams, conversions: conversionSlots,
         onViewerPlayed(id) {
           const entry = sharedEntry(id);
           if (entry) noteMoviePlayed(entry.relPath);
@@ -1094,8 +1104,16 @@ export function setWebShareViewerEnabled(enabled: boolean): Promise<void> {
         handOffClient: (id, owner) => hls.handOffClient(id, owner),
       });
       recordSourceBytes = listener.recordSourceBytes;
+      const follow = (next: PerformanceLimits) => {
+        workers = Math.max(workers, next.browserStreams + 2);
+        listener.setMaxStreams(next.browserStreams);
+        limiters.egress?.setRate(mbpsToBytesPerSecond(next.sharingMbps));
+        limiters.source?.setRate(mbpsToBytesPerSecond(sourceMbpsFor(next.sharingMbps)));
+      };
+      const stopFollowing = onPerformanceLimitsChanged(follow);
+      follow(currentPerformanceLimits()); // A change made while the listener was starting.
       const instance: ActiveBrowserViewer = {
-        close() { listener.close(); hls.close(); },
+        close() { stopFollowing(); listener.close(); hls.close(); },
         stopPlayback: (playbackId: string) => listener.stopPlayback(playbackId),
         getActivity(): BrowserViewerActivity {
           const snap = listener.snapshot();

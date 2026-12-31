@@ -83,13 +83,21 @@ import {
   unescapeXmlText,
 } from "./dlna-didl";
 import { DlnaSsdpResponder } from "./dlna-ssdp";
+import type { ConversionLease, ConversionSlots } from "./conversion-slots";
+import { conversionSlots, detectConversionHardware } from "./performance-limits";
 
 const MAX_PENDING_DEVICES = 20;
 
 const MAX_POSTER_CACHE_ENTRIES = 256;
 const MAX_POSTER_BYTES = 5 * 1024 * 1024;
 const MAX_PROBE_CACHE_ENTRIES = 256;
-const MAX_CONCURRENT_TRANSCODES = 2;
+/** Remuxes copy the video, so they use no conversion slot. This only bounds the FFmpeg processes. */
+const MAX_CONCURRENT_REMUXES = 2;
+/** A TV seeks by opening a new connection, often before it closes the old one. Wait for that slot,
+ * and long enough that another TV gets the one a disconnected TV had. */
+const CONVERSION_WAIT_MS = 4_000;
+/** How long a disconnected TV keeps its slot for that new connection. */
+const CONVERSION_GRACE_MS = 3_000;
 const TRANSCODE_FIRST_BYTE_TIMEOUT_MS = 30_000;
 
 const CAPTION_INDEX_WAIT_MS = 8_000;
@@ -129,6 +137,8 @@ export interface DlnaProxyOptions {
   resolveMediaStartSeconds?: (relPath: string) => number;
   /** TV Sharing setting (on by default): transcode just to burn in a PGS/VobSub/DVB subtitle. */
   shouldBurnImageSubtitles?: () => boolean;
+  /** Video conversions at once. Default: the limit shared with browser sharing. */
+  conversions?: ConversionSlots;
 }
 
 /** One track's SRT. `reading` is also the finished document; `blocks` holds the lines of an unfinished one. */
@@ -173,6 +183,9 @@ export class DlnaProxy {
   private readonly inFlightProbes = new Map<string, Promise<LiveMediaProbe | null>>();
   private readonly posterCache = new Map<string, { contentType: string; data: Buffer }>();
   private readonly activeTranscodes = new Set<ChildProcess | LiveGpuTranscode>();
+  private readonly conversions: ConversionSlots;
+  private readonly conversionLeases = new Set<ConversionLease>();
+  private activeRemuxes = 0;
   private readonly loggedPassthrough = new Set<string>();
   /** Paths whose Browse entry promised a live MPEG-TS stream, so GET must answer through FFmpeg. */
   private readonly advertisedLive = new Set<string>();
@@ -193,6 +206,7 @@ export class DlnaProxy {
 
   constructor(opts: DlnaProxyOptions) {
     this.deviceIcon = opts.deviceIcon;
+    this.conversions = opts.conversions ?? conversionSlots;
     this.bindHost = opts.bindHost;
     this.preferredPort = opts.preferredPort;
     this.upstreamHost = opts.upstreamHost || "127.0.0.1";
@@ -253,6 +267,7 @@ export class DlnaProxy {
   async start(): Promise<number> {
     if (this.server) return this.boundPort;
     prewarmLiveGpu(this.ffmpegBin);
+    if (this.conversions === conversionSlots) void detectConversionHardware();
 
     const srv = http.createServer((req, res) => {
       void this.handleRequest(req, res);
@@ -326,6 +341,8 @@ export class DlnaProxy {
       }
     }
     this.activeTranscodes.clear();
+    for (const lease of this.conversionLeases) lease.release();
+    this.conversionLeases.clear();
     this.pendingMap.clear();
     if (this.activeStreams !== 0) {
       this.activeStreams = 0;
@@ -1168,24 +1185,72 @@ export class DlnaProxy {
       return;
     }
 
-    if (this.activeTranscodes.size >= MAX_CONCURRENT_TRANSCODES) {
-      res.writeHead(503, { "Content-Type": "text/plain", "Retry-After": "5" });
-      res.end("Too many active DLNA transcode streams");
-      return;
-    }
-
     if (!isLoopbackHttpUrl(`http://${this.upstreamHost}:${this.upstreamPort}`)) {
       res.writeHead(502, { "Content-Type": "text/plain" });
       res.end("DLNA media upstream must be on loopback");
       return;
     }
 
+    const remux = mode.kind === "remux";
+    const conversion = remux ? undefined : await this.takeConversion(req, res);
+    if (res.destroyed || res.writableEnded) {
+      conversion?.release();
+      return;
+    }
+    if (remux ? this.activeRemuxes >= MAX_CONCURRENT_REMUXES : !conversion) {
+      res.writeHead(503, { "Content-Type": "text/plain", "Retry-After": "5" });
+      res.end("Too many active DLNA transcode streams");
+      return;
+    }
+    if (remux) this.activeRemuxes += 1;
+    if (conversion) this.conversionLeases.add(conversion);
+    let freed = false;
+    const free = (clientLeft: boolean) => {
+      if (freed) return;
+      freed = true;
+      if (remux) this.activeRemuxes -= 1;
+      if (!conversion || !this.conversionLeases.delete(conversion)) return;
+      if (clientLeft) conversion.yield(CONVERSION_GRACE_MS);
+      else conversion.release();
+    };
+    let started = false;
+    try {
+      started = await this.runFfmpegMedia(res, req, rawUrl, relPath, mode, { ffmpeg, startSec, dlnaHeaders, free });
+    } finally {
+      if (!started) free(false); // Otherwise the stream frees it when FFmpeg has exited.
+    }
+  }
+
+  /** Only the same TV may take over a slot whose connection just closed, for a seek or its next movie. */
+  private async takeConversion(req: http.IncomingMessage, res: http.ServerResponse): Promise<ConversionLease | null> {
+    const owner = `dlna:${req.socket.remoteAddress ?? ""}`;
+    const gone = new AbortController();
+    const leave = () => gone.abort();
+    res.once("close", leave);
+    try {
+      return await this.conversions.acquireWithin({ firm: true, client: "dlna", owner, takesOver: owner }, CONVERSION_WAIT_MS, gone.signal);
+    } finally {
+      res.off("close", leave);
+    }
+  }
+
+  /** Resolves true once an FFmpeg worker runs, which then calls `free` when it exits. */
+  private async runFfmpegMedia(
+    res: http.ServerResponse,
+    req: http.IncomingMessage,
+    rawUrl: string,
+    relPath: string,
+    mode: { kind: "transcode"; probe: LiveMediaProbe } | { kind: "remux"; probe?: LiveMediaProbe | null },
+    { ffmpeg, startSec, dlnaHeaders, free }: {
+      ffmpeg: string; startSec: number; dlnaHeaders: http.OutgoingHttpHeaders; free: (clientLeft: boolean) => void;
+    },
+  ): Promise<boolean> {
     let inputByteOffset = 0;
     let inputPrefix: Buffer | undefined;
     let ffmpegSeekSec = startSec;
     if (startSec > 0) {
       const mkvIndex = await this.resolveMkvSeekIndex(rawUrl, relPath);
-      if (res.destroyed || res.writableEnded) return;
+      if (res.destroyed || res.writableEnded) return false;
       if (mkvIndex) {
         const cue = matroskaCueForTime(mkvIndex.head, mkvIndex.cues, startSec);
         if (cue && cue.offset > 0 && cue.timeSec <= startSec) {
@@ -1210,7 +1275,7 @@ export class DlnaProxy {
     if (mode.kind === "transcode") {
       if (this.burnCodecs === null) this.burnCodecs = await liveBurnInCodecs(ffmpeg);
       await this.captionUrlFor(relPath);
-      if (res.destroyed || res.writableEnded) return;
+      if (res.destroyed || res.writableEnded) return false;
       burn = this.burnInFor(relPath, mode.probe);
       const wanted = this.shouldBurnImageSubtitles() ? chooseLiveBurnInSubtitle(mode.probe, false) : undefined;
       if (wanted && !this.burnCodecs.has(wanted.codec)) {
@@ -1254,7 +1319,7 @@ export class DlnaProxy {
         hwDecode = await selectNvdecDecode(ffmpeg, encoder, source);
         if (hwDecode === "nvdec") nvdecSource = source;
       }
-      if (res.destroyed || res.writableEnded) return;
+      if (res.destroyed || res.writableEnded) return false;
       args = buildLiveTranscodeArgs({
         maxBitrateMbps: rateMbps,
         maxResolution: this.maxResolution,
@@ -1275,12 +1340,6 @@ export class DlnaProxy {
         "app",
         `[DLNA] Remuxing ${relPath} from timepoint start=${startSec.toFixed(1)}s${seekTag}`,
       );
-    }
-
-    if (this.activeTranscodes.size >= MAX_CONCURRENT_TRANSCODES) {
-      res.writeHead(503, { "Content-Type": "text/plain", "Retry-After": "5" });
-      res.end("Too many active DLNA transcode streams");
-      return;
     }
 
     const fail = () => {
@@ -1327,7 +1386,7 @@ export class DlnaProxy {
         return null;
       }
     })();
-    if (!proc) return;
+    if (!proc) return false;
     this.activeTranscodes.add(proc);
 
     let stopped = false;
@@ -1354,6 +1413,7 @@ export class DlnaProxy {
     const markEnd = () => {
       clearTimeout(firstByteTimer);
       this.activeTranscodes.delete(proc);
+      free(stopped);
       if (!streamTracked) return;
       streamTracked = false;
       activity?.end();
@@ -1393,6 +1453,8 @@ export class DlnaProxy {
 
     proc.once("error", (err) => {
       diagnosticLog("app", `[DLNA] Transcode spawn error for ${relPath}: ${err.message}`);
+      // A worker that never started may not report "close".
+      if (!(proc instanceof LiveGpuTranscode) && proc.pid === undefined) free(false);
       stop();
       fail();
     });
@@ -1459,6 +1521,7 @@ export class DlnaProxy {
     upstreamReq.on("timeout", stop);
     res.once("close", stop);
     upstreamReq.end();
+    return true;
   }
 
   private forwardToUpstream(

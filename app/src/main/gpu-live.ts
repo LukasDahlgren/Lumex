@@ -15,6 +15,7 @@ import {
 } from "./gpu-encode";
 import { CONTENT_LIGHT_RE, MASTERING_RE, type Hdr10Metadata } from "./hdr10-metadata";
 import { canDecodeWithNvdec, isNvdecStartupError } from "./nvdec";
+import { isCpuOnlyConversion } from "./performance-settings";
 import { REMUX_ALLOCATION_ARGS, REMUX_FORMATS } from "./remux-input";
 
 /**
@@ -360,7 +361,8 @@ const prewarmed = new Set<string>();
  * check runs in its own sandbox worker with generated pixels, never a movie.
  */
 export function prewarmLiveGpu(bin: string | null | undefined, platform: NodeJS.Platform = process.platform): void {
-  if (!bin || platform !== "win32" || prewarmed.has(bin)) return;
+  // Not marked as done in CPU-only mode, so switching back to hardware still warms it.
+  if (!bin || platform !== "win32" || prewarmed.has(bin) || isCpuOnlyConversion()) return;
   prewarmed.add(bin);
   void (async () => {
     if (await detectLiveVideoEncoder(bin) !== "hevc_nvenc") return;

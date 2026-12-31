@@ -107,6 +107,7 @@ test("login success issues a host-only session cookie and a BrowserSession", () 
   assert.match(session.csrfToken, /^[A-Za-z0-9_-]{43}$/);
   assert.equal(session.expiresAtMs, h.clock.now() + 30 * MIN);
   assert.equal(session.supportsVideoReason, true);
+  assert.equal(session.supportsPreload, true);
   const set = res.setCookie.join("\n");
   assert.match(set, /^__Host-lumex_session=[A-Za-z0-9_-]{43}; Path=\/; Secure; HttpOnly; SameSite=Strict$/m);
   assert.match(set, /^__Host-lumex_prelogin=; .*Max-Age=0/m);

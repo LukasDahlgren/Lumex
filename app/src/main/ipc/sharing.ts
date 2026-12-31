@@ -22,6 +22,7 @@ import { getCloudflareTokenFile, getConfiguredCustomDomain, isWebShareViewerEnab
 import { getWebShareManagementClient, type WebShareManagementClient } from "../web-share-management";
 import { syncBrowserAccessAddress, type AddressSyncResult } from "../web-share-access";
 import { diagnosticLog } from "../diagnostic-log";
+import { getPerformanceStatus, setPerformanceSettings } from "../performance-limits";
 import { getHostCacheStatus, setHostCacheSize } from "../web-share-host-cache-service";
 import { getRemoteControlStatus, getRemoteHosts, refreshRemoteHosts, setRemoteControlAllowed } from "../remote-control";
 import { getSharingActivity } from "../sharing-dashboard";
@@ -344,6 +345,8 @@ export function registerSharingIpcHandlers(
 
   handleTrusted("lumex:getWebShareHostCache", () => getHostCacheStatus());
   handleTrusted("lumex:setWebShareHostCache", (_event, sizeGb: unknown) => setHostCacheSize(sizeGb));
+  handleTrusted("lumex:getPerformanceSettings", () => getPerformanceStatus());
+  handleTrusted("lumex:setPerformanceSettings", (_event, patch: unknown) => setPerformanceSettings(patch));
   handleTrusted("lumex:getRemoteControl", () => {
     if (!checkLab("remoteHost")) {
       return { available: false, allowed: false, problem: labDisabledError("remoteHost") };

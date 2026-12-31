@@ -7,6 +7,7 @@ import { canEncodeRawNvenc } from "./gpu-encode";
 import { hdr10MetadataFromProbe, hdrProbeArgs, type Hdr10Metadata } from "./hdr10-metadata";
 import { runFfprobe } from "./media";
 import { nvdecInputArgs, nvdecPixelFormat, type VideoHwDecode } from "./nvdec";
+import { isCpuOnlyConversion } from "./performance-settings";
 import { launchRemuxTool, REMUX_FORMATS } from "./remux-input";
 import { isLoopbackHttpUrl } from "./sandbox";
 import { subtitleBurnInFilterGraph } from "./subtitle-burn";
@@ -342,10 +343,21 @@ export function hasLiveCudaScale(bin: string): boolean {
   return cudaJitCacheReady(bin);
 }
 
-/**
- * Detect the fastest working HEVC encoder on this host (preferring NVENC/QSV/AMF/VideoToolbox).
- */
+/** Build the scale_cuda cache in the background, if this FFmpeg has the filter. */
+export function warmLiveCudaScale(bin: string): void {
+  if (process.platform === "win32" && cudaScaleBins.has(bin)) void warmCudaJitCache(bin);
+}
+
+/** The encoder for a new live conversion: the detected one, or libx265 when conversion is set to CPU only. */
 export async function detectLiveVideoEncoder(ffmpegBin: string): Promise<LiveVideoEncoder> {
+  return isCpuOnlyConversion() ? "libx265" : detectHardwareEncoder(ffmpegBin);
+}
+
+/**
+ * Detect the fastest working HEVC encoder on this host (preferring NVENC/QSV/AMF/VideoToolbox),
+ * whatever the conversion setting says.
+ */
+export async function detectHardwareEncoder(ffmpegBin: string): Promise<LiveVideoEncoder> {
   const cached = encoderCache.get(ffmpegBin);
   if (cached) return cached;
   const pending = encoderInFlight.get(ffmpegBin);
@@ -371,7 +383,7 @@ export async function detectLiveVideoEncoder(ffmpegBin: string): Promise<LiveVid
             cudaScaleBins.add(ffmpegBin);
             if (process.platform === "win32") {
               cudaJitCacheReady(ffmpegBin); // starts hashing the binary for the cache key
-              setTimeout(() => { void warmCudaJitCache(ffmpegBin); }, 10_000).unref();
+              setTimeout(() => { if (!isCpuOnlyConversion()) warmLiveCudaScale(ffmpegBin); }, 10_000).unref();
             }
           }
         }

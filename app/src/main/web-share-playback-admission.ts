@@ -6,6 +6,7 @@
 // gateway loss (which closes its loopback sockets) frees slots without an explicit stop.
 // No HTTP here: integration maps results to responses and passes `signal` into media work.
 import { randomUUID } from "node:crypto";
+import { ConversionSlots, type ConversionLease } from "./conversion-slots";
 import {
   WEB_SHARE_BROWSER_DEFAULTS,
   type BrowserPlaybackAdmission,
@@ -84,6 +85,8 @@ type TimerHandle = { unref?(): unknown } | number;
 
 export interface PlaybackAdmissionOptions {
   config?: Partial<Pick<WebShareBrowserConfig, "maxStreams" | "maxTranscodes" | "playbackLeaseMs" | "absoluteTimeoutMs">>;
+  /** Conversion slots shared with the rest of the computer. Default: `maxTranscodes` slots of its own. */
+  conversions?: ConversionSlots;
   /** Open byte ranges per playback. A new range past this evicts the oldest (a seek supersedes it). */
   maxRangesPerPlayback?: number;
   /** Open byte ranges across all browser playbacks. A new range past this is rejected. */
@@ -148,6 +151,10 @@ interface PlaybackRecord {
   readonly startedAt: number;
   lastActivityAt: number;
   transcode: boolean;
+  /** Held exactly while `transcode` is true. */
+  conversion: ConversionLease | null;
+  /** Only a client that says so is a preload: older ones never do, and may play for 15 s before they report. */
+  purpose: "unknown" | "preload" | "play";
   playerStarted: boolean;
   delivery: "direct" | "remux" | "transcode";
   quality?: string;
@@ -216,12 +223,13 @@ function abortReason(reason: string): Error {
 }
 
 export class WebSharePlaybackAdmission implements BrowserPlaybackAdmission {
-  readonly maxStreams: number;
-  readonly maxTranscodes: number;
+  private streamLimit: number;
+  private readonly conversions: ConversionSlots;
   readonly leaseMs: number;
   private readonly revokedTtlMs: number;
   private readonly maxRangesPerPlayback: number;
-  private readonly maxRangesTotal: number;
+  private maxRangesTotal: number;
+  private readonly fixedRangesTotal: boolean;
   private readonly maxRevoked: number;
   private readonly now: () => number;
   private readonly setTimer: (fn: () => void, ms: number) => TimerHandle;
@@ -233,6 +241,7 @@ export class WebSharePlaybackAdmission implements BrowserPlaybackAdmission {
   /** sessionId -> forget-after time. Insertion order is revocation order (oldest pruned first). */
   private readonly revoked = new Map<string, number>();
   private readonly listeners = new Set<(event: PlaybackEndEvent) => void>();
+  private readonly conversionTakenListeners = new Set<(playbackId: string) => void>();
   private transcodes = 0;
   private openRanges = 0;
   private rejectedBusy = 0;
@@ -244,11 +253,13 @@ export class WebSharePlaybackAdmission implements BrowserPlaybackAdmission {
 
   constructor(opts: PlaybackAdmissionOptions = {}) {
     const config = opts.config ?? {};
-    this.maxStreams = nonNegativeInt(config.maxStreams, WEB_SHARE_BROWSER_DEFAULTS.maxStreams);
-    this.maxTranscodes = Math.min(this.maxStreams, nonNegativeInt(config.maxTranscodes, WEB_SHARE_BROWSER_DEFAULTS.maxTranscodes));
+    this.streamLimit = nonNegativeInt(config.maxStreams, WEB_SHARE_BROWSER_DEFAULTS.maxStreams);
+    const maxTranscodes = nonNegativeInt(config.maxTranscodes, WEB_SHARE_BROWSER_DEFAULTS.maxTranscodes);
+    this.conversions = opts.conversions ?? new ConversionSlots(() => maxTranscodes);
     this.leaseMs = positiveInt(config.playbackLeaseMs, WEB_SHARE_BROWSER_DEFAULTS.playbackLeaseMs);
     this.revokedTtlMs = positiveInt(config.absoluteTimeoutMs, WEB_SHARE_BROWSER_DEFAULTS.absoluteTimeoutMs);
     this.maxRangesPerPlayback = positiveInt(opts.maxRangesPerPlayback, 3);
+    this.fixedRangesTotal = opts.maxRangesTotal !== undefined;
     this.maxRangesTotal = positiveInt(opts.maxRangesTotal, Math.max(1, this.maxStreams) * 4);
     this.maxRevoked = positiveInt(opts.maxRevokedSessions, 4096);
     this.now = opts.now ?? Date.now;
@@ -259,6 +270,16 @@ export class WebSharePlaybackAdmission implements BrowserPlaybackAdmission {
     });
     this.clearTimer = opts.clearTimer ?? ((t) => clearTimeout(t as NodeJS.Timeout));
     this.newId = opts.newId ?? randomUUID;
+  }
+
+  get maxStreams(): number { return this.streamLimit; }
+
+  get maxTranscodes(): number { return Math.min(this.streamLimit, this.conversions.clientLimit("browser")); }
+
+  /** For playbacks that start from now on. Lowering it ends nothing, and running ones keep their byte ranges. */
+  setMaxStreams(maxStreams: number): void {
+    this.streamLimit = nonNegativeInt(maxStreams, this.streamLimit);
+    if (!this.fixedRangesTotal) this.maxRangesTotal = Math.max(this.maxRangesTotal, this.streamLimit * 4);
   }
 
   // ----- shared contract -----
@@ -295,13 +316,15 @@ export class WebSharePlaybackAdmission implements BrowserPlaybackAdmission {
     const denial = this.checkSession(session);
     if (denial) return { ok: false, error: denial };
     if (!validId(movieId, MOVIE_ID_MAX) || typeof transcode !== "boolean") return { ok: false, error: "bad_request" };
-    if (this.playbacks.size >= this.maxStreams || (transcode && this.transcodes >= this.maxTranscodes)) {
+    let playbackId = this.newId();
+    while (this.playbacks.has(playbackId)) playbackId = this.newId();
+    const room = this.playbacks.size < this.maxStreams;
+    const conversion = room && transcode ? this.takeConversion(playbackId, session.sessionId, true) : null;
+    if (!room || (transcode && !conversion)) {
       this.rejectedBusy += 1;
       return { ok: false, error: "busy", retryAfterSec: this.retryAfterSec() };
     }
     const now = this.now();
-    let playbackId = this.newId();
-    while (this.playbacks.has(playbackId)) playbackId = this.newId();
     const playback: PlaybackRecord = {
       playbackId,
       sessionId: session.sessionId,
@@ -309,6 +332,8 @@ export class WebSharePlaybackAdmission implements BrowserPlaybackAdmission {
       startedAt: now,
       lastActivityAt: now,
       transcode,
+      conversion,
+      purpose: "unknown",
       playerStarted: false,
       delivery: transcode ? "transcode" : "direct",
       abort: new AbortController(),
@@ -344,17 +369,21 @@ export class WebSharePlaybackAdmission implements BrowserPlaybackAdmission {
   /**
    * Switch a playback between original and transcoded delivery (quality change). Upgrading needs
    * a free transcode slot; when none is free the playback keeps its stream slot and mode.
+   * `retrying`: the caller may try again, and calls recordBusy() if it gives up.
    */
-  setTranscode(session: BrowserSessionContext, playbackId: string, transcode: boolean): TranscodeResult {
+  setTranscode(session: BrowserSessionContext, playbackId: string, transcode: boolean, retrying = false): TranscodeResult {
     if (typeof transcode !== "boolean") return { ok: false, error: "bad_request" };
     const found = this.owned(session, playbackId);
     if (!found.ok) return found;
     const playback = found.playback;
     if (playback.transcode === transcode) return { ok: true };
-    if (transcode && this.transcodes >= this.maxTranscodes) {
-      this.rejectedBusy += 1;
+    const conversion = transcode ? this.takeConversion(playbackId, playback.sessionId, playback.purpose !== "preload") : null;
+    if (transcode && !conversion) {
+      if (!retrying) this.recordBusy();
       return { ok: false, error: "busy", retryAfterSec: this.retryAfterSec() };
     }
+    playback.conversion?.release();
+    playback.conversion = conversion;
     playback.transcode = transcode;
     if (transcode) playback.delivery = "transcode";
     else if (playback.delivery === "transcode") playback.delivery = "remux";
@@ -453,10 +482,39 @@ export class WebSharePlaybackAdmission implements BrowserPlaybackAdmission {
     playback.lastActivityAt = this.now();
   }
 
+  recordBusy(): void { this.rejectedBusy += 1; }
+
   /** A player is using this playback, so it is no longer just a preload. Never reverts. */
   markPlayerStarted(playbackId: string): void {
     const playback = this.playbacks.get(playbackId);
-    if (playback) playback.playerStarted = true;
+    if (!playback) return;
+    playback.playerStarted = true;
+    this.claim(playbackId);
+  }
+
+  /** A movie page says it only preloads: real playback may take this playback's conversion slot. */
+  markPreload(playbackId: string): void {
+    const playback = this.playbacks.get(playbackId);
+    if (playback?.purpose === "unknown") playback.purpose = "preload";
+  }
+
+  /** Real playback, also when it continues a preload's token. Never reverts. */
+  claim(playbackId: string): void {
+    const playback = this.playbacks.get(playbackId);
+    if (!playback) return;
+    playback.purpose = "play";
+    playback.conversion?.setFirm();
+  }
+
+  /** No conversion slot for this playback now, but one is only reserved for a TV that may be seeking. */
+  isConversionSettling(playbackId: string): boolean {
+    return this.playbacks.get(playbackId)?.purpose === "play" && this.conversions.isSettling("browser");
+  }
+
+  /** Called when real playback elsewhere took a preload's conversion slot, so its encoder must stop. */
+  onConversionTaken(listener: (playbackId: string) => void): () => void {
+    this.conversionTakenListeners.add(listener);
+    return () => this.conversionTakenListeners.delete(listener);
   }
 
   /** Stop one active playback by id (host dashboard Stop action). */
@@ -538,6 +596,26 @@ export class WebSharePlaybackAdmission implements BrowserPlaybackAdmission {
   }
 
   // ----- internals -----
+
+  /** A preload's slot stays spare. Either kind may take over the same viewer's parked preload. */
+  private takeConversion(playbackId: string, sessionId: string, firm: boolean): ConversionLease | null {
+    return this.conversions.acquire({ firm, client: "browser", takesOver: sessionId, onTaken: () => this.loseConversion(playbackId) });
+  }
+
+  /** The preload keeps its stream slot, so a Play that continues it can ask for a conversion again. */
+  private loseConversion(playbackId: string): void {
+    const playback = this.playbacks.get(playbackId);
+    if (!playback?.transcode) return;
+    playback.transcode = false;
+    playback.conversion = null;
+    playback.delivery = "remux";
+    this.transcodes -= 1;
+    for (const range of [...playback.ranges]) {
+      range.abort.abort(abortReason("conversion taken"));
+      range.close();
+    }
+    for (const listener of [...this.conversionTakenListeners]) listener(playbackId);
+  }
 
   private checkSession(session: BrowserSessionContext): PlaybackDenial | null {
     if (this.closed) return "forbidden";
@@ -621,6 +699,8 @@ export class WebSharePlaybackAdmission implements BrowserPlaybackAdmission {
     if (this.playbacks.get(playback.playbackId) !== playback) return;
     this.playbacks.delete(playback.playbackId);
     if (playback.transcode) this.transcodes -= 1;
+    playback.conversion?.release();
+    playback.conversion = null;
     if (playback.leaseTimer !== null) this.clearTimer(playback.leaseTimer);
     playback.leaseTimer = null;
     const session = this.sessions.get(playback.sessionId);

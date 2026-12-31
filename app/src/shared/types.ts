@@ -1,6 +1,7 @@
 import type { RemoteHostSharing } from "./sharing-panel";
 import type { EpisodeInfo, MediaClassification } from "./episodes";
 import type { LabsSettings, LabsState } from "./labs";
+import type { PerformanceSettings, PerformanceStatus } from "./performance-settings";
 export type { EpisodeInfo, MediaClassification } from "./episodes";
 export type { LabsFeatureKey, LabsSettings, LabsState } from "./labs";
 
@@ -1214,6 +1215,8 @@ export interface SharingActivity {
   totals: { activeStreams: number; bitsPerSecond: number; bytesSent: number; clientsOnline: number };
   clients: SharingActivityClient[];
   browser?: BrowserViewerActivity;
+  /** Video conversions running now and allowed at once, for browsers and TVs together. Browsers alone get at most browserMax, DLNA dlnaMax. */
+  conversions?: { active: number; max: number; browserMax: number; dlnaMax: number };
 }
 
 /** Disk budgets offered for the Web Share host cache; 0 (off) is the default. */
@@ -1372,6 +1375,10 @@ export interface LumexBridge {
   revokeAllWebShareSessions: () => Promise<WebShareManagementActionResult>;
   getWebShareHostCache: () => Promise<HostCacheStatus>;
   setWebShareHostCache: (sizeGb: number) => Promise<HostCacheStatus>;
+  /** Limits for this computer. Waits for the encoder check the first time (a few seconds at most). */
+  getPerformanceSettings: () => Promise<PerformanceStatus>;
+  /** Saves the given fields. Rejects a value of the wrong kind; numbers are moved into range. */
+  setPerformanceSettings: (patch: Partial<PerformanceSettings>) => Promise<PerformanceStatus>;
   getRemoteControl: () => Promise<RemoteControlStatus>;
   /** What the owner's other computers that allow it are sharing. */
   getRemoteSharing: () => Promise<RemoteHostSharing[]>;

@@ -311,6 +311,9 @@ test("route allowlist: exact paths, methods, query keys and no ambiguous encodin
   }
   assert.ok(!ok("GET", hls + "master.m3u8?videoReason=unknown"));
   assert.ok(!ok("GET", hls + "a0-copy/0.m4s?videoReason=hdr"));
+  assert.ok(ok("GET", hls + "master.m3u8?start=0.000&quality=1080p&preload=1"));
+  assert.ok(!ok("GET", hls + "master.m3u8?preload=0"));
+  assert.ok(!ok("GET", hls + "a0-copy/0.m4s?preload=1"));
   assert.ok(ok("GET", "/assets/app-ui/app.js"));
   assert.ok(ok("GET", "/api/library"));
   assert.ok(ok("GET", "/api/art/m1/backdrop-2"));

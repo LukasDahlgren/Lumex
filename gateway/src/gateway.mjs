@@ -357,7 +357,7 @@ export function createGateway({ config, now = () => Date.now(), logger = () => {
   // ----- sessions -----
 
   function browserSession(s) {
-    return { role: s.role, permissions: [...VIEWER_PERMISSIONS], csrfToken: s.csrfToken, expiresAtMs: sessions.expiresAt(s), supportsVideoReason: true };
+    return { role: s.role, permissions: [...VIEWER_PERMISSIONS], csrfToken: s.csrfToken, expiresAtMs: sessions.expiresAt(s), supportsVideoReason: true, supportsPreload: true };
   }
 
   function setSessionCookie(res, token) {

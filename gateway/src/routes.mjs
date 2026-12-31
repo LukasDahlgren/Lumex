@@ -10,7 +10,7 @@ const ASSET = "(?:[A-Za-z0-9_-]{1,64}/){0,2}[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}\\
 const SAFE_PATH_RE = /^(?:\/[A-Za-z0-9._~-]+)*\/?$/;
 const QUERY_VALUE_RE = /^[A-Za-z0-9._-]{0,64}$/;
 
-const HLS_QUERY = ["quality", "video", "sound", "audio", "aacOnly", "start", "videoReason"];
+const HLS_QUERY = ["quality", "video", "sound", "audio", "aacOnly", "start", "videoReason", "preload"];
 
 // kind: login-page | login-asset | login | logout | session | page | api | api-post | media
 // activity: whether the request counts toward the idle timeout.
@@ -70,6 +70,7 @@ export function classify(method, rawUrl, maxUrlLength = 2048) {
       const valid = key === "movieId" ? /^[A-Za-z0-9_-]{1,128}$/.test(value)
         : key === "startSec" || key === "page" ? /^\d{1,5}$/.test(value)
         : key === "videoReason" ? path.endsWith("/master.m3u8") && /^(canplaytype|capabilities|codec|hdr|error)$/.test(value)
+        : key === "preload" ? path.endsWith("/master.m3u8") && value === "1"
         : key === "standby" || key === "aacOnly" ? value === "1"
         : QUERY_VALUE_RE.test(value);
       if (!route.query.includes(key) || seen.has(key) || !valid) {

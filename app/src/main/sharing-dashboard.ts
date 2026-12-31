@@ -4,6 +4,7 @@
  */
 import type { SharingActivity, SharingActivityClient } from "../shared/types";
 import { getDlnaState } from "./dlna";
+import { conversionSlots } from "./performance-limits";
 import { sharingActivity } from "./sharing-activity";
 import { getWebShareViewerActivity } from "./web-share-host";
 
@@ -36,5 +37,5 @@ export function getSharingActivity(now = Date.now()): SharingActivity {
     totals.bitsPerSecond += browser.totals.bitsPerSecond;
     totals.bytesSent += browser.totals.bytesSent;
   }
-  return { generatedAt: now, dlnaRunning, totals, clients, ...(browser ? { browser } : {}) };
+  return { generatedAt: now, dlnaRunning, totals, clients, conversions: { active: conversionSlots.active, max: conversionSlots.limit, browserMax: conversionSlots.clientLimit("browser"), dlnaMax: conversionSlots.clientLimit("dlna") }, ...(browser ? { browser } : {}) };
 }

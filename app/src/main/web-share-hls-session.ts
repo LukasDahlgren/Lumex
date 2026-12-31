@@ -112,6 +112,7 @@ interface ContinuousSessionDeps {
   startGpu?: (startSeg: HlsSegment) => Worker;
   ffmpegBin: string;
   launch: (bin: string, args: string[], kind: "probe" | "segment" | "subtitle", nvdec?: boolean) => WorkerLaunch;
+  cpuOnly?: boolean;
   acquireSlots: (movieId: string, signal: AbortSignal) => Promise<() => void>;
   onDispose: (session: ContinuousHlsSession, reason?: string) => void;
   startupRetryMs?: number;
@@ -145,6 +146,8 @@ export class ContinuousHlsSession {
   readonly variant: string;
   readonly capKey: string;
   readonly startIndex: number;
+  /** The conversion setting this session was started with (see StreamChoice.cpuOnly). */
+  readonly cpuOnly: boolean;
 
   private readonly abort = new AbortController();
   private readonly segments = new Map<number, BufferedSegment>();
@@ -185,6 +188,7 @@ export class ContinuousHlsSession {
     this.variant = deps.variant;
     this.capKey = deps.capKey;
     this.startIndex = deps.startIndex;
+    this.cpuOnly = deps.cpuOnly === true;
     this.producingIndex = deps.startIndex;
     this.highestRequested = deps.startIndex;
     this.prewarm = deps.prewarmSegments !== undefined;

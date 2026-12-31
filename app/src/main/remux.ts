@@ -15,7 +15,7 @@ import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { assertVideoHeader, HEADER_BYTES, inspectVideoStream, ENCODED_HEADER_TIMEOUT_MS } from "./media-safety";
 import { canonicalizePath } from "./sandbox";
-import { detectLiveVideoEncoder } from "./live-transcode";
+import { detectHardwareEncoder } from "./live-transcode";
 import { bufferRemuxPrefix, launchRemuxTool, openRemuxProbeFile, probeRemuxStreams, REMUX_ALLOCATION_ARGS, REMUX_FORMATS, type ValidatedRemuxStreams } from "./remux-input";
 import { remuxDeadlineMs, remuxOutputLimit, REMUX_STALL_MS, reserveRemuxSpace, UNKNOWN_REMUX_INPUT_BYTES } from "./remux-resources";
 import { buildTrackRemuxArgs, filterTracksForRemux, type FilteredTracks, type RemuxTrack, type TrackPolicyOptions } from "./track-policy";
@@ -444,7 +444,7 @@ async function runRemux(
     // FFmpeg can report a successful exit at its file-size cutoff. Keep that
     // cutoff above the stricter acceptance limit checked on the actual file.
     const toolLimit = outputLimit + 1024 * 1024;
-    if (options.quality && await detectLiveVideoEncoder(ffmpeg) !== "hevc_videotoolbox") {
+    if (options.quality && await detectHardwareEncoder(ffmpeg) !== "hevc_videotoolbox") {
       throw new Error("Converting needs an available VideoToolbox encoder. Try Original file.");
     }
     signal.throwIfAborted();

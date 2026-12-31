@@ -182,6 +182,8 @@ export interface StreamChoice {
   video: WebShareVideoFormat;
   /** Only read by the master playlist: the variant path (`aN-flac`) carries it from there on. */
   sound?: WebShareAudioFormat;
+  /** Convert on the CPU. Fixed when the client loads a master playlist, never part of a URL. */
+  cpuOnly?: boolean;
 }
 
 /** `?sound=` value; missing or empty means "auto". Unknown values are rejected (null). */

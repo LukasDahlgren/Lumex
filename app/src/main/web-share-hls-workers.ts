@@ -27,7 +27,12 @@ export class Semaphore {
   private active = 0;
   private readonly waiters: Array<{ resolve: () => void; reject: (e: Error) => void; signal?: AbortSignal; onAbort?: () => void }> = [];
 
-  constructor(private readonly max: number) {}
+  /** `limit` may be a function, for a pool that grows while it is used. */
+  constructor(private readonly limit: number | (() => number)) {}
+
+  private get max(): number {
+    return typeof this.limit === "number" ? this.limit : this.limit();
+  }
 
   hasAvailable(): boolean {
     return this.active < this.max;

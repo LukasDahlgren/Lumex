@@ -93,6 +93,7 @@ async function detailPreloadPlanFor(item) {
     env,
     movieId: item.id,
     supportsVideoReason: state.session?.supportsVideoReason === true,
+    supportsPreload: state.session?.supportsPreload === true,
   });
   if (!plan) return { eligible: false };
   return {

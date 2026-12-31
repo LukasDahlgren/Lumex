@@ -4,6 +4,7 @@ import http from "node:http";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
+import { setTimeout as sleep } from "node:timers/promises";
 import {
   ASSET_CACHE_CONTROL, IMAGE_CACHE_CONTROL, parseByteRange, resolveStaticPath, sendCacheable, sendJson, setSecurityHeaders, WEB_SHARE_CSP,
 } from "./web-share-http";
@@ -13,6 +14,7 @@ import {
   VIEWER_COPY_URL_MAX_BODY_BYTES, VIEWER_MAX_BODY_BYTES,
 } from "./web-share-viewer-policy";
 import { WebSharePlaybackAdmission, type PlaybackRange } from "./web-share-playback-admission";
+import type { ConversionSlots } from "./conversion-slots";
 import { deliverPlaybackRange, PlaybackWorkLimiter } from "./web-share-playback-stream";
 import type { PlaybackLimiters } from "./web-share-playback-bandwidth";
 import { isWebShareProfiling, profileEvent } from "./web-share-profile";
@@ -27,6 +29,9 @@ interface Options extends WebShareViewerServiceOptions {
   key: string;
   pagesDir: string;
   limiters: PlaybackLimiters;
+  /** Browser playbacks at once, and the conversion slots shared with TV sharing. */
+  maxStreams?: number;
+  conversions?: ConversionSlots;
   cancelClient(id: string): void;
   /** A token was released: the host may keep a preload-sized pipeline briefly for the same viewer's Play. */
   handOffClient?(id: string, owner: string): void;
@@ -42,6 +47,8 @@ const types: Record<string, string> = {
 };
 const skew = 30_000;
 const MAX_USED_PROOFS = 10_000;
+/** Longer than a disconnected TV keeps its conversion slot (dlna-proxy.ts). */
+const CONVERSION_WAIT_MS = 3500;
 function parseJson(raw: Buffer): any {
   try { return JSON.parse(raw.toString()); } catch { throw new ViewerApiError(400, "bad_request"); }
 }
@@ -80,7 +87,10 @@ export async function listenViewer(opts: Options) {
   if (!/^[!-~]{32,}$/.test(opts.key)) throw new Error("Missing Web Share service key");
   const { catalog } = opts;
   const service = new WebShareViewerService(opts);
-  const admission = new WebSharePlaybackAdmission({ newId: () => crypto.randomBytes(24).toString("base64url"), maxRangesPerPlayback: 5 });
+  const admission = new WebSharePlaybackAdmission({ newId: () => crypto.randomBytes(24).toString("base64url"), maxRangesPerPlayback: 5,
+    config: { maxStreams: opts.maxStreams }, conversions: opts.conversions });
+  // Real playback took a preload's slot. The preload keeps its token, so Play can still continue it.
+  admission.onConversionTaken((playbackId) => opts.cancelClient(playbackId));
   const probes = new PlaybackWorkLimiter({ perKey: 3, total: 6 });
   const active = new Map<string, string>();
   const completed = new Set<string>();
@@ -293,12 +303,27 @@ export async function listenViewer(opts: Options) {
       const quality = r.query.get("quality");
       const video = r.query.get("video");
       const audio = r.query.get("audio");
+      // Decided before the slot is taken. A player that continues a preload's token asks for its own playlist.
+      if (r.hlsPath === "master.m3u8") {
+        if (r.query.has("preload")) admission.markPreload(token);
+        else admission.claim(token);
+      }
       const transcode = video === "h264" || quality === "720p" || quality === "1080p" || parseCustomBitrateMbps(quality) !== null;
       // Among HLS requests only the master playlist may give the transcode slot back.
       // Variant and segment requests only upgrade, so adaptive switching cannot thrash the slot.
       if (transcode || r.hlsPath === "master.m3u8") {
-        const change = admission.setTranscode(session, token, transcode);
-        if (!change.ok) return change.error === "busy" ? busy(change.retryAfterSec) : deny();
+        let change = admission.setTranscode(session, token, transcode, true);
+        const giveUpAt = Date.now() + CONVERSION_WAIT_MS;
+        while (!change.ok && change.error === "busy" && admission.isConversionSettling(token) && Date.now() < giveUpAt) {
+          await sleep(50);
+          if (abort.signal.aborted) return;
+          change = admission.setTranscode(session, token, transcode, true);
+        }
+        if (!change.ok) {
+          if (change.error !== "busy") return deny();
+          admission.recordBusy(); // Once per request, however often it tried.
+          return busy(change.retryAfterSec);
+        }
       }
       const variantAudio = r.hlsPath?.match(/^a\d+-(copy|aac|flac)\//)?.[1];
       admission.recordDelivery(token, {
@@ -372,7 +397,7 @@ export async function listenViewer(opts: Options) {
         const call = { signal: range!.signal, client: token, owner: sid };
         const subPage = r.kind === "subs" ? r.query.get("page") : null;
         const result = r.kind === "hls"
-          ? await catalog.streaming.hls(id, r.hlsPath!, new URLSearchParams([...r.query]), call)
+          ? await catalog.streaming.hls(id, r.hlsPath!, new URLSearchParams([...r.query].filter(([key]) => key !== "preload")), call)
           : await catalog.streaming.subtitle(id, r.trackId!, {
             ...call,
             subtitleFormat: r.subtitleFormat ?? "vtt",
@@ -413,6 +438,7 @@ export async function listenViewer(opts: Options) {
     /** Drive bytes read by HLS inputs, which are not tied to one response. */
     recordSourceBytes: (n: number) => admission.addSourceBytes(n),
     stats: () => admission.stats(),
+    setMaxStreams: (maxStreams: number) => admission.setMaxStreams(maxStreams),
     snapshot: () => admission.snapshot(),
     stopPlayback: (playbackId: string) => admission.stopPlayback(playbackId),
     close() {

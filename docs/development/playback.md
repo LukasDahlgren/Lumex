@@ -49,11 +49,22 @@ Start Lumex with `--profile-web-share` (or `LUMEX_PROFILE_WEB_SHARE=1`). For an 
 
 - `seg-produced`: FFmpeg finished a segment. `speedX` is segment duration divided by production time, not counting time held by backpressure (`pausedMs`). Below 1 means the source (Drive), or the encoder, cannot keep up with playback.
 - `seg-request`: the player asked for a segment. `state` is `complete` (sent from RAM), `partial` (still being produced, so it streams at production speed) or `waited`. `ahead` is the producing index minus the requested one.
-- `send`: one browser response. `readyMs` is the wait before the body opened. `sendMs`/`sendMbps` cover writing the body. `limiterMs` is time held by the 500 Mbps egress and Drive caps.
+- `send`: one browser response. `readyMs` is the wait before the body opened. `sendMs`/`sendMbps` cover writing the body. `limiterMs` is time held by the sharing bandwidth and Drive caps.
 - `session-start`, `session-claim`, `session-drop` (`reason`: `seek-to-N`, `variant`, `quality`, `other-movie` …), `session-end`. A drop during steady playback without a seek is a pipeline restart.
 - `tick` (every 2 s while streaming): `egressMbps`, `sourceMbps` (Drive reads), main-process CPU, and event-loop lag (`loopP99Ms`, `loopMaxMs`). Per session it also logs requested and producing indexes and the RAM buffer.
 
 In the browser, the player's info panel (**I**) shows delivery speed (segment duration ÷ load time), segment transfer rate, host wait (time to first byte), MSE append time, stalls and recent dropped frames. It also draws a 2-minute graph and has **Copy stream log**, which copies the same data as JSON Lines. `lumexStreamStats.jsonl()` returns it in devtools. Both logs use ISO timestamps. **Player estimate** is hls.js's `bandwidthEstimate`. It divides bytes by the whole request time, so it reports production speed as well as the network.
+
+## Sharing limits
+
+Each computer has its own limits, saved in `performance-settings.json` in the data folder and never synced. Every value is **auto** until someone sets it (`performance-defaults.ts`), and a change never needs sharing to restart.
+
+- **Browser streams:** 1–8. Auto is 4 on Apple silicon and from 16 GB of RAM, 3 from 8 GB, otherwise 2. A lower limit only refuses new streams.
+- **Video conversions:** 1–8, one limit for browsers, the TV app and DLNA together (`conversion-slots.ts`). Auto is 3 on Apple silicon and on an NVIDIA PC with 16 GB and 8 threads, 1 or 2 on smaller computers, and 1 when the CPU converts. On auto browsers use at most 1 of them and DLNA at most 2, as before; with a number each may use all. A playback counts once, also while a seek or quality switch runs two workers. Parked pipelines and preloads (playlist requests with `preload=1`) give their slot to real playback; a client that sends no marker always counts as real. A TV that disconnects keeps its slot for 3 s, because a seek looks the same. Streams that only copy the video take no slot, and neither do converted downloads.
+- **Sharing bandwidth:** 5–2500 Mbps for everything browsers receive. Auto is 500. It applies to running streams at once. Drive reads keep a cap of at least 500 Mbps, because converting a movie for a slow line still reads all of it.
+- **Conversion mode:** auto, hardware or CPU only. Auto and hardware both use NVIDIA or Apple hardware and fall back to the CPU. A running stream keeps its encoder until its player loads a new playlist. Converted downloads need hardware, so CPU only refuses them.
+
+`diagnostics/app.log` shows the detected hardware as `[Performance] Conversion hardware`.
 
 ## Web Share host cache
 
@@ -61,9 +72,9 @@ Off by default. **Sharing → Browser access → Host cache** gives a host 10–
 
 - Files live in `web-share-host-cache` in the data folder. They are AES-GCM encrypted with a key derived from the crypt remote, and names are keyed hashes. A damaged, evicted or outdated file is a miss that continues from Drive at the same byte. Turning the cache off deletes them.
 - The first play of a movie also stores its ffprobe output and init segments, so later plays skip both workers, even after a restart. Their names hash the FFmpeg build, the exact worker arguments and the NVENC driver. The build is read from the binary itself (`web-share-hls-tool-id.ts`): the Mach-O LC_UUID on macOS, and on Windows a hash of the file without its Authenticode signature. Re-signing or copying the same build keeps the results; a different build makes them again, and a binary whose build cannot be read stores nothing. With shared caching on they also go to the bucket (`sharedDerived` in `shared-cache.ts`), with or without this disk cache. That lookup races the workers instead of delaying them. A shared ffprobe result also ends the wait for the probe prefix and stops that read; like a disk hit it relies on the header check made when the Drive movie was opened.
-- `web-share-host-cache-fill.ts` writes all movie bytes. It checks once a minute while sharing runs, reads Drive at up to 100 Mbps, and stops for any playback or preload, battery power, or a Drive refusal. Resume points come first, then every index, then openings (favorites, then newest).
+- `web-share-host-cache-fill.ts` writes all movie bytes. It checks once a minute while sharing runs, reads Drive at up to 100 Mbps (300 for a resume point, both less when the sharing bandwidth is set low), and stops for any playback or preload, battery power, or a Drive refusal. Resume points come first, then every index, then openings (favorites, then newest).
 - Openings are evicted first and indexes last. The cache always leaves 10 GB free on its disk.
-- Cached bytes do not count toward "Drive read" or the 500 Mbps source limit. To measure a start, compare `master ... ms=` and `first-segment ... via=new waitMs=` in `diagnostics/app.log` with the cache on and off. `node scripts/bench-web-share-start.mjs` (after `npm run build:ts`) times cold starts of real Drive movies without the cache, with cached bytes only, and with everything. It reads about 140 MB per movie into a temporary cache and deletes it.
+- Cached bytes do not count toward "Drive read" or the source limit (500 Mbps, or the sharing bandwidth when that is higher). To measure a start, compare `master ... ms=` and `first-segment ... via=new waitMs=` in `diagnostics/app.log` with the cache on and off. `node scripts/bench-web-share-start.mjs` (after `npm run build:ts`) times cold starts of real Drive movies without the cache, with cached bytes only, and with everything. It reads about 140 MB per movie into a temporary cache and deletes it.
 
 ## Playback behavior
 

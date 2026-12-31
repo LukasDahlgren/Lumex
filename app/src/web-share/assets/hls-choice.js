@@ -148,6 +148,7 @@ export async function planHlsPreload(info, {
   env = {},
   movieId = "",
   supportsVideoReason = false,
+  supportsPreload = false,
 } = {}) {
   if (!info || info.delivery !== "hls") return null;
   const nativeHls = Boolean(env.nativeHls);
@@ -192,5 +193,6 @@ export async function planHlsPreload(info, {
     audioFormat,
     videoReason: videoReason && supportsVideoReason ? (videoProbe || videoReason) : null,
   });
-  return { warmOnly: nativeHls, query };
+  // Lets real playback take this preload's conversion slot. Older gateways reject the key, so they never get it.
+  return { warmOnly: nativeHls, query: supportsPreload ? `${query}&preload=1` : query };
 }

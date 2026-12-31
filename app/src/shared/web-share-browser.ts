@@ -131,12 +131,12 @@ export interface WebShareBrowserConfig {
 }
 
 const minute = 60_000;
+/** maxStreams, maxTranscodes and the Mbps caps are fallbacks: the host uses this computer's limits (performance-limits.ts). */
 export const WEB_SHARE_BROWSER_DEFAULTS = Object.freeze({
   publicAccessEnabled: false,
   historyEnabled: true,
   maxStreams: 4,
   maxTranscodes: 1,
-  // The host line is 600/600 Mbps: leave headroom for everything else on it.
   aggregateMbps: 500,
   sourceMbps: 500,
   idleTimeoutMs: 30 * minute,

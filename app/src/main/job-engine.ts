@@ -39,6 +39,7 @@ import { findOriginalLanguage, parseFfprobeData, resolveDisplay, runFfprobe, sch
 import { openUrlForRamPipe } from "./url-pipe";
 import { prioritizePlayback } from "./playback-bandwidth";
 import { remuxToStaging, remuxToStream, type RemuxStreamConsumer } from "./remux";
+import { readConversionMode } from "./performance-settings";
 import { MAX_TRANSFER_WORKERS } from "./remux-resources";
 import { diagnosticLog } from "./diagnostic-log";
 import { MediaAiError } from "./media-ai-client";
@@ -1299,6 +1300,9 @@ async function saveConvertedMovie(
   const { ffprobe: ffprobeBin } = getResolvedBins();
   const ffmpegBin = findFfmpeg();
   if (!ffmpegBin || !ffprobeBin) throw new Error("Custom downloads require FFmpeg and ffprobe.");
+  if (readConversionMode() === "cpu") {
+    throw new Error("Video conversion is set to CPU only, and converting a download needs the graphics hardware. Change the setting or try Original file.");
+  }
   const contentLength = job.sourceBytes;
   if (!contentLength) throw new Error("Unknown movie size. Refresh the library or download the original file.");
   const stage = path.join(path.dirname(localPath), `.lumex-${crypto.randomUUID()}.partial.mkv`);

@@ -7,6 +7,7 @@
 import type { Readable } from "node:stream";
 import { diagnosticLog } from "./diagnostic-log";
 import { readMatroskaSubtitleIndex } from "./matroska-subtitles";
+import { AUTO_SHARING_MBPS, hostCacheFillMbps } from "./performance-defaults";
 import { RESUME_PREROLL_SEC } from "./playback-range-cache";
 import { RESUME_REWIND_SEC } from "./resume-position";
 import type { HostCache } from "./web-share-host-cache";
@@ -17,9 +18,6 @@ import { AggregateRateLimiter, mbpsToBytesPerSecond } from "./web-share-playback
 export const HOST_CACHE_WINDOW_BYTES = 64 * 1024 * 1024;
 /** What the init segment reads from the first cluster on (INIT_INPUT_BYTES in web-share-hls.ts). */
 const INIT_BYTES = 8 * 1024 * 1024;
-const FILL_MBPS = 100;
-/** A resume point is wanted soon after playback stops, so its window may load faster. */
-const RESUME_FILL_MBPS = 300;
 const TICK_MS = 60_000;
 /** How often to look whether playback stopped. */
 const UNBLOCK_MS = 5000;
@@ -49,6 +47,8 @@ export interface HostCacheFillDeps {
   /** True while playback, a Drive refusal or battery power should hold filling back. */
   blocked(): boolean;
   limiter?: AggregateRateLimiter;
+  /** Fill rates, read again for every chunk. A resume point is wanted soon after playback stops, so it may load faster. */
+  fillMbps?(): { opening: number; resume: number };
 }
 
 class Interrupted extends Error {}
@@ -67,8 +67,20 @@ export class HostCacheFiller {
   private readonly progress = { ready: 0, total: 0 };
 
   constructor(private readonly cache: HostCache, private readonly deps: HostCacheFillDeps) {
-    this.limiter = deps.limiter ?? new AggregateRateLimiter({ bytesPerSecond: mbpsToBytesPerSecond(FILL_MBPS) });
-    this.resumeLimiter = deps.limiter ?? new AggregateRateLimiter({ bytesPerSecond: mbpsToBytesPerSecond(RESUME_FILL_MBPS) });
+    this.limiter = deps.limiter ?? new AggregateRateLimiter({ bytesPerSecond: mbpsToBytesPerSecond(this.fillMbps().opening) });
+    this.resumeLimiter = deps.limiter ?? new AggregateRateLimiter({ bytesPerSecond: mbpsToBytesPerSecond(this.fillMbps().resume) });
+  }
+
+  private fillMbps(): { opening: number; resume: number } {
+    return this.deps.fillMbps?.() ?? hostCacheFillMbps(AUTO_SHARING_MBPS);
+  }
+
+  /** Follow a changed sharing cap, also in the middle of a movie. */
+  private updateRates(): void {
+    if (this.deps.limiter) return;
+    const { opening, resume } = this.fillMbps();
+    this.limiter.setRate(mbpsToBytesPerSecond(opening));
+    this.resumeLimiter.setRate(mbpsToBytesPerSecond(resume));
   }
 
   get filling(): boolean { return this.running !== null; }
@@ -259,6 +271,7 @@ export class HostCacheFiller {
     const watch = setInterval(() => { if (this.deps.blocked()) body.destroy(new Interrupted()); }, 1000);
     try {
       for await (const chunk of body as AsyncIterable<Buffer>) {
+        this.updateRates();
         await limiter.take(chunk.length, this.abort.signal);
         yield chunk;
       }

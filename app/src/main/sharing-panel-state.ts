@@ -126,8 +126,8 @@ export function buildSharingPanelState(input: SharingPanelInput): HostSharing {
     limit: input.limit,
     health: {
       driveBitsPerSecond: input.driveBitsPerSecond,
-      conversions: activity.browser?.totals.activeTranscodes ?? 0,
-      maxConversions: activity.browser?.limits.maxTranscodes ?? WEB_SHARE_BROWSER_DEFAULTS.maxTranscodes,
+      conversions: activity.conversions?.active ?? activity.browser?.totals.activeTranscodes ?? 0,
+      maxConversions: activity.conversions?.max ?? activity.browser?.limits.maxTranscodes ?? WEB_SHARE_BROWSER_DEFAULTS.maxTranscodes,
     },
     ...(input.accessMode === "tailscale" || input.accessMode === "public" ? { accessMode: input.accessMode } : {}),
     ...(publicUrl ? { publicUrl } : {}),

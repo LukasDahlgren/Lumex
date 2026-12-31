@@ -26,8 +26,10 @@ import path from "node:path";
 import type { Readable } from "node:stream";
 import type { WebShareMovieInfo, WebShareQuality } from "../shared/web-share-protocol";
 import { findFfmpeg, findFfprobe } from "./config";
+import type { ConversionLease, ConversionSlots } from "./conversion-slots";
 import { diagnosticLog } from "./diagnostic-log";
-import { detectLiveVideoEncoder, type LiveVideoEncoder } from "./live-transcode";
+import { isCpuOnlyConversion } from "./performance-settings";
+import { detectHardwareEncoder, type LiveVideoEncoder } from "./live-transcode";
 import { HEADER_BYTES, assertVideoHeader } from "./media-safety";
 import {
   isNvdecStartupError,
@@ -169,7 +171,7 @@ export interface WebShareHlsOptions {
   launch?(bin: string, args: string[], kind: "probe" | "segment" | "subtitle", nvdec?: boolean): WorkerLaunch;
   /** Optional sidecar `.srt` files for a movie (works for local and cloud/Drive movies). */
   listSidecarSubtitles?(movieId: string): Promise<WebShareSidecarSubtitle[]>;
-  /** Override encoder detection (tests). Defaults to detectLiveVideoEncoder. */
+  /** Override encoder detection (tests). Defaults to detectHardwareEncoder. */
   detectEncoder?(ffmpegBin: string): Promise<LiveVideoEncoder>;
   /** Override the tone-mapping filter check for `?video=h264` (tests). Defaults to detectToneMapSupport. */
   detectToneMap?(ffmpegBin: string): Promise<boolean>;
@@ -177,8 +179,15 @@ export interface WebShareHlsOptions {
   detectFlac?(ffmpegBin: string): Promise<boolean>;
   /** Override NVDEC decode selection (tests). Defaults to selectNvdecDecode. */
   selectNvdec?(ffmpegBin: string, encoder: LiveVideoEncoder, source: NvdecSource): Promise<VideoHwDecode | undefined>;
-  maxConcurrentWorkers?: number;
-  maxWorkersPerMovie?: number;
+  /** A function when the pool may grow while sharing runs. */
+  maxConcurrentWorkers?: number | (() => number);
+  maxWorkersPerMovie?: number | (() => number);
+  /**
+   * Conversion slots shared with the rest of the computer. "playback": every stream takes its own
+   * slot here. "admission": the playback admission counts them, and this only holds one for a
+   * preload's encoder while it is parked between two tokens.
+   */
+  conversions?: { slots: ConversionSlots; countedBy: "playback" | "admission" };
   /**
    * Separate limit for short probe, init and subtitle workers. When set they never evict an idle
    * playback session, so browsing cannot interrupt another viewer's stream. Default: share the
@@ -207,6 +216,10 @@ const SUBTITLE_PAGES_AHEAD = 1;
 const SUBTITLE_READ_CONCURRENCY = 4;
 
 const MOVIE_CACHE_ENTRIES = 8;
+/** A client that seeks starts a new conversion: it keeps its slot this long. */
+const CONVERSION_GRACE_MS = 3000;
+/** Clients whose conversion setting is remembered. */
+const MAX_PINNED_CLIENTS = 64;
 const DEFAULT_MAX_WORKERS = 4;
 const DEFAULT_MAX_WORKERS_PER_MOVIE = 2;
 /** Abandon an unclaimed prewarm after this long so a player that left never leaks FFmpeg. */
@@ -401,6 +414,9 @@ export class WebShareHls implements WebShareViewerStreaming {
   private readonly prewarmedHls = new Map<string, PrewarmedHls>();
   private readonly webTimings = new Map<string, WebTiming>();
   private readonly sessions = new Set<ContinuousHlsSession>();
+  private readonly conversions = new Map<ContinuousHlsSession, ConversionLease>();
+  /** Clients whose current playback converts on the CPU only (true) or may use hardware (false). */
+  private readonly cpuOnlyClients = new Map<string, boolean>();
   private readonly sourceCache = new HlsSourceCache();
   private readonly subs = new SubtitleCache();
   private readonly subJobs = new Map<string, SubtitleJob>();
@@ -415,7 +431,7 @@ export class WebShareHls implements WebShareViewerStreaming {
       const bin = opts.ffmpegPath ?? findFfmpeg();
       prewarmLiveGpu(bin);
       // Checked once per run: do it now instead of during the first Play.
-      if (bin) void Promise.allSettled([canEncodeRawNvenc(bin, false, "h264_nvenc"), detectToneMapSupport(bin), detectFlacSupport(bin)]);
+      if (bin) void Promise.allSettled([isCpuOnlyConversion() || canEncodeRawNvenc(bin, false, "h264_nvenc"), detectToneMapSupport(bin), detectFlacSupport(bin)]);
     }
     // Read once per run, so the first start does not wait for it.
     for (const bin of [opts.ffprobePath ?? findFfprobe(), opts.ffmpegPath ?? findFfmpeg()]) if (bin) void toolBuildIdentity(bin);
@@ -426,6 +442,7 @@ export class WebShareHls implements WebShareViewerStreaming {
   close(): void {
     for (const pw of [...this.prewarmedHls.values()]) this.discardHlsPrewarm(pw, "closed");
     this.webTimings.clear();
+    this.cpuOnlyClients.clear();
     for (const s of [...this.sessions]) this.dropSession(s);
     for (const entry of this.movies.values()) {
       entry.closed = true;
@@ -594,11 +611,13 @@ export class WebShareHls implements WebShareViewerStreaming {
    */
   handOffClient(client: string, owner: string): void {
     if (!client || !owner) return this.cancelClient(client);
+    this.cpuOnlyClients.delete(client);
     this.cancelPrewarmHls(client);
     for (const session of [...this.sessions]) {
       if (session.client !== client) continue;
       if (session.isPrewarm || session.requestedSegments > HANDOFF_MAX_SEGMENTS) this.dropSession(session, "cancel");
-      else session.handOff(owner, HANDOFF_IDLE_MS);
+      else if (this.keepParkedConversion(session, owner)) session.handOff(owner, HANDOFF_IDLE_MS);
+      else this.dropSession(session, "busy");
     }
   }
 
@@ -608,6 +627,7 @@ export class WebShareHls implements WebShareViewerStreaming {
    */
   cancelClient(client: string): void {
     if (!client) return;
+    this.cpuOnlyClients.delete(client);
     this.cancelPrewarmHls(client);
     for (const session of [...this.sessions]) if (session.client === client) this.dropSession(session, "cancel");
   }
@@ -651,6 +671,7 @@ export class WebShareHls implements WebShareViewerStreaming {
   ): Promise<void> {
     const signal = pw.abort.signal;
     const { movieId, client } = pw;
+    choice.cpuOnly = this.pinConversion(client, false);
     const source = await this.opts.openSource(movieId);
     signal.throwIfAborted();
     if (!source) return this.discardHlsPrewarm(pw, "not-shared");
@@ -693,7 +714,7 @@ export class WebShareHls implements WebShareViewerStreaming {
     if (!this.global.hasAvailable() || !this.semaphoreFor(movieId).hasAvailable()) {
       return this.discardHlsPrewarm(pw, "busy");
     }
-    pw.session = this.createSession({ client, movieId, entry, source, plan, layout, variant, tc, startIndex: seg.index, prewarm: true });
+    pw.session = this.createSession({ client, movieId, entry, source, plan, layout, variant, tc, startIndex: seg.index, prewarm: true, firm: true, cpuOnly: choice.cpuOnly });
     markReady();
     webHlsLog(`prewarm-pipeline movie=${movieId} index=${seg.index} segStart=${seg.start.toFixed(1)}s ms=${Math.round(performance.now() - pw.startedAt)}`);
   }
@@ -706,6 +727,7 @@ export class WebShareHls implements WebShareViewerStreaming {
     const session = pw.session;
     if (session?.isPrewarm) {
       this.sessions.delete(session);
+      this.freeConversion(session);
       session.destroy();
     }
     if (!quiet) {
@@ -725,6 +747,7 @@ export class WebShareHls implements WebShareViewerStreaming {
     }
     const producing = session.producing;
     session.claim();
+    this.conversions.get(session)?.setFirm();
     webHlsLog(`prewarm-claim movie=${session.movieId} index=${index} prewarmIndex=${session.startIndex} producing=${producing}${age !== undefined ? ` ageMs=${age}` : ""}`);
     return age;
   }
@@ -749,6 +772,9 @@ export class WebShareHls implements WebShareViewerStreaming {
     tc: { options: SegmentTranscodeOptions; capKey: string } | null;
     startIndex: number;
     prewarm?: boolean;
+    /** A prewarm its player already waits for, so its conversion is not spare. */
+    firm?: boolean;
+    cpuOnly?: boolean;
   }): ContinuousHlsSession {
     const { plan, variant, tc } = o;
     const createdAt = performance.now();
@@ -780,6 +806,7 @@ export class WebShareHls implements WebShareViewerStreaming {
       entryKey: o.entry.key,
       variant: variantName(variant),
       capKey: tc?.capKey ?? "copy",
+      cpuOnly: o.cpuOnly,
       startIndex: o.startIndex,
       startupRetryMs: o.client ? STARTUP_RETRY_MS : undefined,
       source: {
@@ -792,7 +819,13 @@ export class WebShareHls implements WebShareViewerStreaming {
       ...(tc?.options.gpu ? { startGpu: (startSeg: HlsSegment) => this.startGpuWorker(plan, o.layout, variant, tc.options, startSeg) } : {}),
       ffmpegBin: this.ffmpeg(),
       launch: (bin, a, k, nvdec) => this.launch(bin, a, k, nvdec),
-      acquireSlots: (mId, signal) => this.acquireSessionSlots(mId, signal),
+      acquireSlots: (mId, signal) => {
+        const lease = tc ? this.takeConversion({
+          client: o.client, firm: o.firm || !session.isPrewarm, onTaken: () => this.dropSession(session, "evicted"),
+        }) : undefined;
+        if (lease) this.conversions.set(session, lease);
+        return this.acquireSessionSlots(mId, signal, lease);
+      },
       onInit: inits.has(initKey) ? undefined : (init) => {
         if (!inits.has(initKey)) {
           inits.set(initKey, Promise.resolve(init));
@@ -867,7 +900,7 @@ export class WebShareHls implements WebShareViewerStreaming {
     const video = parseVideoFormat(query.get("video"));
     const sound = parseAudioFormat(query.get("sound"));
     if (!quality || !video || !sound) return null;
-    const choice: StreamChoice = { quality, video, sound };
+    const choice: StreamChoice = { quality, video, sound, cpuOnly: this.pinConversion(call.client, req.kind === "master", movieId, call.owner) };
 
     if (req.kind === "master") {
       const reason = query.get("videoReason");
@@ -903,10 +936,18 @@ export class WebShareHls implements WebShareViewerStreaming {
         const audio = track && hlsAudioTrack(track, preferAac);
         const vName = variantName(firstVariant(audio, await this.variantModes(audio, choice)));
         const warm = page?.session;
+        // The same viewer's preload may already run what this playlist needs.
+        if (!this.adoptHandedOff(call, movieId, entry.key, vName, tc.capKey, seg.index)) this.dropHandedOff(call.owner);
         if (!warm?.isPrewarm || !warm.matches(call.client, movieId, entry.key, vName, tc.capKey) || !warm.canServe(seg.index)) {
           const early = this.startHlsPrewarm(movieId, { start, audio: audioParam ?? "", quality, video, sound, preferAac }, call.client);
           // Once the pipeline exists, the playlist waits for its init instead of starting an encoder.
           await waitWithSignal(early.ready, call.signal);
+        }
+      }
+      if (call.client && !tc && rawStart !== null) {
+        // The player left a converted quality for the original: its encoder has nothing left to do.
+        for (const session of [...this.sessions]) {
+          if (session.client === call.client && !session.isPrewarm && session.capKey !== "copy") this.dropSession(session, "quality");
         }
       }
       const master = await this.masterPlaylist(entry, source, plan, track && hlsAudioTrack(track, preferAac), choice, call.signal, movieId, rawStart === null ? undefined : Number(rawStart));
@@ -1427,11 +1468,11 @@ export class WebShareHls implements WebShareViewerStreaming {
     choice: StreamChoice,
   ): Promise<{ options: SegmentTranscodeOptions; capKey: string; nvdecSource?: NvdecSource } | null> {
     const decision = this.activeCapDecision(plan, choice.quality);
-    if (choice.video === "h264") return this.resolveH264(entry, plan, decision);
+    if (choice.video === "h264") return this.resolveH264(entry, plan, decision, choice.cpuOnly);
     if (!decision) return null;
     const ffmpegBin = this.ffmpeg();
-    const detect = this.opts.detectEncoder ?? detectLiveVideoEncoder;
-    let encoder = await detect(ffmpegBin);
+    const detect = this.opts.detectEncoder ?? detectHardwareEncoder;
+    let encoder = choice.cpuOnly ? "libx265" : await detect(ffmpegBin);
     // Without a bitrate cap only encoders with a constant-quality mode here stay in hardware.
     if (decision.maxBitrateMbps <= 0 && encoder !== "hevc_videotoolbox" && encoder !== "hevc_nvenc") {
       encoder = "libx265";
@@ -1475,6 +1516,7 @@ export class WebShareHls implements WebShareViewerStreaming {
     entry: MovieEntry,
     plan: MoviePlan,
     decision: { maxBitrateMbps: number; maxResolution: number } | null,
+    cpuOnly = false,
   ): Promise<{ options: SegmentTranscodeOptions; capKey: string }> {
     const maxResolution = decision && decision.maxResolution > 0 ? Math.min(decision.maxResolution, H264_MAX_RESOLUTION) : H264_MAX_RESOLUTION;
     const maxBitrateMbps = decision && decision.maxBitrateMbps > 0 ? Math.min(decision.maxBitrateMbps, H264_MAX_BITRATE_MBPS) : H264_MAX_BITRATE_MBPS;
@@ -1483,7 +1525,7 @@ export class WebShareHls implements WebShareViewerStreaming {
     const detect = this.opts.detectToneMap ?? detectToneMapSupport;
     const toneMap = transfer && await detect(this.ffmpeg()) ? transfer : undefined;
     // Scale and tone-map in the strict decoder before sending raw NV12 to NVENC.
-    const gpu = !entry.softwareAvc && this.gpuWorkers() && plan.video
+    const gpu = !cpuOnly && !entry.softwareAvc && this.gpuWorkers() && plan.video
       && await canEncodeRawNvenc(this.ffmpeg(), false, "h264_nvenc")
       ? liveGpuVideoPlan({ ...liveVideoFromPlan(plan.video), is10Bit: false }, maxResolution, "fast_bilinear")
       : null;
@@ -1653,9 +1695,77 @@ export class WebShareHls implements WebShareViewerStreaming {
     return work.join(signal);
   }
 
+  /**
+   * Whether this client's conversions stay on the CPU. A new encoder needs a new init segment, so a
+   * changed setting applies when the client loads its next master playlist, never between segments.
+   */
+  private pinConversion(client: string | undefined, master: boolean, movieId?: string, owner?: string): boolean {
+    const pinned = client ? this.cpuOnlyClients.get(client) : undefined;
+    if (pinned !== undefined && !master) return pinned;
+    // The browser may still hold segments from this viewer's parked preload: go on with its encoder.
+    const parked = owner ? [...this.sessions].find((s) => s.handedOffBy === owner && s.movieId === movieId) : undefined;
+    const cpuOnly = parked?.cpuOnly ?? isCpuOnlyConversion();
+    if (client) {
+      this.cpuOnlyClients.delete(client);
+      this.cpuOnlyClients.set(client, cpuOnly);
+      if (this.cpuOnlyClients.size > MAX_PINNED_CLIENTS) this.cpuOnlyClients.delete(this.cpuOnlyClients.keys().next().value!);
+    }
+    return cpuOnly;
+  }
+
+  /** A conversion slot for one stream, or undefined when the playback admission counts them. Throws when none is free. */
+  private takeConversion(o: { client?: string; firm: boolean; onTaken: () => void }): ConversionLease | undefined {
+    if (this.opts.conversions?.countedBy !== "playback") return undefined;
+    const owner = o.client ? `client:${o.client}` : undefined;
+    const lease = this.opts.conversions.slots.acquire({
+      firm: o.firm, owner, takesOver: owner, onTaken: (by) => { if (by === "other") o.onTaken(); },
+    });
+    if (!lease) throw new Error("No free video conversion");
+    return lease;
+  }
+
+  /** A parked preload no longer belongs to an admitted playback, but its encoder still exists. */
+  private keepParkedConversion(session: ContinuousHlsSession, owner: string): boolean {
+    if (this.opts.conversions?.countedBy !== "admission" || session.capKey === "copy") return true;
+    const lease = this.opts.conversions.slots.acquire({
+      firm: false, client: "browser", owner, onTaken: (by) => { if (by === "other") this.dropSession(session, "evicted"); },
+    });
+    if (lease) this.conversions.set(session, lease);
+    return lease !== null;
+  }
+
+  private freeConversion(session: ContinuousHlsSession, stopped = false): void {
+    const lease = this.conversions.get(session);
+    if (!lease) return;
+    this.conversions.delete(session);
+    // A seek drops this session and starts the next one, so the client keeps its slot for a moment.
+    if (this.opts.conversions?.countedBy === "playback" && !session.isPrewarm && !stopped) lease.yield(CONVERSION_GRACE_MS);
+    else lease.release();
+  }
+
+  /** The same viewer's detail-page preload handed its pipeline off: continue it under this token. */
+  private adoptHandedOff(call: HlsCallOptions, movieId: string, entryKey: string, variant: string, capKey: string, index: number): boolean {
+    const { client, owner } = call;
+    if (!client || !owner) return false;
+    const handed = [...this.sessions].reverse().find((s) => s.handedOffBy === owner && s.sameStream(movieId, entryKey, variant, capKey) && s.canServe(index));
+    if (!handed) return false;
+    handed.adopt(client);
+    this.freeConversion(handed); // The token that adopts it holds a slot.
+    return true;
+  }
+
+  /** Before this viewer starts another conversion: its parked one may have given up its slot, so it must stop. */
+  private dropHandedOff(owner: string | undefined): void {
+    if (!owner) return;
+    for (const session of [...this.sessions]) {
+      if (session.handedOffBy === owner && session.capKey !== "copy") this.dropSession(session, "replaced");
+    }
+  }
+
   private dropSession(session: ContinuousHlsSession, reason = "dropped"): void {
     webHlsLog(`pipeline-stop movie=${session.movieId} index=${session.startIndex} variant=${session.variant} producing=${session.producing} reason=${reason}`);
     this.sessions.delete(session);
+    this.freeConversion(session, reason === "cancel");
     if (session.profileId) profileEvent("session-drop", { sid: session.profileId, reason: reason.slice(0, 40) });
     if (session.isPrewarm) {
       for (const pw of this.prewarmedHls.values()) {
@@ -1705,7 +1815,12 @@ export class WebShareHls implements WebShareViewerStreaming {
     return this.short ? this.short.acquire(signal) : this.acquireGlobal(signal);
   }
 
-  private async acquireSessionSlots(movieId: string, signal: AbortSignal): Promise<() => void> {
+  /** `conversion` is freed with the slots, or at once when they are not granted. */
+  private async acquireSessionSlots(movieId: string, signal: AbortSignal, conversion?: ConversionLease): Promise<() => void> {
+    if (conversion) {
+      const free = () => conversion.yield(CONVERSION_GRACE_MS);
+      return this.acquireSessionSlots(movieId, signal).then((release) => once(() => { release(); free(); }), (err) => { free(); throw err; });
+    }
     const movieSem = this.semaphoreFor(movieId);
     while (!movieSem.hasAvailable()) {
       if (!this.evictIdleSession(movieId)) break;
@@ -1818,14 +1933,7 @@ export class WebShareHls implements WebShareViewerStreaming {
     }
 
     const recent = [...this.sessions].reverse();
-    // The same viewer's detail-page preload handed its pipeline off: continue it under this token.
-    if (client && call.owner) {
-      const handed = recent.find((s) => s.handedOffBy === call.owner && s.sameStream(movieId, entryKey, vName, capKey) && s.canServe(seg.index));
-      if (handed) {
-        handed.adopt(client);
-        served.adopted = true;
-      }
-    }
+    if (this.adoptHandedOff(call, movieId, entryKey, vName, capKey, seg.index)) served.adopted = true;
     const matches = (existing: ContinuousHlsSession) =>
       existing.matches(client, movieId, entryKey, vName, capKey) && existing.canServe(seg.index);
     // Prefer a matching prewarm, then the most recently used compatible pipeline.
@@ -1874,7 +1982,8 @@ export class WebShareHls implements WebShareViewerStreaming {
     }
 
     if (!session) {
-      session = this.createSession({ client, movieId, entry, source, plan, layout, variant, tc, startIndex: seg.index });
+      if (tc) this.dropHandedOff(call.owner);
+      session = this.createSession({ client, movieId, entry, source, plan, layout, variant, tc, startIndex: seg.index, cpuOnly: choice.cpuOnly });
     } else {
       this.sessions.delete(session);
       this.sessions.add(session);

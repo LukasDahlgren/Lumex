@@ -35,8 +35,8 @@ function abortError(signal?: AbortSignal): Error {
  * wait longer. An aborted wait returns its reservation.
  */
 export class AggregateRateLimiter {
-  readonly bytesPerSecond: number;
-  private readonly burstMs: number;
+  private rate = 0;
+  private burstMs = 0;
   private readonly now: () => number;
   private readonly sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
   /** Theoretical time at which all reserved bytes have passed at the configured rate. */
@@ -44,12 +44,20 @@ export class AggregateRateLimiter {
   private reserved = 0;
 
   constructor(opts: RateLimiterOptions) {
-    if (!(opts.bytesPerSecond > 0) || !Number.isFinite(opts.bytesPerSecond)) throw new RangeError("bytesPerSecond must be positive");
-    this.bytesPerSecond = opts.bytesPerSecond;
-    const burst = opts.burstBytes ?? Math.max(MIN_BURST_BYTES, opts.bytesPerSecond / 4);
-    this.burstMs = (Math.max(0, burst) * 1000) / opts.bytesPerSecond;
+    this.setRate(opts.bytesPerSecond, opts.burstBytes);
     this.now = opts.now ?? (() => performance.now());
     this.sleep = opts.sleep ?? ((ms, signal) => sleepTimer(ms, undefined, { signal }));
+  }
+
+  get bytesPerSecond(): number {
+    return this.rate;
+  }
+
+  /** Applies to the next chunk of every stream. Chunks already waiting keep the time they reserved. */
+  setRate(bytesPerSecond: number, burstBytes = Math.max(MIN_BURST_BYTES, bytesPerSecond / 4)): void {
+    if (!(bytesPerSecond > 0) || !Number.isFinite(bytesPerSecond)) throw new RangeError("bytesPerSecond must be positive");
+    this.rate = bytesPerSecond;
+    this.burstMs = (Math.max(0, burstBytes) * 1000) / bytesPerSecond;
   }
 
   /** Bytes reserved since creation (diagnostics and tests). */
@@ -61,7 +69,7 @@ export class AggregateRateLimiter {
     if (!(bytes > 0)) return;
     if (signal?.aborted) throw abortError(signal);
     const now = this.now();
-    const cost = (bytes * 1000) / this.bytesPerSecond;
+    const cost = (bytes * 1000) / this.rate;
     this.tat = Math.max(this.tat, now) + cost;
     this.reserved += bytes;
     const wait = this.tat - now - this.burstMs;

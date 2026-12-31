@@ -169,6 +169,7 @@ const HLS_MASTER_RULES: Record<string, QueryRule> = {
   ...HLS_CHOICE_RULES,
   start: (v) => /^\d{1,5}(?:\.\d{1,3})?$/.test(v) && Number(v) <= 86400,
   aacOnly: (v) => v === "1",
+  preload: (v) => v === "1",
   videoReason: (v) => /^(canplaytype|capabilities|codec|hdr|error)$/.test(v),
   audio: (v) => /^[A-Za-z0-9_-]{1,32}$/.test(v),
 };

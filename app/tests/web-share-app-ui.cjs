@@ -798,6 +798,9 @@ test("Browser access preloads request the exact master query the player will (hl
   assert.equal(js.warmOnly, false);
   assert.equal(js.query, playerQuery(hlsJs));
   assert.equal(js.query, "start=754.000&aacOnly=1&audio=a1");
+  // A gateway that knows the mark also hears that this is a preload. The player never sends it.
+  const marked = await planHlsPreload(info, { startSec: 754, isBrowser: true, env: hlsJs, movieId: "m1", supportsPreload: true });
+  assert.equal(marked.query, `${playerQuery(hlsJs)}&preload=1`);
 
   // Safari plays HLS itself: the preload only warms the host, with the player's ?quality=original.
   const native = await planHlsPreload(info, { startSec: 754, env: safari, movieId: "m1" });
