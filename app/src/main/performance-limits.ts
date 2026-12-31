@@ -44,7 +44,7 @@ export function currentPerformanceLimits(): PerformanceLimits {
   };
 }
 
-/** Shared by browsers, the TV app and DLNA: they use the same encoder. */
+/** Shared by browsers and DLNA: they use the same encoder. */
 export const conversionSlots = new ConversionSlots(
   () => currentPerformanceLimits().conversions,
   (client) => currentPerformanceLimits()[client === "browser" ? "browserConversions" : "dlnaConversions"],

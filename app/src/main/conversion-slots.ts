@@ -1,5 +1,5 @@
-// One limit on video conversions for everything that shares this computer's encoder: browsers, the
-// TV app and DLNA. A lease is held per playback, not per worker, so a seek or quality switch that
+// One limit on video conversions for everything that shares this computer's encoder: browsers
+// and DLNA. A lease is held per playback, not per worker, so a seek or quality switch that
 // briefly runs two workers still counts once.
 //
 // A lease is firm while somebody watches. A preload and a parked pipeline are spare: real playback takes

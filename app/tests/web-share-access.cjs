@@ -7,9 +7,9 @@ const { browserAccessArg } = require("../dist/main/browser-share-lifecycle");
 const { registerSharingIpcHandlers } = require("../dist/main/ipc/sharing");
 
 const interfaces = {
-  Ethernet: [{ address: "192.168.1.167" }],
+  Ethernet: [{ address: "192.168.1.77" }],
   wwan: [{ address: "100.70.0.9" }, { address: "2001:db8::1" }],
-  Tailscale: [{ address: "fd7a:115c:a1e0::1" }, { address: "100.108.87.46" }],
+  Tailscale: [{ address: "fd7a:115c:a1e0::1" }, { address: "100.100.20.30" }],
 };
 
 function fakeNet({ records = [{ id: "rec1", content: "8.8.8.8", proxied: false }], publicIp = "8.8.4.4", patchStatus = 200 } = {}) {
@@ -31,16 +31,16 @@ const base = { domain: "lumex.example.com", tokenFile: "token", readToken: () =>
 const patches = (net) => net.calls.filter((c) => c.method === "PATCH").map((c) => JSON.parse(c.body));
 
 test("finds the Tailscale address, not an ISP's shared range", () => {
-  assert.equal(tailscaleIpv4(interfaces), "100.108.87.46");
+  assert.equal(tailscaleIpv4(interfaces), "100.100.20.30");
   assert.equal(tailscaleIpv4({ wwan: interfaces.wwan }), null);
 });
 
 test("the address follows the mode, and the token only goes to Cloudflare", async () => {
   const net = fakeNet();
-  assert.deepEqual(await syncBrowserAccessAddress({ ...base, mode: "tailscale", fetchImpl: net.fetchImpl }), { status: "updated", address: "100.108.87.46" });
-  assert.deepEqual(patches(net), [{ content: "100.108.87.46", proxied: false }]);
+  assert.deepEqual(await syncBrowserAccessAddress({ ...base, mode: "tailscale", fetchImpl: net.fetchImpl }), { status: "updated", address: "100.100.20.30" });
+  assert.deepEqual(patches(net), [{ content: "100.100.20.30", proxied: false }]);
 
-  const open = fakeNet({ records: [{ id: "rec1", content: "100.108.87.46" }] });
+  const open = fakeNet({ records: [{ id: "rec1", content: "100.100.20.30" }] });
   assert.deepEqual(await syncBrowserAccessAddress({ ...base, mode: "public", fetchImpl: open.fetchImpl }), { status: "updated", address: "8.8.4.4" });
   for (const c of [...net.calls, ...open.calls]) {
     assert.equal(c.auth, c.url.hostname === "api.cloudflare.com" ? "Bearer secret-token" : undefined);
@@ -48,7 +48,7 @@ test("the address follows the mode, and the token only goes to Cloudflare", asyn
 });
 
 test("a right address is left alone, and nothing is guessed", async () => {
-  const same = fakeNet({ records: [{ id: "rec1", content: "100.108.87.46" }] });
+  const same = fakeNet({ records: [{ id: "rec1", content: "100.100.20.30" }] });
   assert.equal((await syncBrowserAccessAddress({ ...base, mode: "tailscale", fetchImpl: same.fetchImpl })).status, "unchanged");
   const cases = [
     [{ mode: "tailscale", interfaces: {} }, {}, "failed"],
