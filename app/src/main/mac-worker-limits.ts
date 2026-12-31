@@ -8,8 +8,7 @@ export const MAC_WORKER_CPU_PERCENT = { probe: 25, remux: 50, player: 75 } as co
  * Hard kernel (jetsam) caps on physical footprint, set by lumex-sandbox: 2x the
  * sampled RSS budgets above, so the watchdog stays the normal limit and the kernel
  * stops bursts it cannot see. Measured peaks on M3 (2026-12-06): probe 5 MiB, 4K
- * remux 12 MiB, 4K HDR Deep Clean 620 MiB (VideoToolbox) / 2.7 GiB (libx265 10-bit
- * software fallback, which already exceeds the 2 GiB remux RSS budget), 4K HDR mpv
+ * remux 12 MiB, 4K HDR re-encode 620 MiB (VideoToolbox), 4K HDR mpv
  * playback 0.6 GiB plus the demuxer buffers (up to 1.5 GiB, playback-memory.ts).
  */
 export const MAC_WORKER_KERNEL_MEMORY_MIB = { probe: 1536, remux: 4096, player: 8192 } as const;

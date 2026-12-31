@@ -4,11 +4,10 @@ import http from "node:http";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
-import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import {
   ASSET_CACHE_CONTROL, IMAGE_CACHE_CONTROL, parseByteRange, resolveStaticPath, sendCacheable, sendJson, setSecurityHeaders, WEB_SHARE_CSP,
 } from "./web-share-http";
-import { WebShareViewerService, ViewerApiError, type WebShareViewerDownload, type WebShareViewerServiceOptions } from "./web-share-viewer";
+import { WebShareViewerService, ViewerApiError, type WebShareViewerServiceOptions } from "./web-share-viewer";
 import {
   checkViewerRequestShape, matchViewerRoute, roleCan, validateViewerSession,
   VIEWER_COPY_URL_MAX_BODY_BYTES, VIEWER_MAX_BODY_BYTES,
@@ -18,7 +17,7 @@ import { deliverPlaybackRange, PlaybackWorkLimiter } from "./web-share-playback-
 import type { PlaybackLimiters } from "./web-share-playback-bandwidth";
 import { isWebShareProfiling, profileEvent } from "./web-share-profile";
 import { parseCustomBitrateMbps } from "./web-share-hls-playlist";
-import { holdDownloadsForPlayback, prioritizePlayback } from "./playback-bandwidth";
+import { holdDownloadsForPlayback } from "./playback-bandwidth";
 
 type ViewerProgressStatus = "playing" | "paused" | "ended";
 const isProgressStatus = (status: unknown): status is ViewerProgressStatus =>
@@ -67,13 +66,6 @@ function profileDelivery(kind: string, hlsPath: string | undefined, requestedAt:
   };
 }
 
-/** An attachment name for old and new browsers (RFC 6266). */
-function attachment(filename: string): string {
-  const ascii = filename.replace(/[^\x20-\x7e]|["\\%]/g, "_");
-  const encoded = encodeURIComponent(Buffer.from(filename).toString()).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
-  return `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`;
-}
-
 async function readBody(req: http.IncomingMessage, max: number): Promise<Buffer> {
   const size = Number(req.headers["content-length"] || 0);
   if (!Number.isSafeInteger(size) || size < 0 || size > max || req.headers["transfer-encoding"]) {
@@ -90,9 +82,6 @@ export async function listenViewer(opts: Options) {
   const service = new WebShareViewerService(opts);
   const admission = new WebSharePlaybackAdmission({ newId: () => crypto.randomBytes(24).toString("base64url"), maxRangesPerPlayback: 5 });
   const probes = new PlaybackWorkLimiter({ perKey: 3, total: 6 });
-  const downloadSlots = new PlaybackWorkLimiter({ perKey: 2, total: 4 });
-  /** Running downloads and the session each belongs to. */
-  const downloads = new Map<AbortController, string>();
   const active = new Map<string, string>();
   const completed = new Set<string>();
   const played = new Set<string>();
@@ -135,54 +124,6 @@ export async function listenViewer(opts: Options) {
   }, skew);
   sweep.unref();
 
-  /** Sends a smaller copy as a file. Browsers continue a paused download with Range and If-Range. */
-  async function sendDownload(req: http.IncomingMessage, res: http.ServerResponse, sid: string, source: WebShareViewerDownload): Promise<"sent" | "busy" | "failed"> {
-    const etag = `"${crypto.createHash("sha256").update(source.version).digest("base64url").slice(0, 27)}"`;
-    const ifRange = req.headers["if-range"];
-    const span = parseByteRange(ifRange === undefined || ifRange === etag ? req.headers.range : undefined, source.size);
-    res.setHeader("Accept-Ranges", "bytes");
-    if (span.type === "unsatisfiable") {
-      res.writeHead(416, { "Content-Range": "bytes */" + source.size }).end();
-      return "sent";
-    }
-    const { start, end } = span.type === "partial" ? span : { start: 0, end: source.size - 1 };
-    const status = span.type === "partial" ? 206 : 200;
-    const headers = {
-      "Content-Type": source.contentType, "Content-Length": end - start + 1, ETag: etag,
-      "Content-Disposition": attachment(source.filename),
-      ...(status === 206 ? { "Content-Range": `bytes ${start}-${end}/${source.size}` } : {}),
-    };
-    if (req.method === "HEAD") {
-      res.writeHead(status, headers).end();
-      return "sent";
-    }
-    const leave = downloadSlots.tryEnter(sid);
-    if (!leave) return "busy";
-    const control = new AbortController();
-    downloads.set(control, sid);
-    try {
-      const outcome = await deliverPlaybackRange({
-        range: {
-          playbackId: "", signal: control.signal, close: () => control.abort(),
-          addSourceBytes: (n) => admission.addSourceBytes(n), addDeliveredBytes() {},
-        },
-        destination: res,
-        limiters: opts.limiters,
-        async open(signal) {
-          const stream = await source.createStream(start, end, signal);
-          if (!res.destroyed) res.writeHead(status, headers);
-          // A player that is waiting for data goes first.
-          const web = Readable.toWeb(stream) as unknown as ReadableStream<Uint8Array>;
-          return Readable.fromWeb(prioritizePlayback(web, signal) as NodeReadableStream<Uint8Array>);
-        },
-      });
-      return outcome === "failed" ? "failed" : "sent";
-    } finally {
-      downloads.delete(control);
-      leave();
-    }
-  }
-
   async function handle(req: http.IncomingMessage, res: http.ServerResponse) {
     setSecurityHeaders(res);
     res.setHeader("Cache-Control", "no-store");
@@ -211,12 +152,11 @@ export async function listenViewer(opts: Options) {
       if (!valid(["lumex-gateway-revoke-v1", String(time), digest(raw)])) return deny();
       const notice = parseJson(raw);
       if (notice.all === true) cutoff = Math.max(cutoff, time);
-      const ids = notice.all === true ? [...active.values(), ...downloads.values()] : notice.sessionIds;
+      const ids = notice.all === true ? [...active.values()] : notice.sessionIds;
       if (!Array.isArray(ids) || !ids.every(id => /^[a-f0-9]{32}$/.test(id))) return deny();
       for (const id of ids) {
         revoked.set(id, Date.now() + skew * 2);
         admission.revokeSession(id);
-        for (const [download, owner] of downloads) if (owner === id) download.abort();
       }
       res.writeHead(204).end();
       return;
@@ -288,14 +228,6 @@ export async function listenViewer(opts: Options) {
       case "art": {
         const image = await (r.kind === "poster" ? catalog.openPoster(id) : catalog.openArt(id, r.artKind!));
         return image ? sendCacheable(req, res, image.contentType, image.data, IMAGE_CACHE_CONTROL) : missing();
-      }
-      case "download": {
-        const source = await catalog.openCopy(id, r.copy!);
-        if (!source || abort.signal.aborted || revoked.has(sid) || time <= cutoff) return missing();
-        const sent = await sendDownload(req, res, sid, source);
-        if (sent === "busy") return busy(30);
-        if (sent === "failed" && !res.destroyed) fail(503, "unavailable");
-        return;
       }
       case "stream": {
         if (!await catalog.isMoviePlayable(id) || abort.signal.aborted || revoked.has(sid) || time <= cutoff) return missing();

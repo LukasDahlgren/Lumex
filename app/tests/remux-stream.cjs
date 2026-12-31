@@ -9,14 +9,13 @@ const header = Buffer.concat([Buffer.from("1a45dfa38b4282886d6174726f736b61", "h
 const options = { ffmpegBin: process.execPath, ffprobeBin: process.execPath, timeoutMs: 8000 };
 const testOptions = { timeout: 12_000, skip: !["win32", "darwin"].includes(process.platform) && "Desktop remux platforms only" };
 
-function remuxWorker({ failHardware = false, stallMs, trailingChunks = 0, probed } = {}) {
+function remuxWorker({ stallMs, trailingChunks = 0, probed } = {}) {
   const filename = path.join(dist, "main/remux.js");
   const mod = new Module(filename, module);
   mod.filename = filename;
   mod.paths = Module._nodeModulePaths(path.dirname(filename));
   const attempts = [];
   const mocks = {
-    "./live-transcode": { detectLiveVideoEncoder: async () => "hevc_nvenc" },
     ...(stallMs !== undefined ? {
       "./remux-resources": {
         ...require(path.join(dist, "main/remux-resources.js")),
@@ -48,12 +47,9 @@ function remuxWorker({ failHardware = false, stallMs, trailingChunks = 0, probed
     "./remux-input": {
       ...require(path.join(dist, "main/remux-input.js")),
       probeRemuxStreams: async () => probed ?? ({ duration: 2, video: [{ ordinal: 0, is10Bit: false }], audio: [], subtitles: [] }),
-      launchRemuxTool(_bin, args) {
-        const hardware = args.includes("hevc_nvenc");
-        attempts.push(hardware ? "hardware" : "software");
-        const worker = failHardware && hardware
-          ? 'process.stdin.once("data", () => { process.stdout.write(header); process.exitCode = 1; process.stdin.destroy(); });'
-          : 'process.stdout.write(header); process.stdin.pipe(process.stdout);';
+      launchRemuxTool() {
+        attempts.push("remux");
+        const worker = 'process.stdout.write(header); process.stdin.pipe(process.stdout);';
         return { command: process.execPath, args: ["-e", `const header = Buffer.from('${header.toString("base64")}', 'base64'); ${worker}`], cleanup() {} };
       },
     },
@@ -96,7 +92,7 @@ test("cleaned bytes reach the consumer before the source download completes", te
 test("upload rejection stops the remux instead of retrying a failed upload", testOptions, async () => {
   const { remuxToStream, attempts } = remuxWorker();
   await assert.rejects(remuxToStream({ filename: "source.mkv", body: new Blob([header]).stream(), contentLength: header.length },
-    async () => { throw new Error("upload rejected"); }, { ...options, deepClean: true }), /upload rejected/);
+    async () => { throw new Error("upload rejected"); }, options), /upload rejected/);
   assert.equal(attempts.length, 1);
 });
 
@@ -122,35 +118,6 @@ test("a consumer that returns without draining output cannot succeed", testOptio
   const { remuxToStream } = remuxWorker();
   await assert.rejects(remuxToStream({ filename: "source.mkv", body: new Blob([header]).stream(), contentLength: header.length },
     async () => {}, options), /did not consume/);
-});
-
-test("hardware failure aborts its consumer before starting a fresh software upload", testOptions, async () => {
-  const { remuxToStream, attempts } = remuxWorker({ failHardware: true });
-  const signals = [];
-  let reopens = 0;
-  let consumed = 0;
-  const input = { filename: "source.mkv", body: new Blob([header]).stream(), contentLength: header.length,
-    reopen: async () => { reopens++; return new Blob([header]).stream(); } };
-  await remuxToStream(input, async (output, signal) => {
-    if (signals.length) assert.equal(signals[0].aborted, true);
-    signals.push(signal);
-    for await (const chunk of output) consumed += chunk.length;
-  }, { ...options, deepClean: true, softwareEncoderFallback: true });
-  assert.deepEqual(attempts, ["hardware", "software"]);
-  assert.equal(reopens, 1);
-  assert.equal(signals.length, 2);
-  assert.ok(consumed >= 2 * header.length);
-});
-
-test("without the test-only fallback, a hardware failure fails Deep Clean instead of starting a software encode", testOptions, async () => {
-  const { remuxToStream, attempts } = remuxWorker({ failHardware: true });
-  let reopens = 0;
-  const input = { filename: "source.mkv", body: new Blob([header]).stream(), contentLength: header.length,
-    reopen: async () => { reopens++; return new Blob([header]).stream(); } };
-  await assert.rejects(remuxToStream(input, async (output) => { for await (const _chunk of output) {} },
-    { ...options, deepClean: true }));
-  assert.deepEqual(attempts, ["hardware"], "no software attempt may start");
-  assert.equal(reopens, 0, "the source must not be downloaded again for a software attempt");
 });
 
 test("trailing index filler keeps the stall watchdog alive while the consumer is still reading", testOptions, async () => {

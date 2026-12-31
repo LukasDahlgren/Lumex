@@ -673,7 +673,7 @@ test("POST /api/copy-url: desktop apps can queue URL transfers, browsers and mal
   assert.equal(browserRes.status, 403);
   assert.equal(h.fakeHost.requests.filter((r) => r.url === "/api/copy-url").length, 0);
 
-  // Valid desktop request (including long signed URL > 4 KiB) is validated and forwarded cleanly.
+  // Valid desktop request (including long signed URL > 4 KiB) is validated and forwarded cleanly, without options only older apps send.
   const longUrl = `https://cdn.example.test/movie.mkv?sig=${"a".repeat(4500)}`;
   const okRes = await h.request({
     method: "POST",
@@ -698,8 +698,6 @@ test("POST /api/copy-url: desktop apps can queue URL transfers, browsers and mal
     filename: "Movie (2024).mkv",
     dest: "Action",
     cookie: "sid=abc",
-    deepClean: true,
-    copies: ["1080p", "4k"],
     folderId: "f1",
   });
 
@@ -708,7 +706,6 @@ test("POST /api/copy-url: desktop apps can queue URL transfers, browsers and mal
     { url: "file:///etc/passwd" },
     { url: "https://cdn.example.test/a.mkv", extra: 1 },
     { url: "https://cdn.example.test/a.mkv", filename: "../evil.mkv" },
-    { url: "https://cdn.example.test/a.mkv", copies: ["720p"] },
   ]) {
     const res = await h.request({
       method: "POST",

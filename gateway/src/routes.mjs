@@ -31,7 +31,6 @@ const ROUTES = [
   { methods: ["GET"], re: new RegExp(`^/api/(?:movie|stream)/${ID}$`), kind: "api", activity: true },
   { methods: ["GET"], re: new RegExp(`^/api/poster/${ID}$`), kind: "api", activity: true, cache: KEEP_IMAGE },
   { methods: ["GET"], re: new RegExp(`^/api/art/${ID}/(?:backdrop(?:-[1-4])?|card-backdrop|logo|cast-(?:\\d|1[01]))$`), kind: "api", activity: true, cache: KEEP_IMAGE },
-  { methods: ["GET", "HEAD"], re: new RegExp(`^/api/download/${ID}/(?:1080p|4k)$`), kind: "media", activity: true },
   { methods: ["POST"], re: /^\/api\/playback$/, kind: "api-post", activity: false },
   { methods: ["POST"], re: /^\/api\/(?:favorite|watchlist)$/, kind: "api-post", activity: true },
   { methods: ["POST"], re: /^\/api\/tracks$/, kind: "api-post", activity: true },

@@ -1,6 +1,6 @@
 /**
- * Transfers: polls copy, upload, download and import jobs plus the Deep Clean queue, renders them in
- * the sidebar job list and on a transfer's movie page, and runs their pause, stop and dismiss
+ * Transfers: polls copy, upload, download and import jobs, renders them in the
+ * sidebar job list and on a transfer's movie page, and runs their pause, stop and dismiss
  * actions. Extracted from app.js; app.js calls `window.LumexTransfers.init(host)` where this code
  * used to run. Library state is read through `host` getters.
  */
@@ -60,13 +60,12 @@ function transferMovie(job) {
 
 /** The library movie a sidebar job belongs to, once one exists. */
 function sidebarJobMovie(entry) {
-  if (entry.source === "dc") return host.allMovies.find((movie) => movie.path === entry.item.path) || null;
   return transferMovie(entry.job) || null;
 }
 
 /** A job opens its movie page: the library movie when there is one, otherwise a page built from the file name. */
 function canOpenSidebarJob(entry) {
-  return Boolean(sidebarJobMovie(entry) || (entry.source === "job" && !entry.job.external && transferFileName(entry.job)));
+  return Boolean(sidebarJobMovie(entry) || (!entry.job.external && transferFileName(entry.job)));
 }
 
 /** A view-only movie for a transfer that has no library entry yet. Its path never reaches the main process. */
@@ -290,11 +289,9 @@ async function pollJobs() {
   if (host.isQuitting) return;
   try {
     const jobs = (await lumex.getJobs()) || {};
-    const allEntries = Object.values(jobs).reverse();
-    // Local background Deep Clean runs come from the Deep Clean queue; remote ones render here.
-    const entries = allEntries.filter((j) => !j.queueId || j.remote);
-    const activeCount = allEntries.filter(isPendingTransfer).length;
-    const currentDoneIds = new Set(allEntries.filter((j) => j.status === "done").map((j) => j.id));
+    const entries = Object.values(jobs).reverse();
+    const activeCount = entries.filter(isPendingTransfer).length;
+    const currentDoneIds = new Set(entries.filter((j) => j.status === "done").map((j) => j.id));
     let newlyDone = false;
     for (const id of currentDoneIds) {
       if (!seenDoneJobIds.has(id)) {
@@ -305,7 +302,6 @@ async function pollJobs() {
     for (const id of seenDoneJobIds) {
       if (!currentDoneIds.has(id)) seenDoneJobIds.delete(id);
     }
-    await refreshDeepCleanQueue();
 
     const currentExtPids = new Set(entries.filter((j) => j.external).map((j) => j.pid));
     let extFinished = false;
@@ -318,7 +314,7 @@ async function pollJobs() {
     lastExtPids = currentExtPids;
 
     window._allJobsById = jobs;
-    renderSidebarJobs(buildSidebarJobs(entries, deepCleanItems));
+    renderSidebarJobs(buildSidebarJobs(entries));
     if (host.moviePage?.jobKey) renderMoviePage();
 
     if (newlyDone) {
@@ -330,7 +326,7 @@ async function pollJobs() {
       showToast("CLI transfer finished — click Sync to update library", "info");
     }
 
-    const delay = activeCount > 0 || deepCleanItems.some((item) => item.state === "running") ? 2500 : 6000;
+    const delay = activeCount > 0 ? 2500 : 6000;
     if (!host.isQuitting && document.visibilityState !== "hidden") {
       window._jobsPollTimer = setTimeout(pollJobs, delay);
     }
@@ -341,25 +337,6 @@ async function pollJobs() {
   }
 }
 
-let deepCleanItems = [];
-let deepCleanIdleOnly = false;
-let movieCopyTempDisk = false;
-
-async function refreshDeepCleanQueue() {
-  if (window.LumexLabs && !window.LumexLabs.isEnabled("deepCleanTools")) {
-    deepCleanItems = [];
-    deepCleanIdleOnly = false;
-    return;
-  }
-  let state;
-  try { state = await lumex.getDeepCleanQueue(); } catch { return; }
-  deepCleanItems = Array.isArray(state?.items) ? state.items : [];
-  deepCleanIdleOnly = state?.idleOnly === true;
-  movieCopyTempDisk = state?.tempDisk === true;
-}
-
-const COPY_LABELS = { "1080p": "1080p", "4k": "4K" };
-
 /* Sidebar jobs: one full card for the selected job, then compact rows (three visible, the rest scroll). */
 const SIDEBAR_JOB_STATE_ORDER = { running: 0, paused: 1, queued: 2, failed: 3, stopped: 4, done: 5 };
 let sidebarJobs = [];
@@ -368,7 +345,6 @@ let sidebarJobsSummary = "";
 
 function sidebarJobType(job) {
   if (job.external) return { label: "CLI transfer", icon: SIDEBAR_JOB_ICONS.cli };
-  if (job.kind === "clean" && job.queueId) return { label: "Deep Clean", icon: SIDEBAR_JOB_ICONS.clean };
   if (job.kind === "clean") return { label: "Clean", icon: SIDEBAR_JOB_ICONS.clean };
   if (job.kind === "upload" || job.kind === "copy" || job.kind === "move" || job.localPath) return { label: "Upload", icon: SIDEBAR_JOB_ICONS.upload };
   if (job.kind === "download") return { label: "Download", icon: SIDEBAR_JOB_ICONS.download };
@@ -380,7 +356,7 @@ function lastLogLine(log) {
   return String(log || "").trim().split("\n").pop() || "";
 }
 
-function buildSidebarJobs(transfers, deepCleans) {
+function buildSidebarJobs(transfers) {
   const list = [];
   const queuedTransfers = transfers.filter((j) => j.status === "queued").reverse();
   for (const job of transfers) {
@@ -388,31 +364,11 @@ function buildSidebarJobs(transfers, deepCleans) {
     if (!(state in SIDEBAR_JOB_STATE_ORDER)) continue;
     list.push({
       key: `job:${job.id}`,
-      source: "job",
       job,
       state,
       type: sidebarJobType(job),
       title: transferTitle(job),
       position: queuedTransfers.indexOf(job) + 1,
-    });
-  }
-  const waitingIds = deepCleans.filter((item) => item.state === "queued").map((item) => item.id);
-  for (const item of deepCleans) {
-    const name = basenameFromPath(item.path);
-    const job = item.job;
-    let state = item.state === "failed" ? "failed" : item.state === "running" ? "running" : "queued";
-    if (state === "running" && job?.status === "paused") state = "paused";
-    list.push({
-      key: `dc:${item.id}`,
-      source: "dc",
-      item,
-      job,
-      state,
-      type: item.copy ? { label: `${COPY_LABELS[item.copy]} copy`, icon: SIDEBAR_JOB_ICONS.phone } : { label: "Deep Clean", icon: SIDEBAR_JOB_ICONS.clean },
-      title: parseTitle(name).title || name,
-      fileName: name,
-      position: waitingIds.indexOf(item.id) + 1,
-      lastWaiting: waitingIds.length > 0 && waitingIds[waitingIds.length - 1] === item.id,
     });
   }
   // Stable sort keeps the newest transfer first within each state.
@@ -426,7 +382,7 @@ function sidebarJobButton(action, entry, icon, label, extra = "") {
   return `<button class="sidebar-job-btn${action === "stop" || action === "remove" ? " is-danger" : ""}" type="button" data-sj-action="${action}" data-sj-key="${escapeHtml(entry.key)}" aria-label="${escapeHtml(`${label}: ${entry.title}`)}" title="${escapeHtml(label)}" ${extra}>${icon}</button>`;
 }
 
-/** Progress of a job that converts while it reads the original: a custom download or a smaller copy. */
+/** Progress of a job that converts while it reads the original. */
 function conversionDetails(d, job, sourceSize) {
   const src = job.sourceStats;
   const progress = job.conversion;
@@ -450,41 +406,6 @@ function conversionDetails(d, job, sourceSize) {
 function sidebarJobDetails(entry) {
   const { job, state } = entry;
   const d = { size: "", pct: null, indeterminate: false, left: "", right: "", note: "", tone: "" };
-  if (entry.source === "dc") {
-    const total = Number.isSafeInteger(job?.sourceBytes) && job.sourceBytes > 0 ? job.sourceBytes : 0;
-    d.size = total ? `Original ${humanSize(total)}` : "";
-    if (state === "failed") {
-      d.left = "Failed";
-      d.tone = "error";
-      d.note = `${entry.item.error || `${entry.type.label} failed.`} The original movie is unchanged.`;
-      return d;
-    }
-    if (state === "queued") {
-      d.left = entry.position ? `Queued · ${entry.position}` : "Queued";
-      d.note = "Starts after earlier Deep Cleans and copies. Transfers finish at full speed first.";
-      return d;
-    }
-    const src = job?.sourceStats;
-    if (!job || job.status === "queued") {
-      d.left = "Waiting for a free transfer slot";
-      return d;
-    }
-    // Once the original has been read, a copy is only being verified and published.
-    if (entry.item.copy && !src?.complete && total) return conversionDetails(d, job, total);
-    if (src && Number.isFinite(src.bytesRead) && total > 0 && !src.complete) {
-      d.pct = Math.min(99.9, Math.max(0, src.bytesRead / total * 100));
-      d.size = `${humanSize(src.bytesRead)} of ${humanSize(total)} read`;
-      const speed = state === "running" && src.speed > 0 ? formatSpeed(src.speed) : "";
-      d.left = `${d.pct.toFixed(0)}%${speed ? ` · ${speed}` : ""}`;
-      d.right = state === "paused" ? "Paused" : src.speed > 0 ? `~${formatTimeShort((total - src.bytesRead) / src.speed)} left` : "Measuring speed…";
-      d.note = "Progress is the share of the original read. The re-encoded size is not known yet.";
-      return d;
-    }
-    d.indeterminate = state === "running";
-    d.left = state === "paused" ? "Paused" : lastLogLine(job.log) || "Starting…";
-    return d;
-  }
-
   const st = job.stats;
   const sourceSize = Number.isSafeInteger(job.sourceBytes) && job.sourceBytes > 0 ? job.sourceBytes : 0;
   if (state === "done") {
@@ -544,23 +465,6 @@ function sidebarJobDetails(entry) {
 function sidebarJobActions(entry) {
   const { job, state } = entry;
   const buttons = [];
-  if (entry.source === "dc") {
-    if (state === "queued") {
-      buttons.push(sidebarJobButton("up", entry, SIDEBAR_JOB_ICONS.up, "Move up", entry.position <= 1 ? "disabled" : ""));
-      buttons.push(sidebarJobButton("down", entry, SIDEBAR_JOB_ICONS.down, "Move down", entry.lastWaiting ? "disabled" : ""));
-      buttons.push(sidebarJobButton("remove", entry, SIDEBAR_JOB_ICONS.remove, `Cancel ${entry.type.label}`));
-    } else if (state === "failed") {
-      buttons.push(sidebarJobButton("retry", entry, SIDEBAR_JOB_ICONS.retry, "Retry"));
-      buttons.push(sidebarJobButton("remove", entry, SIDEBAR_JOB_ICONS.remove, "Remove from queue"));
-    } else {
-      if (job?.canPause) {
-        const paused = state === "paused";
-        buttons.push(sidebarJobButton("pause", entry, paused ? SIDEBAR_JOB_ICONS.resume : SIDEBAR_JOB_ICONS.pause, paused ? "Resume" : "Pause", pendingTransferPause.has(job.id) ? "disabled" : ""));
-      }
-      buttons.push(sidebarJobButton("stop", entry, SIDEBAR_JOB_ICONS.stop, `Stop ${entry.type.label}`));
-    }
-    return buttons.join("");
-  }
   if (state === "running" || state === "paused") {
     if (job.remote) return "";
     if (job.canPause) {
@@ -580,9 +484,9 @@ function sidebarJobActions(entry) {
 
 function renderSidebarJobCard(entry) {
   const d = sidebarJobDetails(entry);
-  const thumbJob = entry.source === "dc" ? { filename: entry.fileName } : entry.job;
-  const device = entry.source === "job" ? remoteDeviceLabel(entry.job) : "";
-  const pathTitle = entry.source === "dc" ? entry.item.path : (entry.job.filename || entry.job.localPath || entry.job.url || "");
+  const thumbJob = entry.job;
+  const device = remoteDeviceLabel(entry.job);
+  const pathTitle = entry.job.filename || entry.job.localPath || entry.job.url || "";
   // The poster and title open the movie page; the action buttons stay separate controls.
   const openable = canOpenSidebarJob(entry);
   const openTag = openable ? "button" : "div";
@@ -621,7 +525,7 @@ function renderSidebarJobRow(entry) {
     stopped: "Stopped",
     done: "Done",
   }[entry.state];
-  const device = entry.source === "job" ? remoteDeviceLabel(entry.job) : "";
+  const device = remoteDeviceLabel(entry.job);
   const metaLabel = device ? `${device} · ${status}` : `${entry.type.label} · ${status}`;
   const aria = device
     ? `Show ${entry.title}, ${entry.type.label} on ${device}, ${status}`
@@ -750,27 +654,20 @@ function announceSidebarJobs(list) {
 }
 
 async function runSidebarJobAction(action, entry, btn) {
-  const { job, item } = entry;
+  const { job } = entry;
   if (action === "pause") { await toggleTransferPause(job, btn); return; }
   if (action === "play") {
     const movie = transferMovie(job);
     if (movie) playMovie(movie, btn);
     return;
   }
-  if (action === "stop" && (entry.source === "job" || (item.state === "running" && job))) {
+  if (action === "stop") {
     openStopConfirm(job);
     return;
   }
   btn.disabled = true;
   try {
-    let result;
-    if (entry.source === "dc") {
-      if (action === "retry") result = await lumex.retryDeepClean(item.id);
-      else if (action === "up" || action === "down") result = await lumex.moveDeepClean(item.id, action);
-      else result = await lumex.cancelDeepClean(item.id);
-    } else {
-      result = await lumex.dismissJob(job.id);
-    }
+    const result = await lumex.dismissJob(job.id);
     if (!result?.ok) throw new Error(result?.error || "Job action failed");
   } catch (err) {
     showToast(err.message || "Job action failed", "err");
@@ -821,16 +718,9 @@ $("confirmStopBtn").addEventListener("click", async () => {
 
 
 return { followRemoteArtwork, remoteArtworkMissing,
-  /** Sidebar entries from the last poll: transfers first, then Deep Clean items. */
+  /** Sidebar entries from the last poll. */
   get sidebarJobs() { return sidebarJobs; },
-  /** The background queue: Deep Cleans, and smaller copies (items with `copy`). */
-  get deepCleanItems() { return deepCleanItems; },
-  get deepCleanIdleOnly() { return deepCleanIdleOnly; },
-  set deepCleanIdleOnly(value) { deepCleanIdleOnly = value; },
-  get movieCopyTempDisk() { return movieCopyTempDisk; },
-  set movieCopyTempDisk(value) { movieCopyTempDisk = value; },
   pollJobs,
-  refreshDeepCleanQueue,
   runSidebarJobAction,
   closeStopConfirm,
   moviePageMovie,

@@ -16,11 +16,6 @@ const {
   resumePosition,
   isMovieCleaned,
   resumeStart,
-  refreshDeepCleanQueue,
-  getDeepCleanIdleOnly,
-  setDeepCleanIdleOnly,
-  getMovieCopyTempDisk,
-  setMovieCopyTempDisk,
   getIndexSearchTemplate,
   isValidIndexTemplate,
   indexSearchUrlKey,
@@ -101,7 +96,6 @@ const dlnaPendingList = $("dlnaPendingList");
 const settingsDialog = $("settingsDialog");
 const dlnaNameInput = $("dlnaNameInput");
 const dlnaRequireApprovalCheck = $("dlnaRequireApprovalCheck");
-const dlnaDeepCleanedOnlyCheck = $("dlnaDeepCleanedOnlyCheck");
 const dlnaCleanedOnlyCheck = $("dlnaCleanedOnlyCheck");
 const dlnaSelectedOnlyCheck = $("dlnaSelectedOnlyCheck");
 const dlnaSelectedSection = $("dlnaSelectedSection");
@@ -133,7 +127,6 @@ let dlnaSettings = {
   name: dlnaName,
   requireApproval: true,
   cleanedOnly: false,
-  deepCleanedOnly: false,
   selectedOnly: false,
   selectedPaths: [],
   idleTimeoutMinutes: 30,
@@ -249,7 +242,6 @@ function normalizeDlnaSettings(raw) {
     name,
     requireApproval: raw?.requireApproval !== false,
     cleanedOnly: Boolean(raw?.cleanedOnly),
-    deepCleanedOnly: Boolean(raw?.deepCleanedOnly),
     selectedOnly: Boolean(raw?.selectedOnly),
     selectedPaths: Array.isArray(raw?.selectedPaths) ? raw.selectedPaths.filter((p) => typeof p === "string") : [],
     idleTimeoutMinutes: Number.isFinite(idle) && idle >= 0 ? idle : 30,
@@ -461,7 +453,6 @@ async function startDlnaWithSettings() {
   return lumex.setDlnaRunning(true, {
     name: dlnaSettings.name,
     cleanedOnly: Boolean(dlnaSettings.cleanedOnly),
-    deepCleanedOnly: Boolean(dlnaSettings.deepCleanedOnly),
     selectedOnly: Boolean(dlnaSettings.selectedOnly),
     selectedPaths: dlnaSettings.selectedPaths,
     idleTimeoutMinutes: dlnaSettings.idleTimeoutMinutes,
@@ -525,8 +516,8 @@ function renderDlnaState(state = dlnaState) {
       if (state.lanIp && state.port) parts.push(`${state.lanIp}:${state.port}`);
       if (state.mode === "single-movie") {
         parts.push(`Single movie: ${state.singleMovieTitle || state.singleMoviePath || ""}`);
-      } else if (["cleaned-only", "deep-cleaned-only"].includes(state.mode)) {
-        parts.push(state.mode === "deep-cleaned-only" ? "Deep Cleaned only" : "Cleaned only");
+      } else if (state.mode === "cleaned-only") {
+        parts.push("Cleaned only");
       }
       if (pendingCount > 0) {
         parts.push(`${pendingCount} pending ${pendingCount === 1 ? "device" : "devices"}`);
@@ -555,8 +546,7 @@ let saveDlnaPatch = () => {};
 function updateSharingFiltersSummary() {
   if (!sharingFiltersSummary) return;
   const active = [];
-  if (dlnaDeepCleanedOnlyCheck?.checked) active.push("Deep Cleaned only");
-  else if (dlnaCleanedOnlyCheck?.checked) active.push("Cleaned only");
+  if (dlnaCleanedOnlyCheck?.checked) active.push("Cleaned only");
   if (dlnaSelectedOnlyCheck?.checked) {
     active.push(`${draftSelectedPaths.size} picked`);
   }
@@ -1010,7 +1000,6 @@ if (settingsDialog) {
     dlnaNameInput.setCustomValidity("");
     if (dlnaRequireApprovalCheck) dlnaRequireApprovalCheck.checked = settings.requireApproval !== false;
     if (dlnaCleanedOnlyCheck) dlnaCleanedOnlyCheck.checked = Boolean(settings.cleanedOnly);
-    if (dlnaDeepCleanedOnlyCheck) dlnaDeepCleanedOnlyCheck.checked = Boolean(settings.deepCleanedOnly);
     if (dlnaSelectedOnlyCheck) dlnaSelectedOnlyCheck.checked = Boolean(settings.selectedOnly);
     draftSelectedPaths = new Set(Array.isArray(settings.selectedPaths) ? settings.selectedPaths : []);
     renderDlnaPickedMoviesList();
@@ -1032,9 +1021,6 @@ if (settingsDialog) {
     if (dlnaAddLabelInput) dlnaAddLabelInput.value = "";
     if (dlnaDeviceError) dlnaDeviceError.textContent = "";
     renderDlnaDeviceLists(settings);
-    await refreshDeepCleanQueue();
-    $("deepCleanIdleOnlyCheck").checked = getDeepCleanIdleOnly();
-    $("movieCopyTempDiskCheck").checked = getMovieCopyTempDisk();
     try { trackLanguages = (await lumex.getTrackLanguages()) ?? trackLanguages; } catch { /* Keep the last known value. */ }
     renderTrackLanguages(removeLanguage);
     try { highQualityVideo = (await lumex.getVideoQuality())?.high !== false; } catch { /* Keep the last known value. */ }
@@ -1067,7 +1053,6 @@ if (settingsDialog) {
     });
   }
   dlnaCleanedOnlyCheck?.addEventListener("change", updateSharingFiltersSummary);
-  dlnaDeepCleanedOnlyCheck?.addEventListener("change", updateSharingFiltersSummary);
   dlnaSelectedOnlyCheck?.addEventListener("change", renderDlnaPickedMoviesList);
   if (dlnaClearPickedBtn) {
     dlnaClearPickedBtn.addEventListener("click", () => {
@@ -1131,7 +1116,6 @@ if (settingsDialog) {
   const dlnaSwitch = (control, key) => saveOnChange(control, () => updateDlna({ [key]: control.checked }));
   dlnaSwitch(dlnaRequireApprovalCheck, "requireApproval");
   dlnaSwitch(dlnaCleanedOnlyCheck, "cleanedOnly");
-  dlnaSwitch(dlnaDeepCleanedOnlyCheck, "deepCleanedOnly");
   dlnaSwitch(dlnaSelectedOnlyCheck, "selectedOnly");
   dlnaSwitch(dlnaResumeProgressCheck, "resumeFromProgress");
   dlnaSwitch(dlnaBurnSubtitlesCheck, "burnImageSubtitles");
@@ -1139,14 +1123,6 @@ if (settingsDialog) {
   // One limit at a time: the menu bar panel can change the other while Settings is open.
   saveOnChange(dlnaMaxResolutionSelect, (select) => updateDlna({ maxResolution: Number(select.value) }));
   saveOnChange(dlnaMaxBitrateSlider, (slider) => updateDlna({ maxBitrateMbps: dlnaBitrateSliderToMbps(slider.value) }));
-  saveOnChange($("deepCleanIdleOnlyCheck"), async ({ checked: idleOnly }) => {
-    checked(await lumex.setDeepCleanIdleOnly(idleOnly), "Could not save the Deep Clean setting");
-    setDeepCleanIdleOnly(idleOnly);
-  });
-  saveOnChange($("movieCopyTempDiskCheck"), async ({ checked: tempDisk }) => {
-    checked(await lumex.setMovieCopyTempDisk(tempDisk), "Could not save the smaller copies setting");
-    setMovieCopyTempDisk(tempDisk);
-  });
   // Arrow keys and typing change a closed menu at once on Windows, so adding takes its own button.
   for (const { type, select, add } of languageControls) {
     select?.addEventListener("change", () => { add.disabled = !select.value; });

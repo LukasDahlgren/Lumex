@@ -10,7 +10,6 @@ const DEFAULT_DLNA_SETTINGS: DlnaSettings = {
   name: "Lumex",
   requireApproval: true,
   cleanedOnly: false,
-  deepCleanedOnly: false,
   selectedOnly: false,
   selectedPaths: [],
   idleTimeoutMinutes: 30,
@@ -108,7 +107,7 @@ function sanitizeBlockedDevices(raw: unknown): DlnaBlockedDevice[] {
 }
 
 const BOOLEAN_KEYS = [
-  "requireApproval", "cleanedOnly", "deepCleanedOnly", "selectedOnly", "resumeFromProgress", "burnImageSubtitles",
+  "requireApproval", "cleanedOnly", "selectedOnly", "resumeFromProgress", "burnImageSubtitles",
 ] as const;
 
 /** `base` with every setting present in `raw` cleaned and applied; the rest stays as it was. */
@@ -120,6 +119,8 @@ function withDlnaSettings(base: DlnaSettings, raw: unknown): DlnaSettings {
     const value = values[key];
     if (typeof value === "boolean") next[key] = value;
   }
+  // The removed "Only Deep Cleaned" filter: dropping it would quietly share every movie.
+  if (values.deepCleanedOnly === true) next.cleanedOnly = true;
   if (values.name !== undefined) next.name = sanitizeDlnaName(values.name);
   if (values.selectedPaths !== undefined) next.selectedPaths = sanitizeSelectedPaths(values.selectedPaths);
   if (values.idleTimeoutMinutes !== undefined) next.idleTimeoutMinutes = sanitizeIdleTimeoutMinutes(values.idleTimeoutMinutes);

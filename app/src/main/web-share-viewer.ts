@@ -19,7 +19,7 @@ import {
   type BrowserSession,
   type BrowserSessionContext,
 } from "../shared/web-share-browser";
-import type { CopyUrlRequest, MovieCopy, MovieCopyKind } from "../shared/types";
+import type { CopyUrlRequest } from "../shared/types";
 import type { WebShareLibrary, WebShareMovieInfo, WebShareSourceVideo } from "../shared/web-share-protocol";
 import { cleanLabel, MOVIE_ID_RE, sanitizeLibrary, sanitizeMovieInfo } from "./web-share-sanitize";
 import { parseViewerCopyUrlBody, parseViewerListBody, parseViewerPrefetchBody, parseViewerTrackBody, roleCan } from "./web-share-viewer-policy";
@@ -33,13 +33,6 @@ export interface WebShareViewerMediaSource {
   /** A file on this computer: it does not count against the Drive source budget. */
   local?: boolean;
   createStream(start: number, end: number, signal?: AbortSignal): Readable | Promise<Readable>;
-}
-
-/** A finished smaller copy of a movie, to save on the device. */
-export interface WebShareViewerDownload extends WebShareViewerMediaSource {
-  filename: string;
-  /** Changes when the file does, so a paused download never continues from another version. */
-  version: string;
 }
 
 export interface WebShareViewerImage {
@@ -84,14 +77,11 @@ export interface WebShareViewerCatalog {
   openOriginal(movieId: string): Promise<WebShareViewerMediaSource | null>;
   openPoster(movieId: string): Promise<WebShareViewerImage | null>;
   openArt(movieId: string, kind: string): Promise<WebShareViewerImage | null>;
-  /** Finished smaller copies of a shared movie. */
-  copies(movieId: string): MovieCopy[];
-  openCopy(movieId: string, kind: MovieCopyKind): Promise<WebShareViewerDownload | null>;
   readonly streaming: WebShareViewerStreaming;
 }
 
 export const WEB_SHARE_VIEWER_CATALOG_KEYS = Object.freeze([
-  "library", "isShared", "isMoviePlayable", "openMedia", "openOriginal", "openPoster", "openArt", "copies", "openCopy", "streaming",
+  "library", "isShared", "isMoviePlayable", "openMedia", "openOriginal", "openPoster", "openArt", "streaming",
 ] as const);
 
 // ---------- Projections ----------
@@ -274,8 +264,7 @@ export class WebShareViewerService {
     const info = await this.catalog.streaming.movieInfo(movieId, { ...call, client: session.sessionId });
     const clean = info && projectBrowserMovieInfo(info, movieId, this.readTrackMemory?.(movieId));
     if (!clean) throw new ViewerApiError(404, "not_found");
-    const downloads = roleCan(session.role, "play") ? this.catalog.copies(movieId) : [];
-    return downloads.length ? { ...clean, downloads: downloads.map(({ kind, size }) => ({ kind, size })) } : clean;
+    return clean;
   }
 
   /**

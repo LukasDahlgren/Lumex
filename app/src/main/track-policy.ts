@@ -228,7 +228,7 @@ const GENERATED_AUDIO = new RegExp(`^[^·]+ · (?:${[...new Set(Object.values(CO
 
 /**
  * Whether Lumex wrote this title when it cleaned the movie. Such a title only repeats the language and
- * format, and changes when Deep Clean converts the audio, so it does not identify a track. Titles that
+ * format, and changes when the audio is converted, so it does not identify a track. Titles that
  * name a role, such as commentary, do.
  */
 export function isGeneratedTitle(type: "audio" | "sub", track: PolicyTrack): boolean {

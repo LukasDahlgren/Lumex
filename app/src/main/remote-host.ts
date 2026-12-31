@@ -1745,8 +1745,6 @@ export class RemoteHostManager {
     if (req.filename) payload.filename = req.filename;
     if (req.dest) payload.dest = req.dest;
     if (req.cookie) payload.cookie = req.cookie;
-    if (req.deepClean !== undefined) payload.deepClean = Boolean(req.deepClean);
-    if (Array.isArray(req.copies) && req.copies.length) payload.copies = req.copies;
     if (req.folderId) payload.folderId = req.folderId;
     const res = await this.apiPostJson<{ ok?: boolean; jobId?: string; error?: string }>("/api/copy-url", payload);
     if (!res.ok) {

@@ -1767,14 +1767,8 @@ body.keyboard-nav .movie-cast-link:focus-visible { background: var(--surface-hov
   border-radius: var(--pop-control-radius);
 }
 
-.screen-choice:hover,
-body.keyboard-nav .download-choice:focus-visible {
+.screen-choice:hover {
   background: var(--pop-hover);
-}
-
-.download-choice {
-  color: var(--text);
-  text-decoration: none;
 }
 
 .screen-choice input {

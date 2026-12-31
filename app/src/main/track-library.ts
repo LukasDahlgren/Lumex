@@ -310,7 +310,7 @@ export function getTrackLibrary(): TrackLibrary {
     },
     isWatching: () => hasActivePlayers() || sharingActivity.hasActiveStreams(),
     cleaning: cleaningPaths,
-    clean: (request) => { enqueueCleanMovieJob(request.file.path, false, undefined, request); },
+    clean: (request) => { enqueueCleanMovieJob(request.file.path, request); },
     convertSubtitles: convertSavedSubtitles,
     subtitleProgress,
   });

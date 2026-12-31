@@ -110,17 +110,17 @@ test("a choice saved with another tag form of the same language is still found (
   assert.equal(resolveTrackChoice(mpv, "sub", { id: 2, lang: "ger", ordinal: 0 }), undefined);
 });
 
-test("a choice on a cleaned movie survives Deep Clean, which renames its audio", () => {
+test("a choice on a cleaned movie survives a conversion that renames its audio", () => {
   const audio = (...titles) => titles.map((title, i) => ({ id: i + 1, type: "audio", lang: "eng", title, codec: /AAC/.test(title) ? "aac" : /TrueHD/.test(title) ? "truehd" : "ac3", channels: /7\.1/.test(title) ? "7.1" : "5.1" }));
   const cleaned = audio("English · TrueHD Atmos 7.1", "English · AC3 5.1");
-  const deepCleaned = audio("English · AAC 7.1", "English · AAC 5.1");
+  const converted = audio("English · AAC 7.1", "English · AAC 5.1");
   for (const id of ["1", "2"]) {
     const choice = describeTrack(cleaned, "audio", id);
     assert.equal(resolveTrackChoice(cleaned, "audio", choice), id);
-    assert.equal(resolveTrackChoice(deepCleaned, "audio", choice), id);
+    assert.equal(resolveTrackChoice(converted, "audio", choice), id);
     assert.equal(resolveTrackChoice(audio("Commentary"), "audio", choice), undefined, "never a differently titled track");
   }
-  assert.equal(resolveTrackChoice(deepCleaned, "audio", { id: 1, lang: "eng", title: "English · AC3 2.0 (Commentary)" }), undefined);
+  assert.equal(resolveTrackChoice(converted, "audio", { id: 1, lang: "eng", title: "English · AC3 2.0 (Commentary)" }), undefined);
 });
 
 test("stored track choices are validated", () => {

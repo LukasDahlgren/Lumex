@@ -645,7 +645,7 @@ test("local upload TOCTOU: swapping file on disk after FD open uploads original 
   assert.equal(fs.existsSync(cleanMove.localPath), false, "Clean move must unlink the uploaded file");
 });
 
-test("Native ingest and on-demand Deep Clean publish verified output on an encrypted remote", { timeout: 90_000 }, async (t) => {
+test("Native ingest and on-demand Clean publish verified output on an encrypted remote", { timeout: 90_000 }, async (t) => {
   const config = require(path.join(dist, "main/config.js"));
   const rcloneBin = config.findRclone();
   const ffmpegBin = config.findFfmpeg();
@@ -776,10 +776,10 @@ test("Native ingest and on-demand Deep Clean publish verified output on an encry
   assert.equal(markers.size, 2);
   assert.deepEqual(list(), ["Test/From URL.mkv", "Test/Local source.mkv"]);
 
-  const deepCleaned = await waitForJob(jobs.enqueueCleanMovieJob(Path, true));
-  assert.equal(deepCleaned.status, "done", deepCleaned.log);
+  const cleanedAgain = await waitForJob(jobs.enqueueCleanMovieJob(Path));
+  assert.equal(cleanedAgain.status, "done", cleanedAgain.log);
   const replacement = (await rclone.verifyRemoteFile(Path)).info;
-  assert.equal(markers.get(`${Path}|${replacement.Size}|${replacement.ModTime}`).sanitized.mode, "reencode");
+  assert.equal(markers.get(`${Path}|${replacement.Size}|${replacement.ModTime}`).sanitized.mode, "remux");
   // Decode the replacement through the same VFS HTTP route used for playback.
   const decodeStreamUrl = async (url) => {
     const res = await fetch(url);
@@ -815,11 +815,11 @@ test("Native ingest and on-demand Deep Clean publish verified output on an encry
     assert.ok(probed.video.length === 1 && probed.duration > 1);
   }
   await assert.rejects(async () => sources.cloudTrackSource(rawPath, rawBytes.length + 1).createStream(0, 4095), /part of the movie/, "a movie of another size");
-  const rawCleaned = await waitForJob(jobs.enqueueCleanMovieJob(rawPath, true));
+  const rawCleaned = await waitForJob(jobs.enqueueCleanMovieJob(rawPath));
   assert.equal(rawCleaned.status, "done", rawCleaned.log);
   const cleanedRawPath = "Test/Uncleaned.mkv";
   const rawReplacement = (await rclone.verifyRemoteFile(cleanedRawPath)).info;
-  assert.equal(markers.get(`${cleanedRawPath}|${rawReplacement.Size}|${rawReplacement.ModTime}`).sanitized.mode, "reencode");
+  assert.equal(markers.get(`${cleanedRawPath}|${rawReplacement.Size}|${rawReplacement.ModTime}`).sanitized.mode, "remux");
   const rawStream = await rclone.ensureStreamServer(cleanedRawPath);
   assert.equal(rawStream.ok, true, rawStream.error);
   await decodeStreamUrl(rawStream.url);
@@ -850,7 +850,7 @@ test("Native ingest and on-demand Deep Clean publish verified output on an encry
       originalId: old.ID, stagedId: staged.ID,
       originalSize: old.Size, originalModTime: old.ModTime,
       stagedSize: staged.Size, stagedModTime: staged.ModTime,
-      meta: { sanitized: { version: 1, mode: "reencode", cleanedAt: new Date().toISOString() } },
+      meta: { sanitized: { version: 1, mode: "remux", cleanedAt: new Date().toISOString() } },
     };
     runRemote("moveto", "movies-crypt:" + original, "movies-crypt:" + backup);
     if (publishedBeforeCrash) runRemote("moveto", "movies-crypt:" + stage, "movies-crypt:" + original);
@@ -867,7 +867,7 @@ test("Native ingest and on-demand Deep Clean publish verified output on an encry
     assert.deepEqual(list().filter((name) => name.startsWith("Recovery/")), [original]);
     if (publishedBeforeCrash) {
       const info = (await rclone.verifyRemoteFile(original)).info;
-      assert.equal(markers.get(`${original}|${info.Size}|${info.ModTime}`).sanitized.mode, "reencode");
+      assert.equal(markers.get(`${original}|${info.Size}|${info.ModTime}`).sanitized.mode, "remux");
     }
     runRemote("deletefile", "movies-crypt:" + original);
   }

@@ -1,4 +1,4 @@
-// FFmpeg transcode helpers shared by Web Sharing (HLS / live MPEG-TS), GPU live encoding, Deep Clean and DLNA.
+// FFmpeg transcode helpers shared by Web Sharing (HLS / live MPEG-TS), GPU live encoding, custom downloads and DLNA.
 import { cudaJitCacheReady, warmCudaJitCache } from "./cuda-jit-cache";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";

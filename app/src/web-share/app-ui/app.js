@@ -1039,7 +1039,6 @@ function renderDetail() {
     studiosExpanded: page.studiosExpanded,
     backdrops: page.backdrops,
     backdropIndex: page.backdropIndex,
-    downloads: page.downloads,
   }));
   if (focused) content.querySelector(`[data-action="${focused}"]`)?.focus({ preventScroll: true });
   // One tint per page, from the backdrop it opened on: retinting on every rotation would repaint the window.
@@ -1095,15 +1094,12 @@ function loadMovieInfo(item) {
   movieInfo(item.id).then((info) => {
     const pb = info?.playback;
     if (!pb) return;
-    const downloads = view.movieDownloads(info);
-    const changed = state.page?.id === item.id && downloads.length !== state.page.downloads.length;
-    if (changed) state.page.downloads = downloads;
     const badges = new Set(item.badges);
     if (Number(pb.width) >= 3200) badges.add("4K");
     else if (Number(pb.width) >= 1200) badges.add("HD");
     if (typeof pb.hdr === "string" && pb.hdr !== "SDR") badges.add(pb.hdr);
     const next = [...badges];
-    if (next.length === item.badges.length && !changed) return;
+    if (next.length === item.badges.length) return;
     item.badges = next;
     if (state.detailId === item.id) renderDetail();
   }).catch((err) => {
@@ -1125,7 +1121,7 @@ function openDetail(item) {
     state.libraryScrollY = pageScroll();
   }
   if (state.page?.id !== item.id) {
-    state.page = { id: item.id, synopsisExpanded: false, castExpanded: false, studiosExpanded: false, backdrops: shuffledBackdrops(item), backdropIndex: 0, downloads: [] };
+    state.page = { id: item.id, synopsisExpanded: false, castExpanded: false, studiosExpanded: false, backdrops: shuffledBackdrops(item), backdropIndex: 0 };
   }
   state.detailId = item.id;
   $("moviePage").hidden = false;
@@ -1498,11 +1494,6 @@ function openScreenDialog() {
   if (!$("screenDialog").open) $("screenDialog").showModal();
 }
 
-function openDownloadDialog(movieId, downloads) {
-  $("downloadChoices").replaceChildren(...downloads.map((copy) => view.buildDownloadChoice(document, movieId, copy)));
-  if (!$("downloadDialog").open) $("downloadDialog").showModal();
-}
-
 // ---------- Search, menu ----------
 
 /** Typing a search: the first letter adds a history entry, later edits update it, clearing steps back. */
@@ -1620,7 +1611,6 @@ function bindEvents() {
     else if (action === "play-start") play(item, true);
     else if (action === "favorite" || action === "watchlist") toggleList(item, action);
     else if (action === "choose-screen") openScreenDialog();
-    else if (action === "download" && item) openDownloadDialog(item.id, page.downloads);
     else if (action === "backdrop-next") showBackdrop((page?.backdropIndex || 0) + 1);
     else if (action === "search-person") searchPerson(btn.dataset.person);
     else if (page && (action === "toggle-synopsis" || action === "toggle-cast" || action === "toggle-studios")) {
@@ -1746,10 +1736,6 @@ function bindEvents() {
 
   $("screenChip").addEventListener("click", openScreenDialog);
   $("screenDialogClose").addEventListener("click", () => $("screenDialog").close());
-  $("downloadDialogClose").addEventListener("click", () => $("downloadDialog").close());
-  $("downloadChoices").addEventListener("click", (e) => {
-    if (e.target.closest("a")) $("downloadDialog").close();
-  });
   $("screenChoices").addEventListener("change", (e) => {
     if (e.target?.name !== "screen") return;
     state.selectedScreenId = e.target.value;

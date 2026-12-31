@@ -77,7 +77,7 @@ function init({ $, lumex, showToast, openPage, openSettingsToTab, onWaitingChang
   let turn = 0;
 
   const labEnabled = (key) => (window.LumexLabs ? window.LumexLabs.isEnabled(key) : true);
-  const tabLab = (tab) => (tab === "tracks" ? "deepCleanTools" : "localAi");
+  const tabLab = (tab) => (tab === "tracks" ? "trackTools" : "localAi");
   const tabEnabled = (tab) => labEnabled(tabLab(tab));
   const enabledTabs = () => TABS.filter(tabEnabled);
 
@@ -740,7 +740,7 @@ function init({ $, lumex, showToast, openPage, openSettingsToTab, onWaitingChang
   async function refresh() {
     clearTimeout(timer);
     const mine = ++turn;
-    const tracksOn = labEnabled("deepCleanTools");
+    const tracksOn = labEnabled("trackTools");
     const aiOn = labEnabled("localAi");
     if (!tracksOn && !aiOn) {
       state = { tracks: null, names: null, collections: null };
@@ -901,13 +901,13 @@ function init({ $, lumex, showToast, openPage, openSettingsToTab, onWaitingChang
 
   if (window.LumexLabs && typeof window.LumexLabs.onChange === "function") {
     window.LumexLabs.onChange((_features, _state, changed) => {
-      if (!changed || changed.includes("deepCleanTools") || changed.includes("localAi")) {
+      if (!changed || changed.includes("trackTools") || changed.includes("localAi")) {
         applyLabsVisibility();
         if (!labEnabled("localAi")) {
           ai = null;
           renderAiNotice();
         }
-        if (!labEnabled("deepCleanTools")) releaseClips();
+        if (!labEnabled("trackTools")) releaseClips();
         void refresh();
         if (pageOpen() && labEnabled("localAi")) void refreshAi();
       }

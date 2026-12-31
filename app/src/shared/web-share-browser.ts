@@ -1,6 +1,5 @@
 // Browser contracts for the existing Web Share. No listener, persistence or authorization runs here.
 // WebShareRole (player/remote) describes a paired device, never its browser permissions.
-import type { MovieCopy } from "./types";
 import type {
   WebShareHomeShelf,
   WebShareListToggle,
@@ -68,10 +67,7 @@ export interface BrowserLibrary {
 
 export type BrowserMovieInfo = Pick<WebShareMovieInfo,
   "movieId" | "delivery" | "audioTracks" | "subtitleTracks" | "playback" | "sourceVideo" | "subtitlePosition" | "remembered"
-> & {
-  /** Finished smaller copies. Each is a file at GET /api/download/:id/:kind. */
-  downloads?: MovieCopy[];
-};
+>;
 
 /** POST /api/tracks: the track the viewer just picked (one field per post). subtitleTrackId null = off. */
 export type BrowserTrackChoice =

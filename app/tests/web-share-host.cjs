@@ -631,14 +631,14 @@ test("poster disk reader enforces realpath containment, image magic bytes, exten
 
 // ---------- Share restrictions, header safety, and mDNS URL decoration ----------
 
-test("applyShareRestrictions mirrors TV Sharing selectedOnly, cleanedOnly, and deepCleanedOnly rules", () => {
+test("applyShareRestrictions mirrors TV Sharing selectedOnly and cleanedOnly rules", () => {
   const entries = [
     { relPath: "Movies/Alpha.mp4", title: "Alpha.mp4", size: 100 },
     { relPath: "Movies/Beta.mp4", title: "Beta.mp4", size: 200 },
     { relPath: "Movies/Gamma.mkv", title: "Gamma.mkv", size: 300 },
     { relPath: "@local/Local.mp4", title: "Local.mp4", size: 400, localPath: "/tmp/Local.mp4" },
   ];
-  const base = { cleanedOnly: false, deepCleanedOnly: false, selectedOnly: false, selectedPaths: [] };
+  const base = { cleanedOnly: false, selectedOnly: false, selectedPaths: [] };
 
   // Default: all entries shared.
   assert.equal(applyShareRestrictions(entries, base, []).length, 4);
@@ -658,11 +658,11 @@ test("applyShareRestrictions mirrors TV Sharing selectedOnly, cleanedOnly, and d
     ["Movies/Beta.mp4"],
   );
 
-  // Intersection of selectedOnly + deepCleanedOnly.
+  // Intersection of selectedOnly + cleanedOnly.
   assert.deepEqual(
     applyShareRestrictions(
       entries,
-      { cleanedOnly: false, deepCleanedOnly: true, selectedOnly: true, selectedPaths: ["Movies/Alpha.mp4", "Movies/Beta.mp4"] },
+      { cleanedOnly: true, selectedOnly: true, selectedPaths: ["Movies/Alpha.mp4", "Movies/Beta.mp4"] },
       ["Movies/Beta.mp4", "Movies/Gamma.mkv"],
     ).map((e) => e.relPath),
     ["Movies/Beta.mp4"],
@@ -832,7 +832,7 @@ test("movieIdFor is deterministic and cached, and sharedEntries caches while inv
   assert.equal(id1, id2);
   assert.equal(id1.length, 22);
 
-  let dlna = { cleanedOnly: false, deepCleanedOnly: false, selectedOnly: false, selectedPaths: [] };
+  let dlna = { cleanedOnly: false, selectedOnly: false, selectedPaths: [] };
   const snapshotMock = t.mock.method(store, "getLibrarySnapshot", () => ({
     version: 1,
     remote: "gdrive:",
@@ -858,7 +858,7 @@ test("movieIdFor is deterministic and cached, and sharedEntries caches while inv
   assert.equal(snapshotMock.mock.callCount(), 1);
 
   // Changing share restrictions invalidates immediately on next sharedEntries() access.
-  dlna = { cleanedOnly: false, deepCleanedOnly: false, selectedOnly: true, selectedPaths: ["Movies/CacheTest.mp4"] };
+  dlna = { cleanedOnly: false, selectedOnly: true, selectedPaths: ["Movies/CacheTest.mp4"] };
   assert.equal(host.resolveWebShareMovieRelPath("unknown-id-triggers-refresh"), undefined);
   assert.equal(snapshotMock.mock.callCount(), 2);
 
@@ -876,8 +876,8 @@ test("single-movie playability checks current Drive membership and restrictions 
   t.mock.method(store, "getLocalLibraryItemsWithStatus", () => []);
   t.mock.method(store, "getOverride", () => ({ archived }));
   t.mock.method(store, "getDlnaSettings", () => settings);
-  t.mock.method(store, "getSanitizedDrivePaths", (deepCleanedOnly) =>
-    current && store.isSanitizedDriveEntry(current.Path, current.Size, current.ModTime, deepCleanedOnly)
+  t.mock.method(store, "getSanitizedDrivePaths", () =>
+    current && store.isSanitizedDriveEntry(current.Path, current.Size, current.ModTime)
       ? [current.Path] : []);
   host.invalidateSharedEntriesCache();
   t.after(() => host.invalidateSharedEntriesCache());
@@ -900,8 +900,6 @@ test("single-movie playability checks current Drive membership and restrictions 
   assert.equal(host.isSharedMoviePlayable(id), true);
   assert.equal(snapshot.mock.callCount(), snapshotReads);
 
-  settings = { deepCleanedOnly: true };
-  assert.equal(host.isSharedMoviePlayable(id), false);
   store.setMetaEntry(cacheKey, {
     sanitized: { ...sanitized, mode: "reencode" },
     error: "cloud-unavailable",
@@ -1100,7 +1098,6 @@ test("openHlsSource uses readOnlyCache without prefetch allowance for bounded re
   t.mock.method(store, "getLocalLibraryItemsWithStatus", () => []);
   t.mock.method(store, "getDlnaSettings", () => ({
     cleanedOnly: false,
-    deepCleanedOnly: false,
     selectedOnly: false,
     selectedPaths: [],
   }));

@@ -32,7 +32,6 @@ Keep only useful languages, remove track clutter, fix `Unknown` labels, convert 
   - During Clean Container, the same sandboxed FFmpeg worker copies kept (and `und`) PGS and ASS tracks to a second pipe, and Lumex saves them as small local `.sup` / `.srt` files while streaming the clean text-only MKV to `rclone rcat` (no double-downloading 60 GB movies, preserves Clean Container's text-only security rule).
   - OCR kept `.sup` tracks into `Movie.<lang>[.forced|.sdh].srt` sidecars (auto-loaded by `sidecar-subtitles.ts` across desktop, Mac, Web Share, and DLNA without burn-in transcoding). `und` tracks are sampled first (`maxCues: 15`); unclear ones go to the Review Queue.
   - Saved tracks wait while the service is offline and are converted when it returns.
-  - Not covered yet: Deep Clean started directly on a cloud movie that was never cleaned.
 - **Existing library support:** Scan existing cloud movies, skip already-clean files, review any flagged tracks, and replace safely via `clean-swap.ts`.
 
 ---
@@ -47,7 +46,7 @@ Optional local text LLM (`Qwen3.5-9B` / `4B` via `llama.cpp` inside `media-ai`, 
   - Fast-paths unambiguous TMDB matches (running TMDB lookups 4-wide) without calling the LLM; for cryptic/ambiguous files, probes the container header (`probeTitleHeader`) and sends filename, parent folders, container `title` tag, runtime, audio languages, and TMDB candidates to `POST /parse-title` (serialized for VRAM; retries once with `thinking: true` when confidence is low and multiple candidates exist).
   - Formats clean, cross-platform filenames (`Title (Year) - Edition [Resolution HDR Source].ext` for movies, `Show (Year) - S02E08 [Resolution HDR Source].ext` for TV episodes) so `parseTitle` and `resolveEpisode` parse them cleanly without overrides.
   - Verifies every match against TMDB (title + runtime sanity check); Review Queue cards show the TMDB poster, an Old → New filename diff, 5-at-a-time pagination with expand, and per-card **Rename** loading states.
-  - **Rename** / **Rename verified** runs up to 5 concurrent `rclone moveto` renames on Drive (with live progress), moves matching sidecar subtitles (`.srt`/`.ass`/`.ssa`/`.vtt`) and movie copies, migrates playback/metadata/Deep Clean state, and clears redundant `title`/`year`/`media`/`poster` entries from `media-overrides.json`.
+  - **Rename** / **Rename verified** runs up to 5 concurrent `rclone moveto` renames on Drive (with live progress), moves matching sidecar subtitles (`.srt`/`.ass`/`.ssa`/`.vtt`), migrates playback and metadata state, and clears redundant `title`/`year`/`media`/`poster` entries from `media-overrides.json`.
 - **OCR proofreading for Blu-ray PGS → SRT:** *(built and tested headlessly on Windows)*
   - Runs a bounded-chunk local proofreading pass over OCR'd SRT cues (`pgs-ocr.ts`) while preserving every timestamp verbatim, fixing remaining OCR mistakes (`l`/`I`, `rn`/`m`, Swedish/Danish `å/ä/ö/æ/ø` diacritics). Falls back cleanly to the un-proofread SRT if the LLM endpoint is offline or not yet configured.
 

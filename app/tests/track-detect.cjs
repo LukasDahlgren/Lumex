@@ -118,6 +118,7 @@ test("one failing track does not affect the others, and only the caller's abort 
 test("a transfer goes on with its tracks unchanged when the service is offline", async (t) => {
   const before = process.env.LUMEX_MEDIA_AI_URL;
   t.after(() => { if (before === undefined) delete process.env.LUMEX_MEDIA_AI_URL; else process.env.LUMEX_MEDIA_AI_URL = before; });
+  main("labs.js").updateLabsSettings({ trackTools: true, localAi: true });
   const { detectBeforeTransfer } = main("track-service.js");
   const source = { ...cloudTrackSource("Movie.mkv", 100), createStream: () => assert.fail("nothing is read for an offline service") };
   const options = { source, ffmpegBin: "missing", ffprobeBin: "missing", signal: new AbortController().signal };

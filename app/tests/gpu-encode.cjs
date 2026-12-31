@@ -4,10 +4,11 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { Readable, Writable } = require("node:stream");
-const { pipeline } = require("node:stream/promises");
 const { test } = require("node:test");
 const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
 const { pipeValidatedRawFrames, gpuVideoGeometry, canEncodeRawNvenc, encodeWithGpu } = require(path.join(dist, "main/gpu-encode.js"));
+
+const quality = { resolution: "source", videoKbps: 5000 };
 
 test("GPU broker forwards only complete, bounded raw frames", async () => {
   const output = [];
@@ -30,24 +31,29 @@ test("GPU broker forwards only complete, bounded raw frames", async () => {
 
 test("GPU geometry requires supported dimensions and frame rates", () => {
   const streams = { duration: 10, video: [{ width: 3840, height: 2160, frameRate: 24, is10Bit: true }], audio: [], subtitles: [] };
-  assert.equal(gpuVideoGeometry(streams).frameBytes, 3840 * 2160 * 3);
-  assert.equal(gpuVideoGeometry({ ...streams, video: [{ ...streams.video[0], sampleAspectRatio: 2 }] }), null);
-  assert.equal(gpuVideoGeometry({ ...streams, video: [{ ...streams.video[0], frameRate: 240 }] }), null);
+  assert.equal(gpuVideoGeometry(streams, quality).frameBytes, 3840 * 2160 * 3);
+  assert.equal(gpuVideoGeometry({ ...streams, video: [{ ...streams.video[0], sampleAspectRatio: 2 }] }, quality), null);
+  assert.equal(gpuVideoGeometry({ ...streams, video: [{ ...streams.video[0], frameRate: 240 }] }, quality), null);
 });
 
-/** Streamed output must end with the Cues Lumex appends, since FFmpeg cannot index a pipe. */
-function assertAppendedCues(file) {
-  const { matroskaAppendedCues, matroskaIndexLayout } = require(path.join(dist, "main/matroska.js"));
-  const data = fs.readFileSync(file);
-  const layout = matroskaIndexLayout(data.subarray(0, 64 * 1024), true);
-  assert.ok(layout, "streamed Matroska has an unknown-size Segment without Cues in its header");
-  const tailStart = Math.max(0, data.length - 16 * 1024);
-  const cues = matroskaAppendedCues(data.subarray(tailStart), tailStart, layout.segmentData);
-  assert.ok(cues !== undefined, "the streamed upload ends with a SeekHead that names appended Cues");
-  assert.equal(data.readUInt32BE(layout.segmentData + cues), 0x1c53bb6b);
-}
+test("common film and TV frame rates can be converted on the GPU", () => {
+  const rate = (frameRate) => gpuVideoGeometry({ duration: 60, audio: [], subtitles: [],
+    video: [{ ordinal: 0, codec: "hevc", width: 3840, height: 2160, is10Bit: true, frameRate, sampleAspectRatio: 1 }] }, quality)?.rate;
+  assert.deepEqual([24000 / 1001, 23.976, 24, 25, 30000 / 1001, 30, 50, 60000 / 1001, 60, 12.5, 61].map(rate),
+    ["24000/1001", "24000/1001", "24", "25", "30000/1001", "30", "50", "60000/1001", "60", "12500/1000", undefined]);
+});
 
-test("Windows isolated GPU Deep Clean preserves HDR, audio, subtitles and finishes streamed output", {
+test("only Dolby Vision without a normal HDR picture is marked as unconvertible", () => {
+  const { validateRemuxStreams } = require(path.join(dist, "main/remux-input.js"));
+  const only = (...side_data_list) => validateRemuxStreams([{ codec_type: "video", codec_name: "hevc", width: 3840, height: 2160, side_data_list }])
+    .video[0].dolbyVisionOnly === true;
+  assert.equal(only({ dv_profile: 5, dv_bl_signal_compatibility_id: 0 }), true);
+  assert.equal(only({ dv_profile: 8, dv_bl_signal_compatibility_id: 1 }), false);
+  assert.equal(only({ dv_profile: 7, dv_bl_signal_compatibility_id: 6 }), false);
+  assert.equal(only({}), false);
+});
+
+test("Windows isolated GPU download preserves HDR, audio and subtitles, and is seekable", {
   skip: process.platform !== "win32", timeout: 90_000,
 }, async t => {
   const config = require(path.join(dist, "main/config.js"));
@@ -76,16 +82,14 @@ test("Windows isolated GPU Deep Clean preserves HDR, audio, subtitles and finish
   const { probeRemuxStreams } = require(path.join(dist, "main/remux-input.js"));
   const streams = await probeRemuxStreams(ffprobe, handle, AbortSignal.timeout(10_000));
   await handle.close();
-  const { remuxToStream } = require(path.join(dist, "main/remux.js"));
+  const { remuxToStaging } = require(path.join(dist, "main/remux.js"));
+  const { matroskaCuesOffset } = require(path.join(dist, "main/matroska.js"));
+  const options = { ffmpegBin: ffmpeg, ffprobeBin: ffprobe, quality, timeoutMs: 20_000 };
   for (const local of [true, false]) {
     const output = path.join(root, `${local ? "local" : "stream"}.mkv`);
     const input = local ? { localPath: source } : { body: Readable.toWeb(fs.createReadStream(source)), contentLength: fs.statSync(source).size };
-    const selected = [];
-    await remuxToStream({ filename: "source.mkv", ...input }, async (body, signal) => {
-      await pipeline(Readable.fromWeb(body), fs.createWriteStream(output), { signal });
-    }, { ffmpegBin: ffmpeg, ffprobeBin: ffprobe, deepClean: true, timeoutMs: 20_000, onEncoder: encoder => selected.push(encoder) });
-    assert.deepEqual(selected, ["hevc_nvenc"]);
-    assertAppendedCues(output);
+    await remuxToStaging({ filename: "source.mkv", ...input }, output, options);
+    assert.ok(matroskaCuesOffset(fs.readFileSync(output)) > 0);
     const result = JSON.parse(execFileSync(ffprobe, ["-v", "error", "-show_format", "-show_streams", "-of", "json", output], {encoding:"utf8", windowsHide:true}));
     assert.deepEqual(result.streams.map(s => s.codec_type), ["video", "audio", "audio", "subtitle"]);
     assert.equal(result.streams[0].codec_name, "hevc");
@@ -99,12 +103,12 @@ test("Windows isolated GPU Deep Clean preserves HDR, audio, subtitles and finish
     assert.match(text, /GPU subtitle fixture/);
     execFileSync(ffmpeg, ["-v", "error", "-xerror", "-ss", "1", "-i", output, "-frames:v", "1", "-c:v", "rawvideo", "-an", "-f", "null", "-"], {windowsHide:true,timeout:10_000});
   }
-  await assert.rejects(encodeWithGpu({ bin: ffmpeg, streams, body: Readable.toWeb(fs.createReadStream(source)),
+  await assert.rejects(encodeWithGpu({ bin: ffmpeg, streams, quality, body: Readable.toWeb(fs.createReadStream(source)),
     inputBytes: fs.statSync(source).size, outputLimit: 512, signal: AbortSignal.timeout(15_000),
     consume: async body => { for await (const _chunk of body) {} },
   }), /size limit/);
   const cancelled = new AbortController();
-  await assert.rejects(encodeWithGpu({ bin: ffmpeg, streams, body: Readable.toWeb(fs.createReadStream(source)),
+  await assert.rejects(encodeWithGpu({ bin: ffmpeg, streams, quality, body: Readable.toWeb(fs.createReadStream(source)),
     inputBytes: fs.statSync(source).size, outputLimit: 64 * 1024 * 1024, signal: cancelled.signal,
     consume: async body => {
       const reader = body.getReader();
@@ -136,19 +140,9 @@ test("Windows isolated GPU Deep Clean preserves HDR, audio, subtitles and finish
   remux.require = id => id === "./gpu-encode" ? { ...failedGpu.exports, canEncodeRawNvenc: async () => true }
     : Module.prototype.require.call(remux, id);
   remux._compile(fs.readFileSync(remuxFile, "utf8"), remuxFile);
-  const selected = [];
-  const recovered = path.join(root, "software-retry.mkv");
-  await remux.exports.remuxToStaging({ filename: "source.mkv", localPath: source }, recovered,
-    { ffmpegBin: ffmpeg, ffprobeBin: ffprobe, deepClean: true, softwareEncoderFallback: true, timeoutMs: 20_000, onEncoder: encoder => selected.push(encoder) });
-  assert.deepEqual(selected, ["hevc_nvenc", "libx265"]);
-  // Production (no softwareEncoderFallback) must fail instead of retrying in software.
-  selected.length = 0;
-  const noRetry = path.join(root, "no-retry.mkv");
-  await assert.rejects(remux.exports.remuxToStaging({ filename: "source.mkv", localPath: source }, noRetry,
-    { ffmpegBin: ffmpeg, ffprobeBin: ffprobe, deepClean: true, timeoutMs: 20_000, onEncoder: encoder => selected.push(encoder) }),
-  /stays Cleaned/);
-  assert.deepEqual(selected, ["hevc_nvenc"]);
-  assert.equal(fs.existsSync(noRetry), false);
+  const failedOutput = path.join(root, "failed.mkv");
+  await assert.rejects(remux.exports.remuxToStaging({ filename: "source.mkv", localPath: source }, failedOutput, options), /Could not convert/);
+  assert.equal(fs.existsSync(failedOutput), false);
 
   // The muxer opens video before audio/subtitles. A late first subtitle must not
   // deadlock the shared decoder against the GPU's encoded-video pipe.
@@ -163,11 +157,8 @@ test("Windows isolated GPU Deep Clean preserves HDR, audio, subtitles and finish
     "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-c:s", "copy", delayed],
     { windowsHide: true, timeout: 25_000 });
   const delayedOutput = path.join(root, "delayed-output.mkv");
-  const delayedEncoders = [];
-  await remuxToStream({ filename: "delayed.mkv", body: Readable.toWeb(fs.createReadStream(delayed)), contentLength: fs.statSync(delayed).size },
-    async (body, signal) => pipeline(Readable.fromWeb(body), fs.createWriteStream(delayedOutput), { signal }),
-    { ffmpegBin: ffmpeg, ffprobeBin: ffprobe, deepClean: true, timeoutMs: 20_000, onEncoder: encoder => delayedEncoders.push(encoder) });
-  assert.deepEqual(delayedEncoders, ["hevc_nvenc"]);
+  await remuxToStaging({ filename: "delayed.mkv", body: Readable.toWeb(fs.createReadStream(delayed)), contentLength: fs.statSync(delayed).size },
+    delayedOutput, options);
   const delayedProbe = JSON.parse(execFileSync(ffprobe, ["-v", "error", "-count_packets", "-show_streams", "-of", "json", delayedOutput],
     { encoding: "utf8", windowsHide: true, timeout: 10_000 }));
   assert.equal(Number(delayedProbe.streams[0].nb_read_packets), 16 * 24, "Every video frame must reach the final muxer");
@@ -184,7 +175,7 @@ test("Windows custom downloads request NVDEC only on the primary supported strea
   const streams = { duration: 10, video: [v], audio: [], subtitles: [] };
   const quality = { resolution: "source", videoKbps: 30000 };
   // The strict demuxer parses the movie and copies only the selected video stream into Matroska.
-  const demux = windowsVideoDemuxArgs(streams, quality);
+  const demux = windowsVideoDemuxArgs(streams);
   assert.equal(demux[demux.indexOf("-format_whitelist") + 1], REMUX_FORMATS);
   assert.deepEqual(demux.slice(demux.indexOf("-i"), demux.indexOf("-c:v") + 2),
     ["-i", "pipe:0", "-map", "0:v:1", "-an", "-sn", "-c:v", "copy"]);
@@ -203,15 +194,12 @@ test("Windows custom downloads request NVDEC only on the primary supported strea
   const scaled = windowsVideoDecodeArgs({ ...streams, video: [avc] }, { ...quality, resolution: "1080p" }, false, true);
   assert.ok(scaled.includes("hwdownload,format=nv12,fps=24:start_time=0,scale=1920:1080:flags=lanczos"));
   assert.equal(scaled[scaled.indexOf("-filter_threads") + 1], "3");
-  for (const [q, local] of [[quality, true], [undefined, false], [undefined, true]]) {
-    assert.throws(() => windowsVideoDecodeArgs(streams, q, local, true), /Unsupported hardware/);
-    if (!local) assert.throws(() => windowsVideoDemuxArgs(streams, q), /Unsupported hardware/);
-    const cpu = windowsVideoDecodeArgs(streams, q, local, false);
-    assert.ok(!cpu.includes("cuda"));
-    assert.equal(cpu[cpu.indexOf("-format_whitelist") + 1], REMUX_FORMATS);
-    assert.equal(cpu[cpu.indexOf("-map") + 1], "0:v:1");
-    assert.equal(cpu[cpu.indexOf("-threads") + 1], "0");
-  }
+  assert.throws(() => windowsVideoDecodeArgs(streams, quality, true, true), /Unsupported hardware/);
+  const cpu = windowsVideoDecodeArgs(streams, quality, true, false);
+  assert.ok(!cpu.includes("cuda"));
+  assert.equal(cpu[cpu.indexOf("-format_whitelist") + 1], REMUX_FORMATS);
+  assert.equal(cpu[cpu.indexOf("-map") + 1], "0:v:1");
+  assert.equal(cpu[cpu.indexOf("-threads") + 1], "0");
   for (const change of [{ codec: "av1" }, { codec: "h264" }, { pixelFormat: "yuv422p10le" }, { width: 3839 }]) {
     assert.throws(() => windowsVideoDecodeArgs({ ...streams, video: [{ ...v, ...change }] }, quality, false, true),
       /Unsupported hardware/);
@@ -225,9 +213,9 @@ test("NVDEC trial runs strict demux -> --nvdec decode and requires one exact raw
   const input = require(path.join(dist, "main/remux-input.js"));
   const video = { ordinal: 0, width: 256, height: 128, frameRate: 24, is10Bit: false, codec: "h264", pixelFormat: "yuv420p" };
   const streams = { duration: 5, video: [video], audio: [], subtitles: [] };
-  const frame = gpuVideoGeometry(streams).frameBytes;
-  const prefix = Buffer.from("bounded");
   const quality = { resolution: "1080p", videoKbps: 5000 };
+  const frame = gpuVideoGeometry(streams, quality).frameBytes;
+  const prefix = Buffer.from("bounded");
   const controller = new AbortController();
   let bytes, code, killed = 0, cleanups = 0, cancel = false;
   t.mock.method(input, "launchRemuxTool", (bin, args) => {

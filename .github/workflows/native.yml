@@ -136,10 +136,8 @@ jobs:
           fi
           npm run build:mac-sandbox
 
-      - name: Verify native Deep Clean
-        env:
-          LUMEX_REQUIRE_NATIVE_DEEP_CLEAN: "1"
-        run: node --test --test-name-pattern="Deep Clean|buildRemuxArgs" tests/process-isolation.cjs
+      - name: Verify converted downloads
+        run: node --test --test-name-pattern="converted download|buildRemuxArgs" tests/process-isolation.cjs
 
       - name: Verify native strict remux and macOS resource limits
         env:

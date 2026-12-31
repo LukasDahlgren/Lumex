@@ -8,40 +8,26 @@ import type {
   ImportCloudRequest,
   LibraryCacheFile,
   LibraryRawItem,
-  MediaMeta,
-  MovieCopyKind,
   UploadFilesRequest,
 } from "../shared/types";
-import { getDataDir, getLibraryCachePath, getMetaCachePath, getMovieCopiesPath } from "./config";
+import { getDataDir, getLibraryCachePath } from "./config";
 import { diagnosticLog } from "./diagnostic-log";
 import { readJsonFile, writeJsonAtomic } from "./json-file";
 import {
-  cancelDeepClean,
   cancelJob,
   configureJobEngineHost,
   dismissJob,
-  dropDeepCleanMovie,
   enqueueCleanMovieJob,
   enqueueCopyUrlJob,
-  enqueueDeepClean,
   enqueueDownloadJob,
   enqueueImportCloudJobs,
-  enqueueMovieCopy,
   enqueueUploadFilesJobs,
-  followDeepCleanRename,
   getActiveJobCount,
-  getDeepCleanQueueState,
   getEngineSnapshot,
   getLocalJobsSnapshot,
-  hasPendingDeepCleanWork,
-  moveDeepClean,
   onJobsChanged,
-  retryDeepClean,
-  setDeepCleanIdleOnly,
   setJobPaused,
-  setMovieCopyTempDisk,
   startCleanRecovery,
-  startDeepCleanQueue,
   stopAllJobs,
   triggerJobQueue,
   type CleanRequest,
@@ -57,7 +43,6 @@ import type {
   WorkerRpcRequest,
   WorkerRpcResponse,
 } from "./job-worker-protocol";
-import { movieCopyKey, parseMovieCopyPath } from "./movie-copies";
 import { holdDownloadsForPlayback } from "./playback-bandwidth";
 import { stopStreamServer } from "./rclone";
 import { MAX_CAPTURE_BYTES, type CaptureFile } from "./subtitle-capture";
@@ -78,7 +63,6 @@ const effectLog = new WorkerEffectLog();
 const authenticatedClients = new Set<net.Socket>();
 const remotePlayerHoldToken = {};
 
-let playbackActive = false;
 let draining = false;
 let exiting = false;
 let lastBusyAt = Date.now();
@@ -114,70 +98,6 @@ function readLibraryFilesFromDisk(): LibraryRawItem[] {
     }
   }
   return [...byPath.values()];
-}
-
-function readMetaCacheFromDisk(): Record<string, MediaMeta> {
-  const meta = { ...(readJsonFile<Record<string, MediaMeta>>(getMetaCachePath()) ?? {}) };
-  for (const effect of effectLog.pending()) {
-    if (effect.type === "upsertLibraryItem" && effect.meta) {
-      const key = `${effect.relPath}|${effect.item.size}|${effect.item.modTime}`;
-      meta[key] = effect.meta;
-    } else if (effect.type === "cleanSwapCommit") {
-      const key = `${effect.target}|${effect.file.Size}|${effect.file.ModTime}`;
-      meta[key] = effect.meta;
-    }
-  }
-  return meta;
-}
-
-function isSanitizedMeta(meta: MediaMeta | undefined, deepOnly: boolean): boolean {
-  const s = meta?.sanitized;
-  if (!s || s.version !== 1) return false;
-  return deepOnly ? s.mode === "deep" : true;
-}
-
-function getSanitizedDrivePathsFromDisk(deepOnly: boolean): string[] {
-  const files = readLibraryFilesFromDisk();
-  const meta = readMetaCacheFromDisk();
-  const out: string[] = [];
-  for (const file of files) {
-    const key = `${file.Path}|${file.Size}|${file.ModTime}`;
-    if (isSanitizedMeta(meta[key], deepOnly)) out.push(file.Path);
-  }
-  return out;
-}
-
-function isSanitizedDriveEntryFromDisk(relPath: string, size: number, modTime: string, deepOnly: boolean): boolean {
-  const meta = readMetaCacheFromDisk();
-  const key = `${relPath}|${size}|${modTime}`;
-  return isSanitizedMeta(meta[key], deepOnly);
-}
-
-function getMovieCopiesFromDisk(relPath: string): Array<{ kind: MovieCopyKind; path: string; size: number; modTime: string }> {
-  interface StoredCopyFile {
-    copies?: Array<{ path?: string; size?: number; modTime?: string }>;
-  }
-  const raw = readJsonFile<StoredCopyFile>(getMovieCopiesPath()) ?? {};
-  const byPath = new Map<string, { path: string; size: number; modTime: string }>();
-  for (const c of Array.isArray(raw.copies) ? raw.copies : []) {
-    if (c && typeof c.path === "string") {
-      byPath.set(c.path, { path: c.path, size: Number(c.size || 0), modTime: String(c.modTime || "") });
-    }
-  }
-  for (const effect of effectLog.pending()) {
-    if (effect.type === "addMovieCopy") {
-      byPath.set(effect.copy.path, effect.copy);
-    }
-  }
-  const targetKey = movieCopyKey(relPath);
-  const out: Array<{ kind: MovieCopyKind; path: string; size: number; modTime: string }> = [];
-  for (const item of byPath.values()) {
-    const parsed = parseMovieCopyPath(item.path);
-    if (parsed && parsed.key === targetKey) {
-      out.push({ kind: parsed.kind, path: item.path, size: item.size, modTime: item.modTime });
-    }
-  }
-  return out;
 }
 
 function lookupTrackReviewFromDisk(file: CloudFile) {
@@ -301,7 +221,6 @@ configureCleanRecoveryHooks({
 
 configureJobEngineHost({
   notify: (title, body) => emitWorkerEffect({ type: "notify", title, body }),
-  hasActivePlayers: () => playbackActive,
   onLocalTransfersChanged: () => {
     lastBusyAt = Date.now();
     scheduleSnapshotBroadcast();
@@ -311,9 +230,6 @@ configureJobEngineHost({
     if (authenticatedClients.size === 0) return;
     broadcast({ type: "driveCounter", direction, procKey: String(proc.pid ?? 0), bytes });
   },
-  getSanitizedDrivePaths: getSanitizedDrivePathsFromDisk,
-  isSanitizedDriveEntry: isSanitizedDriveEntryFromDisk,
-  getMovieCopies: getMovieCopiesFromDisk,
   getDriveLibraryEntry: (relPath) => readLibraryFilesFromDisk().find((file) => file.Path === relPath),
   getLibraryFilePaths: () => readLibraryFilesFromDisk().map((file) => file.Path),
   emitEffect: emitWorkerEffect,
@@ -333,7 +249,7 @@ onJobsChanged(() => {
 // --- Lifecycle & Idle Exit ---
 
 function isWorkerBusy(): boolean {
-  return getActiveJobCount() > 0 || hasPendingDeepCleanWork();
+  return getActiveJobCount() > 0;
 }
 
 function removeOwnStateFile(): void {
@@ -408,8 +324,6 @@ async function handleRpc(req: WorkerRpcRequest): Promise<unknown> {
       return await getEngineSnapshot(WORKER_VERSION, draining);
     case "getLocalJobs":
       return await getLocalJobsSnapshot();
-    case "getDeepCleanQueueState":
-      return await getDeepCleanQueueState();
     case "enqueueCopyUrl": {
       const jobId = enqueueCopyUrlJob(p.req as CopyUrlRequest, typeof p.jobId === "string" ? p.jobId : undefined);
       return { jobId };
@@ -420,7 +334,6 @@ async function handleRpc(req: WorkerRpcRequest): Promise<unknown> {
         String(p.localPath || ""),
         typeof p.sourceBytes === "number" ? p.sourceBytes : undefined,
         p.quality as DownloadQuality | undefined,
-        typeof p.moviePath === "string" ? p.moviePath : undefined,
         typeof p.jobId === "string" ? p.jobId : undefined,
       );
       return { jobId };
@@ -442,53 +355,25 @@ async function handleRpc(req: WorkerRpcRequest): Promise<unknown> {
     case "enqueueCleanMovie": {
       const jobId = enqueueCleanMovieJob(
         String(p.relPath || ""),
-        Boolean(p.deepClean),
-        undefined,
         p.request as CleanRequest | undefined,
         typeof p.jobId === "string" ? p.jobId : undefined,
       );
       return { jobId };
     }
-    case "enqueueDeepClean":
-      return enqueueDeepClean(String(p.relPath || ""));
-    case "enqueueMovieCopy":
-      return enqueueMovieCopy(String(p.relPath || ""), p.copy as MovieCopyKind);
     case "setJobPaused":
       return await setJobPaused(String(p.jobId || ""), Boolean(p.paused));
     case "cancelJob":
       return await cancelJob(String(p.jobId || ""));
     case "dismissJob":
       return dismissJob(String(p.jobId || ""));
-    case "cancelDeepClean":
-      return await cancelDeepClean(String(p.id || ""));
-    case "retryDeepClean":
-      return retryDeepClean(String(p.id || ""));
-    case "moveDeepClean":
-      return moveDeepClean(String(p.id || ""), p.direction as "up" | "down" | "top");
-    case "setDeepCleanIdleOnly":
-      setDeepCleanIdleOnly(Boolean(p.idleOnly));
-      return { ok: true };
-    case "setMovieCopyTempDisk":
-      setMovieCopyTempDisk(Boolean(p.tempDisk));
-      return { ok: true };
-    case "followDeepCleanRename":
-      followDeepCleanRename(String(p.oldPath || ""), String(p.newPath || ""));
-      return { ok: true };
-    case "dropDeepCleanMovie":
-      dropDeepCleanMovie(String(p.relPath || ""));
-      return { ok: true };
     case "triggerJobQueue":
       triggerJobQueue();
-      return { ok: true };
-    case "startDeepCleanQueue":
-      startDeepCleanQueue();
       return { ok: true };
     case "startCleanRecovery":
       startCleanRecovery();
       await cleanRecovery;
       return { ok: true };
     case "setPlaybackState": {
-      playbackActive = Boolean(p.active);
       holdDownloadsForPlayback(remotePlayerHoldToken, Boolean(p.buffering));
       return { ok: true };
     }
@@ -600,7 +485,6 @@ function startServer(): void {
       authenticatedClients.delete(socket);
       if (authenticatedClients.size === 0) {
         // When Lumex disconnects (window closed / app quitting / updating), playback is no longer active.
-        playbackActive = false;
         holdDownloadsForPlayback(remotePlayerHoldToken, false);
         lastBusyAt = Date.now();
         checkIdleExit();

@@ -30,7 +30,7 @@ A compromised player could copy the screen, because its window needs the user's 
 ## Browser player
 
 - **Strip optional NAL units from copied video:** the bundled FFmpeg has no `filter_units` bitstream filter. Adding it to both FFmpeg builds would let copied H.264/HEVC lose unneeded SEI and reserved NAL units without re-encoding. HDR10, HDR10+ and Dolby Vision data must be kept; compare HDR output in Safari, Edge and Chrome before enabling it.
-- **Separate movie scope:** "Cleaned only" and "Deep Cleaned only" are shared with TV Sharing. Browser sharing could have its own switch.
+- **Separate movie scope:** "Cleaned only" is shared with TV Sharing. Browser sharing could have its own switch.
 
 ## macOS
 

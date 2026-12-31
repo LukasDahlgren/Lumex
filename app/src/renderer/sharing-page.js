@@ -1327,9 +1327,7 @@ function initSharingPage(host) {
 
     setText("sharingDlnaMode", state.mode === "single-movie"
       ? `One movie: ${state.singleMovieTitle || state.singleMoviePath || "selected movie"}`
-      : state.mode === "deep-cleaned-only"
-        ? "Deep Cleaned movies only"
-        : state.mode === "cleaned-only" ? "Cleaned movies only" : "All movies");
+      : state.mode === "cleaned-only" ? "Cleaned movies only" : "All movies");
 
     const connected = (lastActivity?.clients || []).filter((c) => c.source === "dlna" && (c.online || c.activeStreams > 0)).length;
     // Saved TVs plus TVs allowed for this session only.

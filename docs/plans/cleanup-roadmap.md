@@ -14,6 +14,8 @@ Open cleanup and refactoring work. Finished work is in git history.
 - **Tizen HLS fallback** in `tv/tizen/js/player.js`. Needs a check on the TV. The server's HLS stays, because browsers use it.
 - **`&subtitle=` burn-in** (Tizen player, `web-share.ts`, `web-share-hls.ts`). It also serves DVD and DVB subtitles, so a passing PGS test alone does not retire it.
 - **Older sync servers.** `sync-engine.ts` still accepts servers without the newer domains (`LEGACY_SYNC_DOMAINS`). Drop that once the current server is deployed on Railway.
+- **Leftovers of smaller copies and Deep Clean** in the native builds: the `mov_text` encoder in `build-windows-ffmpeg.sh` and `build-mac-ffmpeg.sh`, and a comment in `media-sandbox.cpp`. Remove them the next time those are rebuilt anyway.
+- **`retired-queue.ts`** deletes files that versions before 2027 left behind. Remove it a few releases later.
 
 ## Keep
 
@@ -40,7 +42,7 @@ Leave `shared/types.ts`, `main/index.ts` and the large test files as they are.
 ### How to split
 
 - Move whole declarations unchanged into a module named after the parent, and re-export them from the parent. Avoid import cycles.
-- Some tests load a module with mocked requires (`loadIsolatedModule`, `Module._load`, `mod.require`). Moved code loses those mocks, so load the new module with them too. See `tests/deep-clean-queue.cjs`.
+- Some tests load a module with mocked requires (`loadIsolatedModule`, `Module._load`, `mod.require`). Moved code loses those mocks, so load the new module with them too. See `app/tests/transfer-clean.cjs`.
 - Re-exports compile to read-only getters. If a test replaces an export (`store.getDlnaSettings = ...`), keep it a plain `export const` in the parent.
 - Compare `Object.keys(require("dist/main/<file>.js"))` before and after.
 - Renderer modules in `app/src/renderer/app/` are scripts that set `window.Lumex<Name> = { init(host) }` and load before `app.js`. Shared state goes through `host` getters. Pass helpers that initialize later as getters or arrow wrappers, or startup throws a ReferenceError.

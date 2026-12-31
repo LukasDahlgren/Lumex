@@ -1,4 +1,3 @@
-import { getMovieCopies } from "./movie-copies";
 import {
   LibraryCardArt,
   LibraryFacets,
@@ -277,7 +276,6 @@ export function buildLibraryFilePayload(
   const probing = isProbeInflight(cacheKey);
   const episode = isVideo ? episodeForPath(relPath, extras?.localPath) : null;
   const moviePoster = resolveMoviePoster(relPath, name, isVideo, episode);
-  const copies = isVideo && !extras?.localPath ? getMovieCopies(relPath) : [];
 
   return {
     file: {
@@ -297,7 +295,6 @@ export function buildLibraryFilePayload(
       episode,
       ...(extras?.localPath ? { localPath: extras.localPath } : {}),
       ...(extras?.missingOnDisk ? { missingOnDisk: true } : {}),
-      ...(copies.length ? { copies: copies.map((copy) => ({ kind: copy.kind, size: copy.size })) } : {}),
     },
     posterPending: moviePoster.posterPending,
   };

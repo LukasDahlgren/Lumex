@@ -205,7 +205,7 @@ export function resolveTrackChoice(tracks: readonly KnownTrack[], type: OverlayT
   if (exact) return String(exact.id);
   for (const key of ["title", "codec", "channels"] as const) {
     if (!choice[key]) continue;
-    // Deep Clean renames "English · TrueHD 7.1" to "English · AAC 7.1"; the format below tells such tracks apart.
+    // A conversion renames "English · TrueHD 7.1" to "English · AAC 7.1"; the format below tells such tracks apart.
     if (key === "title" && type === "audio" && isGeneratedTitle(type, choice)) {
       const plain = candidates.filter((t) => !t.title || isGeneratedTitle(type, t));
       if (!plain.length) return undefined;

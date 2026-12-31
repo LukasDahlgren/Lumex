@@ -22,7 +22,7 @@ winget install --id Rclone.Rclone -e
 
 Open a new terminal after installation. [Other rclone installation options](https://rclone.org/install/).
 
-Original uploads need rclone and preserve the original container after header and size checks. In transfer **Options**, enable **Clean container** for lossless remuxing to MKV or **Deep clean** for local decode/re-encode. Packaged Windows builds bundle a pinned minimal `ffmpeg.exe`/`ffprobe.exe` automatically; macOS uses `ffmpeg`/`ffprobe` (`brew install ffmpeg`). Cleaning copies video/audio losslessly unless Deep Clean is enabled, preserves supported text subtitles, and strips unwanted tracks/metadata. Download, optional processing, and encrypted upload overlap through bounded pipes. Only cleaning requires duration metadata and sequentially readable MP4/MOV; choose Original to preserve files whose metadata is at the end. Every transfer verifies the hidden cloud staging object's size before publishing.
+Every transfer is cleaned on the way: the container is rebuilt as MKV. Packaged Windows builds bundle a pinned minimal `ffmpeg.exe`/`ffprobe.exe` automatically; macOS uses `ffmpeg`/`ffprobe` (`brew install ffmpeg`). Cleaning copies video/audio losslessly, preserves supported text subtitles, and strips unwanted tracks/metadata. Download, cleaning, and encrypted upload overlap through bounded pipes. Cleaning needs duration metadata and, for direct downloads, MP4/MOV files with their metadata at the start; upload other files from your computer. Every transfer verifies the hidden cloud staging object's size before publishing.
 
 ## 2. Reuse an existing rclone configuration
 

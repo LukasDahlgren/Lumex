@@ -1,6 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const http = require("node:http");
 const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
@@ -28,12 +29,19 @@ async function waitFor(fn, timeoutMs = 8000, intervalMs = 60) {
   return false;
 }
 
-test("JobWorker stages outside app dir, rejects bad auth, survives client disconnect, replays effects, and exits cleanly when idle", async () => {
+test("JobWorker stages outside app dir, rejects bad auth, survives client disconnect, replays effects, and exits cleanly when idle", async (t) => {
   const dataDir = makeTempDataDir();
   const prevDataDir = process.env.LUMEX_DATA_DIR;
   const prevIdleMs = process.env.LUMEX_WORKER_IDLE_MS;
   process.env.LUMEX_DATA_DIR = dataDir;
   process.env.LUMEX_WORKER_IDLE_MS = "1500";
+
+  // A private "cloud" that never answers keeps one clean job running, without touching the real one.
+  const cloud = http.createServer(() => {});
+  await new Promise((resolve) => cloud.listen(0, "127.0.0.1", resolve));
+  const prevRcloneConfig = process.env.RCLONE_CONFIG;
+  process.env.RCLONE_CONFIG = path.join(dataDir, "rclone.conf");
+  fs.writeFileSync(process.env.RCLONE_CONFIG, `[movies-crypt]\ntype = http\nurl = http://127.0.0.1:${cloud.address().port}/\n`);
 
   // Load fresh modules with LUMEX_DATA_DIR pointing at our isolated temp dir.
   const clearCache = () => {
@@ -74,7 +82,7 @@ test("JobWorker stages outside app dir, rejects bad auth, survives client discon
     const client1 = new JobWorkerClient({
       onSnapshot: () => {},
       onApplyEffect: (effect) => appliedByClient1.push(effect),
-      getPlaybackState: () => ({ active: true, buffering: false }),
+      getPlaybackState: () => ({ buffering: false }),
     });
 
     const connected1 = await client1.ensureConnected();
@@ -103,39 +111,49 @@ test("JobWorker stages outside app dir, rejects bad auth, survives client discon
     });
     assert.equal(rejected, true, "worker must reject invalid auth tokens");
 
-    // 5. Enqueue a Deep Clean entry (with playback active + idleOnly so it stays queued without needing rclone).
-    await client1.call("setDeepCleanIdleOnly", { idleOnly: true });
-    await client1.call("setPlaybackState", { active: true, buffering: false });
-    const enq = await client1.call("enqueueDeepClean", { relPath: "Movies/Long Movie (2024).mkv" });
-    assert.equal(enq.ok, true);
+    // 5. Start a clean that stays busy until the cloud gives up.
+    const { findFfmpeg, findFfprobe, findRclone } = require("../dist/main/config.js");
+    const canWork = Boolean(findFfmpeg() && findFfprobe() && findRclone());
+    if (!canWork) t.diagnostic("Working without a window not checked: media tools are missing");
+    const status = async (client, id) => (await client.call("getLocalJobs", {}))[id]?.status;
+    let jobId;
+    if (canWork) {
+      ({ jobId } = await client1.call("enqueueCleanMovie", { relPath: "Movies/Long Movie (2024).mkv" }));
+      assert.equal(await waitFor(async () => await status(client1, jobId) === "running"), true);
+    }
 
     // 6. Disconnect client 1 (simulates closing Lumex or restarting for an update).
     client1.disconnect();
-    await new Promise((r) => setTimeout(r, 250));
-    assert.equal(isPidAlive(workerPid), true, "worker must survive client disconnect while work is queued");
+    await new Promise((r) => setTimeout(r, canWork ? 2500 : 250)); // Past the idle limit when there is work.
+    assert.equal(isPidAlive(workerPid), true, "worker must survive client disconnect while it has work");
 
     // 7. Reattach with client 2 (simulates newly updated Lumex starting up).
     const client2 = new JobWorkerClient({
       onSnapshot: () => {},
       onApplyEffect: () => {},
-      getPlaybackState: () => ({ active: true, buffering: false }),
+      getPlaybackState: () => ({ buffering: false }),
     });
     const reattached = await client2.connectExisting();
     assert.equal(reattached, true, "client 2 should reattach to the running worker");
     assert.equal(client2.getConnectedPid(), workerPid, "client 2 must attach to the same worker PID");
 
-    const queueState = await client2.getDeepCleanQueueState();
-    assert.equal(queueState.items.length, 1);
-    assert.equal(queueState.items[0].path, "Movies/Long Movie (2024).mkv");
-
-    // 8. Cancel the queued Deep Clean so the worker becomes idle, then disconnect and verify auto-exit.
-    await client2.call("cancelDeepClean", { id: queueState.items[0].id });
+    // 8. Stop the clean so the worker becomes idle, then disconnect and verify auto-exit.
+    if (canWork) {
+      assert.equal(await status(client2, jobId), "running");
+      await client2.call("cancelJob", { jobId });
+      cloud.closeAllConnections();
+      cloud.close();
+    }
     client2.disconnect();
 
     const exited = await waitFor(() => !isPidAlive(workerPid), 6000, 100);
     assert.equal(exited, true, "idle worker with no clients should exit automatically");
     assert.equal(fs.existsSync(runtime.getWorkerStatePath()), false, "state file should be cleaned up on exit");
   } finally {
+    cloud.closeAllConnections();
+    cloud.close();
+    if (prevRcloneConfig === undefined) delete process.env.RCLONE_CONFIG;
+    else process.env.RCLONE_CONFIG = prevRcloneConfig;
     if (workerPid && isPidAlive(workerPid)) {
       try { process.kill(workerPid, "SIGKILL"); } catch { /* Ignore */ }
     }
@@ -184,7 +202,7 @@ test("JobWorker version handoff drains busy old workers and replaces idle old wo
     const client = new JobWorkerClient({
       onSnapshot: () => {},
       onApplyEffect: () => {},
-      getPlaybackState: () => ({ active: false, buffering: false }),
+      getPlaybackState: () => ({ buffering: false }),
     });
     const stillAttached = await client.connectExisting();
     assert.equal(stillAttached, false, "idle old-version worker should be replaced rather than kept");

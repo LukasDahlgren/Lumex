@@ -27,7 +27,7 @@ test("Custom downloads keep 4K or fit the same frame gate at 1080p without upsca
   ]) {
     const streams = { duration: 7200, video: [{ ordinal: 0, width: w, height: h, frameRate: 24, is10Bit: true }],
       audio: [{ ordinal: 0, language: "eng", channels: 6 }], subtitles: [] };
-    const args = buildRemuxArgs({ streams, quality, encoder: "hevc_videotoolbox", deepClean: true, localInput: false, toolLimit: 1234 });
+    const args = buildRemuxArgs({ streams, quality, localInput: false, toolLimit: 1234 });
     assert.equal(args[args.indexOf("-b:v") + 1], quality.videoKbps + "k");
     assert.ok(!args.includes("-q:v") && args.includes("p010le") && args.includes("language=eng"));
     assert.equal(args[args.indexOf("-vf") + 1], w > outW ? `scale=${outW}:${outH}:flags=lanczos` : `pad=${outW}:${outH}`);
@@ -82,8 +82,8 @@ test("Only compatible downscales use native surfaces, with speed priority opt-in
     { codec: "av1" }, { codec: "h264" }, { pixelFormat: "yuv422p10le" }, { pixelFormat: "yuv420p" }]) {
     assert.ok(!canScaleWithVideoToolbox({ ...video, ...change }, hd));
   }
-  const opts = { streams: { video: [video], audio: [], subtitles: [] }, deepClean: true,
-    encoder: "hevc_videotoolbox", localInput: false, toolLimit: 1234 };
+  const opts = { streams: { video: [video], audio: [], subtitles: [] },
+    localInput: false, toolLimit: 1234 };
   const args = buildRemuxArgs({ ...opts, quality: hd, videoToolboxScale: "enabled" });
   assert.ok(args.indexOf("-hwaccel:v:1") >= 0 && args.indexOf("-hwaccel:v:1") < args.indexOf("-i"));
   assert.ok(args.includes("videotoolbox_vld") && args.includes("scale_vt=1920:800"));
@@ -97,7 +97,7 @@ test("Only compatible downscales use native surfaces, with speed priority opt-in
     return launch.args[launch.args.indexOf("-p") + 1];
   };
   assert.match(profile(args), /com\.apple\.coremedia\.videodecoder/);
-  for (const flags of [fast, buildRemuxArgs(opts), args.filter(arg => arg !== "-vf"), args.filter(arg => arg !== "-c:v")]) {
+  for (const flags of [fast, buildRemuxArgs({ ...opts, quality: keep }), args.filter(arg => arg !== "-vf"), args.filter(arg => arg !== "-c:v")]) {
     assert.doesNotMatch(profile(flags), /videodecoder/);
   }
 });
@@ -140,45 +140,18 @@ test("Transfer progress includes encoding after the network finishes and hides s
     job.downloadDecoder = decoder;
     assert.equal(display().note, `${label} decoding · NVENC encoding`);
   }
-  // A smaller copy in the background queue shows the same progress, not Deep Clean's share of bytes read.
-  const copy = details({ source: "dc", state: "running", item: { copy: "1080p" }, type: { label: "1080p copy" },
-    job: { ...job, status: "running", sourceStats: { bytesRead: 10 } } });
-  assert.equal(copy.pct, 80);
-  assert.equal(copy.right, "~10s left");
   job.conversion.updatedAt = 0;
   assert.equal(display().right, "");
 });
 
-function fakeOption(value, textContent = "") {
-  const option = { value, textContent, dataset: {} };
-  option.remove = () => { option.list.splice(option.list.indexOf(option), 1); };
-  option.after = (next) => { next.list = option.list; option.list.splice(option.list.indexOf(option) + 1, 0, next); };
-  return option;
-}
-
-function fakeSelect(values) {
-  const options = values.map((value) => fakeOption(value));
-  for (const option of options) option.list = options;
-  let chosen = options[0];
-  return {
-    options, dataset: {},
-    get selectedIndex() { return options.indexOf(chosen); },
-    get value() { return options.includes(chosen) ? chosen.value : ""; },
-    set value(value) { chosen = options.find((option) => option.value === value); },
-    querySelectorAll: () => options.filter((option) => "copy" in option.dataset),
-  };
-}
-
 test("Download dialog updates size, synchronizes precise input and slider, and resets to original", () => {
-  const controls = { downloadMode: fakeSelect(["original", "source", "1080p"]) };
+  const controls = {};
   const $ = id => controls[id] ??= { classList: { remove() {}, toggle() {} }, setAttribute() {}, dataset: {}, contains: () => false,
     get valueAsNumber() { return Number(this.value); }, get validity() { return { valid: this.valueAsNumber >= 0.5 && this.valueAsNumber <= 200 }; },
     showModal() {}, close() {} };
   const sent = [];
-  const host = { appInfo: { platform: "darwin" }, driveThroughput: null, allMovies: [], queueItems: [] };
-  let tick;
-  const context = { $, host, escapeHtml: String, isRemoteMovie: () => false, document: {}, humanSize: String,
-    Option: function (text, value) { return fakeOption(value, text); }, setInterval: fn => { tick = fn; return 1; }, clearInterval() {}, movieAverageBitrate: () => 80e6,
+  const host = { appInfo: { platform: "darwin" }, driveThroughput: null };
+  const context = { $, host, humanSize: String, movieAverageBitrate: () => 80e6,
     getMetaVideoCodec: meta => meta.vcodec, refreshDriveThroughput() {}, startMovieDownload: (p, q) => sent.push([p, q]) };
   const js = moduleSource("download-dialog.js");
   const open = vm.runInNewContext(js.slice(js.indexOf("function downloadTimeEstimate("), js.indexOf("async function startMovieDownload(")) + "\ndownloadMovie",
@@ -232,26 +205,6 @@ test("Download dialog updates size, synchronizes precise input and slider, and r
   open(movie); submit();
   assert.ok(priority.disabled && !priority.checked);
   assert.deepEqual(sent[2], [movie.path, undefined]);
-  // A copy that finishes while the dialog is open can be chosen right away.
-  open({ ...movie, meta: { ...movie.meta, width: 3840, height: 2160 } });
-  const rows = $("downloadCopyRows"), values = () => mode.options.map((option) => option.value);
-  assert.match(rows.innerHTML, /data-copy-action="make" data-copy-kind="1080p"[^]*data-copy-kind="4k"/);
-  host.queueItems = [{ id: "q", path: movie.path, copy: "1080p", state: "running", job: { conversion: { fraction: 0.42 } } }];
-  $("downloadDialog").open = true; tick();
-  assert.match(rows.innerHTML, /Converting · 42%[^]*data-copy-action="cancel" data-copy-kind="1080p"/);
-  host.queueItems = [];
-  host.allMovies = [{ ...movie, copies: [{ kind: "1080p", size: 4e9 }] }];
-  tick();
-  assert.deepEqual(values(), ["original", "copy:1080p", "source", "1080p"]);
-  mode.value = "copy:1080p"; mode.onchange();
-  assert.equal($("downloadControls").hidden, true);
-  assert.equal($("downloadEstimate").textContent, "4000000000");
-  submit();
-  assert.deepEqual(JSON.parse(JSON.stringify(sent.pop())), [movie.path, { copy: "1080p" }]);
-  host.allMovies = []; tick();
-  assert.equal(mode.value, "original", "a deleted copy is no longer chosen");
-  open({ ...movie, meta: { ...movie.meta, width: 1920, height: 1080 } });
-  assert.doesNotMatch(rows.innerHTML, /data-copy-kind="4k"/);
   open({ ...movie, meta: {} });
   mode.value = "source"; mode.onchange();
   assert.match($("downloadEstimate").textContent, /per hour/);
@@ -332,7 +285,7 @@ test("Custom download converts a local encrypted 4K fixture, preserving source a
     createRcloneEnv: extra => config.createRcloneEnv({ ...extra, RCLONE_CONFIG: conf }) };
   const rclone = isolated("rclone", { "./config": scoped, "./store": { getPlaybackCacheLimitGiB: () => 0 } });
   t.after(() => rclone.stopStreamServer());
-  const jobs = isolated("jobs", { "./config": scoped, "./rclone": rclone, "./tray": {},
+  const jobs = isolated("job-engine", { "./config": scoped, "./rclone": rclone, "./tray": {},
     electron: { Notification: { isSupported: () => false } } });
   const input = path.join(root, "fixture.mkv"), subs = path.join(root, "subs.mkv");
   fs.writeFileSync(subs, buildSubtitleMkv([{ codecId: "S_TEXT/UTF8", language: "eng",
@@ -471,7 +424,7 @@ test("Original downloads are checked, marked as from the internet and never repl
     createRcloneEnv: extra => config.createRcloneEnv({ ...extra, RCLONE_CONFIG: conf }) };
   const rclone = isolated("rclone", { "./config": scoped, "./store": { getPlaybackCacheLimitGiB: () => 0 } });
   t.after(() => rclone.stopStreamServer());
-  const jobs = isolated("jobs", { "./config": scoped, "./rclone": rclone, "./tray": {},
+  const jobs = isolated("job-engine", { "./config": scoped, "./rclone": rclone, "./tray": {},
     electron: { Notification: { isSupported: () => false } } });
   const good = Buffer.concat([Buffer.from("1a45dfa38b4282886d6174726f736b61", "hex"), Buffer.alloc(100_000, 7)]);
   const bad = Buffer.concat([Buffer.from("MZ"), Buffer.alloc(100_000, 7)]);

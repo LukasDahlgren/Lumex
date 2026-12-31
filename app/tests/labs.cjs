@@ -85,7 +85,7 @@ test("existing install migrates configured Labs features once and respects turni
   const mediaAiFile = path.join(dir, "media-ai-settings.json");
   const remoteHostFile = path.join(dir, "remote-host.json");
   const syncFile = path.join(dir, ".lumex-sync.json");
-  const deepCleanFile = path.join(dir, "deep-clean-queue.json");
+  const trackReviewFile = path.join(dir, "track-review.json");
   const webShareSettingsFile = path.join(dir, "web-share-settings.json");
   const localControlFile = path.join(dir, "local-control.json");
   const trustFile = path.join(dir, "web-share-trust.json");
@@ -94,7 +94,7 @@ test("existing install migrates configured Labs features once and respects turni
   fs.writeFileSync(mediaAiFile, JSON.stringify({ url: "http://127.0.0.1:8788" }));
   fs.writeFileSync(remoteHostFile, JSON.stringify({ url: "https://host.example.com", enabled: true }));
   fs.writeFileSync(syncFile, JSON.stringify({ url: "https://sync.example.com", token: "tok" }));
-  fs.writeFileSync(deepCleanFile, JSON.stringify({ items: [{ id: "1", relPath: "Movie.mkv" }] }));
+  fs.writeFileSync(trackReviewFile, JSON.stringify({ items: [{ id: "1", path: "Movie.mkv" }] }));
   fs.writeFileSync(webShareSettingsFile, JSON.stringify({ accessMode: "public", customDomain: "watch.example.com" }));
   fs.writeFileSync(localControlFile, JSON.stringify({ port: 12345 }));
   fs.writeFileSync(trustFile, JSON.stringify({ devices: [{ id: "tv-1" }] }));
@@ -121,7 +121,7 @@ test("existing install migrates configured Labs features once and respects turni
     mediaAiFile,
     remoteHostFile,
     syncFile,
-    deepCleanFile,
+    trackReviewFile,
     webShareSettingsFile,
     localControlFile,
     trustFile,
@@ -129,6 +129,19 @@ test("existing install migrates configured Labs features once and respects turni
   ]) {
     assert.equal(fs.existsSync(file), true, `${path.basename(file)} must not be deleted`);
   }
+});
+
+test("Track Tools keeps the setting saved while it was called Deep Clean & Track Tools", (t) => {
+  clearLabsEnv(t);
+  const dir = withTempDataDir(t);
+  const file = path.join(dir, "labs-settings.json");
+  fs.writeFileSync(file, JSON.stringify({ version: 1, features: { deepCleanTools: true }, migrated: ["deepCleanTools"] }));
+  assert.equal(isLabEnabled("trackTools"), true);
+  assert.deepEqual(getLabsState().migrated, ["trackTools"]);
+  updateLabsSettings({ trackTools: false });
+  resetLabsCacheForTests();
+  assert.equal(isLabEnabled("trackTools"), false);
+  assert.equal("deepCleanTools" in JSON.parse(fs.readFileSync(file, "utf8")).features, false);
 });
 
 test("setAllLabsEnabled toggles all 8 features and notifies subscribers", (t) => {
@@ -203,20 +216,7 @@ test("main-process modules enforce Labs gates when disabled", async (t) => {
   }, controlFile);
   assert.equal(fs.existsSync(controlFile), false);
 
-  // 6. Deep Clean Queue (rejects deep clean items when disabled, allows Core movie copies)
-  const { createDeepCleanQueue } = require(path.join(dist, "main/deep-clean-queue.js"));
-  const queue = createDeepCleanQueue({
-    file: path.join(dir, "dcq.json"),
-    isPlaying: () => false,
-    start: () => ({ jobId: "j1", done: new Promise(() => {}), cancel: async () => ({ ok: true }) }),
-    isCleaned: () => false,
-  });
-  t.after(() => queue.shutdown());
-  const dcRes = queue.enqueue("Movie.mkv");
-  assert.equal(dcRes.ok, false);
-  assert.match(dcRes.error, /Settings → Labs/);
-
-  // 7. Public Web Share Gateway & Samsung / Tizen TV
+  // 6. Public Web Share Gateway & Samsung / Tizen TV
   const { createWebShareManagementClient } = require(path.join(dist, "main/web-share-management.js"));
   const mgmt = createWebShareManagementClient({
     request: async () => ({ ok: true, status: 200, body: { accessMode: "public", gateway: { host: "watch.example.com" } } }),
@@ -240,7 +240,7 @@ test("Settings -> Labs UI has all 8 toggles, Enable all Labs, and renderer Lumex
   // Test renderer/app/labs.js in a minimal DOM sandbox.
   const nodes = [
     { getAttribute: (n) => (n === "data-lab" ? "localAi" : null), hidden: false },
-    { getAttribute: (n) => (n === "data-lab" ? "deepCleanTools,localAi" : null), hidden: false },
+    { getAttribute: (n) => (n === "data-lab" ? "trackTools,localAi" : null), hidden: false },
     { getAttribute: (n) => (n === "data-lab" ? "tizenTv" : null), hidden: false },
   ];
   const toggledClasses = new Map();

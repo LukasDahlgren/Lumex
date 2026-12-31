@@ -18,7 +18,7 @@ import type {
 } from "../shared/types";
 import { renamePlayback } from "./cloud-sync";
 import { getTitleReviewPath } from "./config";
-import { followDeepCleanRename } from "./jobs";
+import { followMovieRename } from "./jobs";
 import { readJsonFile, writeJsonAtomic } from "./json-file";
 import { isLabEnabled, labDisabledError, onLabsChanged } from "./labs";
 import {
@@ -1083,7 +1083,7 @@ export async function applyTitleOverride(
     if (relPath !== targetPath) {
       renamePlayback(relPath, targetPath);
       renameActivePlayback(relPath, targetPath);
-      if (!localEntry) followDeepCleanRename(relPath, targetPath);
+      if (!localEntry) followMovieRename(relPath, targetPath);
     }
   }
 

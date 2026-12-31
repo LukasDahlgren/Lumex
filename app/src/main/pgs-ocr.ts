@@ -84,7 +84,7 @@ export async function proofreadSrtWithLlm(
   client: Pick<MediaAiClient, "proofreadSrt">,
   signal?: AbortSignal,
 ): Promise<string> {
-  if (!isLabEnabled("deepCleanTools")) return srt;
+  if (!isLabEnabled("trackTools")) return srt;
   const cues = parseSanitizedSrt(srt);
   if (!cues.length) return srt;
   const updated = new Map<number, string>();

@@ -721,7 +721,7 @@
           <button class="settings-nav-item" id="settingsTabDiscover" type="button" role="tab" aria-selected="false" aria-controls="settingsPaneDiscover" data-settings-tab="discover" tabindex="-1">Discover</button>
           <button class="settings-nav-item" id="settingsTabMovieSearch" type="button" role="tab" aria-selected="false" aria-controls="settingsPaneMovieSearch" data-settings-tab="movie-search" tabindex="-1">Movie search</button>
           <div class="settings-nav-group" role="presentation">Library</div>
-          <button class="settings-nav-item" id="settingsTabCleanup" type="button" role="tab" aria-selected="false" aria-controls="settingsPaneCleanup" data-settings-tab="cleanup" data-lab="deepCleanTools,localAi" tabindex="-1">Cleanup</button>
+          <button class="settings-nav-item" id="settingsTabCleanup" type="button" role="tab" aria-selected="false" aria-controls="settingsPaneCleanup" data-settings-tab="cleanup" data-lab="trackTools,localAi" tabindex="-1">Cleanup</button>
           <button class="settings-nav-item" id="settingsTabTransfers" type="button" role="tab" aria-selected="false" aria-controls="settingsPaneTransfers" data-settings-tab="transfers" tabindex="-1">Transfers</button>
           <div class="settings-nav-group" role="presentation">Connections</div>
           <button class="settings-nav-item" id="settingsTabCloud" type="button" role="tab" aria-selected="false" aria-controls="settingsPaneCloud" data-settings-tab="cloud" tabindex="-1">Cloud storage</button>
@@ -848,7 +848,7 @@
             <h4>Cleanup</h4>
             <p>Find and fix problems in your library. Nothing changes until you confirm.</p>
           </div>
-            <div class="settings-card-row" data-lab="deepCleanTools">
+            <div class="settings-card-row" data-lab="trackTools">
               <div class="settings-action-row">
                 <span class="settings-check-text">
                   <strong>Tracks <span class="settings-count" id="cleanupTracksCount" hidden></span></strong>
@@ -884,27 +884,8 @@
         <section class="settings-pane" id="settingsPaneTransfers" role="tabpanel" aria-labelledby="settingsTabTransfers" data-settings-pane="transfers" hidden>
           <div class="settings-pane-head">
             <h4>Transfers</h4>
-            <p>How queued jobs and smaller copies run, and which languages movies keep.</p>
+            <p>Choose which languages movies keep when they are cleaned.</p>
           </div>
-            <div class="settings-card-row" data-lab="deepCleanTools">
-              <label class="settings-check-row">
-                <span class="settings-check-text">
-                  <strong>Only start when nothing is playing</strong>
-                  <span class="folder-hint">Queued Deep Clean jobs wait until playback stops.</span>
-                </span>
-                <input id="deepCleanIdleOnlyCheck" type="checkbox" />
-              </label>
-            </div>
-            <div class="settings-card-row">
-              <label class="settings-check-row">
-                <span class="settings-check-text">
-                  <strong>Use temporary disk space for faster copies</strong>
-                  <span class="folder-hint">Needs free space for the whole movie until its copies are done.</span>
-                </span>
-                <input id="movieCopyTempDiskCheck" type="checkbox" />
-              </label>
-              <details class="settings-more"><summary>More</summary><p>Smaller copies of URL and cloud imports are then made during the download, instead of downloading the movie again.</p></details>
-            </div>
             <div class="settings-group">
               <h5 class="settings-card-title"><span>Languages to keep</span></h5>
               <div class="settings-card-row">
@@ -1115,16 +1096,6 @@
                 <input id="dlnaCleanedOnlyCheck" type="checkbox" />
               </label>
             </div>
-            <div class="settings-card-row" data-lab="deepCleanTools">
-              <label class="settings-check-row">
-                <span class="settings-check-text">
-                  <strong>Only Deep Cleaned movies</strong>
-                  <span class="folder-hint">Shares only re-encoded movies, even picked ones.</span>
-                </span>
-                <input id="dlnaDeepCleanedOnlyCheck" type="checkbox" />
-              </label>
-              <details class="settings-more"><summary>More</summary><p>Leaves out remuxed movies, and overrides the cleaned-only filter.</p></details>
-            </div>
             <div class="settings-card-row">
               <label class="settings-check-row">
                 <span class="settings-check-text">
@@ -1268,10 +1239,10 @@
             <div class="settings-card-row">
               <label class="settings-check-row">
                 <span class="settings-check-text">
-                  <strong>Deep Clean &amp; Track Tools</strong>
-                  <span class="folder-hint">Re-encode problem movies in a background queue, review unknown tracks and convert picture subtitles to text.</span>
+                  <strong>Track Tools</strong>
+                  <span class="folder-hint">Review unknown tracks and convert picture subtitles to text.</span>
                 </span>
-                <input id="labToggleDeepCleanTools" type="checkbox" data-lab-toggle="deepCleanTools" />
+                <input id="labToggleTrackTools" type="checkbox" data-lab-toggle="trackTools" />
               </label>
             </div>
             <div class="settings-card-row">
@@ -1370,11 +1341,6 @@
         <div class="settings-range-head"><span>Estimated time</span><output id="downloadTime" for="downloadMode downloadCloudSpeed downloadPrioritizeSpeed"></output></div>
       </div>
       <p class="folder-hint" id="downloadHint"></p>
-      <section class="download-copies" id="downloadCopies" aria-labelledby="downloadCopiesHeading">
-        <h4 id="downloadCopiesHeading">Smaller copies</h4>
-        <p class="folder-hint">MP4s kept next to the movie in your cloud, so a phone can download them right away. They are made in the background and never change the movie.</p>
-        <div id="downloadCopyRows"></div>
-      </section>
     </div>
     <div class="modal-foot">
       <button class="btn" type="button" id="downloadCancel">Cancel</button>
@@ -1900,7 +1866,7 @@
             <label for="nameInput">Filename (optional)</label>
             <input id="nameInput" type="text" placeholder="Auto-detect from URL" />
           </div>
-          <label class="confirm-check upload-move-check deep-clean-check" id="urlRemoteHostRow" hidden>
+          <label class="confirm-check upload-move-check remote-host-check" id="urlRemoteHostRow" hidden>
             <input id="urlRemoteHostCheck" type="checkbox" />
             <span id="urlRemoteHostLabel">Download on remote host</span>
           </label>
@@ -1945,15 +1911,6 @@
               <div class="field">
                 <label for="cookieInput">Cookie header (optional)</label>
                 <input id="cookieInput" type="text" placeholder="session=..." />
-              </div>
-              <label class="confirm-check upload-move-check deep-clean-check" data-lab="deepCleanTools">
-                <input id="urlDeepCleanCheck" type="checkbox" />
-                <span>Deep clean (clean the container at full speed, then re-encode in the background — maximum safety, may drop Dolby Vision / Atmos)</span>
-              </label>
-              <div class="confirm-copies deep-clean-check" role="group" aria-label="Smaller copies" data-copy-checks="url">
-                <span>Also keep a smaller MP4 copy for downloading to a phone, made in the background</span>
-                <label class="confirm-check upload-move-check"><input type="checkbox" value="1080p" /><span>1080p (about 2.3 GB per hour)</span></label>
-                <label class="confirm-check upload-move-check"><input type="checkbox" value="4k" /><span>4K at a lower bitrate, for 4K movies (about 7 GB per hour)</span></label>
               </div>
             </div>
             </div>
@@ -2035,15 +1992,6 @@
               <input id="uploadMoveCheck" type="checkbox" />
               <span>Delete local file after verified upload (<code>rclone move</code>)</span>
             </label>
-            <label class="confirm-check upload-move-check deep-clean-check" data-lab="deepCleanTools">
-              <input id="uploadDeepCleanCheck" type="checkbox" />
-              <span>Deep clean (clean the container at full speed, then re-encode in the background — maximum safety, may drop Dolby Vision / Atmos)</span>
-            </label>
-            <div class="confirm-copies deep-clean-check" role="group" aria-label="Smaller copies" data-copy-checks="upload">
-              <span>Also keep a smaller MP4 copy for downloading to a phone, made in the background</span>
-              <label class="confirm-check upload-move-check"><input type="checkbox" value="1080p" /><span>1080p (about 2.3 GB per hour)</span></label>
-              <label class="confirm-check upload-move-check"><input type="checkbox" value="4k" /><span>4K at a lower bitrate, for 4K movies (about 7 GB per hour)</span></label>
-            </div>
           </div>
           </div>
           </div>
@@ -2119,15 +2067,6 @@
               <input id="cloudImportRemoveCheck" type="checkbox" />
               <span>Remove unencrypted original from source remote after verified encryption</span>
             </label>
-            <label class="confirm-check upload-move-check deep-clean-check" data-lab="deepCleanTools">
-              <input id="cloudImportDeepCleanCheck" type="checkbox" />
-              <span>Deep clean (clean the container at full speed, then re-encode in the background — maximum safety, may drop Dolby Vision / Atmos)</span>
-            </label>
-            <div class="confirm-copies deep-clean-check" role="group" aria-label="Smaller copies" data-copy-checks="cloud">
-              <span>Also keep a smaller MP4 copy for downloading to a phone, made in the background</span>
-              <label class="confirm-check upload-move-check"><input type="checkbox" value="1080p" /><span>1080p (about 2.3 GB per hour)</span></label>
-              <label class="confirm-check upload-move-check"><input type="checkbox" value="4k" /><span>4K at a lower bitrate, for 4K movies (about 7 GB per hour)</span></label>
-            </div>
           </div>
           </div>
           </div>

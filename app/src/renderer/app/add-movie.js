@@ -192,7 +192,6 @@ const { loadCloudImportRemotes, scanCloudImportRemote, startCloudImport, remotes
   humanSize,
   showToast,
   selectedAddFolderId,
-  selectedMovieCopies,
   getRemoteName: () => host.remoteName,
   setAddMovieDialog,
   pollJobs,
@@ -349,18 +348,13 @@ async function pickUploadFiles() {
   }
 }
 
-/** The smaller copies ticked in one Add Movie pane ("url", "upload" or "cloud"). */
-function selectedMovieCopies(pane) {
-  return Array.from(document.querySelectorAll(`[data-copy-checks="${pane}"] input:checked`), (input) => input.value);
-}
-
-async function startLocalUpload(paths, dest = "", move = false, deepClean = false, copies = []) {
+async function startLocalUpload(paths, dest = "", move = false) {
   if (!paths || !paths.length) {
     showToast("Select at least one video file first", "err");
     return false;
   }
   try {
-    const data = await lumex.uploadFiles({ paths, dest, move, deepClean, copies, folderId: selectedAddFolderId() });
+    const data = await lumex.uploadFiles({ paths, dest, move, folderId: selectedAddFolderId() });
     if (!data || !data.ok) {
       throw new Error((data && data.error) || "Failed to start upload");
     }
@@ -445,11 +439,10 @@ $("uploadFileQueue").addEventListener("click", (e) => {
 $("startUploadBtn").addEventListener("click", async () => {
   const dest = $("uploadDestInput").value.trim();
   const move = $("uploadMoveCheck").checked;
-  const deepClean = Boolean($("uploadDeepCleanCheck")?.checked);
   const btn = $("startUploadBtn");
   btn.disabled = true;
   try {
-    const ok = await startLocalUpload([...queuedUploadPaths], dest, move, deepClean, selectedMovieCopies("upload"));
+    const ok = await startLocalUpload([...queuedUploadPaths], dest, move);
     if (ok) {
       queuedUploadPaths = [];
       renderUploadQueue();
@@ -497,8 +490,6 @@ $("startCopyBtn").addEventListener("click", async () => {
     dest: $("destInput").value.trim(),
     folderId: selectedAddFolderId(),
     cookie: $("cookieInput").value.trim(),
-    deepClean: Boolean($("urlDeepCleanCheck")?.checked),
-    copies: selectedMovieCopies("url"),
     ...(onRemoteHost ? { onRemoteHost: true } : {}),
   };
   $("cookieInput").value = "";
@@ -539,7 +530,6 @@ return {
   pickLocalMovies,
   pickUploadFiles,
   renderUploadQueue,
-  selectedMovieCopies,
   startLocalUpload,
   syncRemoteHostOption,
 };

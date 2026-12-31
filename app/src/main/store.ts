@@ -5,7 +5,6 @@ import { isSharedPath, queueSync, queueSyncBatch, type QueuedEdit } from "./sync
 import { sameMediaClassification, sanitizeMediaClassification, type MediaClassification } from "../shared/episodes";
 import { sanitizeSkipMarkers } from "./skip-markers";
 import { loadFolders, removeFolderMovie, removeFolderMovies, renameFolderMovie } from "./folders";
-import { isMovieCopyPath } from "./movie-copies";
 import { loadWatchlistState } from "./watchlist-store";
 import {
   LibraryCacheFile,
@@ -70,6 +69,9 @@ let overrides: Record<string, MovieOverride> = {};
 /** Upload and clean-swap working files. A clean backup can be the only copy of a movie mid-swap. */
 const LUMEX_TEMP_FILE = /(?:^|\/)(?:\.lumex-ingest-[0-9a-f-]{36}\.partial|\.lumex-copy-[0-9a-f-]{36}\.stage\.mp4|\.lumex-clean-[0-9a-f-]{36}\.(?:stage\.mkv|backup))$/i;
 
+/** Smaller copies that an older version kept next to a movie. They are not movies of their own. */
+const OLD_MOVIE_COPY = /(?:^|\/)\.lumex-copy-(?:1080p|4k)-[^/]+\.mp4$/;
+
 export function isLumexTempPath(relPath: string): boolean {
   return LUMEX_TEMP_FILE.test(relPath);
 }
@@ -78,7 +80,7 @@ export function normalizeLibraryItem(item: unknown): LibraryRawItem | null {
   if (!item || typeof item !== "object") return null;
   const rec = item as Record<string, unknown>;
   const rawPath = String(rec.Path ?? rec.path ?? "").replace(/^\/+/, "");
-  if (!rawPath || isLumexTempPath(rawPath) || isMovieCopyPath(rawPath)) return null;
+  if (!rawPath || isLumexTempPath(rawPath) || OLD_MOVIE_COPY.test(rawPath)) return null;
 
   const fallbackName = rawPath.includes("/") ? rawPath.slice(rawPath.lastIndexOf("/") + 1) : rawPath;
   const name = String(rec.Name ?? rec.name ?? fallbackName);
@@ -857,18 +859,17 @@ export function isSanitizedDriveEntry(
   relPath: string,
   size: number,
   modTime: string,
-  deepCleanedOnly = false,
 ): boolean {
   if (!relPath || relPath.startsWith("@local/")) return false;
   const marker = metaCache[`${relPath}|${size}|${modTime}`]?.sanitized;
-  return typeof marker?.cleanedAt === "string" && (!deepCleanedOnly || marker.mode === "reencode");
+  return typeof marker?.cleanedAt === "string";
 }
 
 /** Return Drive movie relative paths whose current MediaMeta is marked sanitized. */
-export function getSanitizedDrivePaths(deepCleanedOnly = false): string[] {
+export function getSanitizedDrivePaths(): string[] {
   const out: string[] = [];
   for (const item of libraryCache.files) {
-    if (isSanitizedDriveEntry(item.Path, item.Size, item.ModTime, deepCleanedOnly)) {
+    if (isSanitizedDriveEntry(item.Path, item.Size, item.ModTime)) {
       out.push(item.Path);
     }
   }

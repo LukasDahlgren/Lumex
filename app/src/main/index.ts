@@ -44,6 +44,7 @@ import { flushDriveActivity, getDriveActivity } from "./drive-activity";
 import { macProfileEnabled, startMacProfile } from "./mac-profile";
 import { startWindowsProfile, windowsProfileEnabled } from "./windows-profile";
 import {
+  convertSavedSubtitles,
   disconnectJobWorker,
   getMergedJobs,
   hasActiveJobs,
@@ -51,10 +52,9 @@ import {
   initJobWorker,
   setMovieAddedListener,
   isExternalJobWorkerEnabled,
-  notifyPlaybackActiveChanged,
   setJobsChangeListener,
   startCleanRecovery,
-  startDeepCleanQueue,
+  startBackgroundWork,
   stopAllJobs,
 } from "./jobs";
 import {
@@ -1105,7 +1105,7 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv) || browserAccessArg(proce
       setMovieAddedListener(checkNewMovieForFranchise);
       await initJobWorker();
       startCleanRecovery();
-      startDeepCleanQueue();
+      startBackgroundWork();
       setPlaybackDiagnosticVersion(app.getVersion());
       startCloudSync((change = { reload: true }) => {
         if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("lumex:cloud-state", change);
@@ -1181,12 +1181,10 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv) || browserAccessArg(proce
       setPlayerWindowHandlers({
         onPreloadEpisode: prefetchNextEpisode,
         onPlaybackLoaded: () => {
-          notifyPlaybackActiveChanged(true);
           startPlaybackPowerSaveBlocker();
           hideMainWindowForPlayback();
         },
         onPlaybackClosed: () => {
-          notifyPlaybackActiveChanged(hasActivePlayers());
           stopPlaybackPowerSaveBlocker();
           restoreMainWindowAfterPlayback();
           if (!isQuitting) runAfterLibraryRestore(scheduleContinueWatchingPrefetch);
@@ -1240,9 +1238,7 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv) || browserAccessArg(proce
             mainWindow.webContents.send("lumex:cloud-state", { reload: false });
           }
         }
-        if (changed.includes("deepCleanTools") && next.deepCleanTools) {
-          startDeepCleanQueue();
-        }
+        if (changed.includes("trackTools") && next.trackTools) convertSavedSubtitles();
         if (changed.includes("localControl") && process.platform === "win32") {
           if (next.localControl) void startLocalControl(sharingHost);
           else stopLocalControl();
@@ -1300,8 +1296,8 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv) || browserAccessArg(proce
           if (isExternalJobWorkerEnabled()) return true;
           if (hasActiveJobs()) return false;
           const jobs = await getMergedJobs();
-          return !hasActiveJobs() && !Object.values(jobs).some((job) => !job.queueId &&
-            (job.status === "running" || job.status === "queued" || job.status === "paused"));
+          return !hasActiveJobs() && !Object.values(jobs).some((job) =>
+            job.status === "running" || job.status === "queued" || job.status === "paused");
         },
         beforeInstall: () => {
           if (hasBlockingInProcessTransfers()) throw new Error("Wait for active transfers before installing an update.");

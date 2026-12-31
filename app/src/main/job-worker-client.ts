@@ -1,5 +1,5 @@
 import net from "node:net";
-import type { DeepCleanQueueState, TransferJob } from "../shared/types";
+import type { TransferJob } from "../shared/types";
 import { diagnosticLog } from "./diagnostic-log";
 import { ackPendingWorkerEffectsOnDisk, readPendingWorkerEffects } from "./job-worker-effects";
 import type {
@@ -26,7 +26,7 @@ export interface JobWorkerClientHooks {
   onSnapshot: (snapshot: JobWorkerSnapshot) => void;
   onApplyEffect: (effect: SequencedWorkerEffect) => void;
   onDriveCounter?: (direction: "read" | "upload", procKey: string, bytes?: number) => void;
-  getPlaybackState: () => { active: boolean; buffering: boolean };
+  getPlaybackState: () => { buffering: boolean };
 }
 
 interface PendingRpc {
@@ -43,7 +43,6 @@ function emptySnapshot(): JobWorkerSnapshot {
     hasRunningTransfers: false,
     cleaningPaths: [],
     ownRclonePids: [],
-    deepCleanQueue: { idleOnly: false, tempDisk: false, items: [] },
     version: "",
     pid: 0,
     draining: false,
@@ -89,7 +88,7 @@ export class JobWorkerClient {
     const values = Object.values(nextJobs);
     const activeCount = values.filter((j) => j.status === "queued" || j.status === "running" || j.status === "paused").length;
     const hasActiveJobs = values.some(
-      (j) => !j.queueId && j.kind !== "subtitles" && (j.status === "queued" || j.status === "running" || j.status === "paused"),
+      (j) => j.kind !== "subtitles" && (j.status === "queued" || j.status === "running" || j.status === "paused"),
     );
     const hasRunningTransfers = values.some((j) => j.status === "running" && j.kind !== "subtitles");
     const cleaningPaths = values
@@ -180,8 +179,7 @@ export class JobWorkerClient {
     const expected = this.getExpectedVersion();
     if (!this.connectedVersion || this.connectedVersion === expected) return;
 
-    const busy = this.snapshot.activeCount > 0 ||
-      this.snapshot.deepCleanQueue.items.some((i) => i.state === "queued" || i.state === "running");
+    const busy = this.snapshot.activeCount > 0;
 
     if (!busy) {
       diagnosticLog("app", `[job-worker] Replacing idle worker v=${this.connectedVersion} with v=${expected}.`);
@@ -420,9 +418,9 @@ export class JobWorkerClient {
   }
 
   /** Pushes current playback/buffering state to the worker if connected. */
-  pushPlaybackState(active: boolean, buffering: boolean): void {
+  pushPlaybackState(buffering: boolean): void {
     if (!this.isConnected()) return;
-    void this.call("setPlaybackState", { active, buffering }).catch(() => {});
+    void this.call("setPlaybackState", { buffering }).catch(() => {});
   }
 
   /** Disconnects cleanly on app exit WITHOUT stopping the background worker. */
@@ -441,15 +439,5 @@ export class JobWorkerClient {
       }
     }
     this.dropSocket();
-  }
-
-  async getDeepCleanQueueState(): Promise<DeepCleanQueueState> {
-    if (!this.isConnected()) {
-      const attached = await this.connectExisting();
-      if (!attached) {
-        return this.snapshot.deepCleanQueue;
-      }
-    }
-    return this.call<DeepCleanQueueState>("getDeepCleanQueueState");
   }
 }

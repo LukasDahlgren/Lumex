@@ -1,6 +1,5 @@
 import type {
   CopyUrlRequest,
-  DeepCleanQueueState,
   DownloadQuality,
   ImportCloudRequest,
   LibraryRawItem,
@@ -27,7 +26,6 @@ export type JobWorkerEffect =
       scheduleProbe?: boolean;
       folderId?: string;
     }
-  | { type: "addMovieCopy"; copy: { path: string; size: number; modTime: string } }
   | {
       type: "cleanSwapCommit";
       original: string;
@@ -77,7 +75,6 @@ export interface JobWorkerSnapshot {
   hasRunningTransfers: boolean;
   cleaningPaths: string[];
   ownRclonePids: number[];
-  deepCleanQueue: DeepCleanQueueState;
   version: string;
   pid: number;
   draining: boolean;
@@ -93,26 +90,15 @@ export type WorkerRpcMethod =
   | "ping"
   | "getSnapshot"
   | "getLocalJobs"
-  | "getDeepCleanQueueState"
   | "enqueueCopyUrl"
   | "enqueueDownload"
   | "enqueueImportCloud"
   | "enqueueUploadFiles"
   | "enqueueCleanMovie"
-  | "enqueueDeepClean"
-  | "enqueueMovieCopy"
   | "setJobPaused"
   | "cancelJob"
   | "dismissJob"
-  | "cancelDeepClean"
-  | "retryDeepClean"
-  | "moveDeepClean"
-  | "setDeepCleanIdleOnly"
-  | "setMovieCopyTempDisk"
-  | "followDeepCleanRename"
-  | "dropDeepCleanMovie"
   | "triggerJobQueue"
-  | "startDeepCleanQueue"
   | "startCleanRecovery"
   | "setPlaybackState"
   | "ackEffects"
@@ -174,6 +160,5 @@ export interface EnqueueUploadFilesParams {
 export interface EnqueueCleanMovieParams {
   jobId: string;
   relPath: string;
-  deepClean?: boolean;
   request?: CleanRequestWire;
 }

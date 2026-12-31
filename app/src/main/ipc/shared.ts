@@ -4,7 +4,7 @@ import type { BrowserWindow } from "electron";
 import { VIDEO_EXTS } from "../config";
 import { deletePlayback } from "../cloud-sync";
 import { getFolders } from "../folders";
-import { dropDeepCleanMovie, getDeepCleanQueueState, getMergedJobs } from "../jobs";
+import { dropDeletedMovie, getMergedJobs } from "../jobs";
 import { nativeMacPlayerPath, usesNativeMacPlayer } from "../native-mac-player";
 import { isVideoItem } from "../store";
 import { nativeWindowsPlayer } from "../windows-player";
@@ -36,10 +36,10 @@ export function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-/** Local state that a deleted Drive movie leaves behind: watch progress and Deep Clean queue entries. */
+/** Local state that a deleted Drive movie leaves behind: watch progress and track reviews. */
 export function forgetDeletedDriveMovie(relPath: string): void {
   deletePlayback(relPath);
-  dropDeepCleanMovie(relPath);
+  dropDeletedMovie(relPath);
 }
 
 /** Like forgetDeletedDriveMovie, for any deleted file; only videos can carry that state. */
@@ -47,14 +47,12 @@ export function forgetDeletedDriveFile(relPath: string): void {
   if (isVideoItem(relPath)) forgetDeletedDriveMovie(relPath);
 }
 
-/** True while an upload, download, clean or Deep Clean could own a Lumex working file. */
+/** True while an upload, download or clean could own a Lumex working file. */
 export async function storageWorkBusy(): Promise<boolean> {
   const active = new Set(["queued", "running", "paused"]);
   const jobs = await getMergedJobs().catch(() => null);
   if (!jobs) return true;
-  if (Object.values(jobs).some((job) => active.has(job.status))) return true;
-  const queue = await getDeepCleanQueueState().catch(() => null);
-  return !queue || queue.items.some((item) => item.state === "running");
+  return Object.values(jobs).some((job) => active.has(job.status));
 }
 
 export function sanitizeRelPath(raw: unknown): string | null {

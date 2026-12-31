@@ -84,7 +84,7 @@ export function registerTracksIpcHandlers({ handleTrusted }: IpcContext): void {
     try {
       const health = await createMediaAiClient().health();
       // Subtitles that were saved while it was away can be read now.
-      if (health.ocrReady && isLabEnabled("deepCleanTools")) getTrackLibrary().convertSubtitles();
+      if (health.ocrReady && isLabEnabled("trackTools")) getTrackLibrary().convertSubtitles();
       return {
         url, source, online: true,
         device: health.whisperDevice, model: health.whisperModel,
@@ -105,10 +105,10 @@ export function registerTracksIpcHandlers({ handleTrusted }: IpcContext): void {
     getTrackLibrary().languagesChanged(before, after);
   }));
   handleTrusted("lumex:getTrackReview", (): TrackReviewState =>
-    !isLabEnabled("deepCleanTools") ? emptyTrackReview() : getTrackLibrary().state());
+    !isLabEnabled("trackTools") ? emptyTrackReview() : getTrackLibrary().state());
 
   handleTrusted("lumex:scanTracks", (_event, rawPath?: unknown): Promise<Result> => {
-    if (!isLabEnabled("deepCleanTools")) return Promise.resolve({ ok: false, error: labDisabledError("deepCleanTools") });
+    if (!isLabEnabled("trackTools")) return Promise.resolve({ ok: false, error: labDisabledError("trackTools") });
     return new Promise((resolve) => {
       // Answers once the scan has started; its progress is part of the review state.
       try {
@@ -125,38 +125,38 @@ export function registerTracksIpcHandlers({ handleTrusted }: IpcContext): void {
     });
   });
   handleTrusted("lumex:cancelTrackScan", (): Result =>
-    !isLabEnabled("deepCleanTools") ? { ok: false, error: labDisabledError("deepCleanTools") } : attempt(() => getTrackLibrary().cancel()));
+    !isLabEnabled("trackTools") ? { ok: false, error: labDisabledError("trackTools") } : attempt(() => getTrackLibrary().cancel()));
 
   // The renderer names a track and a clip number, never a file.
   handleTrusted("lumex:getTrackSnippet", (_event, id: unknown, type: unknown, ordinal: unknown, index: unknown): Uint8Array | null =>
-    !isLabEnabled("deepCleanTools") ? null
+    !isLabEnabled("trackTools") ? null
       : isId(id) && isType(type) && isIndex(ordinal) && isIndex(index) ? getTrackReviews().snippet(id, type, ordinal, index) ?? null : null);
 
   handleTrusted("lumex:decideTrack", (_event, id: unknown, type: unknown, ordinal: unknown, decision: unknown): Result => {
-    if (!isLabEnabled("deepCleanTools")) return { ok: false, error: labDisabledError("deepCleanTools") };
+    if (!isLabEnabled("trackTools")) return { ok: false, error: labDisabledError("trackTools") };
     return isId(id) && isType(type) && isIndex(ordinal) && isDecision(decision) && getTrackReviews().decide(id, type, ordinal, decision)
       ? { ok: true } : { ok: false, error: "This track is no longer in review." };
   });
   handleTrusted("lumex:decideSubtitle", (_event, id: unknown, decision: unknown): Result => {
-    if (!isLabEnabled("deepCleanTools")) return { ok: false, error: labDisabledError("deepCleanTools") };
+    if (!isLabEnabled("trackTools")) return { ok: false, error: labDisabledError("trackTools") };
     return attempt(() => {
       if (!isId(id) || !isDecision(decision) || !decision) throw new Error("These subtitles are no longer in review.");
       getTrackLibrary().decideSubtitle(id, decision);
     });
   });
   handleTrusted("lumex:dismissTrackReview", (_event, id: unknown): Result => {
-    if (!isLabEnabled("deepCleanTools")) return { ok: false, error: labDisabledError("deepCleanTools") };
+    if (!isLabEnabled("trackTools")) return { ok: false, error: labDisabledError("trackTools") };
     return isId(id) && getTrackReviews().dismiss(id) ? { ok: true } : { ok: false, error: "This review no longer exists." };
   });
   handleTrusted("lumex:applyTrackReview", (_event, id: unknown): Result => {
-    if (!isLabEnabled("deepCleanTools")) return { ok: false, error: labDisabledError("deepCleanTools") };
+    if (!isLabEnabled("trackTools")) return { ok: false, error: labDisabledError("trackTools") };
     return attempt(() => {
       if (!isId(id)) throw new Error("This review no longer exists.");
       getTrackLibrary().apply(id);
     });
   });
   handleTrusted("lumex:cleanReadyTracks", (_event, rawPath?: unknown): Result & { queued: number } => {
-    if (!isLabEnabled("deepCleanTools")) return { ok: false, error: labDisabledError("deepCleanTools"), queued: 0 };
+    if (!isLabEnabled("trackTools")) return { ok: false, error: labDisabledError("trackTools"), queued: 0 };
     let queued = 0;
     return { ...attempt(() => { queued = getTrackLibrary().cleanReady(optionalPath(rawPath)); }), queued };
   });

@@ -117,18 +117,14 @@ export function detectExistingLabsFeatures(dataDir = getDataDir()): LabsFeatureK
     detected.push("cloudSync");
   }
 
-  // 4. Deep Clean & Track Tools
-  const deepCleanQueue = readJsonFile<{ items?: unknown; idleOnly?: boolean }>(path.join(dataDir, "deep-clean-queue.json"));
+  // 4. Track Tools
   const trackReview = readJsonFile<{ items?: unknown; review?: unknown }>(path.join(dataDir, "track-review.json"));
-  const dlnaSettings = readJsonFile<{ deepCleanedOnly?: boolean }>(path.join(dataDir, "dlna-settings.json"));
   if (
-    hasNonEmptyArray(deepCleanQueue?.items) ||
     hasNonEmptyArray(trackReview?.items) ||
     hasNonEmptyObject(trackReview?.items) ||
-    hasNonEmptyArray(trackReview?.review) ||
-    Boolean(dlnaSettings?.deepCleanedOnly)
+    hasNonEmptyArray(trackReview?.review)
   ) {
-    detected.push("deepCleanTools");
+    detected.push("trackTools");
   }
 
   // 5. Public Web Share Gateway
@@ -199,7 +195,7 @@ function loadState(): LabsState {
   const parsed = readJsonFile<Partial<LabsSettingsFile>>(filePath);
   if (parsed && typeof parsed === "object" && parsed.features && typeof parsed.features === "object") {
     const migrated = Array.isArray(parsed.migrated)
-      ? parsed.migrated.filter(isLabsFeatureKey)
+      ? (parsed.migrated as string[]).map((key) => key === "deepCleanTools" ? "trackTools" : key).filter(isLabsFeatureKey)
       : [];
     cachedState = {
       features: normalizeLabsSettings(parsed.features),

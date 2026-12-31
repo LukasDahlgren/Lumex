@@ -71,17 +71,17 @@ Open cross-platform checks live in [platform verification](platform-verification
 From `app/` (after `npm run build:ts`, and `npm run build:win-sandbox -- -WithTest` + `npm run build:win-ffmpeg` on Windows):
 
 ```sh
-# Native Deep Clean (add LUMEX_TEST_VIDEOTOOLBOX=1 on Apple Silicon for hardware encode)
-LUMEX_REQUIRE_NATIVE_DEEP_CLEAN=1 node --test --test-name-pattern="Deep Clean|buildRemuxArgs" tests/process-isolation.cjs
+# Converted downloads (add LUMEX_TEST_VIDEOTOOLBOX=1 on Apple Silicon for hardware encode)
+node --test --test-name-pattern="converted download|buildRemuxArgs" tests/process-isolation.cjs
 
 # Native strict remux & macOS resource limits
 LUMEX_REQUIRE_NATIVE_REMUX=1 node --test --test-name-pattern="strict remux retains|macOS remux worker" tests/process-isolation.cjs
 
-# Native encrypted-remote ingest & on-demand Deep Clean
-LUMEX_REQUIRE_NATIVE_REMUX=1 node --test --test-name-pattern="Native ingest and on-demand Deep Clean" tests/rclone-rc-auth.cjs
+# Native encrypted-remote ingest & on-demand Clean
+LUMEX_REQUIRE_NATIVE_REMUX=1 node --test --test-name-pattern="Native ingest and on-demand Clean" tests/rclone-rc-auth.cjs
 ```
 
-On Windows PowerShell, set the env vars with `$env:LUMEX_REQUIRE_NATIVE_DEEP_CLEAN = "1"` / `$env:LUMEX_REQUIRE_NATIVE_REMUX = "1"`. AppContainer tests that launch `LumexPlayer.exe` or `hevc_nvenc` (`tests/gpu-encode.cjs`) must run from a normal interactive desktop (`WinSta0\Default`).
+On Windows PowerShell, set the env var with `$env:LUMEX_REQUIRE_NATIVE_REMUX = "1"`. AppContainer tests that launch `LumexPlayer.exe` or `hevc_nvenc` (`tests/gpu-encode.cjs`) must run from a normal interactive desktop (`WinSta0\Default`).
 
 ### Windows NVDEC test on the RTX 3070
 

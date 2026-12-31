@@ -32,7 +32,6 @@ export interface SyncedTransferJobPayload {
   startedAt?: number;
   sourceBytes?: number;
   savedBytes?: number;
-  queueId?: string;
   stats?: JobStats;
   conversion?: { fraction: number; eta: number | null; updatedAt: number };
 }
@@ -192,7 +191,6 @@ export function sanitizeJobForSync(job: TransferJob): SyncedTransferJobPayload |
   const savedBytes = finiteNonNeg(job.savedBytes);
   const stats = sanitizeStats(job.stats);
   const conversion = sanitizeConversion(job.conversion);
-  const queueId = typeof job.queueId === "string" && VALID_ID_RE.test(job.queueId) ? job.queueId : undefined;
 
   return {
     id: job.id,
@@ -204,7 +202,6 @@ export function sanitizeJobForSync(job: TransferJob): SyncedTransferJobPayload |
     ...(startedAt !== undefined ? { startedAt } : {}),
     ...(sourceBytes !== undefined ? { sourceBytes: Math.floor(sourceBytes) } : {}),
     ...(savedBytes !== undefined ? { savedBytes: Math.floor(savedBytes) } : {}),
-    ...(queueId ? { queueId } : {}),
     ...(stats ? { stats } : {}),
     ...(conversion ? { conversion } : {}),
   };
@@ -297,7 +294,6 @@ export function getRemoteSyncedJobs(now = nowMs()): Record<string, TransferJob> 
       ...(entry.job.savedBytes !== undefined ? { savedBytes: entry.job.savedBytes } : {}),
       ...(entry.job.stats ? { stats: { ...entry.job.stats } } : {}),
       ...(entry.job.conversion ? { conversion: { ...entry.job.conversion } } : {}),
-      ...(entry.job.queueId ? { queueId: entry.job.queueId } : {}),
       remote: true,
       deviceId: entry.deviceId,
       deviceName: entry.deviceName,

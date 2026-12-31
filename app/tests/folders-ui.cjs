@@ -27,8 +27,7 @@ movies[2].meta.sanitized = { version: 1, mode: "reencode", cleanedAt: "2026-11-2
 const folderResult = (id) => ({ ok: true, id, folders });
 let testJobs = {};
 let testPlayback = [];
-let testDeepCleanQueue = { items: [], idleOnly: false };
-let testDlnaSettings = { name: "Fixture TV", deepCleanedOnly: false };
+let testDlnaSettings = { name: "Fixture TV", cleanedOnly: false };
 let testCacheLimit = process.platform === "darwin" ? 0 : 10;
 let copiedText = "";
 let playbackRequests = 0;
@@ -61,7 +60,7 @@ const methods = {
     },
   } : null,
   getImdbRating: (titleId) => titleId === "tt1160419" ? 8.0 : null,
-  getJobs: () => testJobs, getDeepCleanQueue: () => testDeepCleanQueue, getActivePlayback: () => testPlayback, getSpace: () => testSpace,
+  getJobs: () => testJobs, getActivePlayback: () => testPlayback, getSpace: () => testSpace,
   listStorage: () => ({ ok: true, entries: storageEntries }),
   deleteStorage: (paths, permanent) => {
     storageDeleteRequests.push([paths, permanent]);
@@ -218,10 +217,10 @@ app.whenReady().then(async () => {
       c: { id: "c", status: "running", canPause: true, kind: "upload", localPath: "C:/Movies/Dune.2021.mkv", filename: "Dune.2021.mkv", log: "",
         stats: { bytes: 1.9 * gb, totalBytes: 3.1 * gb, percentage: 62, speed: 48 * 1024 ** 2, eta: 190, exact: true } },
     };
-    testDeepCleanQueue = { idleOnly: false, items: [
-      { id: "dc1", path: "Heat.1995.mkv", state: "failed", error: "ffmpeg exited with code 1." },
-      { id: "dc2", path: "Oppenheimer.2023.mkv", state: "queued" },
-    ] };
+    Object.assign(testJobs, {
+      d: { id: "d", status: "error", kind: "upload", localPath: "C:/Movies/Heat.1995.mkv", filename: "Heat.1995.mkv", log: "ffmpeg exited with code 1." },
+      e: { id: "e", status: "queued", kind: "upload", localPath: "C:/Movies/Oppenheimer.2023.mkv", filename: "Oppenheimer.2023.mkv", sourceBytes: 6 * gb, log: "" },
+    });
     await run("window.testPollJobs()");
     await until("!document.getElementById('sidebarJobs').hidden");
     assert.match(await run("document.querySelector('#sidebarJobCard .sidebar-job-name').textContent"), /Dune/, "The running job is selected first");
@@ -279,14 +278,13 @@ app.whenReady().then(async () => {
     assert.equal(await run("document.querySelector('#sidebarJobRows [data-sj-select=\"job:s\"] .sidebar-job-row-status').textContent"), "Import · ~59m left");
     delete testJobs.s;
     assert.equal(await run("(() => { const rows = document.getElementById('sidebarJobRows'); return rows.scrollHeight > rows.clientHeight && rows.clientHeight < 100; })()"), true, "Rows past three scroll");
-    await click("#sidebarJobRows [data-sj-select='dc:dc1']");
+    await click("#sidebarJobRows [data-sj-select='job:d']");
     assert.match(await run("document.querySelector('#sidebarJobCard .sidebar-job-name').textContent"), /Heat/);
-    assert.match(await run("document.getElementById('sidebarJobCard').textContent"), /original movie is unchanged/);
-    assert.deepEqual(await run("Array.from(document.querySelectorAll('#sidebarJobCard [data-sj-action]'), b => b.dataset.sjAction)"), ["retry", "remove"]);
+    assert.match(await run("document.getElementById('sidebarJobCard').textContent"), /ffmpeg exited with code 1/);
+    assert.deepEqual(await run("Array.from(document.querySelectorAll('#sidebarJobCard [data-sj-action]'), b => b.dataset.sjAction)"), ["remove"]);
     await run("window.testPollJobs()");
     assert.match(await run("document.querySelector('#sidebarJobCard .sidebar-job-name').textContent"), /Heat/, "A picked job stays selected across polls");
     testJobs = {};
-    testDeepCleanQueue = { items: [], idleOnly: false };
     await run("window.testPollJobs()");
     assert.equal(await run("document.getElementById('sidebarJobs').hidden"), true);
     assert.equal(await run("document.querySelector('[data-folder-id=\"\"] .sidebar-item-label').textContent"), "Home");
@@ -523,11 +521,6 @@ app.whenReady().then(async () => {
       await click(`#${toggle}`);
       assert.equal(await run(`document.getElementById('${toggle}').getAttribute('aria-expanded')`), "true");
       assert.equal(await run(`document.getElementById('${prefix}RemuxCheck')`), null);
-      assert.equal(await run(`document.getElementById('${prefix}DeepCleanCheck').checked`), false);
-      await click(`#${prefix}DeepCleanCheck`);
-      assert.equal(await run(`document.getElementById('${prefix}DeepCleanCheck').checked`), true);
-      await click(`#${prefix}DeepCleanCheck`);
-      assert.equal(await run(`document.getElementById('${prefix}DeepCleanCheck').checked`), false);
     }
     await selectAddMode("url");
     assert.equal(await run("document.getElementById('transferOptions').inert"), false, "open transfer options are interactive");
@@ -813,30 +806,24 @@ app.whenReady().then(async () => {
     await click("#moviePageBack");
     await pageAction("edit");
     await click("#editCleanBtn");
-    assert.equal(await run("document.querySelector('[data-clean-deep]').checked"), false);
     await click("[data-clean-cancel]");
     await until("!document.querySelector('.movie-clean-dialog')");
     assert.deepEqual(cleanRequests, []);
     await pageAction("edit");
     await click("#editCleanBtn");
-    await click("[data-clean-deep]");
     await click("[data-clean-confirm]");
     await until("!document.querySelector('.movie-clean-dialog')");
-    assert.deepEqual(cleanRequests, [["Arrival.2016.mkv", true]]);
+    assert.deepEqual(cleanRequests, [["Arrival.2016.mkv"]]);
     await pageAction("details", ".movie-card[data-idx='1']");
     await click('.movie-page-file-details [data-page-action="edit"]');
-    await click("#editCleanBtn");
-    assert.equal(await run("document.querySelector('[data-clean-deep]:checked:disabled') !== null"), true);
-    await click("[data-clean-confirm]");
-    await until("!document.querySelector('.movie-clean-dialog')");
-    assert.deepEqual(cleanRequests.at(-1), ["Dune.2021.mkv", true]);
+    assert.equal(await run("document.getElementById('editCleanBtn').hidden"), true, "a Cleaned movie is not cleaned again");
     await click("#closeEditModalBtn");
     await click("#moviePageBack");
     await pageAction("edit", ".movie-card[data-idx='2']");
     assert.equal(await run("document.getElementById('editCleanBtn').hidden"), true);
     await click("#closeEditModalBtn");
     await pageAction("details", ".movie-card[data-idx='2']");
-    assert.match(await run("document.querySelector('.movie-page-file-details').textContent"), /Deep Cleaned/);
+    assert.match(await run("document.querySelector('.movie-page-file-details').textContent"), /Cleaned/);
     await click("#moviePageBack");
     await pageAction("edit");
     assert.equal(await run("document.getElementById('editModalBackdrop').classList.contains('open')"), true);
@@ -994,18 +981,18 @@ app.whenReady().then(async () => {
     // Exercise the real Settings form while IPC remains confined to test data.
     await click("#settingsBtn");
     await until("document.getElementById('settingsDialog').open");
-    await click("#dlnaDeepCleanedOnlyCheck");
-    for (let i = 0; i < 50 && !testDlnaSettings.deepCleanedOnly; i++) await new Promise((resolve) => setTimeout(resolve, 20));
-    assert.equal(testDlnaSettings.deepCleanedOnly, true, "a switch saves at once");
+    await click("#dlnaCleanedOnlyCheck");
+    for (let i = 0; i < 50 && !testDlnaSettings.cleanedOnly; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(testDlnaSettings.cleanedOnly, true, "a switch saves at once");
     await click("#settingsCloseBtn");
     await until("!document.getElementById('settingsDialog').open");
     await click("#settingsBtn");
     await until("document.getElementById('settingsDialog').open");
-    assert.equal(await run("document.getElementById('dlnaDeepCleanedOnlyCheck').checked"), true);
+    assert.equal(await run("document.getElementById('dlnaCleanedOnlyCheck').checked"), true);
     await click("#settingsCloseBtn");
-    win.webContents.send("test:dlna-state", { status: "running", name: "Fixture TV", mode: "deep-cleaned-only" });
+    win.webContents.send("test:dlna-state", { status: "running", name: "Fixture TV", mode: "cleaned-only" });
     await until("document.getElementById('sharingDlnaToggleBtn').classList.contains('is-running')");
-    assert.match(await run("document.getElementById('sharingDlnaToggleBtn').title"), /Deep Cleaned only/);
+    assert.match(await run("document.getElementById('sharingDlnaToggleBtn').title"), /Cleaned only/);
     win.webContents.send("test:dlna-state", { status: "stopped" });
     await until("!document.getElementById('sharingDlnaToggleBtn').classList.contains('is-running')");
 

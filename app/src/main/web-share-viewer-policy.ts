@@ -7,7 +7,7 @@
  * - Session context: the gateway-to-host BrowserSessionContext, validated and failing closed.
  * - Capabilities: WEB_SHARE_PERMISSIONS by role. "viewer" is the only role.
  */
-import { MOVIE_COPY_KINDS, type CopyUrlRequest, type MovieCopyKind } from "../shared/types";
+import type { CopyUrlRequest } from "../shared/types";
 import {
   WEB_SHARE_PERMISSIONS,
   WEB_SHARE_PROFILE_ID,
@@ -55,7 +55,7 @@ export function validateViewerSession(raw: unknown, nowMs: number): BrowserSessi
 
 export type ViewerRouteKind =
   | "page" | "asset" | "session" | "library" | "movie" | "poster" | "art"
-  | "lease" | "favorite" | "watchlist" | "tracks" | "prefetch" | "copyUrl" | "stream" | "media" | "file" | "hls" | "subs" | "download";
+  | "lease" | "favorite" | "watchlist" | "tracks" | "prefetch" | "copyUrl" | "stream" | "media" | "file" | "hls" | "subs";
 
 export interface ViewerRoute {
   kind: ViewerRouteKind;
@@ -72,8 +72,6 @@ export interface ViewerRoute {
   /** Path below /assets/ for kind "asset". */
   asset?: string;
   artKind?: string;
-  /** Smaller copy to save, for kind "download". */
-  copy?: MovieCopyKind;
   /** Path below /hls/:movieId/ for kind "hls". */
   hlsPath?: string;
   trackId?: string;
@@ -273,13 +271,7 @@ export function matchViewerRoute(method: string, rawUrl: string, opts: ViewerRou
     if (path === "/api/watchlist") return route("watchlist", "editWatchlist", NO_QUERY);
     return deny();
   }
-  // Smaller copies, for saving on a phone. No stream token: a download outlives a playback lease.
-  const download = /^\/api\/download\/([^/]+)\/([^/]+)$/.exec(path);
-  if (download) {
-    const copy = MOVIE_COPY_KINDS.find((kind) => kind === download[2]);
-    return copy && MOVIE_ID_RE.test(download[1]) ? route("download", "play", NO_QUERY, { movieId: download[1], copy }) : deny();
-  }
-  if (method === "HEAD") return deny(); // HEAD exists only for original media bytes and downloads
+  if (method === "HEAD") return deny(); // HEAD exists only for original media bytes
 
   if (path === "/") return route("page", null, NO_QUERY, { page: "app" });
   if (path === "/player") return route("page", null, PLAYER_PAGE_RULES, { page: "player" });
@@ -346,7 +338,7 @@ export function checkViewerRequestShape(route: ViewerRoute, headers: HeaderBag):
   const range = one("range");
   if (range === null) return { ok: false, status: 400 };
   if (range !== undefined) {
-    if (route.kind !== "media" && route.kind !== "file" && route.kind !== "download") return { ok: false, status: 400 };
+    if (route.kind !== "media" && route.kind !== "file") return { ok: false, status: 400 };
     if (!/^bytes=(?:\d{1,15}-\d{0,15}|-\d{1,15})$/.test(range.trim())) return { ok: false, status: 400 };
   }
   return { ok: true };
@@ -389,8 +381,8 @@ export function parseViewerListBody(body: unknown): { movieId: string; on: boole
   return { movieId: b.movieId, on: b.on };
 }
 
-const COPY_URL_BODY_KEYS = new Set(["url", "filename", "dest", "cookie", "deepClean", "copies", "folderId"]);
-const COPY_KIND_SET = new Set<string>(MOVIE_COPY_KINDS);
+/** Older apps and gateways still send `deepClean` and `copies`. They are accepted and ignored. */
+const COPY_URL_BODY_KEYS = new Set(["url", "filename", "dest", "cookie", "folderId", "deepClean", "copies"]);
 
 /** Validated POST /api/copy-url body from another Lumex desktop app. */
 export function parseViewerCopyUrlBody(body: unknown): CopyUrlRequest | null {
@@ -418,19 +410,6 @@ export function parseViewerCopyUrlBody(body: unknown): CopyUrlRequest | null {
     if (typeof b.cookie !== "string" || b.cookie.length > 4096 || /[\0\r\n]/.test(b.cookie)) return null;
     const cookie = b.cookie.trim();
     if (cookie) out.cookie = cookie;
-  }
-  if (b.deepClean !== undefined) {
-    if (typeof b.deepClean !== "boolean") return null;
-    out.deepClean = b.deepClean;
-  }
-  if (b.copies !== undefined) {
-    if (!Array.isArray(b.copies) || b.copies.length > COPY_KIND_SET.size) return null;
-    const seen = new Set<MovieCopyKind>();
-    for (const kind of b.copies) {
-      if (typeof kind !== "string" || !COPY_KIND_SET.has(kind) || seen.has(kind as MovieCopyKind)) return null;
-      seen.add(kind as MovieCopyKind);
-    }
-    if (seen.size) out.copies = [...seen];
   }
   if (b.folderId !== undefined) {
     if (typeof b.folderId !== "string" || b.folderId.length > 128 || b.folderId.includes("\0")) return null;

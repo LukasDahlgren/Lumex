@@ -13,28 +13,18 @@ import type {
 } from "../../shared/types";
 import { parseDownloadQuality } from "../download-quality";
 import { getDriveActivity } from "../drive-activity";
-import { isLabEnabled, labDisabledError } from "../labs";
 import {
-  cancelDeepClean,
   cancelJob,
   dismissJob,
   enqueueCleanMovieJob,
   enqueueCopyUrlJob,
-  enqueueDeepClean,
   enqueueDownloadJob,
   enqueueImportCloudJobs,
-  enqueueMovieCopy,
   enqueueUploadFilesJobs,
-  getDeepCleanQueueState,
   getMergedJobs,
   getPendingCleanSwapPaths,
-  moveDeepClean,
-  retryDeepClean,
-  setDeepCleanIdleOnly,
-  setMovieCopyTempDisk,
   setJobPaused,
 } from "../jobs";
-import { getMovieCopies, isMovieCopyKind, MOVIE_COPY_LABELS, parseMovieCopyKinds, type StoredMovieCopy } from "../movie-copies";
 import { getActivePlayback } from "../player";
 import { copyUrlOnRemoteHost } from "../remote-host";
 import {
@@ -217,8 +207,6 @@ export function registerTransfersIpcHandlers(ctx: IpcContext): void {
           filename,
           dest,
           cookie,
-          deepClean: isLabEnabled("deepCleanTools") && Boolean(req.deepClean),
-          copies: parseMovieCopyKinds(req.copies),
           folderId,
         };
         if (req.onRemoteHost === true) {
@@ -242,15 +230,9 @@ export function registerTransfersIpcHandlers(ctx: IpcContext): void {
         // The remote path comes from the library, never from the renderer.
         const item = getLibrarySnapshot().files.find((entry) => entry.Path === cleanPath);
         if (!item) return { ok: false, error: "Movie not found in cloud storage" };
-        let copy: StoredMovieCopy | undefined;
-        if (optionsRaw && typeof optionsRaw === "object" && "copy" in optionsRaw) {
-          copy = getMovieCopies(cleanPath).find((entry) => entry.kind === optionsRaw.copy);
-          if (!copy) return { ok: false, error: "That copy is no longer available. Refresh the library." };
-        }
-        const quality = copy ? undefined : parseDownloadQuality(optionsRaw);
+        const quality = parseDownloadQuality(optionsRaw);
         const source = path.posix.parse(item.Path);
-        const name = copy ? `${source.name} (${MOVIE_COPY_LABELS[copy.kind]}).mp4`
-          : quality
+        const name = quality
           ? `${source.name} (${quality.resolution === "1080p" ? "1080p max, " : ""}${quality.videoKbps / 1000} Mbps).mkv`
           : source.base;
         const ext = path.posix.extname(name).replace(/^./, "");
@@ -272,8 +254,7 @@ export function registerTransfersIpcHandlers(ctx: IpcContext): void {
         if (quality && path.extname(result.filePath).toLowerCase() !== ".mkv") {
           return { ok: false, error: "Save the converted movie as an .mkv file." };
         }
-        const jobId = copy ? enqueueDownloadJob(copy.path, result.filePath, copy.size, undefined, cleanPath)
-          : enqueueDownloadJob(cleanPath, result.filePath, item.Size, quality);
+        const jobId = enqueueDownloadJob(cleanPath, result.filePath, item.Size, quality);
         return { ok: true, jobId };
       } catch (err) {
         return { ok: false, error: errorMessage(err) };
@@ -281,31 +262,9 @@ export function registerTransfersIpcHandlers(ctx: IpcContext): void {
     },
   );
 
-  /** A cloud movie in the library, for requests about its smaller copies. */
-  const cloudMovie = (relPath: unknown): string | null => {
-    const cleanPath = typeof relPath === "string" ? sanitizeRelPath(relPath) : null;
-    return cleanPath && !getLocalLibraryEntry(cleanPath) &&
-      getLibrarySnapshot().files.some((entry) => entry.Path === cleanPath) ? cleanPath : null;
-  };
-
-  handleTrusted("lumex:makeMovieCopy", (_event, relPath: unknown, kind: unknown): { ok: boolean; error?: string } => {
-    const cleanPath = cloudMovie(relPath);
-    if (!cleanPath) return { ok: false, error: "Movie not found in cloud storage" };
-    if (!isMovieCopyKind(kind)) return { ok: false, error: "Unknown copy size" };
-    return enqueueMovieCopy(cleanPath, kind);
-  });
-
-  handleTrusted("lumex:deleteMovieCopy", async (_event, relPath: unknown, kind: unknown): Promise<{ ok: boolean; error?: string }> => {
-    const cleanPath = cloudMovie(relPath);
-    const copy = cleanPath ? getMovieCopies(cleanPath).find((entry) => entry.kind === kind) : undefined;
-    if (!copy) return { ok: true };
-    const res = await deleteRemoteMovie(copy.path);
-    return { ok: res.ok, ...(res.error ? { error: res.error } : {}) };
-  });
-
   handleTrusted(
     "lumex:cleanMovie",
-    async (_event, relPath: string, deepClean?: boolean): Promise<{ ok: boolean; jobId?: string; queued?: boolean; error?: string }> => {
+    async (_event, relPath: string): Promise<{ ok: boolean; jobId?: string; error?: string }> => {
       try {
         const cleanPath = sanitizeRelPath(relPath);
         if (!cleanPath) {
@@ -314,52 +273,13 @@ export function registerTransfersIpcHandlers(ctx: IpcContext): void {
         if (getLocalLibraryEntry(cleanPath)) {
           return { ok: false, error: "Local files do not need cloud cleaning" };
         }
-        // Deep Clean is always a background step in its own persistent queue.
-        if (deepClean) {
-          if (!isLabEnabled("deepCleanTools")) {
-            return { ok: false, error: labDisabledError("deepCleanTools") };
-          }
-          const queued = enqueueDeepClean(cleanPath);
-          return queued.ok ? { ok: true, queued: true } : { ok: false, error: queued.error };
-        }
-        const jobId = enqueueCleanMovieJob(cleanPath, false);
+        const jobId = enqueueCleanMovieJob(cleanPath);
         return { ok: true, jobId };
       } catch (err) {
         return { ok: false, error: errorMessage(err) };
       }
     },
   );
-
-  handleTrusted("lumex:getDeepCleanQueue", async () => {
-    if (!isLabEnabled("deepCleanTools")) {
-      return { idleOnly: false, tempDisk: false, items: [] };
-    }
-    return getDeepCleanQueueState();
-  });
-  handleTrusted("lumex:cancelDeepClean", async (_event, id: unknown) => {
-    if (!isLabEnabled("deepCleanTools")) return { ok: false, error: labDisabledError("deepCleanTools") };
-    return typeof id === "string" ? cancelDeepClean(id) : { ok: false, error: "Invalid Deep Clean id" };
-  });
-  handleTrusted("lumex:retryDeepClean", (_event, id: unknown) => {
-    if (!isLabEnabled("deepCleanTools")) return { ok: false, error: labDisabledError("deepCleanTools") };
-    return typeof id === "string" ? retryDeepClean(id) : { ok: false, error: "Invalid Deep Clean id" };
-  });
-  handleTrusted("lumex:moveDeepClean", (_event, id: unknown, direction: unknown) => {
-    if (!isLabEnabled("deepCleanTools")) return { ok: false, error: labDisabledError("deepCleanTools") };
-    return typeof id === "string" && (direction === "up" || direction === "down" || direction === "top")
-      ? moveDeepClean(id, direction) : { ok: false, error: "Invalid Deep Clean move" };
-  });
-  handleTrusted("lumex:setDeepCleanIdleOnly", (_event, idleOnly: unknown) => {
-    if (!isLabEnabled("deepCleanTools")) return { ok: false, error: labDisabledError("deepCleanTools") };
-    if (typeof idleOnly !== "boolean") return { ok: false, error: "Invalid setting" };
-    setDeepCleanIdleOnly(idleOnly);
-    return { ok: true };
-  });
-  handleTrusted("lumex:setMovieCopyTempDisk", (_event, tempDisk: unknown) => {
-    if (typeof tempDisk !== "boolean") return { ok: false, error: "Invalid setting" };
-    setMovieCopyTempDisk(tempDisk);
-    return { ok: true };
-  });
 
   handleTrusted(
     "lumex:uploadFiles",
@@ -385,8 +305,6 @@ export function registerTransfersIpcHandlers(ctx: IpcContext): void {
           paths: rawPaths,
           dest,
           move: Boolean(req?.move),
-          deepClean: isLabEnabled("deepCleanTools") && Boolean(req?.deepClean),
-          copies: parseMovieCopyKinds(req?.copies),
           folderId,
         });
         if (jobIds.length === 0) {
@@ -458,8 +376,6 @@ export function registerTransfersIpcHandlers(ctx: IpcContext): void {
           paths: rawPaths,
           dest,
           removeSource: Boolean(req?.removeSource),
-          deepClean: isLabEnabled("deepCleanTools") && Boolean(req?.deepClean),
-          copies: parseMovieCopyKinds(req?.copies),
           folderId,
         });
         if (jobIds.length === 0) {

@@ -288,11 +288,11 @@ function transferPercent(job: TransferJob): number | undefined {
   return undefined;
 }
 
-/** Active user-facing transfers for the menu bar panel (running, paused, queued; excludes Deep Clean queue). */
+/** Active user-facing transfers for the menu bar panel (running, paused, queued). */
 export function buildPanelTransfers(jobs: Record<string, TransferJob>): SharingPanelTransfer[] {
   const active: Array<{ item: SharingPanelTransfer; startedAt: number }> = [];
   for (const [id, job] of Object.entries(jobs || {})) {
-    if (!job || job.queueId) continue;
+    if (!job) continue;
     if (job.status !== "running" && job.status !== "paused" && job.status !== "queued") continue;
     const percent = transferPercent(job);
     const speed = job.status === "running"

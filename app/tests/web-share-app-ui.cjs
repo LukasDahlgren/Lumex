@@ -114,7 +114,7 @@ test("home page uses the desktop layout: a sidebar beside a raised pane", () => 
   assert.doesNotMatch(APP_HTML, /class="topbar/);
   for (const id of [
     "searchInput", "sidebarNav", "sidebarBackBtn", "sidebarOpenBtn", "sidebarCloseBtn", "sidebarScrim", "screenChip", "menuBtn",
-    "modeLink", "disconnectBtn", "settingsBtn", "pageTitle", "home", "moviePage", "moviePageContent", "screenDialog", "downloadDialog", "toast",
+    "modeLink", "disconnectBtn", "settingsBtn", "pageTitle", "home", "moviePage", "moviePageContent", "screenDialog", "toast",
   ]) {
     assert.match(APP_HTML, new RegExp(`id="${id}"`), id);
   }

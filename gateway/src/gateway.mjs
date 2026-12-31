@@ -42,8 +42,8 @@ const COOKIE_VALUE_RE = /^[A-Za-z0-9._-]{1,256}$/;
 const MOVIE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const TRACK_ID_RE = /^[A-Za-z0-9_-]{1,32}$/; // track ids in app/src/main/web-share-viewer-policy.ts
 const COPY_URL_MAX_BODY_BYTES = 16 * 1024;
-const COPY_URL_KEYS = new Set(["url", "filename", "dest", "cookie", "deepClean", "copies", "folderId"]);
-const COPY_KINDS = new Set(["1080p", "4k"]);
+// Older apps still send `deepClean` and `copies`. They are accepted and dropped.
+const COPY_URL_KEYS = new Set(["url", "filename", "dest", "cookie", "folderId", "deepClean", "copies"]);
 
 function cookie(name, value, maxAgeSec) {
   const parts = [`${name}=${value}`, "Path=/", "Secure", "HttpOnly", "SameSite=Strict"];
@@ -185,19 +185,6 @@ function parseCopyUrlJson(buf) {
     if (typeof value.cookie !== "string" || value.cookie.length > 4096 || /[\0\r\n]/.test(value.cookie)) return null;
     const cookieVal = value.cookie.trim();
     if (cookieVal) out.cookie = cookieVal;
-  }
-  if (value.deepClean !== undefined) {
-    if (typeof value.deepClean !== "boolean") return null;
-    out.deepClean = value.deepClean;
-  }
-  if (value.copies !== undefined) {
-    if (!Array.isArray(value.copies) || value.copies.length > COPY_KINDS.size) return null;
-    const seen = new Set();
-    for (const kind of value.copies) {
-      if (typeof kind !== "string" || !COPY_KINDS.has(kind) || seen.has(kind)) return null;
-      seen.add(kind);
-    }
-    if (seen.size) out.copies = [...seen];
   }
   if (value.folderId !== undefined) {
     if (typeof value.folderId !== "string" || value.folderId.length > 128 || value.folderId.includes("\0")) return null;

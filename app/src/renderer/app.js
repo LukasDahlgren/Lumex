@@ -408,8 +408,7 @@ async function pollDriveActivity() {
 }
 
 function canCleanCloudMovie(movie) {
-  return !isLocalMovie(movie) && !isMovieMissing(movie) &&
-    !(isMovieCleaned(movie) && movie.meta.sanitized.mode === "reencode");
+  return !isLocalMovie(movie) && !isMovieMissing(movie) && !isMovieCleaned(movie);
 }
 
 function renderBadges(m) {
@@ -421,10 +420,7 @@ function renderBadges(m) {
     badges.push({ text: "Archived", cls: "archived" });
   }
   if (isMovieCleaned(m)) {
-    const deep = m?.meta?.sanitized?.mode === "reencode";
-    badges.push(deep
-      ? { text: "Deep Cleaned", cls: "cleaned", title: "Re-encoded locally for maximum safety" }
-      : { text: "Cleaned", cls: "cleaned", title: "Container cleaned for TV/DLNA" });
+    badges.push({ text: "Cleaned", cls: "cleaned", title: "Container cleaned for TV/DLNA" });
   }
   if (isImax(m)) {
     badges.push({ text: "IMAX", cls: "" });
@@ -1170,40 +1166,29 @@ function openCleanConfirmModal(movie) {
   dialog.className = "movie-clean-dialog";
   dialog.setAttribute("aria-labelledby", "movie-clean-title");
   const sizeText = humanSize(movie.size || 0);
-  const alreadyRemuxed = isMovieCleaned(movie);
-  const deepCleanEnabled = !window.LumexLabs || window.LumexLabs.isEnabled("deepCleanTools");
-  const deepCleanHtml = deepCleanEnabled ? `
-    <label class="confirm-check upload-move-check deep-clean-check" style="margin-bottom:16px;">
-      <input type="checkbox" data-clean-deep ${alreadyRemuxed ? "checked disabled" : ""} />
-      <span>Deep clean (re-encode). Runs in the background queue, one movie at a time, and may drop Dolby Vision or Atmos.</span>
-    </label>` : "";
   dialog.innerHTML = `
     <div class="card-details-head"><h2 id="movie-clean-title">Clean movie (for TV/DLNA)</h2><button type="button" aria-label="Close" class="url-chip-btn">✕</button></div>
-    <p style="margin:0 0 12px;color:var(--muted);line-height:1.45;">Clean <strong>${escapeHtml(movie._parsed?.title || movie.title || movie.name)}</strong> inside the sandbox, verify the result, and replace the cloud file. Standard cleaning rebuilds the container and preserves the encoded video and audio.</p>
+    <p style="margin:0 0 12px;color:var(--muted);line-height:1.45;">Clean <strong>${escapeHtml(movie._parsed?.title || movie.title || movie.name)}</strong> inside the sandbox, verify the result, and replace the cloud file. Cleaning rebuilds the container and preserves the encoded video and audio.</p>
     <div class="card-details-field"><span class="details-k">File size</span><span class="details-v">${escapeHtml(sizeText)}</span></div>
     <p style="margin:12px 0 16px;color:var(--muted);font-size:12.5px;line-height:1.45;">This will download <strong>${escapeHtml(sizeText)}</strong> and upload the cleaned copy through your encrypted cloud remote. Both count toward Drive quota. Progress and Cancel appear in Transfers.</p>
-    ${deepCleanHtml}
     <div style="display:flex;justify-content:flex-end;gap:8px;">
       <button type="button" class="btn" data-clean-cancel>Cancel</button>
       <button type="button" class="btn btn-primary" data-clean-confirm>Clean movie</button>
     </div>`;
   const close = () => dialog.close();
-  const deepCleanCheck = dialog.querySelector("[data-clean-deep]");
   dialog.querySelector(".url-chip-btn").onclick = close;
   dialog.querySelector("[data-clean-cancel]").onclick = close;
   dialog.querySelector("[data-clean-confirm]").onclick = async (e) => {
     const confirmBtn = e.currentTarget;
     confirmBtn.disabled = true;
-    if (deepCleanCheck) deepCleanCheck.disabled = true;
     try {
-      const result = await lumex.cleanMovie(movie.path, Boolean(deepCleanEnabled && deepCleanCheck?.checked));
+      const result = await lumex.cleanMovie(movie.path);
       if (!result?.ok) throw new Error(result?.error || "Could not start cleaning job");
       close();
-      showToast(result.queued ? "Deep Clean queued in Transfers" : "Cleaning started in Transfers", "ok");
+      showToast("Cleaning started in Transfers", "ok");
       void pollJobs();
     } catch (err) {
       confirmBtn.disabled = false;
-      if (deepCleanCheck) deepCleanCheck.disabled = alreadyRemuxed;
       showToast(err.message || "Could not start cleaning job", "err");
     }
   };
@@ -2169,7 +2154,7 @@ const addMovie = window.LumexAddMovie.init({
 });
 const {
   summarizeUrl, setAddMode, setAddMovieDialog, addLocalMovies, addPathsToUploadQueue,
-  pickLocalMovies, pickUploadFiles, renderUploadQueue, selectedMovieCopies, startLocalUpload,
+  pickLocalMovies, pickUploadFiles, renderUploadQueue, startLocalUpload,
 } = addMovie;
 /* Edit movie dialog (app/edit-modal.js) */
 const editModal = window.LumexEditModal.init({
@@ -2535,7 +2520,7 @@ const {
   focusLivePlayback, liveControllablePlayback, prewarmStreamFor,
   schedulePagePrefetch, cancelPagePrefetch, scheduleHoverPrefetch, cancelHoverPrefetch,
 } = playback;
-/* Transfers and the Deep Clean queue (app/transfers.js) */
+/* Transfers (app/transfers.js) */
 const transfers = window.LumexTransfers.init({
   $, lumex, ICONS, SIDEBAR_JOB_ICONS,
   basenameFromPath, escapeHtml, formatSpeed, formatTimeShort, humanSize, parseTitle, safeImageUrl, summarizeUrl,
@@ -2546,16 +2531,14 @@ const transfers = window.LumexTransfers.init({
   get moviePage() { return moviePage; },
 });
 const {
-  pollJobs, refreshDeepCleanQueue, runSidebarJobAction, closeStopConfirm, moviePageMovie, patchMoviePageTransfer,
+  pollJobs, runSidebarJobAction, closeStopConfirm, moviePageMovie, patchMoviePageTransfer,
 } = transfers;
 
 /* Download dialog and stream URL copy (app/download-dialog.js) */
 const { downloadMovie, copyUrl } = window.LumexDownloadDialog.init({
   $, lumex, ICONS,
   getMetaVideoCodec, humanSize, isLocalMovie, movieAverageBitrate, movieLocation,
-  escapeHtml, isRemoteMovie, loadLibrary, pollJobs, refreshDriveThroughput, renderFooterStatus, showToast,
-  get allMovies() { return allMovies; },
-  get queueItems() { return transfers.deepCleanItems; },
+  pollJobs, refreshDriveThroughput, renderFooterStatus, showToast,
   get appInfo() { return appInfo; },
   get driveThroughput() { return moviePageUi.driveThroughput; },
   set streamBase(value) { streamBase = value; },
@@ -2707,9 +2690,8 @@ window.addEventListener("drop", async (e) => {
   const skipped = allPaths.length - videoPaths.length;
   const dest = uploadPaneActive ? $("uploadDestInput").value.trim() : "";
   const move = uploadPaneActive ? $("uploadMoveCheck").checked : false;
-  const deepClean = uploadPaneActive ? Boolean($("uploadDeepCleanCheck")?.checked) : false;
 
-  const ok = await startLocalUpload(videoPaths, dest, move, deepClean, uploadPaneActive ? selectedMovieCopies("upload") : []);
+  const ok = await startLocalUpload(videoPaths, dest, move);
   if (ok && skipped > 0) {
     showToast(`Queued ${videoPaths.length} video(s) (${skipped} non-video skipped)`, "ok");
   }
@@ -3158,11 +3140,6 @@ const { shareMovieToTv } = window.LumexTvSettings.init({
   resumePosition,
   isMovieCleaned,
   resumeStart,
-  refreshDeepCleanQueue,
-  getDeepCleanIdleOnly: () => transfers.deepCleanIdleOnly,
-  setDeepCleanIdleOnly: (value) => { transfers.deepCleanIdleOnly = value; },
-  getMovieCopyTempDisk: () => transfers.movieCopyTempDisk,
-  setMovieCopyTempDisk: (value) => { transfers.movieCopyTempDisk = value; },
   getIndexSearchTemplate,
   isValidIndexTemplate,
   indexSearchUrlKey,
@@ -3272,13 +3249,12 @@ if (window.LumexLabs) {
   }
   window.LumexLabs.onChange((features, _state, changed) => {
     syncLabsSettingsUi(features);
-    if (panePage?.name === "cleanup" && !features.deepCleanTools && !features.localAi) {
+    if (panePage?.name === "cleanup" && !features.trackTools && !features.localAi) {
       closePanePage();
     }
     if (changed.includes("remoteHost")) renderRemoteHostStatus();
     if (changed.includes("cloudSync")) void refreshCloudState(false);
-    if (changed.includes("deepCleanTools")) void pollJobs();
-    if (changed.includes("deepCleanTools") || changed.includes("localAi")) renderFolders(Date.now());
+    if (changed.includes("trackTools") || changed.includes("localAi")) renderFolders(Date.now());
   });
   void window.LumexLabs.load().then((f) => syncLabsSettingsUi(f));
 }

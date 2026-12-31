@@ -2,7 +2,7 @@ export type LabsFeatureKey =
   | "localAi"
   | "remoteHost"
   | "cloudSync"
-  | "deepCleanTools"
+  | "trackTools"
   | "publicGateway"
   | "localControl"
   | "tizenTv"
@@ -12,7 +12,7 @@ export interface LabsSettings {
   localAi: boolean;
   remoteHost: boolean;
   cloudSync: boolean;
-  deepCleanTools: boolean;
+  trackTools: boolean;
   publicGateway: boolean;
   localControl: boolean;
   tizenTv: boolean;
@@ -29,7 +29,7 @@ export const LABS_FEATURE_KEYS: readonly LabsFeatureKey[] = [
   "localAi",
   "remoteHost",
   "cloudSync",
-  "deepCleanTools",
+  "trackTools",
   "publicGateway",
   "localControl",
   "tizenTv",
@@ -40,7 +40,7 @@ export const DEFAULT_LABS_SETTINGS: Readonly<LabsSettings> = Object.freeze({
   localAi: false,
   remoteHost: false,
   cloudSync: false,
-  deepCleanTools: false,
+  trackTools: false,
   publicGateway: false,
   localControl: false,
   tizenTv: false,
@@ -51,7 +51,7 @@ export const LABS_FEATURE_LABELS: Readonly<Record<LabsFeatureKey, string>> = Obj
   localAi: "Local AI",
   remoteHost: "Remote Host & Wake-on-LAN",
   cloudSync: "Cloud Sync",
-  deepCleanTools: "Deep Clean & Track Tools",
+  trackTools: "Track Tools",
   publicGateway: "Public Web Share Gateway",
   localControl: "External Local Control",
   tizenTv: "Samsung / Tizen TV",
@@ -68,7 +68,8 @@ export function normalizeLabsSettings(raw: unknown): LabsSettings {
     localAi: Boolean(src.localAi),
     remoteHost: Boolean(src.remoteHost),
     cloudSync: Boolean(src.cloudSync),
-    deepCleanTools: Boolean(src.deepCleanTools),
+    // Named deepCleanTools until Deep Clean was removed.
+    trackTools: Boolean(src.trackTools ?? src.deepCleanTools),
     publicGateway: Boolean(src.publicGateway),
     localControl: Boolean(src.localControl),
     tizenTv: Boolean(src.tizenTv),

@@ -1230,8 +1230,6 @@ test("works against the real gateway: sign-in, POSTs, restart, host off, revoke 
     url: "https://cdn.example.test/movie.mkv",
     filename: "Movie.mkv",
     dest: "Action",
-    deepClean: true,
-    copies: ["1080p"],
     folderId: "f1",
   });
   assert.equal(copyRes.ok, true, copyRes.error);
@@ -1240,8 +1238,6 @@ test("works against the real gateway: sign-in, POSTs, restart, host off, revoke 
     url: "https://cdn.example.test/movie.mkv",
     filename: "Movie.mkv",
     dest: "Action",
-    deepClean: true,
-    copies: ["1080p"],
     folderId: "f1",
   }]);
 

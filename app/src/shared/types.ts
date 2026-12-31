@@ -85,6 +85,7 @@ export interface MediaMeta {
   error?: boolean | string;
   sanitized?: {
     version: number;
+    /** "remux", or "reencode" for movies an older version Deep Cleaned. Both count as cleaned. */
     mode: string;
     cleanedAt: string;
   };
@@ -491,8 +492,6 @@ export interface LibraryFilePayload {
   missingOnDisk?: boolean;
   /** Set when the file is a TV episode (manual classification, else detection); null for movies. */
   episode?: EpisodeInfo | null;
-  /** Finished smaller copies of this cloud movie. */
-  copies?: MovieCopy[];
 }
 
 export interface LibraryResponse {
@@ -553,17 +552,6 @@ export interface DownloadQuality {
   resolution: "source" | "1080p";
   videoKbps: number;
   prioritizeSpeed?: boolean;
-  /** Main process only: an MP4 with stereo audio that phones play, instead of Matroska. */
-  mp4?: boolean;
-}
-
-/** Smaller copies Lumex can keep beside a cloud movie, for example to download to a phone. */
-export const MOVIE_COPY_KINDS = ["1080p", "4k"] as const;
-export type MovieCopyKind = (typeof MOVIE_COPY_KINDS)[number];
-
-export interface MovieCopy {
-  kind: MovieCopyKind;
-  size: number;
 }
 
 export interface TransferJob {
@@ -588,8 +576,6 @@ export interface TransferJob {
   pid?: number;
   kind?: string;
   localPath?: string;
-  /** Set on jobs started by the background Deep Clean queue. They render in that queue, not in Transfers. */
-  queueId?: string;
   /** True for a transfer running on another synced Lumex desktop. */
   remote?: boolean;
   /** Stable identifier of the desktop running a remote transfer. */
@@ -598,17 +584,6 @@ export interface TransferJob {
   deviceName?: string;
   /** Epoch ms of the last heartbeat received for a remote transfer. */
   updatedAt?: number;
-}
-
-export interface DeepCleanQueueItem {
-  id: string;
-  path: string;
-  /** Set when this entry makes a smaller copy. Otherwise it is a Deep Clean. */
-  copy?: MovieCopyKind;
-  state: "queued" | "running" | "failed";
-  error?: string;
-  /** Running items only: the live transfer job, with progress and speed. */
-  job?: TransferJob;
 }
 
 /** Languages kept when a movie is cleaned or converted, as canonical codes. The original language always stays. */
@@ -831,13 +806,6 @@ export interface FolderCollectionDetails {
   parts: FolderCollectionPart[];
 }
 
-export interface DeepCleanQueueState {
-  idleOnly: boolean;
-  /** Downloads may keep a temporary file to make their smaller copies from. */
-  tempDisk: boolean;
-  items: DeepCleanQueueItem[];
-}
-
 export interface PlayMovieOptions {
   /** Start from the saved position without asking (Continue Watching). */
   resume?: boolean;
@@ -959,9 +927,6 @@ export interface CopyUrlRequest {
   filename?: string;
   dest?: string;
   cookie?: string;
-  deepClean?: boolean;
-  /** Smaller copies to make in the background afterwards. */
-  copies?: MovieCopyKind[];
   /** App library folder (sidebar collection) to add the finished movie to. */
   folderId?: string;
   /** Run the direct-URL transfer on the connected Remote Host instead of this computer. */
@@ -972,8 +937,6 @@ export interface UploadFilesRequest {
   paths: string[];
   dest?: string;
   move?: boolean;
-  deepClean?: boolean;
-  copies?: MovieCopyKind[];
   folderId?: string;
 }
 
@@ -989,8 +952,6 @@ export interface ImportCloudRequest {
   paths: string[];
   dest?: string;
   removeSource?: boolean;
-  deepClean?: boolean;
-  copies?: MovieCopyKind[];
   folderId?: string;
 }
 
@@ -1091,7 +1052,7 @@ export interface ResolvedPlaybackMarkers extends SkipMarkers {
 export type PlaybackAction = "toggle-pause" | "stop" | "seek" | "focus" | "finish" | "skip-credits"
   | "mark-intro-end" | "mark-credits-start";
 
-export type DlnaShareMode = "all" | "deep-cleaned-only" | "cleaned-only" | "selected" | "single-movie";
+export type DlnaShareMode = "all" | "cleaned-only" | "selected" | "single-movie";
 export type DlnaStopReason = "user" | "idle" | "network-changed" | "error";
 export type DlnaDeviceDecision = "allow-once" | "remember" | "block" | "remove";
 
@@ -1127,7 +1088,6 @@ export interface DlnaSettings {
   name: string;
   requireApproval: boolean;
   cleanedOnly: boolean;
-  deepCleanedOnly: boolean;
   selectedOnly?: boolean;
   selectedPaths?: string[];
   idleTimeoutMinutes: number;
@@ -1144,7 +1104,6 @@ export interface DlnaSettings {
 export interface DlnaStartOptions {
   name?: string;
   cleanedOnly?: boolean;
-  deepCleanedOnly?: boolean;
   selectedOnly?: boolean;
   selectedPaths?: string[];
   singleMoviePath?: string;
@@ -1523,13 +1482,7 @@ export interface LumexBridge {
   deleteMovie: (relPath: string, permanent?: boolean) => Promise<DeleteResponse>;
   listStorage: () => Promise<StorageListResponse>;
   deleteStorage: (paths: string[], permanent?: boolean) => Promise<StorageDeleteResponse>;
-  cleanMovie: (relPath: string, deepClean?: boolean) => Promise<{ ok: boolean; jobId?: string; queued?: boolean; error?: string }>;
-  getDeepCleanQueue: () => Promise<DeepCleanQueueState>;
-  cancelDeepClean: (id: string) => Promise<{ ok: boolean; error?: string }>;
-  retryDeepClean: (id: string) => Promise<{ ok: boolean; error?: string }>;
-  moveDeepClean: (id: string, direction: "up" | "down" | "top") => Promise<{ ok: boolean; error?: string }>;
-  setDeepCleanIdleOnly: (idleOnly: boolean) => Promise<{ ok: boolean; error?: string }>;
-  setMovieCopyTempDisk: (tempDisk: boolean) => Promise<{ ok: boolean; error?: string }>;
+  cleanMovie: (relPath: string) => Promise<{ ok: boolean; jobId?: string; error?: string }>;
   getMediaAiStatus: () => Promise<MediaAiStatus>;
   /** An empty address goes back to the default. */
   setMediaAiUrl: (url: string) => Promise<{ ok: boolean; error?: string }>;
@@ -1572,10 +1525,7 @@ export interface LumexBridge {
   getVideoQuality: () => Promise<{ high: boolean }>;
   setVideoQuality: (high: boolean) => Promise<{ ok: boolean; error?: string }>;
   copyUrl: (req: CopyUrlRequest) => Promise<{ ok: boolean; jobId?: string; error?: string }>;
-  /** Queues a smaller copy of a cloud movie. */
-  makeMovieCopy: (relPath: string, kind: MovieCopyKind) => Promise<{ ok: boolean; error?: string }>;
-  deleteMovieCopy: (relPath: string, kind: MovieCopyKind) => Promise<{ ok: boolean; error?: string }>;
-  downloadMovie: (relPath: string, choice?: DownloadQuality | { copy: MovieCopyKind }) => Promise<{ ok: boolean; cancelled?: boolean; jobId?: string; error?: string }>;
+  downloadMovie: (relPath: string, choice?: DownloadQuality) => Promise<{ ok: boolean; cancelled?: boolean; jobId?: string; error?: string }>;
   uploadFiles: (req: UploadFilesRequest) => Promise<{ ok: boolean; jobIds?: string[]; error?: string }>;
   listSourceRemotes: () => Promise<{ ok: boolean; remotes?: string[]; error?: string }>;
   listSourceRemoteVideos: (sourceRemote: string, subpath?: string) => Promise<{ ok: boolean; files?: SourceRemoteFile[]; error?: string }>;

@@ -26,7 +26,7 @@ import { getProgress, renamePlayback } from "../cloud-sync";
 import { getResolvedBins, REMOTE } from "../config";
 import { getFolders, remotePathForCloudPath } from "../folders";
 import { getImdbRating } from "../imdb-ratings";
-import { followDeepCleanRename } from "../jobs";
+import { followMovieRename } from "../jobs";
 import {
   buildLibraryFilePayload,
   getMovieDescription,
@@ -711,8 +711,7 @@ export function registerLibraryIpcHandlers(ctx: IpcContext): void {
         if (oldPath !== targetPath) {
           renamePlayback(oldPath, targetPath);
           renameActivePlayback(oldPath, targetPath);
-          // Only cloud movies enter the Deep Clean queue.
-          if (!localEntry) followDeepCleanRename(oldPath, targetPath);
+          if (!localEntry) followMovieRename(oldPath, targetPath);
         }
         const finalOverride = updateOverride(targetPath, (current) => {
           const next: MovieOverride = { ...current };

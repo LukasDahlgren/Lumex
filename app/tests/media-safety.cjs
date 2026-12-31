@@ -92,7 +92,7 @@ test('encoded output can start after 15 seconds and still validates and replays 
   let source;
   const body = new ReadableStream({ start(controller) { source = controller; } });
   const checking = inspectVideoStream(body, 'clean.mkv', undefined,
-    { timeoutMs: ENCODED_HEADER_TIMEOUT_MS, stage: 'Deep Clean output' });
+    { timeoutMs: ENCODED_HEADER_TIMEOUT_MS, stage: 'conversion output' });
   t.mock.timers.tick(30_000);
   const payload = Buffer.concat([mkv, Buffer.alloc(8192, 7)]);
   source.enqueue(payload);
@@ -106,9 +106,9 @@ test('encoded output still times out and cancels with a stage-specific error', a
   let cancelled = false;
   const body = new ReadableStream({ cancel() { cancelled = true; } });
   const checking = inspectVideoStream(body, 'clean.mkv', undefined,
-    { timeoutMs: ENCODED_HEADER_TIMEOUT_MS, stage: 'GPU Deep Clean output' });
+    { timeoutMs: ENCODED_HEADER_TIMEOUT_MS, stage: 'GPU conversion output' });
   t.mock.timers.tick(ENCODED_HEADER_TIMEOUT_MS);
-  await assert.rejects(checking, /GPU Deep Clean output header check timed out/);
+  await assert.rejects(checking, /GPU conversion output header check timed out/);
   assert.equal(cancelled, true);
 });
 
@@ -117,7 +117,7 @@ test('a longer encoder startup allowance does not accept invalid headers', async
   let source;
   const body = new ReadableStream({ start(controller) { source = controller; } });
   const checking = inspectVideoStream(body, 'clean.mkv', undefined,
-    { timeoutMs: ENCODED_HEADER_TIMEOUT_MS, stage: 'Deep Clean output' });
+    { timeoutMs: ENCODED_HEADER_TIMEOUT_MS, stage: 'conversion output' });
   t.mock.timers.tick(30_000);
   source.enqueue(Buffer.from('<html>not an encoded movie</html>'));
   source.close();

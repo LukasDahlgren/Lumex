@@ -88,7 +88,7 @@ export interface SharingPanelState extends HostSharing {
   computer: string;
   /** Set when `computer` is a remote host. While it is offline the sharing fields are empty and off. */
   host?: { name: string; online: boolean; lastSeenAt?: number };
-  /** Active local and synced transfers (queued, running, paused), excluding background Deep Clean queue entries. */
+  /** Active local and synced transfers (queued, running, paused). */
   transfers: SharingPanelTransfer[];
 }
 

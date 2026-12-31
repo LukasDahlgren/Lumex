@@ -79,7 +79,7 @@ function createIpcFixture({ getMainWindow } = {}) {
   };
   const item = { Path: "Sci-Fi/Film.mkv", Name: "Film.mkv", Size: 1024, ModTime: "2026-01-01T00:00:00Z", MimeType: "video/x-matroska" };
   // Cloud Storage page state the mocks read; tests change it to simulate Drive, jobs and playback.
-  const storage = { stats: {}, folderFiles: {}, jobs: {}, playing: [], deepQueue: [], swapPaths: [], swapUnreadable: false };
+  const storage = { stats: {}, folderFiles: {}, jobs: {}, playing: [], swapPaths: [], swapUnreadable: false };
   const filePayload = { path: item.Path, name: item.Name, size: item.Size, modTime: item.ModTime, isVideo: true, cacheKey: "k", meta: { hdr: "SDR" }, override: null, archived: false, probing: false, posterKey: "pk", poster: null, posterPending: false };
 
   const idle = idleIpcModules();
@@ -165,28 +165,14 @@ function createIpcFixture({ getMainWindow } = {}) {
       openReleasePage: async () => { calls.push(["openReleasePage"]); return { ok: true }; },
     },
     "./download-quality": loadPlainTsModule("src/main/download-quality.ts"),
-    "./movie-copies": {
-      MOVIE_COPY_LABELS: { "1080p": "1080p", "4k": "4K" },
-      isMovieCopyKind: (kind) => kind === "1080p" || kind === "4k",
-      parseMovieCopyKinds: (kinds) => (Array.isArray(kinds) ? ["1080p", "4k"].filter((kind) => kinds.includes(kind)) : []),
-      getMovieCopies: (p) => (p === item.Path ? [{ kind: "1080p", size: 77, path: ".lumex-copy-1080p-Film.mp4", modTime: "x" }] : []),
-    },
     "./jobs": {
-      enqueueMovieCopy: (p, kind) => { calls.push(["enqueueMovieCopy", p, kind]); return { ok: true }; },
       enqueueDownloadJob: (...args) => { calls.push(["download", ...args]); return "download-1"; },
       cancelJob: async (id) => { calls.push(["cancelJob", id]); return { ok: true }; },
       dismissJob: (id) => { calls.push(["dismissJob", id]); return { ok: true }; },
       enqueueCopyUrlJob: (req) => { calls.push(["enqueueCopyUrlJob", req]); return "job-1"; },
-      enqueueCleanMovieJob: (relPath, deepClean) => { calls.push(["enqueueCleanMovieJob", relPath, deepClean]); return "clean-1"; },
-      enqueueDeepClean: (relPath) => { calls.push(["enqueueDeepClean", relPath]); return { ok: true, queueId: "dc-1" }; },
-      cancelDeepClean: async (id) => { calls.push(["cancelDeepClean", id]); return { ok: true }; },
-      retryDeepClean: (id) => { calls.push(["retryDeepClean", id]); return { ok: true }; },
-      moveDeepClean: (id, direction) => { calls.push(["moveDeepClean", id, direction]); return { ok: true }; },
-      setDeepCleanIdleOnly: (value) => calls.push(["setDeepCleanIdleOnly", value]),
-      setMovieCopyTempDisk: (value) => calls.push(["setMovieCopyTempDisk", value]),
-      getDeepCleanQueueState: async () => ({ idleOnly: false, items: storage.deepQueue }),
-      dropDeepCleanMovie: (relPath) => calls.push(["dropDeepCleanMovie", relPath]),
-      followDeepCleanRename: (from, to) => calls.push(["followDeepCleanRename", from, to]),
+      enqueueCleanMovieJob: (...args) => { calls.push(["enqueueCleanMovieJob", ...args]); return "clean-1"; },
+      dropDeletedMovie: (relPath) => calls.push(["dropDeletedMovie", relPath]),
+      followMovieRename: (from, to) => calls.push(["followMovieRename", from, to]),
       enqueueUploadFilesJobs: (req) => { calls.push(["enqueueUploadFilesJobs", req]); return ["job-2"]; },
       getMergedJobs: async () => { calls.push(["getMergedJobs"]); return storage.jobs; },
       getPendingCleanSwapPaths: () => ({ paths: new Set(storage.swapPaths), unreadable: storage.swapUnreadable }),
@@ -397,21 +383,6 @@ test("Movie downloads validate quality before opening Save and use only the chos
     ["download", item.Path, path.join(appRoot, item.Name), item.Size, undefined],
     ["download", item.Path, path.join(appRoot, "Film (1080p max, 4.3 Mbps).mkv"), item.Size, valid],
   ]);
-  // Smaller copies: the renderer names a kind, and the main process looks the file up.
-  calls.length = 0;
-  assert.equal((await download({ copy: "4k" })).ok, false, "no such copy");
-  assert.equal((await download({ copy: "../../secret" })).ok, false);
-  await download({ copy: "1080p" });
-  const [call] = calls.filter(([name]) => name === "download");
-  assert.deepEqual([call[1], call[3], call[4], call[5]], [".lumex-copy-1080p-Film.mp4", 77, undefined, item.Path]);
-  const invoke = (name, ...args) => handlers.get(name)(trusted, ...args);
-  assert.equal((await invoke("lumex:makeMovieCopy", item.Path, "8k")).ok, false);
-  assert.equal((await invoke("lumex:makeMovieCopy", "Other.mkv", "4k")).ok, false);
-  assert.equal((await invoke("lumex:makeMovieCopy", item.Path, "4k")).ok, true);
-  assert.equal((await invoke("lumex:deleteMovieCopy", item.Path, "4k")).ok, true, "already gone");
-  assert.equal((await invoke("lumex:deleteMovieCopy", item.Path, "1080p")).ok, true);
-  assert.deepEqual(calls.filter(([name]) => name === "enqueueMovieCopy" || name === "deleteRemoteMovie").map((entry) => entry.slice(0, 3)),
-    [["enqueueMovieCopy", item.Path, "4k"], ["deleteRemoteMovie", ".lumex-copy-1080p-Film.mp4", undefined]]);
 });
 
 test("IPC path, destination, filename, and non-string/NUL-byte sanitization blocks traversal and unsafe inputs", async () => {
@@ -534,19 +505,9 @@ test("IPC path, destination, filename, and non-string/NUL-byte sanitization bloc
     filename: "Movie.mkv",
     dest: "4K/Sci-Fi",
     cookie: "sid=abc",
-    deepClean: false,
-    copies: [],
     folderId: "",
   });
 
-  const deepCopy = await handlers.get("lumex:copyUrl")(trusted, {
-    url: "https://example.com/movie2.mkv",
-    deepClean: true,
-  });
-  assert.equal(deepCopy.ok, true);
-  const deepCall = calls.filter(([name]) => name === "enqueueCopyUrlJob").at(-1);
-  assert.equal(deepCall[1].deepClean, true);
-  assert.equal("remux" in deepCall[1], false);
 });
 
 function createRendererFixture(bridgeOverrides = {}, envOverrides = {}) {
@@ -1015,22 +976,10 @@ test("renderer escapes XSS payloads and rejects unsafe poster URL schemes across
 
   const detailsHtml = api.renderMovieFileDetails(evilMovie, null, () => "");
 
-  // Deep Clean queue rows carry movie paths, error text and job logs from the main process.
-  const evilId = `${xssAttr}${xssTag}`;
-  const evilDeepJob = { id: evilId, status: "running", sourceBytes: 1000, log: `step
-${xssTag}${xssAttr}`,
-    sourceStats: { bytesRead: 400, speed: 100, complete: false } };
-  const evilDeepCleans = [
-    { id: evilId, path: evilMovie.path, state: "queued" },
-    { id: `${evilId}2`, path: evilMovie.path, state: "failed", error: `${xssTag}${xssAttr}` },
-    { id: `${evilId}3`, path: evilMovie.path, state: "running", job: evilDeepJob },
-    { id: `${evilId}4`, path: evilMovie.path, state: "running",
-      job: { ...evilDeepJob, sourceStats: { bytesRead: xssTag, speed: xssAttr } } },
-  ];
-  const sidebarEntries = api.buildSidebarJobs(evilTransfers, evilDeepCleans);
-  assert.equal(sidebarEntries.length, evilTransfers.length + evilDeepCleans.length);
+  const sidebarEntries = api.buildSidebarJobs(evilTransfers);
+  assert.equal(sidebarEntries.length, evilTransfers.length);
   assert.deepEqual(Array.from(sidebarEntries, (entry) => entry.state),
-    ["running", "running", "running", "paused", "queued", "queued", "failed", "failed", "done"]);
+    ["running", "paused", "queued", "failed", "done"]);
   const sidebarJobsHtml = sidebarEntries.map(renderSidebarJob).join("");
 
   const allRendered = [
@@ -1107,30 +1056,13 @@ test("lumex:cleanMovie validates Drive paths and renderer exposes Phase 3 cleane
 
   const okRes = await handlers.get("lumex:cleanMovie")(trusted, item.Path);
   assert.deepEqual(okRes, { ok: true, jobId: "clean-1" });
-  assert.deepEqual(calls.find(([name]) => name === "enqueueCleanMovieJob"), ["enqueueCleanMovieJob", item.Path, false]);
-  // Deep Clean never starts an inline job: it joins the persistent background queue.
-  assert.deepEqual(await handlers.get("lumex:cleanMovie")(trusted, item.Path, true), { ok: true, queued: true });
-  assert.deepEqual(calls.filter(([name]) => name === "enqueueDeepClean").at(-1), ["enqueueDeepClean", item.Path]);
-  assert.equal(calls.filter(([name]) => name === "enqueueCleanMovieJob").length, 1, "Deep Clean must not create a transfer job");
-
-  for (const bad of [undefined, null, 7, {}]) {
-    assert.equal((await handlers.get("lumex:cancelDeepClean")(trusted, bad)).ok, false);
-    assert.equal((await handlers.get("lumex:retryDeepClean")(trusted, bad)).ok, false);
-    assert.equal((await handlers.get("lumex:moveDeepClean")(trusted, bad, "up")).ok, false);
-  }
-  assert.equal((await handlers.get("lumex:moveDeepClean")(trusted, "abc", "sideways")).ok, false);
-  assert.equal((await handlers.get("lumex:setDeepCleanIdleOnly")(trusted, "yes")).ok, false);
-  assert.equal((await handlers.get("lumex:moveDeepClean")(trusted, "abc", "down")).ok, true);
-  assert.equal((await handlers.get("lumex:setDeepCleanIdleOnly")(trusted, true)).ok, true);
-  assert.equal((await handlers.get("lumex:setMovieCopyTempDisk")(trusted, 1)).ok, false);
-  assert.equal((await handlers.get("lumex:setMovieCopyTempDisk")(trusted, true)).ok, true);
-  assert.deepEqual(calls.filter(([name]) => name === "setMovieCopyTempDisk"), [["setMovieCopyTempDisk", true]]);
+  assert.deepEqual(calls.find(([name]) => name === "enqueueCleanMovieJob"), ["enqueueCleanMovieJob", item.Path]);
   assert.deepEqual(await handlers.get("lumex:getVideoQuality")(trusted), { high: true });
   assert.equal((await handlers.get("lumex:setVideoQuality")(trusted, "no")).ok, false);
   assert.equal((await handlers.get("lumex:setVideoQuality")(trusted, false)).ok, true);
   assert.deepEqual(calls.filter(([name]) => name === "setHighQualityVideo"), [["setHighQualityVideo", false]]);
   const untrusted = { sender: {}, senderFrame: {} };
-  await assert.rejects(() => handlers.get("lumex:getDeepCleanQueue")(untrusted), /Untrusted IPC sender/);
+  await assert.rejects(() => handlers.get("lumex:cleanMovie")(untrusted, item.Path), /Untrusted IPC sender/);
 
   const localFixture = createIpcFixture();
   const localHandlers = localFixture.handlers;
@@ -1143,7 +1075,7 @@ test("lumex:cleanMovie validates Drive paths and renderer exposes Phase 3 cleane
   assert.ok(js.includes('text: "Cleaned"'), "Renderer must show Cleaned badge");
   assert.ok(js.includes("Clean movie (for TV/DLNA)"), "Renderer must expose Clean movie (for TV/DLNA) action");
   assert.ok(js.includes("function openCleanConfirmModal("), "Renderer must confirm quota impact before cleaning");
-  assert.ok(js.includes("lumex.cleanMovie(movie.path, deepCleanCheck.checked)"), "Renderer must pass the selected cleaning mode");
+  assert.ok(js.includes("lumex.cleanMovie(movie.path)"), "Renderer must start the clean");
 });
 
 test("lumex:deleteStorage validates paths and never touches Drive for bad input", async () => {
@@ -1176,8 +1108,8 @@ test("lumex:deleteStorage deletes files and folders and reports every removed fi
   assert.equal(res.results.find((r) => r.path === "gone.mkv").alreadyMissing, true);
   // A file that is already gone still leaves the library cache, like a single movie delete.
   assert.deepEqual(calls.filter(([name]) => name === "forgetRemoteFile").map(([, p]) => p), ["gone.mkv"]);
-  // Only videos carry Deep Clean state.
-  assert.deepEqual(new Set(calls.filter(([name]) => name === "dropDeepCleanMovie").map(([, p]) => p)), new Set(["Sci-Fi/Film.mkv", "gone.mkv"]));
+  // Only videos have saved tracks to forget.
+  assert.deepEqual(new Set(calls.filter(([name]) => name === "dropDeletedMovie").map(([, p]) => p)), new Set(["Sci-Fi/Film.mkv", "gone.mkv"]));
 });
 
 test("lumex:deleteStorage keeps working files while jobs run and keeps the playing movie", async () => {
@@ -1202,13 +1134,8 @@ test("lumex:deleteStorage keeps working files while jobs run and keeps the playi
   assert.deepEqual(res.removedFiles, []);
   assert.equal(calls.filter(([name]) => name === "deleteRemoteMovie" || name === "deleteRemoteFolder").length, 0);
 
-  // A running Deep Clean also owns working files.
-  storage.jobs = {};
-  storage.deepQueue = [{ id: "dc", path: "x.mkv", state: "running" }];
-  assert.equal((await del(trusted, [backup])).ok, false);
-
   // With nothing running, leftovers can be cleaned up.
-  storage.deepQueue = [{ id: "dc", path: "x.mkv", state: "queued" }];
+  storage.jobs = {};
   const idle = await del(trusted, [partial, backup]);
   assert.equal(idle.ok, true);
   assert.deepEqual(calls.filter(([name]) => name === "deleteRemoteMovie").map(([, p]) => p), [backup, partial]);

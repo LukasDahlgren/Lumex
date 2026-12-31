@@ -8,7 +8,7 @@ import { createPlaybackLimiters, PLAYBACK_CHUNK_BYTES, throttlePlayback } from "
 import fs from "node:fs";
 import path from "node:path";
 import type { Readable } from "node:stream";
-import type { BrowserViewerActivity, BrowserViewerStream, CopyUrlRequest, DlnaSettings, LibraryFacets, MediaMeta, MovieCopyKind, MovieProgress, TransferJob } from "../shared/types";
+import type { BrowserViewerActivity, BrowserViewerStream, CopyUrlRequest, DlnaSettings, LibraryFacets, MediaMeta, MovieProgress, TransferJob } from "../shared/types";
 import { WEB_SHARE_BROWSER_DEFAULTS } from "../shared/web-share-browser";
 import {
   PAIR_LINK_PARAM,
@@ -23,7 +23,6 @@ import { qrSvgFor } from "./qr-code";
 import { recordPlayback, savePlaybackProgress, getPreferences, getProgress, notifyCloudChange, type CloudChange } from "./cloud-sync";
 import { getResumePoint } from "./resume-position";
 import { getDataDir } from "./config";
-import { getMovieCopies, MOVIE_COPY_LABELS } from "./movie-copies";
 import { readMoviePlaybackSettings, saveMoviePlaybackSettings, type TrackChoice } from "./movie-playback-settings";
 import { readCachedDescription } from "./description-cache";
 import { diagnosticLog } from "./diagnostic-log";
@@ -84,7 +83,6 @@ import {
 } from "./web-share";
 import { isLabEnabled } from "./labs";
 import { enqueueCopyUrlJob, getMergedJobs, onJobsChanged } from "./jobs";
-import { parseMovieCopyKinds } from "./movie-copies";
 import { isValidFilename, sanitizeOptionalFolderId, sanitizeOptionalSubdir } from "./ipc/shared";
 import { classifyForListing, WebShareHls, type WebShareSidecarSubtitle, type WebShareSource } from "./web-share-hls";
 import {
@@ -99,7 +97,7 @@ import { isRfc1918Ipv4 } from "./lan-network";
 import { normalizeCustomDomain } from "./web-share-http";
 import { startWebShareMdns, type WebShareMdnsHandle } from "./web-share-mdns";
 import type { WebShareTrustData, WebShareTrustStore } from "./web-share-pairing";
-import type { WebShareViewerCatalog, WebShareViewerDownload, WebShareViewerStreaming } from "./web-share-viewer";
+import type { WebShareViewerCatalog, WebShareViewerStreaming } from "./web-share-viewer";
 import { profileSourceBytes } from "./web-share-profile";
 import { hasActivePlayers } from "./player";
 import { sharingActivity } from "./sharing-activity";
@@ -154,7 +152,7 @@ export interface SharedEntry {
 
 export type ShareRestrictionSettings = Pick<
   DlnaSettings,
-  "cleanedOnly" | "deepCleanedOnly" | "selectedOnly" | "selectedPaths"
+  "cleanedOnly" | "selectedOnly" | "selectedPaths"
 >;
 
 const MAX_MOVIE_ID_CACHE = 20_000;
@@ -181,8 +179,8 @@ function parseReleaseYear(raw: string | number | null | undefined): number | und
 }
 
 /**
- * Apply TV Sharing's share restrictions (`selectedOnly` + `selectedPaths`, `cleanedOnly`,
- * `deepCleanedOnly`) so Web Sharing exposes the exact same allowed movie set.
+ * Apply TV Sharing's share restrictions (`selectedOnly` + `selectedPaths`, `cleanedOnly`)
+ * so Web Sharing exposes the exact same allowed movie set.
  */
 export function applyShareRestrictions(
   entries: Iterable<SharedEntry>,
@@ -191,7 +189,6 @@ export function applyShareRestrictions(
 ): SharedEntry[] {
   let list = Array.from(entries);
   const selectedOnly = settings.selectedOnly === true;
-  const deepCleanedOnly = settings.deepCleanedOnly === true;
   const cleanedOnly = settings.cleanedOnly === true;
 
   if (selectedOnly) {
@@ -206,7 +203,7 @@ export function applyShareRestrictions(
     });
   }
 
-  if (cleanedOnly || deepCleanedOnly) {
+  if (cleanedOnly) {
     const cleaned = new Set<string>();
     for (const drivePath of sanitizedDrivePaths) {
       const clean = sanitizeMediaRelPath(drivePath);
@@ -235,7 +232,7 @@ function dlnaRestrictionsKey(settings: ShareRestrictionSettings): string {
   const selected = settings.selectedOnly === true && Array.isArray(settings.selectedPaths)
     ? settings.selectedPaths.join("\0")
     : "";
-  return `${settings.cleanedOnly === true ? 1 : 0}|${settings.deepCleanedOnly === true ? 1 : 0}|${settings.selectedOnly === true ? 1 : 0}|${selected}`;
+  return `${settings.cleanedOnly === true ? 1 : 0}|${settings.selectedOnly === true ? 1 : 0}|${selected}`;
 }
 
 export function invalidateSharedEntriesCache(): void {
@@ -244,14 +241,14 @@ export function invalidateSharedEntriesCache(): void {
 
 function isEntryStillAllowed(entry: SharedEntry, dlna: ShareRestrictionSettings): boolean {
   if (entry.localPath) {
-    if (dlna.cleanedOnly === true || dlna.deepCleanedOnly === true) return false;
+    if (dlna.cleanedOnly === true) return false;
     const current = getLocalLibraryEntry(entry.relPath);
     return current !== null && current.localPath === entry.localPath;
   }
   if (getOverride(entry.relPath)?.archived) return false;
-  if (dlna.cleanedOnly === true || dlna.deepCleanedOnly === true) {
+  if (dlna.cleanedOnly === true) {
     return sanitizeMediaRelPath(entry.relPath) !== null &&
-      isSanitizedDriveEntry(entry.relPath, entry.size, entry.modTime ?? "", dlna.deepCleanedOnly === true);
+      isSanitizedDriveEntry(entry.relPath, entry.size, entry.modTime ?? "");
   }
   return true;
 }
@@ -290,9 +287,7 @@ function sharedEntries(forceRefresh = false): Map<string, SharedEntry> {
     });
   }
 
-  const sanitized = dlna.cleanedOnly || dlna.deepCleanedOnly
-    ? getSanitizedDrivePaths(dlna.deepCleanedOnly === true)
-    : [];
+  const sanitized = dlna.cleanedOnly ? getSanitizedDrivePaths() : [];
   const allowed = applyShareRestrictions(candidates, dlna, sanitized);
 
   const out = new Map<string, SharedEntry>();
@@ -617,9 +612,9 @@ export function isSharedMoviePlayable(movieId: string, hls = activeHls): boolean
 
   const settings = getDlnaSettings();
   const cachedMedia = lookupMetaCached(`${entry.relPath}|${entry.size}|${entry.modTime ?? ""}`);
-  const requiresSanitized = settings.cleanedOnly === true || settings.deepCleanedOnly === true;
+  const requiresSanitized = settings.cleanedOnly === true;
   const sanitizedPaths = requiresSanitized &&
-    isSanitizedDriveEntry(entry.relPath, entry.size, entry.modTime ?? "", settings.deepCleanedOnly === true)
+    isSanitizedDriveEntry(entry.relPath, entry.size, entry.modTime ?? "")
     ? [entry.relPath] : [];
   return applyShareRestrictions([entry], settings, sanitizedPaths).length > 0 &&
     classifySharedEntry(movieId, entry, cachedMedia, hls).playable;
@@ -1084,35 +1079,9 @@ function enqueueViewerCopyUrl(req: CopyUrlRequest): { ok: true; jobId: string } 
     filename,
     dest,
     cookie,
-    deepClean: Boolean(req.deepClean),
-    copies: parseMovieCopyKinds(req.copies),
     folderId,
   });
   return { ok: true, jobId };
-}
-
-/** Finished smaller copies of a shared movie. Files on this computer have none. */
-function cloudCopies(movieId: string) {
-  const entry = sharedEntry(movieId);
-  return entry && !entry.localPath ? getMovieCopies(entry.relPath) : [];
-}
-
-async function openCopy(movieId: string, kind: MovieCopyKind): Promise<WebShareViewerDownload | null> {
-  const relPath = sharedEntry(movieId)?.relPath;
-  const copy = cloudCopies(movieId).find((entry) => entry.kind === kind);
-  if (!relPath || !copy) return null;
-  const { size } = copy;
-  return {
-    size,
-    contentType: "video/mp4",
-    filename: `${path.posix.parse(relPath).name} (${MOVIE_COPY_LABELS[kind]}).mp4`,
-    version: `${kind}|${size}|${copy.modTime}`,
-    async createStream(start, end, signal) {
-      const serve = await ensureStreamServer("", 300);
-      if (!serve.ok) throw new Error(serve.error || "Stream server unavailable");
-      return openPlaybackRangeStream(copy.path, start, end, { size, signal, readOnlyCache: true });
-    },
-  };
 }
 
 export function createWebShareViewerCatalog(streaming: WebShareViewerStreaming = viewerStreaming): WebShareViewerCatalog {
@@ -1124,8 +1093,6 @@ export function createWebShareViewerCatalog(streaming: WebShareViewerStreaming =
     openOriginal: openViewerOriginal,
     openPoster,
     openArt,
-    copies: (movieId: string) => cloudCopies(movieId).map(({ kind, size }) => ({ kind, size })),
-    openCopy,
     streaming,
   });
 }
@@ -1493,7 +1460,7 @@ function watchSharedLibrary(): void {
   void getMergedJobs().then((merged) => {
     if (unsubJobsChanged !== unsubscribe) return;
     for (const [id, job] of Object.entries(merged)) {
-      if (!job.queueId) seenJobStatuses.set(id, job.status);
+      seenJobStatuses.set(id, job.status);
     }
   }).catch(() => undefined);
 }
@@ -1515,7 +1482,6 @@ async function handleSharedJobsChanged(subscription: () => void): Promise<void> 
     let completed = false;
     const currentIds = new Set<string>();
     for (const [id, job] of Object.entries(merged)) {
-      if (job.queueId) continue;
       currentIds.add(id);
       const prev = seenJobStatuses.get(id);
       if (job.status === "done" && prev !== "done") {

@@ -270,7 +270,7 @@ test("default subtitles are forced-only for understood languages and full for fo
 });
 
 test("every remux writes languages, generated titles and explicit flags", () => {
-  const streams = { video: [{ ordinal: 0, is10Bit: false }], ...mixed };
+  const streams = { video: [{ ordinal: 0, width: 1920, height: 1080, is10Bit: false }], ...mixed };
   const args = buildRemuxArgs({ streams, originalLanguage: "en", localInput: true, toolLimit: 1000 });
   assert.deepEqual(args.filter((arg) => /^0:[as]:/.test(arg)), ["0:a:0", "0:a:1", "0:a:2", "0:a:6", "0:s:0", "0:s:1", "0:s:2", "0:s:4", "0:s:5", "0:s:8"]);
   assert.deepEqual(output(args, "a:0"), { language: "eng", title: "English · TrueHD Atmos 7.1", disposition: "default" });
@@ -280,7 +280,7 @@ test("every remux writes languages, generated titles and explicit flags", () => 
   assert.deepEqual(output(args, "s:2"), { language: "eng", title: "English (SDH)", disposition: "hearing_impaired" });
   assert.ok(args.indexOf("-map_metadata:s") < args.indexOf("-metadata:s:a:0"));
   // Converted audio is named after what it became, but the best source still becomes the default.
-  const converted = buildRemuxArgs({ streams, originalLanguage: "en", deepClean: true, encoder: "hevc_nvenc", localInput: true, toolLimit: 1000 });
+  const converted = buildRemuxArgs({ streams, originalLanguage: "en", quality: { resolution: "source", videoKbps: 5000 }, localInput: true, toolLimit: 1000 });
   assert.deepEqual(output(converted, "a:0"), { language: "eng", title: "English · AAC 7.1", disposition: "default" });
 });
 
@@ -298,7 +298,7 @@ test("a sandboxed clean writes the chosen tracks, names and flags into the file"
 }, async (t) => {
   const config = require(main("config.js"));
   const { canEncodeRawNvenc } = require(main("gpu-encode.js"));
-  const { remuxToStream } = require(main("remux.js"));
+  const { remuxToStaging, remuxToStream } = require(main("remux.js"));
   const ffmpeg = process.env.LUMEX_TEST_FFMPEG || config.findFfmpeg();
   const ffprobe = process.env.LUMEX_TEST_FFPROBE || config.findFfprobe();
   if (!ffmpeg || !ffprobe) return t.skip("FFmpeg is unavailable");
@@ -318,9 +318,12 @@ test("a sandboxed clean writes the chosen tracks, names and flags into the file"
 
   const clean = async (name, options) => {
     const file = path.join(root, name);
-    await remuxToStream({ filename: "source.mkv", localPath: source }, async (body, signal) => {
+    const input = { filename: "source.mkv", localPath: source };
+    const shared = { ffmpegBin: ffmpeg, ffprobeBin: ffprobe, originalLanguage: "ja", timeoutMs: 30_000, ...options };
+    if (options.quality) await remuxToStaging(input, file, shared);
+    else await remuxToStream(input, async (body, signal) => {
       await pipeline(Readable.fromWeb(body), fs.createWriteStream(file), { signal });
-    }, { ffmpegBin: ffmpeg, ffprobeBin: ffprobe, originalLanguage: "ja", timeoutMs: 30_000, ...options });
+    }, shared);
     const { streams } = JSON.parse(execFileSync(ffprobe, ["-v", "error", "-show_streams", "-of", "json", file], { encoding: "utf8", windowsHide: true }));
     return streams.filter((s) => s.codec_type !== "video").map((s) => [s.codec_type, s.tags.language, s.tags.title, s.disposition.default, s.disposition.forced]);
   };
@@ -332,6 +335,6 @@ test("a sandboxed clean writes the chosen tracks, names and flags into the file"
   ];
   assert.deepEqual(await clean("clean.mkv", {}), expected);
   if (process.platform === "win32" && await canEncodeRawNvenc(ffmpeg)) {
-    assert.deepEqual(await clean("deep.mkv", { deepClean: true }), expected, "the GPU pipeline writes the same tracks");
+    assert.deepEqual(await clean("converted.mkv", { quality: { resolution: "source", videoKbps: 5000 } }), expected, "the GPU pipeline writes the same tracks");
   } else t.diagnostic("GPU pipeline not checked: no NVENC");
 });

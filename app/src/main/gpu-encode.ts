@@ -2,7 +2,7 @@ import { subtitleBurnInFilterGraph } from "./subtitle-burn";
 import { DOWNLOAD_PROGRESS_ARGS, watchDownloadProgress, type ConversionListener } from "./download-progress";
 import type { DownloadQuality, TransferJob } from "../shared/types";
 import {
-  canDecodeDownloadInHardware, downloadAudioArgs, downloadAudioOutput, downloadDimensions, downloadFilter, MP4_CODEC_ARGS, MP4_PIPE_ARGS,
+  canDecodeDownloadInHardware, downloadAudioArgs, DOWNLOAD_AUDIO_OUTPUT, downloadDimensions, downloadFilter,
 } from "./download-quality";
 import { spawn, type ChildProcess } from "node:child_process";
 import { Readable, Transform, type Writable } from "node:stream";
@@ -62,7 +62,7 @@ function rationalFrameRate(fps: number): string {
   return Number.isInteger(fps) ? String(fps) : `${Math.round(fps * 1000)}/1000`;
 }
 
-export function gpuVideoGeometry(streams: ValidatedRemuxStreams, quality?: DownloadQuality) {
+export function gpuVideoGeometry(streams: ValidatedRemuxStreams, quality: DownloadQuality) {
   const v = streams.video[0];
   if (!v || !v.width || !v.height || !v.frameRate || !streams.duration) return null;
   if (v.sampleAspectRatio !== undefined && v.sampleAspectRatio !== 1) return null;
@@ -70,8 +70,8 @@ export function gpuVideoGeometry(streams: ValidatedRemuxStreams, quality?: Downl
   return gpuGeometryFor(width, height, v.frameRate, v.is10Bit, rationalFrameRate(v.frameRate));
 }
 
-function assertNvdecInput(streams: ValidatedRemuxStreams, quality: DownloadQuality | undefined, local: boolean) {
-  if (local || !quality || !streams.video[0] || !canDecodeDownloadInHardware(streams.video[0])) {
+function assertNvdecInput(streams: ValidatedRemuxStreams, local: boolean) {
+  if (local || !streams.video[0] || !canDecodeDownloadInHardware(streams.video[0])) {
     throw new GpuEncodeError("Unsupported hardware download input.");
   }
 }
@@ -132,20 +132,20 @@ export function videoDemuxArgs(o: StrictSourceOptions & { videoOrdinal: number }
     "-cluster_time_limit", "100", "-flush_packets", "1", "-f", "matroska"];
 }
 
-/** Download/Deep Clean raw-frame decoder (see rawDecodeArgs). */
-export function windowsVideoDecodeArgs(streams: ValidatedRemuxStreams, quality: DownloadQuality | undefined,
+/** Custom download raw-frame decoder (see rawDecodeArgs). */
+export function windowsVideoDecodeArgs(streams: ValidatedRemuxStreams, quality: DownloadQuality,
   local: boolean, nvdec: boolean): string[] {
   const geometry = gpuVideoGeometry(streams, quality);
   if (!geometry) throw new GpuEncodeError("Unsupported decoder geometry.");
   const video = streams.video[0];
-  if (nvdec) assertNvdecInput(streams, quality, local);
-  const filter = quality ? downloadFilter(video.width!, video.height!, quality) : `pad=${geometry.width}:${geometry.height}`;
+  if (nvdec) assertNvdecInput(streams, local);
+  const filter = downloadFilter(video.width!, video.height!, quality);
   return rawDecodeArgs({ formats: REMUX_FORMATS, local, geometry, filter, nvdec, videoOrdinal: video.ordinal });
 }
 
-/** Download/Deep Clean strict demuxer for the NVDEC worker (see videoDemuxArgs). */
-export function windowsVideoDemuxArgs(streams: ValidatedRemuxStreams, quality: DownloadQuality | undefined): string[] {
-  assertNvdecInput(streams, quality, false);
+/** Custom download strict demuxer for the NVDEC worker (see videoDemuxArgs). */
+export function windowsVideoDemuxArgs(streams: ValidatedRemuxStreams): string[] {
+  assertNvdecInput(streams, false);
   return videoDemuxArgs({ formats: REMUX_FORMATS, videoOrdinal: streams.video[0].ordinal });
 }
 
@@ -157,7 +157,7 @@ export async function tryNvdec(bin: string, prefix: Buffer, streams: ValidatedRe
   signal.throwIfAborted();
   const geometry = gpuVideoGeometry(streams, quality);
   if (!geometry || !prefix.length || prefix.length > PROBE_PREFIX_BYTES || !canDecodeDownloadInHardware(streams.video[0])) return false;
-  const demuxLaunch = launchRemuxTool(bin, [...windowsVideoDemuxArgs(streams, quality), "pipe:1"]);
+  const demuxLaunch = launchRemuxTool(bin, [...windowsVideoDemuxArgs(streams), "pipe:1"]);
   let launch: ReturnType<typeof launchNvdecTool> | undefined;
   const trial = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
   const options = { stdio: ["pipe", "pipe", "ignore"] as ["pipe", "pipe", "ignore"], windowsHide: true, signal: trial,
@@ -304,7 +304,7 @@ export type GpuRole = "Strict decoder" | "Strict demuxer" | "NVDEC decoder" | "G
 export type GpuDecoder = "cpu" | "nvdec";
 
 /**
- * One GPU transcode, shared by downloads/Deep Clean and live TV/Web Sharing. Arguments are built by
+ * One GPU transcode, shared by custom downloads and live TV/Web Sharing. Arguments are built by
  * the caller; this only starts and connects the sandboxed workers:
  *
  *   source (strict --remux) ─pipe:1─▶ [NVDEC (--nvdec)] ─raw─▶ pipeValidatedRawFrames ─▶ NVENC (--encode-raw) ─▶ muxer (strict --remux)
@@ -484,7 +484,7 @@ export function startGpuPipeline(spec: GpuPipelineSpec): GpuPipeline {
 export async function encodeWithGpu(opts: {
   bin: string; streams: ValidatedRemuxStreams; local?: FileHandle;
   originalLanguage?: string;
-  quality?: DownloadQuality;
+  quality: DownloadQuality;
   probePrefix?: Buffer;
   onDownloadDecoder?: (decoder: DownloadDecoder) => void;
   onConversion?: ConversionListener;
@@ -532,7 +532,7 @@ async function runGpuPipeline(opts: Parameters<typeof encodeWithGpu>[0]): Promis
   const v = streams.video[0];
   const { color, filter: colorFilter } = gpuColorArgs(v);
   const { mapArgs, metadataArgs } = buildTrackRemuxArgs({
-    ...streams, originalLanguage: opts.originalLanguage, audioOutput: downloadAudioOutput(opts.quality),
+    ...streams, originalLanguage: opts.originalLanguage, audioOutput: DOWNLOAD_AUDIO_OUTPUT,
   });
   const maxFrames = Math.ceil((streams.duration! + 5) * fps);
   const sideCommon = ["-nostdin", "-v", "error", "-xerror", ...REMUX_ALLOCATION_ARGS, "-max_streams", "128", "-threads", "2"];
@@ -543,48 +543,43 @@ async function runGpuPipeline(opts: Parameters<typeof encodeWithGpu>[0]): Promis
   try {
     // The movie's container, audio and subtitles are parsed only in the strict capability-free worker.
     let decoderType: DownloadDecoder = "cpu";
-    if (opts.quality && opts.probePrefix && !opts.local && canDecodeDownloadInHardware(v)) {
+    if (opts.probePrefix && !opts.local && canDecodeDownloadInHardware(v)) {
       decoderType = await tryNvdec(opts.bin, opts.probePrefix, streams, opts.quality, opts.signal) ? "nvdec" : "cpu-fallback";
     }
     opts.signal.throwIfAborted();
-    if (opts.quality) opts.onDownloadDecoder?.(decoderType);
+    opts.onDownloadDecoder?.(decoderType);
     const nvdec = decoderType === "nvdec";
     // Both inputs are our own no-B-frame HEVC / AAC / SRT outputs. Keep PTS,
     // but let the final container derive DTS: FFmpeg's cross-input scheduler
     // otherwise chokes video while waiting for the first packet of sparse tracks.
     const inputArgs = ["-fflags", "+igndts+nofillin", "-probesize", "32768", "-analyzeduration", "1", "-fpsprobesize", "0", "-protocol_whitelist", "pipe", "-format_whitelist", "matroska"];
-    // The derived DTS repeats for an AAC track whose first packet was not probed, which MP4 refuses. Read on
-    // until every audio track is known: a track can start later than the others.
-    const sidecarInputArgs = opts.quality?.mp4
-      ? inputArgs.map((arg, i) => inputArgs[i - 1] === "-probesize" ? "1000000" : inputArgs[i - 1] === "-analyzeduration" ? "5000000" : arg)
-      : inputArgs;
     gpu = startGpuPipeline({
       bin: opts.bin, signal: opts.signal, local: opts.local, frameBytes, maxFrames,
       decoder: nvdec ? "nvdec" : "cpu",
       report: opts.onConversion ? { listener: opts.onConversion, duration: streams.duration! } : undefined,
       // With NVDEC the strict worker demuxes (video copy on pipe:1) and the --nvdec worker decodes.
-      sourceArgs: nvdec ? [...windowsVideoDemuxArgs(streams, opts.quality), "pipe:1"]
+      sourceArgs: nvdec ? [...windowsVideoDemuxArgs(streams), "pipe:1"]
         : [...windowsVideoDecodeArgs(streams, opts.quality, Boolean(opts.local), false), "pipe:1"],
       nvdecArgs: nvdec ? [...windowsVideoDecodeArgs(streams, opts.quality, false, true), "pipe:1"] : undefined,
       sidecarArgs: sidecar ? [...mapArgs,
-        ...downloadAudioArgs(streams, opts.quality), "-c:s", "srt",
+        ...downloadAudioArgs(streams), "-c:s", "srt",
         "-map_metadata", "-1", "-map_chapters", "-1", ...metadataArgs,
         "-max_interleave_delta", "100000",
         "-cluster_time_limit", "100", "-flush_packets", "1", "-f", "matroska", "pipe:3"] : undefined,
       encoderArgs: [...sideCommon, "-protocol_whitelist", "pipe", "-format_whitelist", "rawvideo",
         "-f", "rawvideo", "-pixel_format", pixelFormat, "-video_size", `${width}x${height}`, "-framerate", rate, "-i", "pipe:0",
-        "-map", "0:v:0", "-c:v", "hevc_nvenc", "-preset", opts.quality?.prioritizeSpeed ? "p2" : "p4", "-tune", "hq", "-rc", "vbr",
-        ...(opts.quality ? ["-b:v", `${opts.quality.videoKbps}k`] : ["-cq", "22", "-b:v", "0"]),
+        "-map", "0:v:0", "-c:v", "hevc_nvenc", "-preset", opts.quality.prioritizeSpeed ? "p2" : "p4", "-tune", "hq", "-rc", "vbr",
+        "-b:v", `${opts.quality.videoKbps}k`,
         ...colorFilter,
         "-surfaces", "8", "-rc-lookahead", "0", "-bf", "0", "-profile:v", v.is10Bit ? "main10" : "main", "-pix_fmt", pixelFormat,
         ...color, "-map_metadata", "-1", "-metadata", `DURATION=${streams.duration!.toFixed(9)}`,
         "-cluster_time_limit", "100", "-flush_packets", "1", "-f", "matroska", "pipe:1"],
       muxerArgs: [...sideCommon, ...inputArgs, "-i", "pipe:0",
-        ...(sidecar ? [...sidecarInputArgs, "-i", "pipe:3"] : []), "-map", "0:v:0",
+        ...(sidecar ? [...inputArgs, "-i", "pipe:3"] : []), "-map", "0:v:0",
         ...(sidecar ? [...streams.audio.flatMap((_a, i) => ["-map", `1:a:${i}`]), ...streams.subtitles.flatMap((_s, i) => ["-map", `1:s:${i}`])] : []),
-        "-c", "copy", ...(opts.quality?.mp4 ? MP4_CODEC_ARGS : []), "-map_metadata", "-1", "-map_metadata:s", "-1", "-map_chapters", "-1", ...metadataArgs,
+        "-c", "copy", "-map_metadata", "-1", "-map_metadata:s", "-1", "-map_chapters", "-1", ...metadataArgs,
         "-metadata", `DURATION=${streams.duration!.toFixed(9)}`, "-max_interleave_delta", "100000",
-        ...(opts.quality?.mp4 ? MP4_PIPE_ARGS : ["-cluster_time_limit", "1000", "-flush_packets", "1", "-f", "matroska"]), "pipe:1"],
+        "-cluster_time_limit", "1000", "-flush_packets", "1", "-f", "matroska", "pipe:1"],
     });
     const { protect, operations, signal } = gpu;
     if (opts.body) operations.push(protect(opts.inputBytes
@@ -593,13 +588,13 @@ async function runGpuPipeline(opts: Parameters<typeof encodeWithGpu>[0]): Promis
     const fail = gpu.fail;
     timer = setInterval(() => {
       if (opts.sourceOptions?.waitWhilePaused?.()) lastOutput = performance.now();
-      else if (performance.now() - lastOutput >= REMUX_STALL_MS) fail(new Error("GPU cleaning output stalled for three minutes."));
+      else if (performance.now() - lastOutput >= REMUX_STALL_MS) fail(new Error("GPU conversion output stalled for three minutes."));
     }, 1000);
     timer.unref();
     const muxOutput = gpu.output;
     operations.push(protect((async () => {
-      const checked = await inspectVideoStream(Readable.toWeb(muxOutput) as ReadableStream<Uint8Array>, opts.quality?.mp4 ? "copy.mp4" : "clean.mkv", signal,
-        { timeoutMs: ENCODED_HEADER_TIMEOUT_MS, stage: "GPU Deep Clean output" });
+      const checked = await inspectVideoStream(Readable.toWeb(muxOutput) as ReadableStream<Uint8Array>, "clean.mkv", signal,
+        { timeoutMs: ENCODED_HEADER_TIMEOUT_MS, stage: "GPU conversion output" });
       let drained = false;
       const bounded = checked.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
         transform(chunk, controller) {
@@ -611,7 +606,7 @@ async function runGpuPipeline(opts: Parameters<typeof encodeWithGpu>[0]): Promis
       }), { signal });
       try {
         await opts.consume(bounded, signal);
-        if (!drained) throw new Error("Streaming upload did not consume the complete GPU output.");
+        if (!drained) throw new Error("The download did not consume the complete GPU output.");
       } finally { if (!bounded.locked) await bounded.cancel().catch(() => {}); }
     })()));
     await Promise.allSettled(operations);
@@ -620,7 +615,7 @@ async function runGpuPipeline(opts: Parameters<typeof encodeWithGpu>[0]): Promis
     const { progress } = gpu;
     const crashed = gpu.crashed();
     if (failure && crashed) diagnosticLog("app", `[GPU] ${crashed} exited with code ${gpu.exitCode(crashed)}: ${gpu.stderr(crashed).slice(-600)}`);
-    if (failure instanceof Error && failure.message === "GPU Deep Clean output header check timed out.") {
+    if (failure instanceof Error && failure.message === "GPU conversion output header check timed out.") {
       throw new Error(`${failure.message} Pipeline bytes: demuxed=${progress.demuxed}, decoded=${progress.decoded}, encoded=${progress.encoded}, audio/subtitles=${progress.sidecar}, muxed=${progress.muxed}.`);
     }
     // A dead encoder usually surfaces first as a write error on its stdin
@@ -632,7 +627,7 @@ async function runGpuPipeline(opts: Parameters<typeof encodeWithGpu>[0]): Promis
       throw new Error("The video converter stopped unexpectedly. Try again.", { cause: failure });
     }
     if (failure) throw failure;
-    if (!outputBytes) throw new Error("GPU cleaning produced no movie.");
+    if (!outputBytes) throw new Error("GPU conversion produced no movie.");
     return outputBytes;
   } finally {
     clearInterval(timer);

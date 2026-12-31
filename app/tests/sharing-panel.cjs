@@ -346,7 +346,6 @@ test("a Mac that allows control can still pick the only host by hand and switch 
 test("active local and synced transfers appear in panel state and update when jobs change", async () => {
   const built = buildPanelTransfers({
     done: { id: "done", url: "", filename: "Old.mkv", status: "done", log: "" },
-    bg: { id: "bg", url: "", filename: "Clean.mkv", status: "running", queueId: "q1", log: "" },
     q: { id: "q", url: "", filename: "Queued.mkv", kind: "upload", status: "queued", startedAt: 10, log: "" },
     p: { id: "p", url: "", filename: "Paused.mkv", kind: "download", status: "paused", startedAt: 5, stats: { bytes: 50, totalBytes: 100, percentage: 50, speed: 999, eta: 10, name: null }, log: "" },
     r: { id: "r", url: "", filename: "Movies/Dune.2021.mkv", kind: "copyurl", status: "running", startedAt: 20, remote: true, deviceName: "Windows PC", stats: { bytes: 200, totalBytes: 1000, percentage: 20, speed: 12_500_000, eta: 185, name: null }, log: "" },

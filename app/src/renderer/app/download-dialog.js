@@ -1,5 +1,5 @@
 /**
- * Download dialog (quality, smaller copies, size and time estimate) and Copy stream URL. Extracted from app.js;
+ * Download dialog (quality, size and time estimate) and Copy stream URL. Extracted from app.js;
  * app.js calls `window.LumexDownloadDialog.init(host)` where this code used to run. Stream and
  * throughput state is read and written through `host` getters and setters.
  */
@@ -9,7 +9,7 @@
 function initDownloadDialog(host) {
 const {
   $, lumex, ICONS,
-  escapeHtml, getMetaVideoCodec, humanSize, isLocalMovie, isRemoteMovie, movieAverageBitrate, movieLocation,
+  getMetaVideoCodec, humanSize, isLocalMovie, movieAverageBitrate, movieLocation,
   pollJobs, refreshDriveThroughput, renderFooterStatus, showToast,
 } = host;
 
@@ -47,12 +47,6 @@ function downloadTimeEstimate(size, duration, meta, mode, cloudMBps, prioritizeS
   return lower === upper ? lower : `${lower}–${upper}`;
 }
 
-const COPIES = [
-  { kind: "1080p", label: "1080p copy", kbps: 5160 },
-  { kind: "4k", label: "4K copy, lower bitrate", kbps: 15_160 },
-];
-let copyTimer;
-
 function downloadMovie(movie) {
   const dialog = $("downloadDialog");
   const mode = $("downloadMode");
@@ -75,123 +69,24 @@ function downloadMovie(movie) {
   mode.value = "original";
   let edited = false;
 
-  // Copies finish and the queue moves while the dialog is open, so both are read again on every render.
-  const readyCopies = () => (host.allMovies.find((entry) => entry.path === movie.path) || movie).copies || [];
-  const chosenCopy = () => mode.value.startsWith("copy:") ? readyCopies().find((copy) => `copy:${copy.kind}` === mode.value) : undefined;
-  let copyBusy = "";
-  let confirmDelete = "";
-  function renderCopies() {
-    const section = $("downloadCopies");
-    section.hidden = isRemoteMovie(movie);
-    const ready = section.hidden ? [] : readyCopies();
-    const options = COPIES.flatMap(({ kind, label }) => {
-      const copy = ready.find((entry) => entry.kind === kind);
-      return copy ? [{ value: `copy:${kind}`, text: `${label} · ${formatSize(copy.size)}` }] : [];
-    });
-    const present = Array.from(mode.querySelectorAll("option[data-copy]"));
-    if (present.map((option) => option.textContent).join() !== options.map((option) => option.text).join()) {
-      const chosen = mode.value;
-      for (const option of present) option.remove();
-      for (const { value, text } of options.reverse()) {
-        const option = new Option(text, value);
-        option.dataset.copy = "";
-        mode.options[0].after(option);
-      }
-      mode.value = chosen;
-      if (mode.selectedIndex < 0) {
-        mode.value = "original";
-        mode.onchange();
-      }
-    }
-    const notUhd = meta.width > 0 && meta.height > 0 && meta.width <= 1920 && meta.height <= 1088;
-    const rows = COPIES.map(({ kind, label, kbps }) => {
-      const copy = ready.find((entry) => entry.kind === kind);
-      const item = host.queueItems.find((entry) => entry.path === movie.path && entry.copy === kind);
-      if (kind === "4k" && notUhd && !copy && !item) return "";
-      let status;
-      let action = "make";
-      let text = "Make";
-      if (copy) {
-        status = `Ready · ${formatSize(copy.size)}`;
-        action = "delete";
-        text = confirmDelete === kind ? "Confirm delete" : "Delete";
-      } else if (item?.state === "failed") {
-        status = item.error || "Failed";
-        action = "retry";
-        text = "Try again";
-      } else if (item) {
-        const done = item.job?.conversion?.fraction;
-        status = item.state === "queued" ? "In queue" : done > 0 ? `Converting · ${Math.min(99, Math.floor(done * 100))}%` : "Starting…";
-        action = "cancel";
-        text = "Cancel";
-      } else {
-        const rate = Math.min(kbps, sourceMbps > 0 ? sourceMbps * 750 + 160 : kbps);
-        status = duration > 0 ? `About ${formatSize(rate * 125 * duration)}` : `About ${formatSize(rate * 125 * 3600)} per hour`;
-      }
-      return `<div class="download-copy-row"><span>${label}<small class="${item?.state === "failed" && !copy ? "is-error" : ""}">${escapeHtml(status)}</small></span>
-        <button class="btn" type="button" data-copy-action="${action}" data-copy-kind="${kind}" aria-label="${text} ${label}"${copyBusy === kind ? " disabled" : ""}>${text}</button></div>`;
-    }).join("");
-    const box = $("downloadCopyRows");
-    if (box.dataset.shown === rows) return;
-    const focused = box.contains(document.activeElement) ? document.activeElement.dataset.copyKind : "";
-    box.dataset.shown = rows;
-    box.innerHTML = rows;
-    if (focused) box.querySelector(`[data-copy-kind="${focused}"]`)?.focus();
-  }
-  $("downloadCopyRows").onclick = async (event) => {
-    const button = event.target.closest("button[data-copy-action]");
-    if (!button || button.disabled) return;
-    const { copyAction: action, copyKind: kind } = button.dataset;
-    if (action === "delete" && confirmDelete !== kind) {
-      confirmDelete = kind;
-      renderCopies();
-      return;
-    }
-    confirmDelete = "";
-    copyBusy = kind;
-    renderCopies();
-    const item = host.queueItems.find((entry) => entry.path === movie.path && entry.copy === kind);
-    try {
-      const result = action === "make" ? await lumex.makeMovieCopy(movie.path, kind)
-        : action === "delete" ? await lumex.deleteMovieCopy(movie.path, kind)
-        : action === "retry" ? await lumex.retryDeepClean(item?.id)
-        : await lumex.cancelDeepClean(item?.id);
-      if (!result?.ok) throw new Error(result?.error || "Could not change this copy");
-      if (action === "delete") await host.loadLibrary(false);
-      await pollJobs();
-    } catch (err) {
-      showToast(err.message || "Could not change this copy", "err");
-    } finally {
-      copyBusy = "";
-      renderCopies();
-    }
-  };
-
   function updateTime() {
     const measured = host.driveThroughput?.bitsPerSecond / 8e6;
     const fallback = measured > 0 ? Math.max(0.1, Math.round(measured * 10) / 10) : 40;
     cloudSpeed.placeholder = String(fallback);
     $("downloadSpeedBasis").textContent = cloudSpeed.value ? "(manual)" : measured > 0 ? "(measured)" : "(assumed)";
     const mbPerSecond = cloudSpeed.value ? cloudSpeed.valueAsNumber : measured > 0 ? measured : fallback;
-    const copy = chosenCopy();
     $("downloadTime").textContent = downloadTimeEstimate(
-      copy ? copy.size : movie.size, duration, meta, copy ? "original" : mode.value, mbPerSecond, prioritizeSpeed.checked);
+      movie.size, duration, meta, mode.value, mbPerSecond, prioritizeSpeed.checked);
   }
   cloudSpeed.oninput = updateTime;
   prioritizeSpeed.onchange = updateTime;
   function updateEstimate() {
-    const copy = chosenCopy();
-    const original = mode.value === "original" || Boolean(copy);
+    const original = mode.value === "original";
     $("downloadControls").hidden = original;
     prioritizeSpeed.disabled = original;
     number.disabled = original;
     slider.setAttribute("aria-valuetext", `${slider.value} Mbps`);
     estimate.classList.remove("is-larger");
-    if (copy) {
-      estimate.textContent = formatSize(copy.size);
-      $("downloadHint").textContent = "Save the finished MP4 with HEVC video, stereo AAC audio and supported text subtitles.";
-      return;
-    }
     if (original) {
       estimate.textContent = sourceSize;
       $("downloadHint").textContent = "Save an unchanged copy with all embedded tracks.";
@@ -216,7 +111,7 @@ function downloadMovie(movie) {
   }
   mode.onchange = () => {
     updateTime();
-    if (!chosenCopy() && (!edited || !number.validity.valid)) {
+    if (!edited || !number.validity.valid) {
       const target = mode.value === "1080p" ? 6 : 30;
       const mbps = sourceMbps > 0 ? Math.min(target, (sourceMbps - audioMbps) * 0.75) : target;
       slider.value = number.value = String(Math.max(0.5, Math.round(mbps * 10) / 10));
@@ -236,18 +131,14 @@ function downloadMovie(movie) {
   $("downloadCancel").onclick = () => dialog.close();
   $("downloadForm").onsubmit = (event) => {
     event.preventDefault();
-    const copy = chosenCopy();
-    const choice = copy ? { copy: copy.kind } : mode.value === "original" ? undefined
+    const choice = mode.value === "original" ? undefined
       : { resolution: mode.value, videoKbps: Math.round(number.valueAsNumber * 1000),
           ...(prioritizeSpeed.checked ? { prioritizeSpeed: true } : {}) };
     dialog.close();
     void startMovieDownload(movie.path, choice);
   };
-  renderCopies();
   mode.onchange();
   dialog.showModal();
-  clearInterval(copyTimer);
-  copyTimer = setInterval(() => dialog.open ? renderCopies() : clearInterval(copyTimer), 1000);
   refreshDriveThroughput();
 }
 

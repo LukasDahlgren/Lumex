@@ -4,15 +4,13 @@ import path from "node:path";
 import { Notification } from "electron";
 import type {
   CopyUrlRequest,
-  DeepCleanQueueState,
   DownloadQuality,
   ImportCloudRequest,
-  MovieCopyKind,
   TransferJob,
   UploadFilesRequest,
 } from "../shared/types";
 import { renamePlayback } from "./cloud-sync";
-import { getDeepCleanQueuePath, REMOTE } from "./config";
+import { REMOTE } from "./config";
 import { diagnosticLog } from "./diagnostic-log";
 import { recordDriveCounter } from "./drive-activity";
 import { setFolderMembership } from "./folders";
@@ -21,15 +19,12 @@ import { JobWorkerClient } from "./job-worker-client";
 import type { JobWorkerSnapshot, SequencedWorkerEffect } from "./job-worker-protocol";
 import { findNodeBinary } from "./job-worker-runtime";
 import { cleanJournalDir } from "./jobs-clean-recovery";
-import { readJsonFile } from "./json-file";
 import { scheduleProbe } from "./media";
 import { assertVideoFilename } from "./media-safety";
-import { addMovieCopy, getMovieCopies, parseMovieCopyKinds } from "./movie-copies";
 import { isHoldingDownloadsForPlayback, onPlaybackHoldChange } from "./playback-bandwidth";
-import { hasActivePlayers, renameActivePlayback } from "./player";
+import { renameActivePlayback } from "./player";
 import { markStreamDirty, normalizeSourceRemote } from "./rclone";
 import {
-  getSanitizedDrivePaths,
   migrateMetaCachePath,
   renameLibraryItem,
   renameOverridePath,
@@ -139,9 +134,6 @@ function applyWorkerEffect(effect: SequencedWorkerEffect): void {
       noteMovieAdded(effect.relPath);
       break;
     }
-    case "addMovieCopy":
-      addMovieCopy(effect.copy);
-      break;
     case "cleanSwapCommit": {
       const { original, target, file, meta } = effect;
       if (target !== original) {
@@ -211,7 +203,7 @@ function getWorkerClient(): JobWorkerClient {
         }
         recordDriveCounter(direction, tok, bytes);
       },
-      getPlaybackState: () => ({ active: hasActivePlayers(), buffering: isHoldingDownloadsForPlayback() }),
+      getPlaybackState: () => ({ buffering: isHoldingDownloadsForPlayback() }),
     });
   }
   return workerClient;
@@ -220,7 +212,6 @@ function getWorkerClient(): JobWorkerClient {
 // Configure the in-process engine (used both in fallback mode and for main-process saved subtitle conversion).
 engine.configureJobEngineHost({
   notify: showDesktopNotification,
-  hasActivePlayers: () => hasActivePlayers(),
   onLocalTransfersChanged: () => notifyAllSubscribers(),
   onMovieAdded: noteMovieAdded,
 });
@@ -228,7 +219,7 @@ engine.configureJobEngineHost({
 // Forward playback buffering changes to the detached worker when connected.
 onPlaybackHoldChange((buffering) => {
   if (workerClient?.isConnected()) {
-    workerClient.pushPlaybackState(hasActivePlayers(), buffering);
+    workerClient.pushPlaybackState(buffering);
   }
 });
 
@@ -236,13 +227,6 @@ onPlaybackHoldChange((buffering) => {
 export async function initJobWorker(): Promise<void> {
   if (!isExternalJobWorkerEnabled()) return;
   await getWorkerClient().connectExisting();
-}
-
-/** Called when playback starts or stops so the worker's Deep Clean idle-only gate stays accurate. */
-export function notifyPlaybackActiveChanged(active: boolean): void {
-  if (workerClient?.isConnected()) {
-    workerClient.pushPlaybackState(active, isHoldingDownloadsForPlayback());
-  }
 }
 
 /** Disconnects from the detached job worker on app exit so running jobs continue uninterrupted. */
@@ -299,19 +283,6 @@ function cleanSubdir(dest?: string): string {
   return dest.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
 }
 
-function hasPersistedDeepCleanWork(): boolean {
-  interface StoredQueue {
-    entries?: Array<{ state?: string }>;
-    copies?: Array<{ state?: string }>;
-    pendingStages?: unknown[];
-  }
-  const raw = readJsonFile<StoredQueue>(getDeepCleanQueuePath()) ?? {};
-  const entries = Array.isArray(raw.entries) ? raw.entries : [];
-  const copies = Array.isArray(raw.copies) ? raw.copies : [];
-  const pendingStages = Array.isArray(raw.pendingStages) ? raw.pendingStages : [];
-  return entries.some((e) => e.state !== "failed") || copies.some((c) => c.state !== "failed") || pendingStages.length > 0;
-}
-
 function hasPendingCleanJournals(): boolean {
   try {
     return fs.readdirSync(cleanJournalDir()).some((entry) => /^[a-f0-9-]{36}\.json$/.test(entry));
@@ -331,144 +302,14 @@ export function startCleanRecovery(): void {
     .catch((err) => diagnosticLog("app", `[job-worker] Could not start clean recovery in worker: ${String(err)}`));
 }
 
-export function startDeepCleanQueue(): void {
-  if (!isExternalJobWorkerEnabled()) {
-    engine.startDeepCleanQueue();
-    return;
-  }
-  // Convert any saved subtitles in main process right away.
-  engine.convertSavedSubtitles();
-  if (!hasPersistedDeepCleanWork() && !getWorkerClient().isConnected()) return;
-  void getWorkerClient()
-    .call("startDeepCleanQueue", undefined, true)
-    .catch((err) => diagnosticLog("app", `[job-worker] Could not start Deep Clean queue in worker: ${String(err)}`));
+export function startBackgroundWork(): void {
+  // A busy worker from before an update can still be running the retired queue; clear it on a later launch.
+  if (isExternalJobWorkerEnabled() && getWorkerClient().isConnected()) engine.convertSavedSubtitles();
+  else engine.startBackgroundWork();
 }
 
-export function enqueueDeepClean(relPath: string): { ok: boolean; queueId?: string; error?: string } {
-  if (!isExternalJobWorkerEnabled()) {
-    return engine.enqueueDeepClean(relPath);
-  }
-  const cleanPath = String(relPath || "").trim().replace(/^\/+/, "");
-  if (!cleanPath) return { ok: false, error: "Invalid movie path." };
-  assertVideoFilename(path.posix.basename(cleanPath));
-  if (getSanitizedDrivePaths(true).includes(cleanPath)) return { ok: false, error: "This movie is already Deep Cleaned." };
-  void getWorkerClient()
-    .call("enqueueDeepClean", { relPath: cleanPath }, true)
-    .catch((err) => diagnosticLog("app", `[job-worker] enqueueDeepClean failed: ${String(err)}`));
-  return { ok: true };
-}
-
-export function enqueueMovieCopy(relPath: string, copy: MovieCopyKind): { ok: boolean; error?: string } {
-  if (!isExternalJobWorkerEnabled()) {
-    return engine.enqueueMovieCopy(relPath, copy);
-  }
-  if (getMovieCopies(relPath).some((done) => done.kind === copy)) {
-    return { ok: false, error: "This movie already has that copy." };
-  }
-  void getWorkerClient()
-    .call("enqueueMovieCopy", { relPath, copy }, true)
-    .catch((err) => diagnosticLog("app", `[job-worker] enqueueMovieCopy failed: ${String(err)}`));
-  return { ok: true };
-}
-
-export async function getDeepCleanQueueState(): Promise<DeepCleanQueueState> {
-  if (!isExternalJobWorkerEnabled()) {
-    return engine.getDeepCleanQueueState();
-  }
-  const client = getWorkerClient();
-  if (client.isConnected() || (await client.connectExisting())) {
-    return client.getDeepCleanQueueState();
-  }
-  // No worker running: read persisted queue state cleanly without spawning a worker.
-  return engine.getDeepCleanQueueState();
-}
-
-export async function cancelDeepClean(id: string): Promise<{ ok: boolean; error?: string }> {
-  if (!isExternalJobWorkerEnabled()) {
-    return engine.cancelDeepClean(id);
-  }
-  const client = getWorkerClient();
-  if (client.isConnected() || (await client.connectExisting())) {
-    return client.call<{ ok: boolean; error?: string }>("cancelDeepClean", { id: String(id || "") });
-  }
-  return engine.cancelDeepClean(id);
-}
-
-export function retryDeepClean(id: string): { ok: boolean; error?: string } {
-  if (!isExternalJobWorkerEnabled()) {
-    return engine.retryDeepClean(id);
-  }
-  void getWorkerClient()
-    .call("retryDeepClean", { id: String(id || "") }, true)
-    .catch((err) => diagnosticLog("app", `[job-worker] retryDeepClean failed: ${String(err)}`));
-  return { ok: true };
-}
-
-export function moveDeepClean(id: string, direction: "up" | "down" | "top"): { ok: boolean; error?: string } {
-  if (!isExternalJobWorkerEnabled()) {
-    return engine.moveDeepClean(id, direction);
-  }
-  const client = getWorkerClient();
-  if (client.isConnected()) {
-    void client.call("moveDeepClean", { id: String(id || ""), direction }).catch(() => {});
-    return { ok: true };
-  }
-  return engine.moveDeepClean(id, direction);
-}
-
-export function setDeepCleanIdleOnly(idleOnly: boolean): void {
-  if (!isExternalJobWorkerEnabled()) {
-    engine.setDeepCleanIdleOnly(idleOnly);
-    return;
-  }
-  const client = getWorkerClient();
-  if (client.isConnected()) {
-    void client.call("setDeepCleanIdleOnly", { idleOnly: idleOnly === true }).catch(() => {});
-  } else {
-    engine.setDeepCleanIdleOnly(idleOnly);
-  }
-}
-
-export function setMovieCopyTempDisk(tempDisk: boolean): void {
-  if (!isExternalJobWorkerEnabled()) {
-    engine.setMovieCopyTempDisk(tempDisk);
-    return;
-  }
-  const client = getWorkerClient();
-  if (client.isConnected()) {
-    void client.call("setMovieCopyTempDisk", { tempDisk: tempDisk === true }).catch(() => {});
-  } else {
-    engine.setMovieCopyTempDisk(tempDisk);
-  }
-}
-
-export function followDeepCleanRename(oldPath: string, newPath: string): void {
-  getTrackReviews().renamed(oldPath, newPath);
-  if (!isExternalJobWorkerEnabled()) {
-    engine.followDeepCleanRename(oldPath, newPath);
-    return;
-  }
-  const client = getWorkerClient();
-  if (client.isConnected()) {
-    void client.call("followDeepCleanRename", { oldPath, newPath }).catch(() => {});
-  } else {
-    engine.followDeepCleanRename(oldPath, newPath);
-  }
-}
-
-export function dropDeepCleanMovie(relPath: string): void {
-  getTrackReviews().movieDeleted(relPath);
-  if (!isExternalJobWorkerEnabled()) {
-    engine.dropDeepCleanMovie(relPath);
-    return;
-  }
-  const client = getWorkerClient();
-  if (client.isConnected()) {
-    void client.call("dropDeepCleanMovie", { relPath }).catch(() => {});
-  } else {
-    engine.dropDeepCleanMovie(relPath);
-  }
-}
+export const followMovieRename = engine.followMovieRename;
+export const dropDeletedMovie = engine.dropDeletedMovie;
 
 export function enqueueCopyUrlJob(req: CopyUrlRequest): string {
   if (!isExternalJobWorkerEnabled()) {
@@ -508,10 +349,9 @@ export function enqueueDownloadJob(
   localPath: string,
   sourceBytes?: number,
   quality?: DownloadQuality,
-  moviePath?: string,
 ): string {
   if (!isExternalJobWorkerEnabled()) {
-    return engine.enqueueDownloadJob(relPath, localPath, sourceBytes, quality, moviePath);
+    return engine.enqueueDownloadJob(relPath, localPath, sourceBytes, quality);
   }
   const cleanPath = String(relPath || "").trim().replace(/^\/+/, "");
   const target = String(localPath || "");
@@ -527,7 +367,7 @@ export function enqueueDownloadJob(
   client.patchOptimisticJob({
     id: jobId,
     url: cleanPath,
-    filename: path.posix.basename(moviePath ?? cleanPath),
+    filename: path.posix.basename(cleanPath),
     dest: target,
     kind: "download",
     status: "queued",
@@ -535,12 +375,12 @@ export function enqueueDownloadJob(
     ...(Number.isSafeInteger(sourceBytes) && (sourceBytes as number) > 0 ? { sourceBytes } : {}),
   });
   void client
-    .call("enqueueDownload", { jobId, relPath: cleanPath, localPath: target, sourceBytes, quality, moviePath }, true)
+    .call("enqueueDownload", { jobId, relPath: cleanPath, localPath: target, sourceBytes, quality }, true)
     .catch((err) => {
       client.patchOptimisticJob({
         id: jobId,
         url: cleanPath,
-        filename: path.posix.basename(moviePath ?? cleanPath),
+        filename: path.posix.basename(cleanPath),
         dest: target,
         kind: "download",
         status: "error",
@@ -582,7 +422,7 @@ export function enqueueImportCloudJobs(req: ImportCloudRequest): string[] {
 
   if (jobIds.length > 0) {
     void client
-      .call("enqueueImportCloud", { jobIds, req: { ...req, copies: parseMovieCopyKinds(req.copies) } }, true)
+      .call("enqueueImportCloud", { jobIds, req }, true)
       .catch((err) => diagnosticLog("app", `[job-worker] enqueueImportCloud failed: ${String(err)}`));
   }
   return jobIds;
@@ -625,7 +465,7 @@ export function enqueueUploadFilesJobs(req: UploadFilesRequest): string[] {
 
   if (jobIds.length > 0) {
     void client
-      .call("enqueueUploadFiles", { jobIds, req: { ...req, copies: parseMovieCopyKinds(req.copies) } }, true)
+      .call("enqueueUploadFiles", { jobIds, req }, true)
       .catch((err) => diagnosticLog("app", `[job-worker] enqueueUploadFiles failed: ${String(err)}`));
   }
   return jobIds;
@@ -643,12 +483,10 @@ export function cleaningPaths(): Set<string> {
 
 export function enqueueCleanMovieJob(
   relPath: string,
-  deepClean = false,
-  background?: { queueId: string; onStage: (stage: string | undefined) => void },
   request?: engine.CleanRequest,
 ): string {
-  if (!isExternalJobWorkerEnabled() || background) {
-    return engine.enqueueCleanMovieJob(relPath, deepClean, background, request);
+  if (!isExternalJobWorkerEnabled()) {
+    return engine.enqueueCleanMovieJob(relPath, request);
   }
   const cleanPath = String(relPath || "").trim().replace(/^\/+/, "");
   if (!cleanPath) throw new Error("Invalid movie path.");
@@ -667,7 +505,7 @@ export function enqueueCleanMovieJob(
     log: "Starting background worker...",
   });
   void client
-    .call("enqueueCleanMovie", { jobId, relPath: cleanPath, deepClean, request }, true)
+    .call("enqueueCleanMovie", { jobId, relPath: cleanPath, request }, true)
     .catch((err) => {
       client.patchOptimisticJob({
         id: jobId,
