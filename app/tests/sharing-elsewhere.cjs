@@ -69,7 +69,7 @@ test("a service that only the other computer shares shows that computer instead 
     assert.ok(shown.includes(part), `${part} in ${shown}`);
   }
   assert.match(textOf($("dlnaElsewhereHosts")), /Nobody is watching/);
-  assert.equal(elsewhere.summary(), "DESKTOP-PC is sharing Browser access and DLNA.");
+  assert.equal(elsewhere.summary(), "DESKTOP-PC is sharing Browser streaming and TVs (DLNA).");
   assert.equal(env.changes, 1);
 
   $("browserElsewhereToggle").listeners.click();

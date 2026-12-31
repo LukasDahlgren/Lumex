@@ -428,7 +428,7 @@
         <div class="storage-head">
           <div class="storage-head-text">
             <h2 id="sharingPageTitle" tabindex="-1">Sharing</h2>
-            <p id="sharingSummary" class="sharing-summary">All sharing is off. Enable browser access below to watch from any browser.</p>
+            <p id="sharingSummary" class="sharing-summary">All sharing is off. Turn on browser streaming below to watch from any browser.</p>
           </div>
           <div class="sharing-head-actions">
             <button class="btn btn-ghost" id="sharingSettingsBtn" type="button" title="Stream quality and shared library filters">Stream settings</button>
@@ -440,151 +440,179 @@
             <span class="sharing-section-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18z"/></svg></span>
             <div class="sharing-section-text">
               <div class="sharing-section-title-row">
-                <h3 class="sharing-section-title" id="webShareMgmtTitle">Browser access</h3>
-                <span class="sharing-state" id="webShareViewerStatusPill" data-state="off">Disabled</span>
+                <h3 class="sharing-section-title" id="webShareMgmtTitle">Browser streaming</h3>
+                <span class="sharing-state" id="webShareViewerStatusPill" data-state="off">Off</span>
                 <span class="sharing-state" id="browserElsewherePill" data-state="on" hidden></span>
               </div>
-              <p class="sharing-section-hint" id="webShareMgmtSummary">Watch from any browser, at home or away, through the HTTPS gateway.</p>
+              <p class="sharing-section-hint" id="webShareMgmtSummary">Watch in any browser through your domain.</p>
             </div>
             <div class="sharing-head-actions">
-              <button class="btn btn-icon sharing-refresh-btn" id="webShareMgmtRefreshBtn" type="button" title="Refresh" aria-label="Refresh browser access status"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66L20 8.5"/><path d="M20 3.5v5h-5"/></svg></button>
-              <button class="btn btn-primary" id="webShareViewerToggleBtn" type="button">Enable browser access</button>
+              <button class="btn btn-primary" id="webShareViewerToggleBtn" type="button">Turn on</button>
             </div>
           </header>
 
           <div class="settings-card sharing-card" id="browserElsewhere" hidden>
             <div id="browserElsewhereHosts"></div>
             <div class="sharing-card-foot">
-              <span>Browser access is off on this computer.</span>
+              <span>Browser streaming is off on this computer.</span>
               <button class="btn btn-ghost sharing-row-action" id="browserElsewhereToggle" type="button">Show this computer</button>
             </div>
           </div>
           <div class="settings-card sharing-card" id="webShareLocalBody">
-            <div class="sharing-card-bar">
-              <span class="sharing-state" id="webShareGatewayStatusPill" data-state="muted">Checking…</span>
-              <div class="sharing-link" id="webSharePublicUrlRow" hidden>
-                <span class="sharing-mono sharing-link-text" id="webSharePublicUrl"></span>
-                <button class="btn btn-ghost sharing-row-action" id="webSharePublicCopyBtn" type="button">Copy link</button>
+            <div class="sharing-connect" id="webShareConnect">
+              <p class="sharing-connect-where" id="webShareConnectWhere">Open in a browser</p>
+              <div class="sharing-connect-row">
+                <div class="sharing-connect-copy">
+                  <div class="sharing-link" id="webSharePublicUrlRow" hidden>
+                    <span class="sharing-mono sharing-link-text" id="webSharePublicUrl"></span>
+                  </div>
+                  <p class="sharing-connect-signin" id="webShareConnectSignIn">Sign in with the viewer password</p>
+                  <p class="sharing-section-hint" id="webShareConnectFallback">Browser streaming needs the gateway and a viewer password. Those stay in Advanced until a domain is set.</p>
+                </div>
+                <button class="btn btn-primary" id="webSharePublicCopyBtn" type="button" hidden>Copy link</button>
               </div>
             </div>
             <p class="folder-error web-share-error sharing-card-error" id="webShareMgmtError" role="alert"></p>
 
-            <div class="sharing-stats" id="webShareDashboardStats" aria-label="Browser streaming overview">
-              <div class="sharing-stat">
-                <span class="sharing-stat-label">Streams</span>
-                <strong class="sharing-stat-value" id="webShareStatStreams">0 / 2</strong>
-                <span class="sharing-stat-sub" id="webShareStatStreamsSub">Idle</span>
+            <div class="sharing-block" id="webShareAccessBlock" data-lab="publicGateway">
+              <div class="sharing-who">
+                <strong id="webShareAccessLabel">Who can watch</strong>
+                <span id="webShareAccessHint" role="status"></span>
               </div>
-              <div class="sharing-stat">
-                <span class="sharing-stat-label">Output</span>
-                <strong class="sharing-stat-value" id="webShareStatThroughput">0 Mbps</strong>
-                <span class="sharing-stat-sub" id="webShareStatThroughputSub">0 B sent</span>
+              <div class="sharing-pill" id="webShareAccessPill" role="group" aria-labelledby="webShareAccessLabel">
+                <button class="sharing-pill-btn" id="webShareAccessTailscale" type="button" data-mode="tailscale" disabled>
+                  <span class="sharing-ts-mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
+                  Tailscale
+                </button>
+                <button class="sharing-pill-btn" id="webShareAccessPublic" type="button" data-mode="public" disabled>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18z"/></svg>
+                  Public
+                </button>
               </div>
-              <div class="sharing-stat">
-                <span class="sharing-stat-label">Drive read</span>
-                <strong class="sharing-stat-value" id="webShareStatDrive">0 Mbps</strong>
-                <span class="sharing-stat-sub" id="webShareStatDriveSub">0 B read</span>
-              </div>
-              <div class="sharing-stat">
-                <span class="sharing-stat-label">Sessions</span>
-                <strong class="sharing-stat-value" id="webShareStatSessions">0 active</strong>
-                <span class="sharing-stat-sub" id="webShareStatSessionsSub">0 remembered</span>
-              </div>
+              <select class="sharing-access-select" id="webShareAccessMode" hidden aria-hidden="true" tabindex="-1" disabled>
+                <option value="" hidden>Unknown</option>
+                <option value="tailscale">Tailscale only</option>
+                <option value="public">Public with password</option>
+              </select>
             </div>
 
             <div class="sharing-block" id="webShareStreamsSection">
               <div class="sharing-block-head">
-                <h4 class="sharing-label" id="webShareStreamsHeading">Streaming now</h4>
+                <h4 class="sharing-label" id="webShareStreamsHeading">Playing now</h4>
                 <span class="sharing-mono sharing-block-meta" id="webShareStreamsMeta"></span>
               </div>
               <div class="sharing-rows" id="webShareStreamsList"></div>
             </div>
 
-            <div class="sharing-block-grid">
-              <div class="sharing-block">
-                <div class="sharing-block-head">
-                  <h4 class="sharing-label" id="webShareSessionsHeading">Active browser sessions</h4>
-                  <button class="btn btn-ghost sharing-row-action is-danger" id="webShareRevokeAllBtn" type="button" disabled>Sign out everywhere</button>
-                </div>
-                <div class="sharing-rows" id="webShareSessionsList"></div>
-                <button class="sharing-more" id="webShareSessionsMore" type="button" hidden></button>
+            <div class="sharing-advanced" id="sharingAdvanced" hidden>
+              <div class="sharing-card-bar">
+                <span class="sharing-state" id="webShareGatewayStatusPill" data-state="muted">Checking…</span>
+                <button class="btn btn-icon sharing-refresh-btn" id="webShareMgmtRefreshBtn" type="button" title="Refresh" aria-label="Refresh browser streaming status"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66L20 8.5"/><path d="M20 3.5v5h-5"/></svg></button>
               </div>
-              <div class="sharing-block">
-                <div class="sharing-block-head">
-                  <h4 class="sharing-label" id="webShareRememberedHeading">Remembered devices</h4>
-                </div>
-                <div class="sharing-rows" id="webShareRememberedDevicesList"></div>
-                <button class="sharing-more" id="webShareRememberedMore" type="button" hidden></button>
-              </div>
-            </div>
 
-            <div class="sharing-block" id="webShareAccessBlock" data-lab="publicGateway">
-              <div class="sharing-setting-row">
-                <div class="sharing-setting-text">
-                  <strong id="webShareAccessLabel">Who can connect</strong>
-                  <span id="webShareAccessHint" role="status"></span>
+              <div class="sharing-stats" id="webShareDashboardStats" aria-label="Browser streaming overview">
+                <div class="sharing-stat">
+                  <span class="sharing-stat-label">Streams</span>
+                  <strong class="sharing-stat-value" id="webShareStatStreams">0 / 2</strong>
+                  <span class="sharing-stat-sub" id="webShareStatStreamsSub">Idle</span>
                 </div>
-                <select class="settings-select sharing-access-select" id="webShareAccessMode" aria-labelledby="webShareAccessLabel" aria-describedby="webShareAccessHint" disabled>
-                  <option value="" hidden>Unknown</option>
-                  <option value="tailscale">Tailscale only</option>
-                  <option value="public">Public with password</option>
-                </select>
+                <div class="sharing-stat">
+                  <span class="sharing-stat-label">Output</span>
+                  <strong class="sharing-stat-value" id="webShareStatThroughput">0 Mbps</strong>
+                  <span class="sharing-stat-sub" id="webShareStatThroughputSub">0 B sent</span>
+                </div>
+                <div class="sharing-stat">
+                  <span class="sharing-stat-label">Drive read</span>
+                  <strong class="sharing-stat-value" id="webShareStatDrive">0 Mbps</strong>
+                  <span class="sharing-stat-sub" id="webShareStatDriveSub">0 B read</span>
+                </div>
+                <div class="sharing-stat">
+                  <span class="sharing-stat-label">Sessions</span>
+                  <strong class="sharing-stat-value" id="webShareStatSessions">0 active</strong>
+                  <span class="sharing-stat-sub" id="webShareStatSessionsSub">0 remembered</span>
+                </div>
               </div>
-            </div>
 
-            <div class="sharing-block" id="webShareCacheBlock" hidden>
-              <div class="sharing-setting-row">
-                <div class="sharing-setting-text">
-                  <strong id="webShareCacheLabel">Host cache</strong>
-                  <span id="webShareCacheHint">Keeps the opening and resume point of each movie on this computer, encrypted, so playback starts faster in browsers and in Lumex.</span>
-                  <span class="sharing-mono" id="webShareCacheStatus" role="status"></span>
-                </div>
-                <select class="settings-select sharing-cache-select" id="webShareCacheSize" aria-labelledby="webShareCacheLabel" aria-describedby="webShareCacheHint">
-                  <option value="0">Off</option>
-                  <option value="10">10 GB</option>
-                  <option value="25">25 GB</option>
-                  <option value="50">50 GB</option>
-                  <option value="100">100 GB</option>
-                </select>
-              </div>
-            </div>
-
-            <div class="sharing-block sharing-password">
-              <div class="sharing-setting-row">
-                <div class="sharing-setting-text">
-                  <strong id="webSharePasswordHeading">Viewer password</strong>
-                  <span>Changing it signs out every browser and remembered device.</span>
-                </div>
-                <button class="btn" id="webSharePasswordExpandBtn" type="button" hidden>Change password</button>
-              </div>
-              <div class="web-share-password-wrap" id="webSharePasswordFormWrap">
-                <p class="sharing-section-hint" id="webSharePasswordHint">Use a unique password, 20 or more characters recommended.</p>
-                <form class="web-share-password-form" id="webSharePasswordForm" novalidate autocomplete="off">
-                  <div class="web-share-password-fields">
-                    <input id="webSharePasswordInput" class="web-share-password-input" type="password" autocomplete="new-password" spellcheck="false" minlength="12" maxlength="1024" placeholder="New password (12+ characters)" aria-label="New viewer password" />
-                    <input id="webSharePasswordConfirmInput" class="web-share-password-input" type="password" autocomplete="new-password" spellcheck="false" minlength="12" maxlength="1024" placeholder="Confirm password" aria-label="Confirm viewer password" />
+              <div class="sharing-block-grid">
+                <div class="sharing-block">
+                  <div class="sharing-block-head">
+                    <h4 class="sharing-label" id="webShareSessionsHeading">Active browser sessions</h4>
+                    <button class="btn btn-ghost sharing-row-action is-danger" id="webShareRevokeAllBtn" type="button" disabled>Sign out everywhere</button>
                   </div>
-                  <div class="web-share-password-actions">
-                    <button class="btn btn-ghost" id="webSharePasswordToggleBtn" type="button" aria-pressed="false">Show</button>
-                    <button class="btn btn-primary" id="webSharePasswordSubmitBtn" type="submit">Set password</button>
+                  <div class="sharing-rows" id="webShareSessionsList"></div>
+                  <button class="sharing-more" id="webShareSessionsMore" type="button" hidden></button>
+                </div>
+                <div class="sharing-block">
+                  <div class="sharing-block-head">
+                    <h4 class="sharing-label" id="webShareRememberedHeading">Remembered devices</h4>
                   </div>
-                </form>
-                <p class="folder-error web-share-error" id="webSharePasswordError" role="alert"></p>
+                  <div class="sharing-rows" id="webShareRememberedDevicesList"></div>
+                  <button class="sharing-more" id="webShareRememberedMore" type="button" hidden></button>
+                </div>
+              </div>
+
+              <div class="sharing-block" id="webShareCacheBlock" hidden>
+                <div class="sharing-setting-row">
+                  <div class="sharing-setting-text">
+                    <strong id="webShareCacheLabel">Host cache</strong>
+                    <span id="webShareCacheHint">Keeps the opening and resume point of each movie on this computer, encrypted, so playback starts faster in browsers and in Lumex.</span>
+                    <span class="sharing-mono" id="webShareCacheStatus" role="status"></span>
+                  </div>
+                  <select class="settings-select sharing-cache-select" id="webShareCacheSize" aria-labelledby="webShareCacheLabel" aria-describedby="webShareCacheHint">
+                    <option value="0">Off</option>
+                    <option value="10">10 GB</option>
+                    <option value="25">25 GB</option>
+                    <option value="50">50 GB</option>
+                    <option value="100">100 GB</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="sharing-block sharing-password">
+                <div class="sharing-setting-row">
+                  <div class="sharing-setting-text">
+                    <strong id="webSharePasswordHeading">Viewer password</strong>
+                    <span>Changing it signs out every browser and remembered device.</span>
+                  </div>
+                  <button class="btn" id="webSharePasswordExpandBtn" type="button" hidden>Change password</button>
+                </div>
+                <div class="web-share-password-wrap" id="webSharePasswordFormWrap">
+                  <p class="sharing-section-hint" id="webSharePasswordHint">Use a unique password, 20 or more characters recommended.</p>
+                  <form class="web-share-password-form" id="webSharePasswordForm" novalidate autocomplete="off">
+                    <div class="web-share-password-fields">
+                      <input id="webSharePasswordInput" class="web-share-password-input" type="password" autocomplete="new-password" spellcheck="false" minlength="12" maxlength="1024" placeholder="New password (12+ characters)" aria-label="New viewer password" />
+                      <input id="webSharePasswordConfirmInput" class="web-share-password-input" type="password" autocomplete="new-password" spellcheck="false" minlength="12" maxlength="1024" placeholder="Confirm password" aria-label="Confirm viewer password" />
+                    </div>
+                    <div class="web-share-password-actions">
+                      <button class="btn btn-ghost" id="webSharePasswordToggleBtn" type="button" aria-pressed="false">Show</button>
+                      <button class="btn btn-primary" id="webSharePasswordSubmitBtn" type="submit">Set password</button>
+                    </div>
+                  </form>
+                  <p class="folder-error web-share-error" id="webSharePasswordError" role="alert"></p>
+                </div>
               </div>
             </div>
           </div>
         </section>
 
+        <button class="sharing-advanced-toggle" id="sharingAdvancedToggle" type="button" aria-expanded="false" aria-controls="sharingAdvanced">
+          <span>
+            <strong>Advanced</strong>
+            <span class="sharing-section-hint">Viewer password, gateway, sessions, remembered devices, cache</span>
+          </span>
+          <span id="sharingAdvancedToggleLabel">Show</span>
+        </button>
+
         <section class="sharing-section sharing-dlna" id="sharingDlnaCard" aria-labelledby="sharingAddressesTitle">
           <header class="sharing-section-head">
-            <span class="sharing-section-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8V6.5A1.5 1.5 0 0 1 4.5 5h15A1.5 1.5 0 0 1 21 6.5v11a1.5 1.5 0 0 1-1.5 1.5H14"/><path d="M3 19h.01"/><path d="M3 15.5a3.5 3.5 0 0 1 3.5 3.5"/><path d="M3 12a7 7 0 0 1 7 7"/></svg></span>
+            <span class="sharing-section-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="12" rx="1.5"/><path d="M8 21h8"/></svg></span>
             <div class="sharing-section-text">
               <div class="sharing-section-title-row">
-                <h3 class="sharing-section-title" id="sharingAddressesTitle">DLNA</h3>
+                <h3 class="sharing-section-title" id="sharingAddressesTitle">TVs (DLNA)</h3>
                 <span class="sharing-state" id="sharingDlnaStatus" data-state="off">Off</span>
                 <span class="sharing-state" id="dlnaElsewherePill" data-state="on" hidden></span>
               </div>
-              <p class="sharing-section-hint" id="sharingDlnaHint">Lets any TV's built-in media player browse your library.</p>
+              <p class="sharing-section-hint" id="sharingDlnaHint">Any TV’s built-in player can browse this library. No app to install.</p>
             </div>
             <div class="sharing-head-actions">
               <button class="btn" id="sharingDlnaToggleBtn" type="button" title="Turn on TV (DLNA) sharing">Start DLNA</button>
@@ -594,7 +622,7 @@
           <div class="settings-card sharing-card" id="dlnaElsewhere" hidden>
             <div id="dlnaElsewhereHosts"></div>
             <div class="sharing-card-foot">
-              <span>DLNA is off on this computer.</span>
+              <span>TVs (DLNA) are off on this computer.</span>
               <button class="btn btn-ghost sharing-row-action" id="dlnaElsewhereToggle" type="button">Show this computer</button>
             </div>
           </div>

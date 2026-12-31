@@ -648,7 +648,7 @@ test("renderer sharing-page management controls handle toggle, password, revocat
   ctl.show();
   await new Promise((r) => setImmediate(r));
 
-  assert.equal(nodes.get("webShareViewerStatusPill").textContent, "Disabled");
+  assert.equal(nodes.get("webShareViewerStatusPill").textContent, "Off");
   assert.equal(nodes.get("webShareGatewayStatusPill").textContent, "Password not set");
   assert.equal(nodes.get("webSharePasswordFormWrap").hidden, false);
   assert.equal(nodes.get("webSharePasswordExpandBtn").hidden, true);
@@ -684,8 +684,8 @@ test("renderer sharing-page management controls handle toggle, password, revocat
 
   // Enable browser access -> sidebar live dot lights up
   await nodes.get("webShareViewerToggleBtn").trigger("click");
-  assert.equal(nodes.get("webShareViewerStatusPill").textContent, "Enabled");
-  assert.equal(nodes.get("webShareViewerToggleBtn").textContent, "Disable browser access");
+  assert.equal(nodes.get("webShareViewerStatusPill").textContent, "On");
+  assert.equal(nodes.get("webShareViewerToggleBtn").textContent, "Turn off");
   assert.equal(nodes.get("sharingNavLive").hidden, false);
 
   // Revoke session from row button
@@ -950,7 +950,7 @@ test("renderer sharing-page renders browser dashboard stats, live streams, and s
   assert.equal(nodes.get("webShareStatThroughput").textContent, "14.5 Mbps");
   assert.equal(nodes.get("webShareStatDrive").textContent, "22.0 Mbps");
   assert.equal(nodes.get("webShareStatSessions").textContent, "1 active");
-  assert.equal(nodes.get("webShareStreamsHeading").textContent, "Streaming now · 1");
+  assert.equal(nodes.get("webShareStreamsHeading").textContent, "Playing now · 1");
   assert.equal(nodes.get("webShareStreamsList").children.length, 1);
 
   const streamRow = nodes.get("webShareStreamsList").children[0];
@@ -974,7 +974,7 @@ test("renderer sharing-page renders browser dashboard stats, live streams, and s
   };
   activity.browser.streams = [preload, playingStream];
   await poll();
-  assert.equal(nodes.get("webShareStreamsHeading").textContent, "Streaming now · 1");
+  assert.equal(nodes.get("webShareStreamsHeading").textContent, "Playing now · 1");
   assert.match(nodes.get("webShareStreamsMeta").textContent, /^1 preloading/);
   assert.equal(streamRow._parts.preload.hidden, true);
   const preloadRow = nodes.get("webShareStreamsList").children.find((r) => r._stream?.playbackId === "pb_preload");
@@ -986,7 +986,7 @@ test("renderer sharing-page renders browser dashboard stats, live streams, and s
   // Play takes over the preload's token: the same row becomes a stream.
   activity.browser.streams = [{ ...preload, preloading: undefined, status: "playing" }, playingStream];
   await poll();
-  assert.equal(nodes.get("webShareStreamsHeading").textContent, "Streaming now · 2");
+  assert.equal(nodes.get("webShareStreamsHeading").textContent, "Playing now · 2");
   assert.equal(preloadRow._parts.preload.hidden, true);
   assert.equal(preloadRow.classList.contains("is-streaming"), true);
 

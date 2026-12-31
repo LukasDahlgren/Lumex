@@ -296,15 +296,15 @@ function initSharingPage(host) {
     const viewer = Boolean(mgmtState?.viewerEnabled || activity?.browser?.enabled);
     const tv = Boolean(activity?.dlnaRunning ?? (dlnaState?.status === "running"));
     const active = [];
-    if (viewer) active.push("Browser access");
-    if (tv) active.push("DLNA");
+    if (viewer) active.push("Browser streaming");
+    if (tv) active.push("TVs (DLNA)");
     const elsewhere = sharingElsewhere?.summary();
     if (active.length === 0 && elsewhere) {
       summary.textContent = `Sharing is off on this computer. ${elsewhere}`;
       return;
     }
     if (active.length === 0) {
-      summary.textContent = "All sharing is off. Enable browser access below to watch from any browser.";
+      summary.textContent = "All sharing is off. Turn on browser streaming below to watch from any browser.";
       return;
     }
     const parts = [active.join(" · ")];
@@ -548,9 +548,24 @@ function initSharingPage(host) {
 
     const urlRow = $("webSharePublicUrlRow");
     const urlText = $("webSharePublicUrl");
+    const copyBtn = $("webSharePublicCopyBtn");
+    const whereEl = $("webShareConnectWhere");
+    const signInEl = $("webShareConnectSignIn");
+    const fallbackEl = $("webShareConnectFallback");
     const publicUrl = isPublicGatewayEnabled() ? (browser?.publicUrl || "") : "";
+    const accessMode = state?.gateway?.accessMode || mgmtState?.gateway?.accessMode || "";
     if (urlRow) urlRow.hidden = !publicUrl;
     if (urlText && publicUrl) urlText.textContent = publicUrl;
+    if (copyBtn) copyBtn.hidden = !publicUrl;
+    if (whereEl) {
+      whereEl.textContent = !publicUrl
+        ? "Open in a browser"
+        : accessMode === "public"
+          ? "Anywhere, open"
+          : "On a device with Tailscale connected, open";
+    }
+    if (signInEl) signInEl.hidden = !publicUrl;
+    if (fallbackEl) fallbackEl.hidden = Boolean(publicUrl);
 
     const statStreams = $("webShareStatStreams");
     const statStreamsSub = $("webShareStatStreamsSub");
@@ -560,7 +575,7 @@ function initSharingPage(host) {
     }
     if (statStreamsSub) {
       if (!viewerOn) {
-        statStreamsSub.textContent = "Browser access off";
+        statStreamsSub.textContent = "Browser streaming off";
         statStreamsSub.dataset.state = "";
       } else if (totals.activeTranscodes > 0) {
         statStreamsSub.textContent = `${totals.activeTranscodes} / ${limits.maxTranscodes} transcoding`;
@@ -622,7 +637,7 @@ function initSharingPage(host) {
 
     const heading = $("webShareStreamsHeading");
     if (heading) {
-      heading.textContent = playing.length ? `Streaming now · ${playing.length}` : "Streaming now";
+      heading.textContent = playing.length ? `Playing now · ${playing.length}` : "Playing now";
     }
     const metaEl = $("webShareStreamsMeta");
     if (metaEl) {
@@ -666,7 +681,7 @@ function initSharingPage(host) {
         const viewerOn = Boolean(browser?.enabled ?? mgmtState?.viewerEnabled);
         empty.textContent = viewerOn
           ? "No active browser streams."
-          : "Enable browser access to stream movies to browsers.";
+          : "Turn on browser streaming to watch movies in a browser.";
       }
     }
 
@@ -706,7 +721,7 @@ function initSharingPage(host) {
 
     const viewerPill = $("webShareViewerStatusPill");
     if (viewerPill) {
-      viewerPill.textContent = viewerOn ? "Enabled" : "Disabled";
+      viewerPill.textContent = viewerOn ? "On" : "Off";
       viewerPill.dataset.state = viewerOn ? "on" : "off";
     }
 
@@ -726,7 +741,7 @@ function initSharingPage(host) {
 
     const toggleBtn = $("webShareViewerToggleBtn");
     if (toggleBtn) {
-      toggleBtn.textContent = viewerOn ? "Disable browser access" : "Enable browser access";
+      toggleBtn.textContent = viewerOn ? "Turn off" : "Turn on";
       toggleBtn.classList.toggle("btn-primary", !viewerOn && !sharingElsewhere?.isShown("browser"));
       toggleBtn.disabled = mgmtBusy || (!viewerOn && (!gw.reachable || !gw.passwordConfigured));
     }
@@ -746,6 +761,17 @@ function initSharingPage(host) {
       if (document.activeElement !== access || access.disabled) access.value = gw.accessMode || "";
       const publicOpt = access.querySelector('option[value="public"]');
       if (publicOpt) publicOpt.disabled = !publicGatewayOn || !gw.passwordConfigured;
+      const tailscaleBtn = $("webShareAccessTailscale");
+      const publicBtn = $("webShareAccessPublic");
+      const mode = gw.accessMode || "";
+      if (tailscaleBtn) {
+        tailscaleBtn.disabled = access.disabled;
+        tailscaleBtn.classList.toggle("is-on", mode === "tailscale");
+      }
+      if (publicBtn) {
+        publicBtn.disabled = access.disabled || !gw.passwordConfigured;
+        publicBtn.classList.toggle("is-on", mode === "public");
+      }
       const accessHint = $("webShareAccessHint");
       if (accessHint) {
         accessHint.textContent = !publicGatewayOn
@@ -1060,7 +1086,7 @@ function initSharingPage(host) {
           mgmtActionError = res?.message || "Could not change browser access.";
           showToast(res?.message || "Could not change browser access", "err");
         } else {
-          showToast(nextEnabled ? "Browser access enabled" : "Browser access disabled", "ok");
+          showToast(nextEnabled ? "Browser streaming on" : "Browser streaming off", "ok");
         }
       } catch (err) {
         mgmtActionError = err?.message || "Could not change browser access.";
@@ -1070,6 +1096,15 @@ function initSharingPage(host) {
         renderMgmtState(mgmtState);
       }
     });
+
+    const chooseAccessMode = (mode) => {
+      const access = $("webShareAccessMode");
+      if (!access || access.disabled || !mode || mode === access.value) return;
+      access.value = mode;
+      access.dispatchEvent(new Event("change"));
+    };
+    $("webShareAccessTailscale")?.addEventListener("click", () => chooseAccessMode("tailscale"));
+    $("webShareAccessPublic")?.addEventListener("click", () => chooseAccessMode("public"));
 
     $("webShareAccessMode")?.addEventListener("change", async () => {
       const mode = $("webShareAccessMode").value;
@@ -1087,7 +1122,7 @@ function initSharingPage(host) {
         // A message on success means the web address did not follow.
         mgmtActionError = res?.ok ? res.message || "" : res?.message || "Could not change who can connect.";
         if (mgmtActionError) showToast(mgmtActionError, "err");
-        else showToast(mode === "public" ? "Browser access is public" : "Browser access is limited to Tailscale", "ok");
+        else showToast(mode === "public" ? "Browser streaming is public" : "Browser streaming is limited to Tailscale", "ok");
       } catch (err) {
         mgmtActionError = err?.message || "Could not change who can connect.";
         showToast(mgmtActionError, "err");
@@ -1232,6 +1267,16 @@ function initSharingPage(host) {
   };
 
   $("sharingSettingsBtn")?.addEventListener("click", () => openSettingsToTab("web-share"));
+  $("sharingAdvancedToggle")?.addEventListener("click", () => {
+    const panel = $("sharingAdvanced");
+    const toggle = $("sharingAdvancedToggle");
+    const label = $("sharingAdvancedToggleLabel");
+    if (!panel || !toggle) return;
+    const open = panel.hidden;
+    panel.hidden = !open;
+    toggle.setAttribute("aria-expanded", open ? "true" : "false");
+    if (label) label.textContent = open ? "Hide" : "Show";
+  });
   $("sharingDlnaCard")?.addEventListener("click", (event) => {
     if (event.target.closest?.("[data-open-tv-settings]")) openSettingsToTab("tv");
   });

@@ -7363,7 +7363,7 @@ body.keyboard-nav .setup-choice:focus-visible { background: var(--surface-hover)
   .setup-spinner { animation: none; }
 }
 
-/* Sharing page: Browser access and DLNA. Each service is a section with the
+/* Sharing page: Browser streaming and TVs (DLNA). Each service is a section with the
    same head (icon tile, title, dot status, actions) over one settings card. No outlined pills:
    state is a dot plus text, tags are plain mono text, row actions stay bare until hover. */
 .sharing-page { min-width: 0; }
@@ -7772,6 +7772,97 @@ body.keyboard-nav .sharing-row-action.is-danger:focus-visible:not(:disabled) {
 .sharing-setting-text span { font-size: 12px; color: var(--muted); }
 .sharing-cache-select { flex: none; width: 104px; }
 .sharing-access-select { flex: none; width: 176px; }
+.sharing-connect { padding: 14px; }
+.sharing-connect-where {
+  margin: 0 0 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.sharing-connect-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  background: var(--surface);
+  border: 1px solid var(--divider);
+  border-radius: var(--radius-sm);
+}
+.sharing-connect-copy { flex: 1; min-width: 0; }
+.sharing-connect-signin { margin: 2px 0 0; font-size: 12px; color: var(--text-2); }
+.sharing-connect .sharing-link-text { color: var(--text); font-size: 13px; }
+.sharing-who {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+.sharing-who strong { font-size: 12.5px; font-weight: 600; }
+.sharing-who span { color: var(--muted); font-size: 12px; }
+.sharing-pill {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 4px;
+  max-width: 360px;
+  background: #0a0a0a;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+}
+.sharing-pill-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  height: 32px;
+  border-radius: 999px;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 550;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  cursor: default;
+}
+.sharing-pill-btn.is-on { background: #2a2a2a; color: var(--text); }
+.sharing-pill-btn:disabled { opacity: 0.45; }
+.sharing-pill-btn svg { width: 14px; height: 14px; flex-shrink: 0; }
+.sharing-ts-mark {
+  display: grid;
+  grid-template-columns: repeat(3, 3px);
+  gap: 1.5px;
+}
+.sharing-ts-mark i {
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: currentColor;
+  display: block;
+}
+.sharing-ts-mark i:nth-child(even) { opacity: 0.38; }
+.sharing-advanced { border-top: 1px solid var(--divider); }
+.sharing-advanced-toggle {
+  appearance: none;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font: inherit;
+  text-align: left;
+  cursor: default;
+}
+.sharing-advanced-toggle strong { display: block; color: var(--text); font-size: 13px; font-weight: 600; }
+.sharing-advanced-toggle .sharing-section-hint { display: block; margin-top: 2px; }
+.sharing-advanced-toggle:hover,
+body.keyboard-nav .sharing-advanced-toggle:focus-visible { color: var(--text); }
 .web-share-password-wrap {
   display: flex;
   flex-direction: column;
