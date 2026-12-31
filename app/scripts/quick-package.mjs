@@ -20,6 +20,8 @@ const stampFile = path.join(appRoot, "node_modules", ".cache", `lumex-update-${i
 
 // Everything outside app.asar, or that decides how the bundle is put together.
 const sharedInputs = [
+  "../LICENSE",
+  "../THIRD_PARTY_NOTICES.md",
   "package-lock.json",
   "node_modules/.package-lock.json",
   "electron-builder.yml",

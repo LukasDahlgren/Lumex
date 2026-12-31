@@ -2,7 +2,8 @@
 
 ## Setup & use
 
-- [Build and run Lumex](../README.md#build-and-run)
+- [Install Lumex](../README.md#install)
+- [Build and run from source](../README.md#build-and-run)
 - [Set up encrypted cloud storage](setup/rclone-setup.md)
 - [Set up cross-device sync and deploy a sync server](setup/cloud-sync.md)
 - [Manage your encrypted library from the terminal](setup/rclone-cheatsheet.md)

@@ -4,7 +4,7 @@
     Least-privilege Cloudflare DNS-only A-record updater for Lumex Web Share.
 
 .DESCRIPTION
-    Manages ONLY the dedicated subdomain A record (e.g. lumex.lukasdahlgren.com) with
+    Manages ONLY the dedicated subdomain A record (e.g. lumex.example.com) with
     proxied = false (DNS-only). Designed to run separately from Caddy and the gateway using
     an ACL-restricted API token file (Zone:DNS:Edit scoped to the zone).
 

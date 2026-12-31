@@ -14,6 +14,12 @@ files:
 asar: true
 asarUnpack:
   - assets/**/*
+# Added to the win and mac lists below, so every package carries the license.
+extraResources:
+  - from: ../LICENSE
+    to: LICENSE.txt
+  - from: ../THIRD_PARTY_NOTICES.md
+    to: THIRD_PARTY_NOTICES.md
 publish:
   - provider: github
     owner: LukasDahlgren

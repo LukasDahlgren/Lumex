@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "baseDir": "C:\\ProgramData\\Lumex\\web-share",
-  "defaultHostname": "lumex.lukasdahlgren.com",
+  "defaultHostname": "lumex.example.com",
   "ports": {
     "publicHttps": 443,
     "gatewayLoopback": 47101,

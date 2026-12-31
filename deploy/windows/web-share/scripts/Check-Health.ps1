@@ -15,12 +15,14 @@
       7. Scoped Windows Firewall rule status (IPv4 allow state + IPv6 block active).
 
 .EXAMPLE
-    .\Check-Health.ps1 -Hostname 'lumex.lukasdahlgren.com' -HttpsPort 443 -CertWarnDays 21
+    .\Check-Health.ps1 -Hostname 'lumex.example.com' -HttpsPort 443 -CertWarnDays 21
 #>
 [CmdletBinding()]
 param(
-    [Parameter()]
-    [string]$Hostname = 'lumex.lukasdahlgren.com',
+    # Required, so a check never silently tests another address than the one you host.
+    [Parameter(Mandatory)]
+    [ValidateNotNullOrEmpty()]
+    [string]$Hostname,
 
     [Parameter()]
     [string]$HttpsTargetAddress = '127.0.0.1',
