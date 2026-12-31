@@ -13,10 +13,11 @@ import { extractMatroskaSubtitle, readMatroskaSubtitleIndex, type MatroskaSubtit
 import type { AudioLanguageResult, LanguageGuess, MediaAiClient, PcmClip, TextLanguageResult } from "./media-ai-client";
 import { launchRemuxTool, REMUX_ALLOCATION_ARGS, REMUX_FORMATS, type ValidatedRemuxStreams } from "./remux-input";
 import {
-  classifyAudioTrack, classifySubtitleTrack, normalizeLanguageCode, trackLanguage, UNDERSTOOD_LANGUAGES,
+  classifyAudioTrack, classifySubtitleTrack, DEFAULT_KEEP_LANGUAGES, normalizeLanguageCode, trackLanguage,
   type RemuxTrack, type TrackOverride,
 } from "./track-policy";
 import type { TrackSource } from "./track-source";
+import type { TrackLanguages } from "../shared/types";
 import { readMatroskaLayout } from "./web-share-hls-matroska";
 import { readRange } from "./web-share-hls-workers";
 
@@ -73,13 +74,14 @@ export function unknownSubtitles(streams: Pick<ValidatedRemuxStreams, "subtitles
 }
 
 /** Kept tracks that look identical: same language and no role, so one is probably forced or SDH. */
-export function unclearSubtitleRoles(streams: Pick<ValidatedRemuxStreams, "subtitles">, originalLanguage?: string): RemuxTrack[] {
+export function unclearSubtitleRoles(streams: Pick<ValidatedRemuxStreams, "subtitles">, originalLanguage?: string,
+  keepLanguages: TrackLanguages = DEFAULT_KEEP_LANGUAGES): RemuxTrack[] {
   const original = normalizeLanguageCode(originalLanguage);
   const groups = new Map<string, RemuxTrack[]>();
   for (const track of streams.subtitles) {
     const { commentary, forced, sdh } = classifySubtitleTrack(track);
     const language = trackLanguage(track);
-    if (commentary || forced || sdh || !language || (language !== original && !UNDERSTOOD_LANGUAGES.has(language))) continue;
+    if (commentary || forced || sdh || !language || (language !== original && !keepLanguages.subtitles.includes(language))) continue;
     groups.set(language, [...groups.get(language) ?? [], track]);
   }
   return [...groups.values()].filter((group) => group.length > 1).flat();
@@ -365,12 +367,14 @@ export interface DetectOptions {
   source: TrackSource;
   streams: ValidatedRemuxStreams;
   originalLanguage?: string;
+  /** Which languages are worth telling apart; see TrackPolicyOptions. */
+  keepLanguages?: TrackLanguages;
   signal: AbortSignal;
 }
 
 /** Errors affect only the track they happen on, except a cancelled `signal`, which rejects. */
 export async function detectUnknownTracks(options: DetectOptions): Promise<TrackDetection> {
-  const { client, ffmpegBin, source, streams, originalLanguage, signal } = options;
+  const { client, ffmpegBin, source, streams, originalLanguage, keepLanguages = DEFAULT_KEEP_LANGUAGES, signal } = options;
   const detection: TrackDetection = { overrides: { audio: {}, subtitles: {} }, uncertain: [], failed: [] };
   const durationSec = streams.duration ?? 0;
   const fail = (type: "audio" | "sub", ordinal: number, error: unknown) => {
@@ -394,7 +398,7 @@ export async function detectUnknownTracks(options: DetectOptions): Promise<Track
       try {
         const found = clips.get(ordinal);
         if (!found) throw new Error("No audio could be decoded.");
-        const hints = [originalLanguage, ...UNDERSTOOD_LANGUAGES].flatMap((lang) => lang ? [lang] : []);
+        const hints = [...new Set([originalLanguage, ...keepLanguages.audio])].flatMap((lang) => lang ? [lang] : []);
         const result: AudioLanguageResult = await client.detectAudioLanguage(found, hints, signal);
         if (result.confident && result.lang) detection.overrides.audio[ordinal] = { lang: result.lang };
         else detection.uncertain.push({ type: "audio", ordinal, guesses: result.topCandidates, speechSeconds: result.speechSeconds, clips: found });
@@ -405,7 +409,7 @@ export async function detectUnknownTracks(options: DetectOptions): Promise<Track
   };
 
   const unknown = unknownSubtitles(streams);
-  const subtitles = [...unknown, ...unclearSubtitleRoles(streams, originalLanguage)];
+  const subtitles = [...unknown, ...unclearSubtitleRoles(streams, originalLanguage, keepLanguages)];
   const detectSubtitles = async () => {
     if (!subtitles.length) return;
     let index: MatroskaSubtitleIndex | undefined;

@@ -2254,6 +2254,17 @@ body.keyboard-nav .settings-shell .settings-check-row input[type="checkbox"]:foc
 body.keyboard-nav .settings-more summary:focus-visible { color: var(--text); }
 .settings-more p { margin: 4px 0 0; color: var(--text-2); font-size: 12px; line-height: 1.55; }
 
+.settings-language-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.settings-language-list:empty { display: none; }
+.settings-shell .settings-group > .settings-more { margin-top: 12px; }
+body.keyboard-nav .filter-chip:focus-visible { outline: none; }
+body.keyboard-nav .filter-chip:focus-visible svg { color: var(--text); }
+
 .settings-save-row {
   display: flex;
   align-items: flex-end;

@@ -236,6 +236,10 @@ export function getLabsSettingsPath(): string {
   return path.join(getDataDir(), "labs-settings.json");
 }
 
+export function getTrackLanguagesPath(): string {
+  return path.join(getDataDir(), "track-languages.json");
+}
+
 export function getTrackReviewPath(): string {
   return path.join(getDataDir(), "track-review.json");
 }

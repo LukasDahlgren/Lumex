@@ -1,10 +1,11 @@
-import type { FranchiseReviewState, MediaAiStatus, MovieFolders, TitleReviewState, TrackDecision, TrackReviewState } from "../../shared/types";
+import type { FranchiseReviewState, MediaAiStatus, MovieFolders, TitleReviewState, TrackDecision, TrackLanguagesState, TrackReviewState } from "../../shared/types";
 import { createMediaAiClient, getMediaAiAddress, setMediaAiUrl } from "../media-ai-client";
 import { diagnosticLog } from "../diagnostic-log";
 import { buildFolderRemotePaths, getFolders } from "../folders";
 import { getFranchiseDetector } from "../franchise-detector";
 import { isLabEnabled, labDisabledError } from "../labs";
 import { getTitleFixer } from "../title-fixer";
+import { getTrackLanguagesState, setTrackLanguages } from "../track-languages";
 import { getTrackLibrary } from "../track-library";
 import { getTrackReviews } from "../track-service";
 import { errorMessage, sanitizeRelPath, type IpcContext } from "./shared";
@@ -97,6 +98,12 @@ export function registerTracksIpcHandlers({ handleTrusted }: IpcContext): void {
 
   handleTrusted("lumex:setMediaAiUrl", (_event, url: unknown): Result =>
     !isLabEnabled("localAi") ? { ok: false, error: labDisabledError("localAi") } : attempt(() => setMediaAiUrl(url)));
+  // Not part of a Lab: every download and upload is cleaned.
+  handleTrusted("lumex:getTrackLanguages", (): TrackLanguagesState => getTrackLanguagesState());
+  handleTrusted("lumex:setTrackLanguages", (_event, patch: unknown): Result => attempt(() => {
+    const { before, after } = setTrackLanguages(patch);
+    getTrackLibrary().languagesChanged(before, after);
+  }));
   handleTrusted("lumex:getTrackReview", (): TrackReviewState =>
     !isLabEnabled("deepCleanTools") ? emptyTrackReview() : getTrackLibrary().state());
 

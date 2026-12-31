@@ -2,7 +2,7 @@
  * Checks the tracks of cloud movies already in the library, and cleans the ones the user approves.
  * Scanning only reads: every change goes through the normal clean job and its safe replacement.
  */
-import type { TrackDecision, TrackReadyMovie, TrackReviewEntry, TrackReviewMovie, TrackReviewState, TrackScanSummary, TrackSubtitleReview } from "../shared/types";
+import type { TrackDecision, TrackLanguages, TrackReadyMovie, TrackReviewEntry, TrackReviewMovie, TrackReviewState, TrackScanSummary, TrackSubtitleReview } from "../shared/types";
 import { findFfmpeg, getResolvedBins } from "./config";
 import { cleaningPaths, convertSavedSubtitles, enqueueCleanMovieJob, subtitleProgress, type CleanRequest } from "./jobs";
 import { findOriginalLanguage, resolveDisplay } from "./media";
@@ -14,6 +14,7 @@ import { getLibrarySnapshot, isLumexTempPath, isVideoItem } from "./store";
 import { detectUnknownTracks, hasUnknownTracks, logDetection, unclearSubtitleRoles, type TrackDetection } from "./track-detect";
 import { audioFormatLabel, languageDisplayName, synthesizeAudioTitle, synthesizeSubtitleTitle } from "./track-policy";
 import { convertedSubtitles, lostSubtitles, originalQuestions, planTracks, reviewPolicy, type CloudFile, type ReviewItem, type SavedSubtitle, type TrackReviewStore } from "./track-review";
+import { getTrackLanguages } from "./track-languages";
 import { getTrackReviews } from "./track-service";
 import { cloudTrackSource, probeTrackSource } from "./track-source";
 
@@ -25,9 +26,12 @@ export interface TrackLibraryDeps {
   files(): CloudFile[];
   title(relPath: string): string;
   originalLanguage(relPath: string): Promise<string | undefined>;
+  /** The languages to keep besides the original; the policy's defaults when left out. */
+  keepLanguages?(): TrackLanguages;
   probe(file: CloudFile, signal: AbortSignal): Promise<ValidatedRemuxStreams>;
   client(): Client;
-  detect(client: Client, file: CloudFile, streams: ValidatedRemuxStreams, originalLanguage: string | undefined, signal: AbortSignal): Promise<TrackDetection>;
+  detect(client: Client, file: CloudFile, streams: ValidatedRemuxStreams, originalLanguage: string | undefined, signal: AbortSignal,
+    keepLanguages?: TrackLanguages): Promise<TrackDetection>;
   /** Someone is watching, so the scan waits. */
   isWatching(): boolean;
   cleaning(): Set<string>;
@@ -130,12 +134,14 @@ export class TrackLibrary {
     }
     const [originalLanguage, streams] = await Promise.all([deps.originalLanguage(file.path), deps.probe(file, signal)]);
     signal.throwIfAborted();
+    // One choice for the whole movie: changing it stops the scan.
+    const keepLanguages = deps.keepLanguages?.();
     const unknown = hasUnknownTracks(streams);
     let detection: TrackDetection | undefined;
-    if (unknown || unclearSubtitleRoles(streams, originalLanguage).length) {
+    if (unknown || unclearSubtitleRoles(streams, originalLanguage, keepLanguages).length) {
       const service = await client();
       if (service) {
-        detection = await deps.detect(service, file, streams, originalLanguage, signal);
+        detection = await deps.detect(service, file, streams, originalLanguage, signal, keepLanguages);
         // Without this, an outage would cost every remaining movie its clips before failing.
         if (detection.failed.length) await service.health(signal);
       } else if (unknown) { summary.waiting++; return; }
@@ -144,11 +150,12 @@ export class TrackLibrary {
     // A clean that started meanwhile replaces this file.
     if (deps.cleaning().has(file.path)) return;
     const overrides = detection?.overrides ?? { audio: {}, subtitles: {} };
-    const { plan, lost: unreadable, filtered } = planTracks(streams, { originalLanguage, trackOverrides: overrides });
+    const { plan, lost: unreadable, filtered } = planTracks(streams, { originalLanguage, keepLanguages, trackOverrides: overrides });
     // Only a movie that would be offered for trimming is worth asking the service about.
     const lost = plan && unreadable.length && !(await client() && this.ocrReady) ? lostSubtitles(filtered) : [];
+    signal.throwIfAborted();
     const uncertain = detection?.uncertain ?? [];
-    const questions = originalQuestions(filtered);
+    const questions = originalQuestions(filtered, keepLanguages);
     const convert = convertedSubtitles(filtered);
     if (uncertain.length || questions.length) {
       reviews.addReview({
@@ -187,6 +194,13 @@ export class TrackLibrary {
     };
   }
 
+  /** Drops results that were worked out for other languages. */
+  languagesChanged(before: TrackLanguages, after: TrackLanguages): void {
+    const removed = (["audio", "subtitles"] as const).some((type) => before[type].some((code) => !after[type].includes(code)));
+    this.cancel();
+    this.deps.reviews().languagesChanged(removed);
+  }
+
   convertSubtitles(): void { this.deps.convertSubtitles?.(); }
 
   /** An answer about saved subtitles needs no new clean: the text file is made and uploaded on its own. */
@@ -203,7 +217,7 @@ export class TrackLibrary {
     const reviews = this.deps.reviews();
     const item = reviews.review.find((entry) => entry.id === id);
     if (!item) throw new Error("This review no longer exists.");
-    const { policy, error } = reviewPolicy(item);
+    const { policy, error } = reviewPolicy(item, this.deps.keepLanguages?.());
     if (error !== undefined) throw new Error(error);
     this.deps.clean({ file: fileOf(item), tracks: policy });
     reviews.dropSnippets(id);
@@ -213,11 +227,12 @@ export class TrackLibrary {
     const cleaning = this.deps.cleaning();
     const items = this.deps.reviews().ready.filter((item) => (relPath === undefined || item.path === relPath) && !cleaning.has(item.path));
     if (!items.length) throw new Error(relPath === undefined ? "No movies are ready to trim." : "This movie is no longer ready to trim. Scan it again.");
+    const keepLanguages = this.deps.keepLanguages?.();
     let queued = 0;
     let failure: unknown;
     for (const item of items) {
       try {
-        this.deps.clean({ file: fileOf(item), tracks: { originalLanguage: item.originalLanguage, trackOverrides: item.overrides }, ...(item.needsOcr ? { needsOcr: true } : {}) });
+        this.deps.clean({ file: fileOf(item), tracks: { originalLanguage: item.originalLanguage, ...(keepLanguages ? { keepLanguages } : {}), trackOverrides: item.overrides }, ...(item.needsOcr ? { needsOcr: true } : {}) });
         queued++;
       } catch (error) {
         failure ??= error;
@@ -279,16 +294,17 @@ export function getTrackLibrary(): TrackLibrary {
       .map(({ Path, Size, ModTime }) => ({ path: Path, size: Size, modTime: ModTime })),
     title: (relPath) => resolveDisplay(relPath, relPath.slice(relPath.lastIndexOf("/") + 1)).title,
     originalLanguage: findOriginalLanguage,
+    keepLanguages: getTrackLanguages,
     probe: (file, signal) => {
       const { ffprobe } = getResolvedBins();
       if (!ffprobe) throw new Error("Install FFmpeg and ffprobe to scan movies.");
       return probeTrackSource(ffprobe, cloudTrackSource(file.path, file.size), signal);
     },
     client: createMediaAiClient,
-    detect: async (client, file, streams, originalLanguage, signal) => {
+    detect: async (client, file, streams, originalLanguage, signal, keepLanguages) => {
       const ffmpegBin = findFfmpeg();
       if (!ffmpegBin) throw new Error("Install FFmpeg and ffprobe to scan movies.");
-      const detection = await detectUnknownTracks({ client, ffmpegBin, source: cloudTrackSource(file.path, file.size), streams, originalLanguage, signal });
+      const detection = await detectUnknownTracks({ client, ffmpegBin, source: cloudTrackSource(file.path, file.size), streams, originalLanguage, keepLanguages, signal });
       logDetection(file.path, detection);
       return detection;
     },

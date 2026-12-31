@@ -102,6 +102,39 @@ test("the filter keeps every version of the wanted languages and unknown tracks"
   assert.deepEqual(again, once, "filtering twice changes nothing");
 });
 
+test("chosen languages apply to audio and subtitles separately, through every remux argument", () => {
+  const keepLanguages = { audio: ["fr"], subtitles: ["ger"] };
+  const options = { originalLanguage: "ja", keepLanguages };
+  const kept = policy.filterTracksForRemux(mixed, options);
+  assert.deepEqual([ordinals(kept.audio), ordinals(kept.subtitles)], [[5, 6], [3, 8]]);
+  const none = policy.filterTracksForRemux(mixed, { originalLanguage: "en", keepLanguages: { audio: [], subtitles: [] } });
+  assert.deepEqual([ordinals(none.audio), ordinals(none.subtitles)], [[0, 1, 2, 6], [0, 1, 2, 8]], "the original and unknown tracks always stay");
+
+  const args = buildRemuxArgs({ streams: { video: [{ ordinal: 0 }], ...mixed }, localInput: true, toolLimit: 1000, ...options });
+  assert.deepEqual(args.filter((arg) => /^0:[as]:/.test(arg)), ["0:a:5", "0:a:6", "0:s:3", "0:s:8"]);
+  // remuxAttempt lists the options it passes on, and the second filter would silently use the defaults.
+  assert.match(fs.readFileSync(main("remux.js"), "utf8"), /keepLanguages: options\.keepLanguages/);
+});
+
+test("the saved languages are checked, and a change is seen without a restart", (t) => {
+  const { getTrackLanguagesPath } = require(main("config.js"));
+  const { getTrackLanguages, getTrackLanguagesState, setTrackLanguages } = require(main("track-languages.js"));
+  const file = getTrackLanguagesPath();
+  t.after(() => fs.rmSync(file, { force: true }));
+  const defaults = ["en", "sv", "da"];
+  assert.deepEqual(getTrackLanguages(), { audio: defaults, subtitles: defaults });
+  setTrackLanguages({ audio: ["fre", "fr", "no"] });
+  assert.deepEqual(getTrackLanguages(), { audio: ["fr", "nb"], subtitles: defaults });
+  setTrackLanguages({ subtitles: [] });
+  assert.deepEqual(getTrackLanguages(), { audio: ["fr", "nb"], subtitles: [] });
+  for (const audio of ["fr", ["xx"], [7], Array(201).fill("en")]) assert.throws(() => setTrackLanguages({ audio }), /from the list/);
+  fs.writeFileSync(file, JSON.stringify({ audio: ["ko"], subtitles: "all" }));
+  assert.deepEqual(getTrackLanguages(), { audio: ["ko"], subtitles: defaults }, "another process wrote the file");
+  const { available } = getTrackLanguagesState();
+  assert.equal(new Set(available.map(({ name }) => name)).size, available.length, "no language is listed twice");
+  assert.ok(available.some(({ code, name }) => code === "nb" && name === "Norwegian") && !available.some(({ name }) => name === "Unknown"));
+});
+
 test("without a known original language, foreign audio stays because it may be the original", () => {
   const kept = policy.filterTracksForRemux(mixed);
   assert.deepEqual(ordinals(kept.audio), [0, 1, 2, 5, 6]);

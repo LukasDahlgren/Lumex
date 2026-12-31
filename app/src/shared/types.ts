@@ -611,6 +611,17 @@ export interface DeepCleanQueueItem {
   job?: TransferJob;
 }
 
+/** Languages kept when a movie is cleaned or converted, as canonical codes. The original language always stays. */
+export interface TrackLanguages {
+  audio: string[];
+  subtitles: string[];
+}
+
+export interface TrackLanguagesState extends TrackLanguages {
+  /** Every language that can be chosen, by name. */
+  available: Array<{ code: string; name: string }>;
+}
+
 /** What the user says an unrecognised track is. */
 export type TrackDecision = "original" | "en" | "sv" | "da" | "delete";
 /** The same for saved subtitles, where "delete" takes effect at once. */
@@ -1522,6 +1533,8 @@ export interface LumexBridge {
   getMediaAiStatus: () => Promise<MediaAiStatus>;
   /** An empty address goes back to the default. */
   setMediaAiUrl: (url: string) => Promise<{ ok: boolean; error?: string }>;
+  getTrackLanguages: () => Promise<TrackLanguagesState>;
+  setTrackLanguages: (patch: Partial<TrackLanguages>) => Promise<{ ok: boolean; error?: string }>;
   getTrackReview: () => Promise<TrackReviewState>;
   /** Checks one movie, or every cloud movie. */
   scanTracks: (relPath?: string) => Promise<{ ok: boolean; error?: string }>;

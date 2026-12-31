@@ -53,6 +53,46 @@ function renderSubtitlePreview() {
   $("subtitleScaleValue").textContent = Math.round(scale * 100) + "%";
 }
 
+let trackLanguages = { audio: [], subtitles: [], available: [] };
+const languageControls = [
+  { type: "audio", list: $("audioLanguages"), select: $("audioLanguageSelect"), add: $("audioLanguageAdd") },
+  { type: "subtitles", list: $("subtitleLanguages"), select: $("subtitleLanguageSelect"), add: $("subtitleLanguageAdd") },
+];
+
+/** The kept languages as removable chips, and the rest in the menu. */
+function renderTrackLanguages(onRemove) {
+  const names = new Map(trackLanguages.available.map(({ code, name }) => [code, name]));
+  for (const { type, list, select, add } of languageControls) {
+    const kept = trackLanguages[type];
+    list.replaceChildren(...kept.map((code) => {
+      const name = names.get(code) || code;
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "filter-chip";
+      chip.title = `Remove ${name}`;
+      chip.setAttribute("aria-label", `Remove ${name}`);
+      const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      for (const [key, value] of Object.entries({ width: 10, height: 10, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": 2.5, "stroke-linecap": "round", "aria-hidden": "true" })) icon.setAttribute(key, String(value));
+      const cross = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      cross.setAttribute("d", "M18 6 6 18M6 6l12 12");
+      icon.append(cross);
+      chip.append(name, icon);
+      chip.addEventListener("click", () => onRemove(type, code));
+      return chip;
+    }));
+    const option = (value, label) => {
+      const item = document.createElement("option");
+      item.value = value;
+      item.textContent = label;
+      return item;
+    };
+    select.replaceChildren(option("", "Choose language…"),
+      ...trackLanguages.available.filter(({ code }) => !kept.includes(code)).map(({ code, name }) => option(code, name)));
+    select.value = "";
+    add.disabled = true;
+  }
+}
+
 const sharingToggleBtn = $("sharingToggleBtn");
 const sharingToggleLabel = $("sharingToggleLabel");
 const sharingDlnaToggleBtn = $("sharingDlnaToggleBtn");
@@ -995,6 +1035,8 @@ if (settingsDialog) {
     await refreshDeepCleanQueue();
     $("deepCleanIdleOnlyCheck").checked = getDeepCleanIdleOnly();
     $("movieCopyTempDiskCheck").checked = getMovieCopyTempDisk();
+    try { trackLanguages = (await lumex.getTrackLanguages()) ?? trackLanguages; } catch { /* Keep the last known value. */ }
+    renderTrackLanguages(removeLanguage);
     try { highQualityVideo = (await lumex.getVideoQuality())?.high !== false; } catch { /* Keep the last known value. */ }
     $("highQualityVideoCheck").checked = highQualityVideo;
     try { savedSubtitleAppearance = (await lumex.getSubtitleAppearance()) ?? defaultSubtitleAppearance; } catch { /* Keep the last value. */ }
@@ -1105,6 +1147,14 @@ if (settingsDialog) {
     checked(await lumex.setMovieCopyTempDisk(tempDisk), "Could not save the smaller copies setting");
     setMovieCopyTempDisk(tempDisk);
   });
+  // Arrow keys and typing change a closed menu at once on Windows, so adding takes its own button.
+  for (const { type, select, add } of languageControls) {
+    select?.addEventListener("change", () => { add.disabled = !select.value; });
+    add?.addEventListener("click", () => {
+      const code = select.value;
+      if (code) void changeLanguages(type, (kept) => [...kept, code]).then(() => select.focus());
+    });
+  }
   saveOnChange($("highQualityVideoCheck"), async ({ checked: high }) => {
     checked(await lumex.setVideoQuality(high), "Could not save the video quality setting");
     highQualityVideo = high;
@@ -1166,6 +1216,22 @@ if (settingsDialog) {
     });
     saveBtn.addEventListener("click", () => void submit());
     return { reset };
+  }
+
+  /** `change` gets the list as it is when its turn comes, so quick clicks add up. */
+  function changeLanguages(type, change) {
+    return saveSetting(async () => {
+      const next = [...new Set(change(trackLanguages[type]))];
+      checked(await lumex.setTrackLanguages({ [type]: next }), "Could not save the languages to keep");
+      trackLanguages = { ...trackLanguages, [type]: next };
+      renderTrackLanguages(removeLanguage);
+    });
+  }
+
+  function removeLanguage(type, code) {
+    // The chip goes away, so keyboard focus moves to the menu beside it.
+    void changeLanguages(type, (kept) => kept.filter((other) => other !== code))
+      .then(() => languageControls.find((control) => control.type === type).select.focus());
   }
 
   async function updateDlna(patch) {

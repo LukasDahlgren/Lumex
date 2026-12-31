@@ -8,6 +8,7 @@ import { MediaAiError, type LanguageGuess, type MediaAiClient } from "./media-ai
 import { MAX_SIDECAR_SUBTITLE_BYTES } from "./sidecar-subtitles";
 import { reviewLines, srtLines } from "./track-detect";
 import { filterTracksForRemux, normalizeLanguageCode } from "./track-policy";
+import type { TrackLanguages } from "../shared/types";
 import type { SavedSubtitle } from "./track-review";
 
 /** Enough lines to name the language, read in about a second. */
@@ -52,8 +53,8 @@ export function sanitizeSrt(srt: string): string | undefined {
 }
 
 /** Whether the track policy keeps subtitles in this language. */
-export function isWantedLanguage(language: string, originalLanguage?: string): boolean {
-  return filterTracksForRemux({ audio: [], subtitles: [{ ordinal: 0, language }] }, { originalLanguage }).subtitles.length > 0;
+export function isWantedLanguage(language: string, originalLanguage?: string, keepLanguages?: TrackLanguages): boolean {
+  return filterTracksForRemux({ audio: [], subtitles: [{ ordinal: 0, language }] }, { originalLanguage, keepLanguages }).subtitles.length > 0;
 }
 
 interface ParsedSrtCue { index: number; timing: string; text: string }
@@ -144,6 +145,7 @@ export async function convertSubtitle(
   data: Buffer,
   client: Pick<MediaAiClient, "ocrPgs" | "detectTextLanguage"> & Partial<Pick<MediaAiClient, "proofreadSrt">>,
   signal?: AbortSignal,
+  keepLanguages?: TrackLanguages,
 ): Promise<SubtitleOutcome> {
   const { decision, originalLanguage, durationSec } = item;
   const guess = item.guesses[0];
@@ -163,7 +165,7 @@ export async function convertSubtitle(
     const sample = lines.slice(first, first + TEXT_SAMPLE_LINES);
     const detected = await client.detectTextLanguage(sample, { totalCues: lines.length, ...length }, signal);
     if (!detected.confident || !detected.lang) return { action: "review", guesses: detected.topCandidates, sampleLines: reviewLines(sample) };
-    if (!isWantedLanguage(detected.lang, originalLanguage)) return foreign(detected.lang);
+    if (!isWantedLanguage(detected.lang, originalLanguage, keepLanguages)) return foreign(detected.lang);
     lang = detected.lang;
     return { action: "upload", srt, tags: tags(detected) };
   }
@@ -175,7 +177,7 @@ export async function convertSubtitle(
     if (!detected.confident || !detected.lang) {
       return { action: "review", guesses: detected.topCandidates, sampleLines: reviewLines(lines.map((line) => line.replace(/\p{Cc}/gu, "").slice(0, 500))) };
     }
-    if (!isWantedLanguage(detected.lang, originalLanguage)) return foreign(detected.lang);
+    if (!isWantedLanguage(detected.lang, originalLanguage, keepLanguages)) return foreign(detected.lang);
     lang = detected.lang;
   }
   const { srt: read, detected, cueCount } = await client.ocrPgs({ sup: data, ...(lang ? { langHint: lang } : {}), ...length }, signal);

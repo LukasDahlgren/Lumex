@@ -55,7 +55,8 @@ Web Sharing, TV Sharing and movie cleaning read Matroska headers and seek indexe
 
 Clean container, Deep Clean, custom downloads and phone copies use the same rules (`track-policy.ts`):
 
-- Every audio and text subtitle version in the original language, English, Swedish or Danish stays, and so does every track whose language is unknown. Other languages, commentary and audio description are left out.
+- Every audio and text subtitle version in the original language or a chosen language stays, and so does every track whose language is unknown. Other languages, commentary and audio description are left out.
+- The chosen languages are set separately for audio and subtitles under **Settings → Transfers → Languages to keep** (English, Swedish and Danish by default). The choice belongs to one computer and is read when a job starts. A changed choice clears the movies listed as ready to trim, since they were checked against the old one.
 - The original language comes from TMDB, or from the file's own "original" flag when the lookup fails. If neither is known, all audio except commentary and audio description stays, because one of the foreign tracks may be the original. Subtitles still follow the language rule.
 - Audio never ends up empty: if the rules would remove every track, the foreign ones stay.
 - The log lists the tracks that were left out. Cleaning replaces the movie, so they can only come back from the cloud trash or the original source.
@@ -75,7 +76,7 @@ An optional service on this computer, the home network or Tailscale names tracks
 
 A cleaned movie holds plain text subtitles only. Wanted PGS and ASS/SSA tracks become `.srt` files next to it (`Movie.en.srt`, `Movie.en.forced.srt`, `Movie.en.sdh.srt`):
 
-- **One read**: The sandboxed FFmpeg worker that writes the clean movie also copies these tracks to a second inherited pipe. It gets no new file or network access, and the movie is not downloaded again. Only tracks in the original language, English, Swedish or Danish and tracks without a language are copied; commentary is not.
+- **One read**: The sandboxed FFmpeg worker that writes the clean movie also copies these tracks to a second inherited pipe. It gets no new file or network access, and the movie is not downloaded again. Only tracks in the original language or a [chosen subtitle language](#which-tracks-a-cleaned-movie-keeps) and tracks without a language are copied; commentary is not.
 - **ASS/SSA** is turned into plain text on this computer. Styling, positions and drawings are removed.
 - **PGS** is read by the optional service after the clean movie is in place. For a track without a language it reads 15 pictures first. A confident foreign language deletes the track, a confident wanted one converts it, and anything else waits under **Needs your review**.
 - **Files on this computer**: Until they are converted, the tracks are kept in `track-review-snippets`, readable only by the owner. After the clean they are the only local copy, so they stay while the service is offline or fails. They are removed after the upload, when the language is not wanted, when a track has no text, when the user deletes them, or when the movie is deleted.

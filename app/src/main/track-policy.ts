@@ -4,6 +4,8 @@
  * only help classify a track and never reach FFmpeg. Titles written to a file are built from validated fields.
  */
 
+import type { TrackLanguages } from "../shared/types";
+
 /** What the policy reads from a track, whichever probe it came from (ffprobe or mpv's track list). */
 export interface PolicyTrack {
   /** Any ISO 639-1/-2/-3 or BCP-47 tag. */
@@ -57,9 +59,14 @@ for (const [code, canonical] of Object.entries({
   no: "nb", nob: "nb", nn: "nb", nno: "nb",
   // Withdrawn codes that old files still carry.
   iw: "he", in: "id", ji: "yi", mo: "ro", mol: "ro", scr: "hr", scc: "sr", sh: "sr", fil: "tl",
+  // Twi is a kind of Akan, and is shown under that name.
+  tw: "ak", twi: "ak",
   // TMDB calls Cantonese "cn".
   cn: "yue", yue: "yue", cmn: "zh",
 })) CANONICAL.set(code, canonical);
+
+/** One canonical code for every language with an ISO 639-1 code. */
+export const LANGUAGE_CODES: readonly string[] = [...new Set(CANONICAL.values())].filter((code) => code.length === 2);
 
 const displayNames = new Intl.DisplayNames(["en"], { type: "language", fallback: "none" });
 
@@ -234,6 +241,8 @@ export function isGeneratedTitle(type: "audio" | "sub", track: PolicyTrack): boo
 /** Languages the viewer reads and hears without subtitles, in order of preference. */
 const PREFERRED_LANGUAGES = ["en", "sv", "da"];
 export const UNDERSTOOD_LANGUAGES: ReadonlySet<string> = new Set(PREFERRED_LANGUAGES);
+/** Kept in every movie until the user chooses other languages in Settings. */
+export const DEFAULT_KEEP_LANGUAGES: Readonly<TrackLanguages> = { audio: PREFERRED_LANGUAGES, subtitles: PREFERRED_LANGUAGES };
 export const MAX_KEPT_SUBTITLES = 32;
 
 /** A decision about one track that beats its metadata, such as a detected language or a reviewer's choice. */
@@ -255,6 +264,8 @@ export interface TrackOverrides {
 export interface TrackPolicyOptions {
   /** The title's original language; leave it out when unknown rather than guessing. */
   originalLanguage?: string;
+  /** The languages to keep besides the original. An empty list keeps no others. */
+  keepLanguages?: Readonly<TrackLanguages>;
   /** false keeps every language and role. Names, flags and the subtitle limit still apply. */
   trackFilter?: boolean;
   trackOverrides?: TrackOverrides;
@@ -305,19 +316,21 @@ export function resolveOriginalLanguage(audio: readonly PolicyTrack[], given?: s
 }
 
 /**
- * Keeps every version of the original language, English, Swedish and Danish, and every track whose
- * language is unknown. Commentary, audio description and other languages go. When the original language
+ * Keeps every version of the original language and the chosen languages (English, Swedish and Danish by
+ * default), and every track whose language is unknown. Commentary, audio description and other languages go. When the original language
  * is unknown, audio in other languages stays too, since it may be the original. Audio never ends up empty.
  * Filtering its own result again changes nothing.
  */
 export function filterTracksForRemux<A extends RemuxTrack, S extends RemuxTrack>(
   streams: PolicyStreams<A, S>, options: TrackPolicyOptions = {},
 ): FilteredTracks<A, S> {
-  const { trackFilter = true, trackOverrides } = options;
+  const { trackFilter = true, trackOverrides, keepLanguages = DEFAULT_KEEP_LANGUAGES } = options;
   const dropped: DroppedTrack[] = [];
   const allAudio = streams.audio.map((track) => applyOverride(track, trackOverrides?.audio?.[track.ordinal]));
   const original = resolveOriginalLanguage(allAudio, options.originalLanguage);
-  const keepLanguages = new Set([original, ...PREFERRED_LANGUAGES].flatMap((code) => code ? [languageFamily(code)] : []));
+  const families = (codes: readonly string[]) => new Set([original, ...codes.map(normalizeLanguageCode)]
+    .flatMap((code) => code ? [languageFamily(code)] : []));
+  const wanted = { audio: families(keepLanguages.audio), subtitle: families(keepLanguages.subtitles) };
 
   let unknownOriginalKept = false;
   const dropReason = (type: DroppedTrack["type"], track: RemuxTrack, override?: TrackOverride): DroppedTrack["reason"] | undefined => {
@@ -327,7 +340,7 @@ export function filterTracksForRemux<A extends RemuxTrack, S extends RemuxTrack>
     if (roles.commentary) return "commentary";
     if (roles.audioDescription) return "audio-description";
     const language = trackLanguage(track);
-    if (!language || keepLanguages.has(languageFamily(language))) return undefined;
+    if (!language || wanted[type].has(languageFamily(language))) return undefined;
     if (type === "audio" && !original) {
       unknownOriginalKept = true;
       return undefined;

@@ -9,7 +9,7 @@ const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
 const renderer = path.resolve(__dirname, "../src/renderer");
 const ID = "00000000-0000-4000-8000-000000000001";
 
-function handlers() {
+function handlers({ isLabEnabled = () => true } = {}) {
   const filename = path.join(dist, "main/ipc/tracks.js");
   const calls = [];
   const note = (name, result) => (...args) => { calls.push([name, ...args]); return result; };
@@ -20,14 +20,16 @@ function handlers() {
       setMediaAiUrl() { throw new Error("Use an address on this computer."); },
     },
     "../track-library": { getTrackLibrary: () => ({ scan: async (...args) => { calls.push(["scan", ...args]); if (args[0] === "Busy.mkv") throw new Error("already running"); },
-      cancel: note("cancel"), apply: note("apply"), cleanReady: note("cleanReady", 2), convertSubtitles: note("convertSubtitles"), decideSubtitle: note("decideSubtitle"), state: () => ({}) }) },
+      cancel: note("cancel"), languagesChanged: note("languagesChanged"), apply: note("apply"), cleanReady: note("cleanReady", 2), convertSubtitles: note("convertSubtitles"), decideSubtitle: note("decideSubtitle"), state: () => ({}) }) },
+    "../track-languages": { getTrackLanguagesState: () => ({ audio: ["en"], subtitles: [], available: [] }),
+      setTrackLanguages(patch) { if (!Array.isArray(patch?.audio)) throw new Error("Choose languages from the list."); return { before: "old", after: "new" }; } },
     "../track-service": { getTrackReviews: () => ({ snippet: note("snippet", Buffer.from("RIFF")), decide: note("decide", true), dismiss: note("dismiss", true) }) },
     "../title-fixer": { getTitleFixer: () => ({ scan: async (...args) => { calls.push(["titleScan", ...args]); },
       cancel: note("titleCancel"), apply: note("titleApply"), applyAllVerified: note("titleApplyAll", { applied: 3, failed: 0, errors: [] }), dismiss: note("titleDismiss", true), state: () => ({ scan: { running: false, done: 0, total: 0 }, apply: { running: false, done: 0, total: 0 }, review: [] }) }) },
     "../folders": { getFolders: () => ({}) },
     "../franchise-detector": { getFranchiseDetector: () => assert.fail("not used here") },
     "../diagnostic-log": { diagnosticLog() {} },
-    "../labs": { isLabEnabled: () => true, labDisabledError: (k) => `${k} disabled` },
+    "../labs": { isLabEnabled, labDisabledError: (k) => `${k} disabled` },
     "./shared": { errorMessage: (error) => error.message, sanitizeRelPath: (raw) => typeof raw === "string" && raw && !raw.split(/[\\/]/).includes("..") ? raw : null },
   };
   const mod = new Module(filename, module);
@@ -64,6 +66,15 @@ test("track requests from the window are validated before anything runs", async 
   assert.deepEqual([await ipc.scanMessyTitles(), await ipc.scanMessyTitles("@local/1/clip.mkv"), await ipc.scanMessyTitles(["a.mkv", "b.mkv"]), await ipc.applyTitleReview(ID, 603), await ipc.applyAllVerifiedTitles(), ipc.dismissTitleReview(ID)],
     [{ ok: true }, { ok: true }, { ok: true }, { ok: true }, { ok: true, applied: 3 }, { ok: true }]);
   assert.equal(calls.length, 13);
+});
+
+test("the languages to keep can be changed without any Lab, and a bad list changes nothing", () => {
+  const { ipc, calls } = handlers({ isLabEnabled: () => false });
+  assert.deepEqual(ipc.getTrackLanguages().audio, ["en"]);
+  assert.equal(ipc.setTrackLanguages({ audio: "en" }).ok, false);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(ipc.setTrackLanguages({ audio: ["fr"] }), { ok: true });
+  assert.deepEqual(calls, [["languagesChanged", "old", "new"]]);
 });
 
 test("a refused service address is shown and never contacted", async () => {

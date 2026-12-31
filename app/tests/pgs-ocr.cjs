@@ -72,6 +72,7 @@ test("only timed text survives in an SRT file", () => {
 
 test("wanted languages follow the track policy", () => {
   assert.deepEqual(["en", "sv", "da", "ja", "fr", "nb"].map((lang) => isWantedLanguage(lang, "ja")), [true, true, true, true, false, false]);
+  assert.deepEqual(["en", "fr"].map((lang) => isWantedLanguage(lang, "ja", { audio: ["en"], subtitles: ["fr"] })), [false, true]);
   assert.deepEqual([isWantedLanguage("yue", "zh"), isWantedLanguage("ja")], [true, false]);
 });
 
@@ -193,6 +194,7 @@ test("styled subtitles without a language are named from their text", async () =
   } });
   assert.deepEqual((await convertSubtitle(item, srt, answer("sv", true))).tags, { lang: "sv", forced: true, sdh: false });
   assert.equal((await convertSubtitle(item, srt, answer("fr", true))).action, "drop");
+  assert.equal((await convertSubtitle(item, srt, answer("fr", true), undefined, { audio: [], subtitles: ["fr"] })).tags.lang, "fr");
   assert.deepEqual(await convertSubtitle(item, srt, answer("da", false)), { action: "review", guesses: [{ lang: "da", prob: 0.6 }], sampleLines: ["Hej"] });
   assert.deepEqual((await convertSubtitle({ ...item, decision: "original" }, srt, {})).tags, { lang: "ja", forced: false, sdh: false });
 });

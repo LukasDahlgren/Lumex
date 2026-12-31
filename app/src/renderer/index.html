@@ -884,7 +884,7 @@
         <section class="settings-pane" id="settingsPaneTransfers" role="tabpanel" aria-labelledby="settingsTabTransfers" data-settings-pane="transfers" hidden>
           <div class="settings-pane-head">
             <h4>Transfers</h4>
-            <p>How queued jobs and smaller copies run.</p>
+            <p>How queued jobs and smaller copies run, and which languages movies keep.</p>
           </div>
             <div class="settings-card-row" data-lab="deepCleanTools">
               <label class="settings-check-row">
@@ -904,6 +904,32 @@
                 <input id="movieCopyTempDiskCheck" type="checkbox" />
               </label>
               <details class="settings-more"><summary>More</summary><p>Smaller copies of URL and cloud imports are then made during the download, instead of downloading the movie again.</p></details>
+            </div>
+            <div class="settings-group">
+              <h5 class="settings-card-title"><span>Languages to keep</span></h5>
+              <div class="settings-card-row">
+                <div class="settings-action-row">
+                  <span class="settings-check-text">
+                    <strong id="audioLanguagesLabel">Audio</strong>
+                    <span class="folder-hint">The original language always stays.</span>
+                  </span>
+                  <select id="audioLanguageSelect" class="settings-select" aria-label="Language to keep in audio"></select>
+                  <button class="btn" id="audioLanguageAdd" type="button" aria-label="Add the chosen language to audio" disabled>Add</button>
+                </div>
+                <div class="settings-language-list" id="audioLanguages" role="group" aria-labelledby="audioLanguagesLabel"></div>
+              </div>
+              <div class="settings-card-row">
+                <div class="settings-action-row">
+                  <span class="settings-check-text">
+                    <strong id="subtitleLanguagesLabel">Subtitles</strong>
+                    <span class="folder-hint">The original language always stays.</span>
+                  </span>
+                  <select id="subtitleLanguageSelect" class="settings-select" aria-label="Language to keep in subtitles"></select>
+                  <button class="btn" id="subtitleLanguageAdd" type="button" aria-label="Add the chosen language to subtitles" disabled>Add</button>
+                </div>
+                <div class="settings-language-list" id="subtitleLanguages" role="group" aria-labelledby="subtitleLanguagesLabel"></div>
+              </div>
+              <details class="settings-more"><summary>More</summary><p>Other languages are removed when Lumex adds, cleans or converts a movie. Tracks without a known language stay. Saving an original file changes nothing. This applies to jobs that start after the change, on this computer. Languages already removed from a movie do not come back.</p></details>
             </div>
         </section>
 

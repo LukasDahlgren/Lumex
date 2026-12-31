@@ -49,6 +49,7 @@ import { MediaAiError } from "./media-ai-client";
 import { convertSubtitle, needsTrackAi, sidecarPath, type SidecarTags } from "./pgs-ocr";
 import { isPgs, SubtitleCapture, type CaptureFile } from "./subtitle-capture";
 import { classifySubtitleTrack, trackLanguage, type FilteredTracks, type RemuxTrack, type TrackPolicyOptions } from "./track-policy";
+import { getTrackLanguages } from "./track-languages";
 import type { CloudFile, SavedSubtitle } from "./track-review";
 import { connectOcr, detectBeforeTransfer, getTrackReviews, type TransferDetection } from "./track-service";
 import { cloudTrackSource, localTrackSource, remoteTrackSource, urlTrackSource, type TrackSource } from "./track-source";
@@ -1005,7 +1006,7 @@ function recordTracks(relPath: string, info: LibraryRawItem, kept: KeptTracks | 
     return found?.detection.uncertain?.length ?? 0;
   }
   try {
-    return getTrackReviews().recordWritten({ path: relPath, size: info.Size, modTime: info.ModTime }, trackInfo, kept, found?.detection.uncertain, answered);
+    return getTrackReviews().recordWritten({ path: relPath, size: info.Size, modTime: info.ModTime }, trackInfo, kept, found?.detection.uncertain, answered, getTrackLanguages());
   } catch (error) {
     diagnosticLog("app", `Could not save the track review of ${relPath}: ${String(error)}`);
     return 0;
@@ -1234,7 +1235,7 @@ async function runCopyJob(item: Extract<QueueItem, { kind: "movie-copy" }>): Pro
       const stage = path.posix.join(path.posix.dirname(relPath), `.lumex-copy-${crypto.randomUUID()}.stage.mp4`);
       stagedPath = stage;
       item.onStage(stage);
-      const tracks: TrackPolicyOptions = { originalLanguage: await language };
+      const tracks: TrackPolicyOptions = { originalLanguage: await language, keepLanguages: getTrackLanguages() };
       signal.throwIfAborted();
       const convert = (from: typeof input & {}, waitForInput?: () => Promise<void> | undefined) => {
         input = from;
@@ -1387,7 +1388,7 @@ async function convertMovieSubtitles(rcloneBin: string, items: readonly SavedSub
       job.log = `${item.format === "pgs" ? "Reading Blu-ray" : "Converting styled"} subtitles (${index + 1} of ${items.length})...`;
       notifyJobsChanged();
       try {
-        const outcome = await convertSubtitle(item, reviews.readSubtitle(item.id), client, signal);
+        const outcome = await convertSubtitle(item, reviews.readSubtitle(item.id), client, signal, getTrackLanguages());
         signal.throwIfAborted();
         if (!reviews.subtitles.includes(item)) continue;
         if (outcome.action === "review") {
@@ -1567,8 +1568,10 @@ async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise
       known = reviewItem ?? reviews.ready.find((entry) => entry.path === file.path && entry.size === file.size && entry.modTime === file.modTime);
       dismissed = reviews.isDismissed(file);
     }
-    let tracks: TrackPolicyOptions = item.request?.tracks ??
-      { originalLanguage: await language ?? known?.originalLanguage, trackOverrides: known?.overrides };
+    let tracks: TrackPolicyOptions = {
+      keepLanguages: getTrackLanguages(),
+      ...(item.request?.tracks ?? { originalLanguage: await language ?? known?.originalLanguage, trackOverrides: known?.overrides }),
+    };
     let found: TransferDetection | undefined;
     if (!item.request && !known && !dismissed) {
       found = await detectBeforeTransfer({
@@ -1703,7 +1706,7 @@ async function saveConvertedMovie(
   const contentLength = job.sourceBytes;
   if (!contentLength) throw new Error("Unknown movie size. Refresh the library or download the original file.");
   const stage = path.join(path.dirname(localPath), `.lumex-${crypto.randomUUID()}.partial.mkv`);
-  const tracks: TrackPolicyOptions = { originalLanguage: await findOriginalLanguage(relPath) };
+  const tracks: TrackPolicyOptions = { originalLanguage: await findOriginalLanguage(relPath), keepLanguages: getTrackLanguages() };
   signal.throwIfAborted();
   const body = await openMovieBody(relPath, contentLength, signal);
   try {
@@ -2013,7 +2016,7 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" | "movie-co
     // The transfer cleans the container at network speed, and Deep Clean follows in the background.
     job.log = "Remuxing and uploading to cloud storage...";
     const stage = `${prefix}.lumex-ingest-${crypto.randomUUID()}.partial`;
-    const tracks: TrackPolicyOptions = { originalLanguage, trackOverrides: found?.detection.overrides };
+    const tracks: TrackPolicyOptions = { originalLanguage, keepLanguages: getTrackLanguages(), trackOverrides: found?.detection.overrides };
     let kept: KeptTracks | undefined;
     signal.throwIfAborted();
     stagedPath = stage;

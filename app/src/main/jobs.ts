@@ -36,6 +36,7 @@ import {
   setMetaEntry,
   upsertLibraryItem,
 } from "./store";
+import { getTrackLanguages } from "./track-languages";
 import { getTrackReviews } from "./track-service";
 import { dismissRemoteSyncedJob, getRemoteSyncedJobs, notifyLocalTransfersChanged, registerTransferSyncSource } from "./transfer-sync";
 import { resolveIconPath } from "./tray";
@@ -166,7 +167,7 @@ function applyWorkerEffect(effect: SequencedWorkerEffect): void {
       break;
     case "recordTracks":
       try {
-        getTrackReviews().recordWritten(effect.file, effect.info, effect.kept, effect.uncertain, effect.answered);
+        getTrackReviews().recordWritten(effect.file, effect.info, effect.kept, effect.uncertain, effect.answered, getTrackLanguages());
       } catch (error) {
         diagnosticLog("app", `Could not save track review for ${effect.file.path}: ${String(error)}`);
       }

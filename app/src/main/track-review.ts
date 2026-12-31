@@ -6,15 +6,15 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import type { SubtitleDecision, TrackDecision } from "../shared/types";
+import type { SubtitleDecision, TrackDecision, TrackLanguages } from "../shared/types";
 import { diagnosticLog } from "./diagnostic-log";
 import { readJsonFile, writeJsonAtomic } from "./json-file";
 import type { LanguageGuess } from "./media-ai-client";
 import { isPgs, MAX_CAPTURE_BYTES, type CaptureFile } from "./subtitle-capture";
 import { wavFile, type UncertainTrack } from "./track-detect";
 import {
-  filterTracksForRemux, languageDisplayName, resolveOriginalLanguage, synthesizeAudioTitle,
-  synthesizeSubtitleTitle, trackLanguage, UNDERSTOOD_LANGUAGES,
+  DEFAULT_KEEP_LANGUAGES, filterTracksForRemux, languageDisplayName, resolveOriginalLanguage, synthesizeAudioTitle,
+  synthesizeSubtitleTitle, trackLanguage,
   type FilteredTracks, type PolicyStreams, type RemuxTrack, type TrackOverride, type TrackOverrides, type TrackPolicyOptions,
 } from "./track-policy";
 import { protectWindowsPrivatePath } from "./windows-private-paths";
@@ -177,12 +177,13 @@ export function planTracks(streams: PolicyStreams & { duration?: number }, polic
 }
 
 /** Questions about tagged foreign audio, when nobody knows which track is the original. */
-export function originalQuestions(filtered: FilteredTracks<RemuxTrack, RemuxTrack>): ReviewEntry[] {
+export function originalQuestions(filtered: FilteredTracks<RemuxTrack, RemuxTrack>,
+  keepLanguages: TrackLanguages = DEFAULT_KEEP_LANGUAGES): ReviewEntry[] {
   // With one language there is nothing to choose between.
   if (!filtered.unknownOriginalKept || new Set(filtered.audio.map(trackLanguage)).size < 2) return [];
   return filtered.audio.flatMap((track) => {
     const language = trackLanguage(track);
-    return language && !UNDERSTOOD_LANGUAGES.has(language)
+    return language && !keepLanguages.audio.includes(language)
       ? [{ type: "audio" as const, ordinal: track.ordinal, reason: "original" as const, language, guesses: [], ...(track.codec ? { codec: track.codec } : {}) }]
       : [];
   });
@@ -193,7 +194,7 @@ export function originalQuestions(filtered: FilteredTracks<RemuxTrack, RemuxTrac
 const CONFIDENT_GUESS = 0.5;
 
 /** The track policy for a fully decided movie, or why it cannot be cleaned yet. */
-export function reviewPolicy(item: Pick<ReviewItem, "entries" | "overrides" | "originalLanguage" | "tracks">):
+export function reviewPolicy(item: Pick<ReviewItem, "entries" | "overrides" | "originalLanguage" | "tracks">, keepLanguages?: TrackLanguages):
   { policy: TrackPolicyOptions; error?: undefined } | { policy?: undefined; error: string } {
   if (item.entries.some(({ decision }) => !decision)) return { error: "Decide every track first." };
   const audio: Record<number, TrackOverride> = { ...item.overrides.audio };
@@ -213,7 +214,7 @@ export function reviewPolicy(item: Pick<ReviewItem, "entries" | "overrides" | "o
       ...(entry.forced ? { forced: true } : {}), ...(entry.sdh ? { sdh: true } : {}),
     };
   }
-  const policy: TrackPolicyOptions = { ...(originalLanguage ? { originalLanguage } : {}), trackOverrides: { audio, subtitles } };
+  const policy: TrackPolicyOptions = { ...(originalLanguage ? { originalLanguage } : {}), ...(keepLanguages ? { keepLanguages } : {}), trackOverrides: { audio, subtitles } };
   // The policy would bring deleted tracks back rather than leave a silent movie.
   const deletesAudio = item.entries.some(({ type, decision }) => type === "audio" && decision === "delete");
   if (deletesAudio && filterTracksForRemux(item.tracks, policy).audioFallbackKept) return { error: "Keep at least one audio track." };
@@ -326,6 +327,16 @@ export class TrackReviewStore {
     this.save();
   }
 
+  /**
+   * The user chose other languages to keep. Plans made for the old ones no longer hold, and with a language
+   * removed, a clean movie can have tracks to trim. Answers and dismissed movies stay.
+   */
+  languagesChanged(removed: boolean): void {
+    this.data.ready = [];
+    if (removed) this.data.clean = [];
+    this.save();
+  }
+
   decide(id: string, type: ReviewEntry["type"], ordinal: number, decision: TrackDecision | null): boolean {
     const entry = this.data.review.find((item) => item.id === id)?.entries.find((track) => track.type === type && track.ordinal === ordinal);
     if (!entry || (decision !== null && !DECISIONS.includes(decision))) return false;
@@ -400,14 +411,15 @@ export class TrackReviewStore {
    * track numbers; a track the user has answered for is not asked about again. Returns how many tracks the user is asked about.
    */
   recordWritten(file: CloudFile, about: Pick<ReviewItem, "title" | "durationSec" | "originalLanguage">,
-    kept: FilteredTracks<RemuxTrack, RemuxTrack>, uncertain: readonly UncertainTrack[] = [], answered: TrackOverrides = {}): number {
+    kept: FilteredTracks<RemuxTrack, RemuxTrack>, uncertain: readonly UncertainTrack[] = [], answered: TrackOverrides = {},
+    keepLanguages?: TrackLanguages): number {
     const settled = (type: "audio" | "subtitles", ordinal: number) => Boolean(answered[type]?.[kept[type][ordinal].ordinal]);
     const written = { audio: renumber(kept.audio), subtitles: renumber(kept.subtitles) };
     const open = uncertain.flatMap((track) => {
       const ordinal = kept[track.type === "audio" ? "audio" : "subtitles"].findIndex((entry) => entry.ordinal === track.ordinal);
       return ordinal < 0 ? [] : [{ ...track, ordinal }];
     });
-    const questions = originalQuestions({ ...kept, ...written }).filter(({ ordinal }) => !settled("audio", ordinal));
+    const questions = originalQuestions({ ...kept, ...written }, keepLanguages).filter(({ ordinal }) => !settled("audio", ordinal));
     if (open.length || questions.length) this.addReview({ ...file, ...about, overrides: {}, tracks: written }, open, questions);
     // An unknown track nobody could check is left for the next scan.
     else if ((["audio", "subtitles"] as const).every((type) => written[type].every((track) => trackLanguage(track) || settled(type, track.ordinal)))) this.markClean(file);

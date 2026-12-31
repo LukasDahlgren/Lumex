@@ -270,3 +270,44 @@ test("a scan waits while something plays, can be stopped, and runs once at a tim
   await library.scan();
   assert.equal(library.state().scan.summary.checked, 6);
 });
+
+test("other languages to keep drop outdated plans, and answers stay", async (t) => {
+  let keepLanguages = { audio: ["en", "sv", "da"], subtitles: ["en"] };
+  const { library, store, cleaned } = makeLibrary(t, MOVIES, { keepLanguages: () => keepLanguages });
+  await library.scan();
+  const change = (next) => { const before = keepLanguages; keepLanguages = next; library.languagesChanged(before, next); };
+  assert.deepEqual([store.ready.some(({ path: name }) => name === "Extra.mkv"), store.isClean(file("Clean.mkv"))], [true, true]);
+
+  change({ ...keepLanguages, audio: [...keepLanguages.audio, "fr"] });
+  assert.deepEqual([store.ready.length, store.isClean(file("Clean.mkv")), store.review.length], [0, true, 1]);
+  await library.scan("Extra.mkv");
+  assert.equal(store.isClean(file("Extra.mkv")), true, "French audio is wanted now");
+  store.decide(store.review[0].id, "audio", 1, "da");
+  library.apply(store.review[0].id);
+  assert.deepEqual(cleaned[0].tracks.keepLanguages, keepLanguages);
+
+  change({ ...keepLanguages, audio: ["en"] });
+  assert.equal(store.isClean(file("Extra.mkv")), false);
+  await library.scan("Extra.mkv");
+  library.cleanReady("Extra.mkv");
+  assert.deepEqual(cleaned[1].tracks.keepLanguages, keepLanguages);
+});
+
+test("after a download, only audio outside the chosen languages may be the unknown original", (t) => {
+  const { store } = open(t);
+  const kept = filterTracksForRemux({ audio: [audio(0, "eng"), audio(1, "fre"), audio(2, "ger")], subtitles: [] });
+  const ask = (keepLanguages) => {
+    store.recordWritten(file("A.mkv"), { title: "A" }, kept, [], {}, keepLanguages);
+    return store.review[0].entries.map(({ language }) => language);
+  };
+  assert.deepEqual(ask(), ["fr", "de"]);
+  assert.deepEqual(ask({ audio: ["fr"], subtitles: [] }), ["en", "de"]);
+});
+
+test("changing the languages stops a scan before it saves a plan for the old ones", async (t) => {
+  const { library, store } = makeLibrary(t, { "Extra.mkv": MOVIES["Extra.mkv"] }, {
+    probe: async () => { library.languagesChanged({ audio: ["en"], subtitles: [] }, { audio: ["fr"], subtitles: [] }); return { video: [], duration: 1, subtitles: [], ...MOVIES["Extra.mkv"] }; },
+  });
+  await library.scan();
+  assert.deepEqual([library.state().scan.summary.cancelled, store.ready.length], [true, 0]);
+});

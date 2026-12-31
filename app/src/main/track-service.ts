@@ -5,6 +5,7 @@ import { isLabEnabled } from "./labs";
 import { createMediaAiClient, type MediaAiClient } from "./media-ai-client";
 import type { ValidatedRemuxStreams } from "./remux-input";
 import { detectUnknownTracks, hasUnknownTracks, logDetection, unclearSubtitleRoles, type TrackDetection } from "./track-detect";
+import { getTrackLanguages } from "./track-languages";
 import { TrackReviewStore } from "./track-review";
 import { probeTrackSource, type TrackSource } from "./track-source";
 
@@ -52,9 +53,10 @@ export async function detectBeforeTransfer(options: {
     // First, so an offline service costs no extra reads.
     await client.health(signal);
     const streams = await probeTrackSource(ffprobeBin, source, signal);
-    if (!hasUnknownTracks(streams) && !unclearSubtitleRoles(streams, originalLanguage).length) return undefined;
+    const keepLanguages = getTrackLanguages();
+    if (!hasUnknownTracks(streams) && !unclearSubtitleRoles(streams, originalLanguage, keepLanguages).length) return undefined;
     await options.onStart?.();
-    const detection = await detectUnknownTracks({ client, ffmpegBin, source, streams, originalLanguage, signal });
+    const detection = await detectUnknownTracks({ client, ffmpegBin, source, streams, originalLanguage, keepLanguages, signal });
     logDetection(source.name, detection);
     return { streams, detection };
   } catch (error) {

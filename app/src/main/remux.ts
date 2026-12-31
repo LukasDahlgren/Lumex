@@ -557,6 +557,7 @@ async function remuxAttempt(
       capture: capture && wanted,
       originalLanguage: options.originalLanguage,
       trackFilter: options.trackFilter,
+      keepLanguages: options.keepLanguages,
       trackOverrides: options.trackOverrides,
       videoToolboxScale: accelerated ? "enabled" : undefined,
       localInput: Boolean(local),
