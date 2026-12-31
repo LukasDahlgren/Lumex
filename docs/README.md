@@ -21,6 +21,7 @@
 
 ## Plans
 
+- [Public release checklist](plans/public-release.md)
 - [Local AI & library intelligence roadmap](plans/local-ai-roadmap.md)
 - [Web Share backlog](plans/web-share.md)
 - [Code cleanup backlog](plans/cleanup-roadmap.md)
