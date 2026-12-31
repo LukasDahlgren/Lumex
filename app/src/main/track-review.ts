@@ -8,7 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { SubtitleDecision, TrackDecision, TrackLanguages } from "../shared/types";
 import { diagnosticLog } from "./diagnostic-log";
-import { readJsonFile, writeJsonAtomic } from "./json-file";
+import { readJsonFile, writeJsonAtomic, writeJsonAtomicOrThrow } from "./json-file";
 import type { LanguageGuess } from "./media-ai-client";
 import { isPgs, MAX_CAPTURE_BYTES, type CaptureFile } from "./subtitle-capture";
 import { wavFile, type UncertainTrack } from "./track-detect";
@@ -268,21 +268,88 @@ const isReady = (value: unknown): value is ReadyItem => {
     Array.isArray(item.plan?.keep) && Array.isArray(item.plan.drop);
 };
 
+function readSaved(file: string): Saved {
+  const saved = readJsonFile<Partial<Saved>>(file);
+  const strings = (value: unknown) => Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : [];
+  return {
+    version: 1,
+    review: Array.isArray(saved?.review) ? saved.review.filter(isReview) : [],
+    ready: Array.isArray(saved?.ready) ? saved.ready.filter(isReady) : [],
+    clean: strings(saved?.clean),
+    dismissed: strings(saved?.dismissed),
+    subtitles: Array.isArray(saved?.subtitles) ? saved.subtitles.filter(isSavedSubtitle) : [],
+  };
+}
+
+/** What the app saved about one file, for the job worker. The store itself would remove files the app still uses. */
+export function lookupSavedTracks(savedFile: string, file: CloudFile): { hasReview: boolean; known?: ReviewItem | ReadyItem; dismissed: boolean } {
+  const saved = readSaved(savedFile);
+  const review = saved.review.find((item) => sameFile(item, file));
+  return {
+    hasReview: Boolean(review),
+    known: review ?? saved.ready.find((item) => sameFile(item, file)),
+    dismissed: saved.dismissed.includes(fileKey(file)),
+  };
+}
+
+/** Creates a private subtitle file. It belongs to the caller until it is handed over. */
+export function openSubtitleFile(dir: string, extension: "sup" | "srt"): CaptureFile {
+  const filename = `${randomUUID()}.${extension}`;
+  const target = path.join(dir, filename);
+  let fd: number | undefined = fs.openSync(target, "wx", 0o600);
+  return {
+    filename,
+    write(data) {
+      if (fd === undefined) throw new Error("The subtitle file is closed.");
+      for (let at = 0; at < data.length;) at += fs.writeSync(fd, data, at);
+    },
+    close() {
+      if (fd === undefined) return;
+      const open = fd;
+      fd = undefined;
+      fs.closeSync(open);
+    },
+    remove() { fs.rmSync(target, { force: true }); },
+  };
+}
+
+/** The size of a regular file, not of a link; undefined when there is none. */
+function fileSize(target: string): number | undefined {
+  const stat = fs.lstatSync(target, { throwIfNoEntry: false });
+  return stat?.isFile() ? stat.size : undefined;
+}
+
+/** How much one movie may save in `dir` now. A file on its way from the worker to the app counts once. */
+function captureBudget(dir: string, subtitles: readonly SavedSubtitle[], snippetsDir: string, capturesDir?: string): number {
+  const names = new Set(subtitles.map(({ filename }) => filename));
+  if (capturesDir && fs.existsSync(capturesDir)) {
+    for (const name of fs.readdirSync(capturesDir)) if (SUBTITLE_NAME.test(name)) names.add(name);
+  }
+  let used = 0;
+  for (const name of names) {
+    used += fileSize(path.join(snippetsDir, name)) ?? (capturesDir ? fileSize(path.join(capturesDir, name)) : undefined) ?? 0;
+  }
+  const { bavail, bsize } = fs.statfsSync(dir);
+  return Math.max(0, Math.min(MAX_CAPTURE_BYTES, MAX_SAVED_SUBTITLE_BYTES - used, bavail * bsize - SPARE_DISK_BYTES));
+}
+
+/** captureBudget for the job worker, which must not open the store. */
+export function workerCaptureBudget(savedFile: string, snippetsDir: string, capturesDir: string): number {
+  try {
+    return captureBudget(capturesDir, readSaved(savedFile).subtitles, snippetsDir, capturesDir);
+  } catch {
+    return 0;
+  }
+}
+
 export class TrackReviewStore {
   private readonly data: Saved;
   private folderReady = false;
 
-  constructor(private readonly file: string, private readonly snippetsDir: string) {
-    const saved = readJsonFile<Partial<Saved>>(file);
-    const strings = (value: unknown) => Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : [];
-    this.data = {
-      version: 1,
-      review: Array.isArray(saved?.review) ? saved.review.filter(isReview) : [],
-      ready: Array.isArray(saved?.ready) ? saved.ready.filter(isReady) : [],
-      clean: strings(saved?.clean),
-      dismissed: strings(saved?.dismissed),
-      subtitles: Array.isArray(saved?.subtitles) ? saved.subtitles.filter(isSavedSubtitle) : [],
-    };
+  /** `capturesDir` is where the job worker leaves subtitles. Only files that belong to a saved entry are taken from it. */
+  constructor(private readonly file: string, private readonly snippetsDir: string, private readonly capturesDir?: string) {
+    this.data = readSaved(file);
+    this.adoptMissing();
     this.sweepSnippets();
   }
 
@@ -449,33 +516,14 @@ export class TrackReviewStore {
   /** A new private file for captured subtitles. It belongs to the caller until addSubtitles takes it over. */
   createSubtitleFile(extension: "sup" | "srt"): CaptureFile {
     this.ensureFolder();
-    const filename = `${randomUUID()}.${extension}`;
-    const target = path.join(this.snippetsDir, filename);
-    let fd: number | undefined = fs.openSync(target, "wx", 0o600);
-    return {
-      filename,
-      write(data) {
-        if (fd === undefined) throw new Error("The subtitle file is closed.");
-        for (let at = 0; at < data.length;) at += fs.writeSync(fd, data, at);
-      },
-      close() {
-        if (fd === undefined) return;
-        const open = fd;
-        fd = undefined;
-        fs.closeSync(open);
-      },
-      remove() { fs.rmSync(target, { force: true }); },
-    };
+    return openSubtitleFile(this.snippetsDir, extension);
   }
 
   /** How much one movie may save now. */
   subtitleBudget(): number {
     try {
       this.ensureFolder();
-      let used = 0;
-      for (const { filename } of this.data.subtitles) used += fs.statSync(path.join(this.snippetsDir, filename), { throwIfNoEntry: false })?.size ?? 0;
-      const { bavail, bsize } = fs.statfsSync(this.snippetsDir);
-      return Math.max(0, Math.min(MAX_CAPTURE_BYTES, MAX_SAVED_SUBTITLE_BYTES - used, bavail * bsize - SPARE_DISK_BYTES));
+      return captureBudget(this.snippetsDir, this.data.subtitles, this.snippetsDir, this.capturesDir);
     } catch {
       return 0;
     }
@@ -488,6 +536,25 @@ export class TrackReviewStore {
     this.data.subtitles.push(...added);
     this.save();
     return added.map(({ id }) => id);
+  }
+
+  /**
+   * Takes over subtitles that the job worker captured. The list is saved before the files move, so a crash
+   * leaves each file where it is looked for. Safe to repeat. Throws when the list cannot be saved.
+   */
+  adoptSubtitles(items: ReadonlyArray<Omit<SavedSubtitle, "id" | "state" | "guesses">>): void {
+    const added = items.map((item): SavedSubtitle => ({ ...item, id: randomUUID(), state: "waiting", guesses: [] })).filter((item) =>
+      // Without a file, an earlier run has already converted or removed it.
+      isSavedSubtitle(item) && !this.data.subtitles.some(({ filename }) => filename === item.filename) && this.locate(item.filename));
+    this.data.subtitles.push(...added);
+    if (items.length) writeJsonAtomicOrThrow(this.file, this.data, { mode: 0o600 });
+    for (const { filename } of items) this.adopt(filename);
+  }
+
+  /** The worker's movie was not replaced after all, or its capture was not finished. */
+  releaseSubtitles(filenames: readonly string[]): void {
+    this.dropSubtitles((item) => filenames.includes(item.filename));
+    this.removeSubtitleFiles(filenames);
   }
 
   /** Nothing when it was removed meanwhile. */
@@ -503,7 +570,7 @@ export class TrackReviewStore {
   readSubtitle(id: string): Buffer {
     const item = this.data.subtitles.find((entry) => entry.id === id);
     if (!item) throw new Error("These subtitles were removed.");
-    return fs.readFileSync(path.join(this.snippetsDir, item.filename));
+    return fs.readFileSync(this.locate(item.filename) ?? path.join(this.snippetsDir, item.filename));
   }
 
   removeSubtitle(id: string): boolean {
@@ -519,8 +586,49 @@ export class TrackReviewStore {
   removeSubtitleFiles(filenames: readonly string[]): void {
     for (const name of filenames) {
       if (!SUBTITLE_NAME.test(name)) continue;
-      try { fs.rmSync(path.join(this.snippetsDir, name), { force: true }); } catch { /* Swept on the next launch. */ }
+      for (const dir of [this.snippetsDir, this.capturesDir]) {
+        try { if (dir) fs.rmSync(path.join(dir, name), { force: true }); } catch { /* Swept on the next launch, except in the worker's folder. */ }
+      }
     }
+  }
+
+  /** Also finds a capture that could not be moved yet. */
+  private locate(filename: string): string | undefined {
+    if (!SUBTITLE_NAME.test(filename)) return undefined;
+    return [this.snippetsDir, this.capturesDir].flatMap((dir) => dir ? path.join(dir, filename) : [])
+      .find((target) => fileSize(target) !== undefined);
+  }
+
+  /** Moves a capture that is in the saved list to the private folder. A failure leaves it where it can still be read. */
+  private adopt(filename: string): boolean {
+    if (!this.capturesDir || !SUBTITLE_NAME.test(filename)) return false;
+    const source = path.join(this.capturesDir, filename);
+    const target = path.join(this.snippetsDir, filename);
+    try {
+      if (fileSize(source) === undefined || fs.lstatSync(target, { throwIfNoEntry: false })) return false;
+      this.ensureFolder();
+      // A moved file keeps its permissions instead of taking the new folder's.
+      if (process.platform === "win32") protectWindowsPrivatePath(source, "file");
+      fs.renameSync(source, target);
+      return true;
+    } catch (error) {
+      diagnosticLog("app", `Could not move captured subtitles: ${error instanceof Error ? error.message : String(error)}`);
+      return false;
+    }
+  }
+
+  /** Finishes a move that a crash stopped, and finds subtitles that older versions left in the worker's folder. */
+  private adoptMissing(): void {
+    let retry = false;
+    for (const item of this.data.subtitles) {
+      if (!this.adopt(item.filename) || item.state !== "review" || !item.error?.startsWith("ENOENT")) continue;
+      // Older versions gave up only because they looked in the wrong folder.
+      item.state = "waiting";
+      item.guesses = [];
+      delete item.error;
+      retry = true;
+    }
+    if (retry) this.save();
   }
 
   private dropSubtitles(matches: (item: SavedSubtitle) => boolean): boolean {

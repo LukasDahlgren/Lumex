@@ -26,6 +26,7 @@ import { diagnosticLog } from "./diagnostic-log";
 import { encodeRemotePath, getDataDir } from "./config";
 import { writeJsonAtomicOrThrow } from "./json-file";
 import { isLabEnabled, labDisabledError } from "./labs";
+import { defaultSecretStore, type SecretStore } from "./secret-store";
 import { parseQuality } from "./web-share-hls-playlist";
 import { MOVIE_ID_RE } from "./web-share-sanitize";
 import type { BrowserLibrary, BrowserMovie, BrowserMovieInfo } from "../shared/web-share-browser";
@@ -124,15 +125,9 @@ interface SavedHost {
   lastConnectedAt: string | null;
 }
 
-export interface RemoteHostSecretStore {
-  isAvailable(): boolean;
-  encrypt(plain: string): string;
-  decrypt(encoded: string): string;
-}
-
 export interface RemoteHostOptions {
   dataDir?: () => string;
-  secretStore?: RemoteHostSecretStore;
+  secretStore?: SecretStore;
   allowInsecureForTests?: boolean;
   heartbeatMs?: number;
   /** Computer name shown in the host's list of remembered devices. */
@@ -227,44 +222,6 @@ interface UpstreamResponse {
   status: number;
   headers: http.IncomingHttpHeaders;
   body: Buffer;
-}
-
-function defaultSecretStore(): RemoteHostSecretStore {
-  const loadSafeStorage = () => {
-    try {
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const electron = require("electron") as {
-        safeStorage?: {
-          isEncryptionAvailable?: () => boolean;
-          encryptString?: (s: string) => Buffer;
-          decryptString?: (b: Buffer) => string;
-        };
-      };
-      return electron?.safeStorage ?? null;
-    } catch {
-      return null;
-    }
-  };
-  return {
-    isAvailable() {
-      const ss = loadSafeStorage();
-      return Boolean(ss?.isEncryptionAvailable?.());
-    },
-    encrypt(plain: string) {
-      const ss = loadSafeStorage();
-      if (!ss?.isEncryptionAvailable?.() || !ss.encryptString) {
-        throw new Error("OS credential encryption is unavailable");
-      }
-      return ss.encryptString(plain).toString("base64");
-    },
-    decrypt(encoded: string) {
-      const ss = loadSafeStorage();
-      if (!ss?.isEncryptionAvailable?.() || !ss.decryptString) {
-        throw new Error("OS credential encryption is unavailable");
-      }
-      return ss.decryptString(Buffer.from(encoded, "base64"));
-    },
-  };
 }
 
 export function normalizeRemoteHostUrl(raw: string, allowInsecure = false): { ok: true; origin: string; hostLabel: string } | { ok: false; error: string } {
@@ -514,7 +471,7 @@ function parseContentRange(header: string | undefined): { start: number; end: nu
 
 export class RemoteHostManager {
   private readonly getDir: () => string;
-  private readonly secrets: RemoteHostSecretStore;
+  private readonly secrets: SecretStore;
   private readonly allowInsecure: boolean;
   private readonly heartbeatMs: number;
   private readonly httpsAgent = new https.Agent({ keepAlive: true, maxSockets: 16 });

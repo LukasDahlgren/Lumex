@@ -5,7 +5,7 @@ const path = require("node:path");
 const { test } = require("node:test");
 
 const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
-const { TrackReviewStore, lostSubtitles, planTracks, reviewPolicy } = require(path.join(dist, "main/track-review.js"));
+const { TrackReviewStore, lookupSavedTracks, lostSubtitles, planTracks, reviewPolicy } = require(path.join(dist, "main/track-review.js"));
 const { TrackLibrary } = require(path.join(dist, "main/track-library.js"));
 const { MediaAiError } = require(path.join(dist, "main/media-ai-client.js"));
 const { filterTracksForRemux } = require(path.join(dist, "main/track-policy.js"));
@@ -47,6 +47,30 @@ test("questions, clips and decisions survive a restart, and clips go away when t
   }
   again.dropSnippets(id);
   assert.deepEqual([clips(), again.review[0].entries[0].decision], [["mine.txt"], "da"], "decisions stay until the clean succeeds");
+});
+
+test("the job worker sees what the app saved about a file, and removes nothing", (t) => {
+  const { store, dir, clips, snippets } = open(t);
+  const saved = path.join(dir, "review.json");
+  const tracks = { audio: [audio(0, "eng"), audio(1)], subtitles: [] };
+  const nothing = { hasReview: false, known: undefined, dismissed: false };
+  assert.deepEqual(lookupSavedTracks(path.join(dir, "missing.json"), file("A.mkv")), nothing);
+  const overrides = { audio: { 1: { lang: "sv", drop: false } }, subtitles: {} };
+  store.addReview(movie("Review.mkv", tracks, { originalLanguage: "da", overrides }), [unsure("audio", 1)]);
+  store.addReady({ ...file("Ready.mkv"), title: "Ready", originalLanguage: "sv", overrides, plan: { keep: [], drop: [], savedBytes: 0, labelsOnly: false } });
+  const dismissed = store.addReview(movie("No.mkv", tracks), [unsure("audio", 1)]);
+  store.dismiss(dismissed.id);
+  const review = lookupSavedTracks(saved, file("Review.mkv"));
+  assert.deepEqual([review.hasReview, review.known.originalLanguage, review.known.overrides, review.dismissed], [true, "da", overrides, false]);
+  const ready = lookupSavedTracks(saved, file("Ready.mkv"));
+  assert.deepEqual([ready.hasReview, ready.known.originalLanguage, ready.dismissed], [false, "sv", false]);
+  assert.equal(lookupSavedTracks(saved, file("No.mkv")).dismissed, true);
+  assert.deepEqual(lookupSavedTracks(saved, file("Review.mkv", 2000)), nothing, "another version of the file");
+
+  const captured = "00000000-0000-0000-0000-000000000000.sup"; // Written by the worker, not yet known to the app.
+  fs.writeFileSync(path.join(snippets, captured), "x");
+  lookupSavedTracks(saved, file("Review.mkv"));
+  assert.ok(clips().includes(captured));
 });
 
 test("a saved list cannot point at another file", (t) => {

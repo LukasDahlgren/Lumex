@@ -2,12 +2,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
-import { DEV_DATA_DIR, getDataDir, REPO_ROOT, REMOTE } from "./config";
+import { getDataDir, REMOTE } from "./config";
 import { isLabEnabled } from "./labs";
 import { applySharedState, getSharedState } from "./store";
+import { assertSyncUrl, resolveSyncConnection } from "./sync-connection";
 import { isSharedPath, queueSync, setSyncSink } from "./sync-events";
 import { SyncEngine, SyncStatus, writeAtomic } from "./sync-engine";
+import { setStorageCheck } from "./sync-storage";
 import { applyFolders } from "./folders";
+import { writeJsonAtomic } from "./json-file";
 import {
   applySyncedDiscoverFeedback,
   applySyncedWatchlist,
@@ -23,7 +26,7 @@ import {
   stopTransferSync,
   syncTransferStateNow,
 } from "./transfer-sync";
-import { startPlaybackDiagnosticUpload } from "./playback-diagnostics";
+import { startPlaybackDiagnosticUpload, stopPlaybackDiagnosticUpload } from "./playback-diagnostics";
 import { configureSharedCache } from "./shared-cache";
 import { isPlaybackFinished } from "./resume-position";
 import {
@@ -285,7 +288,7 @@ export function startCloudSync(changed?: (change?: CloudChange) => void): void {
   progress = saved.progress || {}; history = saved.history || [];
 
   // Tear down any previous remote sync instance cleanly before (re)starting or staying local-only.
-  if (engine || cloudConnection) stopCloudSync();
+  if (engine || cloudConnection || disabledError) stopCloudSync();
   disabledError = null;
   if (!isLabEnabled("cloudSync")) {
     setSyncSink(null);
@@ -313,34 +316,17 @@ export function startCloudSync(changed?: (change?: CloudChange) => void): void {
         });
   };
   try {
-    // Never read sync configs from untrusted process.cwd(); use trusted app/data directories only.
-    const dataDir = getDataDir();
-    const legacyDataDir = path.join(path.dirname(dataDir === DEV_DATA_DIR ? REPO_ROOT : dataDir), "GWatch");
-    const candidates = [
-      path.dirname(process.execPath),
-      process.env.PORTABLE_EXECUTABLE_DIR,
-      REPO_ROOT,
-      legacyDataDir,
-      dataDir,
-    ];
-    const config = Object.assign(
-      {},
-      ...candidates
-        .filter((dir): dir is string => Boolean(dir))
-        .flatMap((dir) => [
-          read<{ url?: string; token?: string }>(path.join(dir, ".gwatch-sync.json"), {}),
-          read<{ url?: string; token?: string }>(path.join(dir, ".lumex-sync.json"), {}),
-        ]),
-    );
-    const url = (process.env.LUMEX_SYNC_URL || config.url || "").trim().replace(/\/+$/, "");
-    const token = (process.env.LUMEX_SYNC_TOKEN || config.token || "").trim();
+    const { url, token, error } = resolveSyncConnection();
+    if (error) throw new Error(error);
     if (!url || !token) return;
-    const parsed = new URL(url);
-    if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname))) {
-      throw new Error("Cloud sync needs HTTPS (HTTP is allowed for localhost tests).");
-    }
+    assertSyncUrl(url);
     const scope = createHash("sha256").update(`${url}|${REMOTE}`).digest("hex").slice(0, 16);
+    // Which remote each server was last used with. Without a record, the comparison before a refresh still applies.
+    const remotesFile = dataFile("sync-remotes.json");
+    const server = createHash("sha256").update(url).digest("hex").slice(0, 16);
+    let lastRemote = read<Record<string, unknown> | null>(remotesFile, null)?.[server];
     engine = new SyncEngine({
+      storage: { changed: typeof lastRemote === "string" && lastRemote !== REMOTE },
       filename: dataFile(`sync-outbox-${scope}.json`), url, token, changed: engineChanged,
       bootstrap: () => {
         const playbackSettings = getPlaybackSettingsSyncBootstrap();
@@ -356,6 +342,10 @@ export function startCloudSync(changed?: (change?: CloudChange) => void): void {
       watchlistBootstrap: () => (hasLocalWatchlistSyncData() ? getWatchlistSyncBootstrap() : null),
       playbackSettingsBootstrap: getPlaybackSettingsSyncBootstrap,
       apply: (state, features) => {
+        if (lastRemote !== REMOTE) {
+          lastRemote = REMOTE;
+          writeJsonAtomic(remotesFile, { ...read<Record<string, unknown> | null>(remotesFile, null), [server]: REMOTE });
+        }
         const oldPreferences = JSON.stringify(preferences);
         const oldProgress = progress;
         const oldHistory = JSON.stringify(history);
@@ -391,6 +381,7 @@ export function startCloudSync(changed?: (change?: CloudChange) => void): void {
         if (playbackChanged) saveHistory();
       },
     });
+    setStorageCheck(() => engine?.isStorageUnchecked() ?? false);
     cloudConnection = { url, token };
     configureSharedCache(cloudConnection);
     startPlaybackDiagnosticUpload({ url, token, filename: dataFile(`playback-outbox-${scope}.json`) });
@@ -411,6 +402,8 @@ export function stopCloudSync(): void {
   stopDriveActivitySync();
   stopTransferSync();
   stopRemoteControl();
+  stopPlaybackDiagnosticUpload();
+  setStorageCheck(null);
   engine?.stop();
   engine = null;
   cloudConnection = null;

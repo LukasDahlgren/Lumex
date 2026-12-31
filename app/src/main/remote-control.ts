@@ -122,6 +122,7 @@ async function report(): Promise<void> {
   try {
     const reply = await call("report", { deviceId: current.deviceId, deviceName: current.deviceName, state: reportState(host) }) as
       { watched?: unknown; commands?: unknown };
+    if (config !== current) return; // The connection changed meanwhile.
     problem = undefined;
     if (reply.watched === true) next = WATCHED_REPORT_MS;
     const commands = Array.isArray(reply.commands) ? reply.commands : [];
@@ -134,7 +135,8 @@ async function report(): Promise<void> {
     next = err instanceof UnsupportedServerError ? UNSUPPORTED_RETRY_MS : ERROR_RETRY_MS;
   } finally {
     reporting = false;
-    if (config === current) schedule(next);
+    // A replaced connection could not report while this one was busy.
+    schedule(config === current ? next : 0);
   }
 }
 
@@ -207,8 +209,10 @@ export async function refreshRemoteHosts({ watch = true }: { watch?: boolean } =
     hosts = [];
     return;
   }
-  if (!config) return;
-  const reply = await call(`hosts?excludeDevice=${encodeURIComponent(config.deviceId)}${watch ? "" : "&watch=false"}`) as { hosts?: unknown };
+  const current = config;
+  if (!current) return;
+  const reply = await call(`hosts?excludeDevice=${encodeURIComponent(current.deviceId)}${watch ? "" : "&watch=false"}`) as { hosts?: unknown };
+  if (config !== current) return;
   hosts = parseRemoteHosts(reply.hosts);
 }
 

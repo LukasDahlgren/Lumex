@@ -7,6 +7,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import type { LibraryRawItem } from "../shared/types";
 import { createRcloneEnv, getDataDir, getResolvedBins, REMOTE } from "./config";
+import { remoteDataName } from "./cloud-remote-name";
 import { markStreamDirty, verifyRemoteFile } from "./rclone";
 import {
   migrateMetaCachePath,
@@ -42,7 +43,7 @@ function notifyStreamDirty(relPath: string): void {
 }
 
 export function cleanJournalDir(): string {
-  return path.join(getDataDir(), ".lumex-clean-recovery");
+  return path.join(getDataDir(), remoteDataName(".lumex-clean-recovery"));
 }
 
 export function writeCleanJournal(swap: CleanSwap): string {

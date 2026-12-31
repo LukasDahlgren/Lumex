@@ -3,14 +3,44 @@ import * as fs from "fs";
 import * as net from "net";
 import * as os from "os";
 import * as path from "path";
+import { remoteDataName, resolveCloudRemote, readCloudRemoteSettings } from "./cloud-remote-name";
 
 export const REPO_ROOT: string = path.resolve(__dirname, "..", "..", "..");
 export const DEV_DATA_DIR: string = path.join(REPO_ROOT, ".lumex-dev");
-export const REMOTE_NAME: string = (process.env.LUMEX_REMOTE || "movies-crypt").replace(/:+$/, "");
+/** Fixed for this run: a remote chosen in the app is used from the next start. */
+const cloudRemote = resolveCloudRemote(
+  process.env.LUMEX_REMOTE,
+  // A plain test has no saved choice, and looking for one would load Electron.
+  process.env.NODE_TEST_CONTEXT && !process.env.LUMEX_DATA_DIR ? null : locateDataDir(),
+);
+export const REMOTE_NAME: string = cloudRemote.name;
+export const REMOTE_SOURCE = cloudRemote.source;
 export const DRIVE_NAME: string = (process.env.LUMEX_DRIVE_REMOTE || "gdrive").replace(/:+$/, "");
 export const REMOTE: string = `${REMOTE_NAME}:`;
 export const DRIVE_REMOTE: string = `${DRIVE_NAME}:`;
-export const TMDB_API_KEY: string = readTmdbApiKey();
+
+const environmentTmdbKey: string = readTmdbApiKey();
+let savedTmdbKey = "";
+let pushedTmdbKey: string | undefined;
+
+/** The TMDB key in use, or "". It can change while Lumex runs, so never keep a copy. */
+export function getTmdbApiKey(): string {
+  return pushedTmdbKey ?? (environmentTmdbKey || savedTmdbKey);
+}
+
+export function isTmdbKeyFromEnvironment(): boolean {
+  return Boolean(environmentTmdbKey);
+}
+
+/** The decrypted key saved in the app. TMDB_API_KEY still wins. */
+export function setSavedTmdbKey(key: string): void {
+  savedTmdbKey = key;
+}
+
+/** Job worker only: the app's current key replaces everything, including an environment that is out of date. */
+export function usePushedTmdbKey(key: string): void {
+  pushedTmdbKey = key;
+}
 
 function readTmdbApiKey(): string {
   const inherited = process.env.TMDB_API_KEY?.trim() || "";
@@ -130,6 +160,17 @@ function isDirWritable(dir: string): boolean {
   }
 }
 
+/** Where the data folder is, without creating it. Null under `node --test`, which gets a temporary one. */
+function locateDataDir(): string | null {
+  const electronApp = getElectronApp();
+  const envDataDir = !electronApp?.isPackaged ? (process.env.LUMEX_DATA_DIR || "").trim() : "";
+  if (envDataDir) return path.resolve(envDataDir);
+  if (electronApp?.isPackaged && electronApp.getPath) return electronApp.getPath("userData");
+  if (process.env.NODE_TEST_CONTEXT) return null;
+  if (isDirWritable(REPO_ROOT)) return electronApp ? DEV_DATA_DIR : REPO_ROOT;
+  return electronApp?.getPath ? electronApp.getPath("userData") : path.join(os.homedir(), ".lumex");
+}
+
 let cachedDataDir: string | null = null;
 
 export function getDataDir(): string {
@@ -137,25 +178,12 @@ export function getDataDir(): string {
     return cachedDataDir;
   }
 
-  const electronApp = getElectronApp();
-  const envDataDir = !electronApp?.isPackaged ? (process.env.LUMEX_DATA_DIR || "").trim() : "";
-  let dir: string;
-
-  if (envDataDir) {
-    dir = path.resolve(envDataDir);
-  } else if (electronApp?.isPackaged && electronApp.getPath) {
-    dir = electronApp.getPath("userData");
-  } else if (process.env.NODE_TEST_CONTEXT) {
+  let dir = locateDataDir();
+  if (!dir) {
     // Under `node --test`: never read or write this checkout's development data.
     const testDir = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-test-data-"));
     process.once("exit", () => fs.rmSync(testDir, { recursive: true, force: true }));
     dir = testDir;
-  } else if (isDirWritable(REPO_ROOT)) {
-    dir = electronApp ? DEV_DATA_DIR : REPO_ROOT;
-  } else if (electronApp?.getPath) {
-    dir = electronApp.getPath("userData");
-  } else {
-    dir = path.join(os.homedir(), ".lumex");
   }
 
   try {
@@ -168,8 +196,14 @@ export function getDataDir(): string {
   return dir;
 }
 
+/** The remote the next start will use. It differs from REMOTE_NAME after the user picks another one. */
+export function getNextRemoteName(): string {
+  if (REMOTE_SOURCE === "environment") return REMOTE_NAME;
+  return readCloudRemoteSettings(getDataDir())?.name ?? REMOTE_NAME;
+}
+
 export function getLibraryCachePath(): string {
-  return path.join(getDataDir(), "library-cache.json");
+  return path.join(getDataDir(), remoteDataName("library-cache.json"));
 }
 
 export function getLocalLibraryPath(): string {
@@ -233,20 +267,25 @@ export function getTrackLanguagesPath(): string {
 }
 
 export function getTrackReviewPath(): string {
-  return path.join(getDataDir(), "track-review.json");
+  return path.join(getDataDir(), remoteDataName("track-review.json"));
 }
 
 export function getTitleReviewPath(): string {
-  return path.join(getDataDir(), "title-review.json");
+  return path.join(getDataDir(), remoteDataName("title-review.json"));
 }
 
 export function getFranchiseReviewPath(): string {
-  return path.join(getDataDir(), "franchise-review.json");
+  return path.join(getDataDir(), remoteDataName("franchise-review.json"));
 }
 
 /** Short audio clips waiting for the user to name their language. */
 export function getTrackSnippetsDir(): string {
-  return path.join(getDataDir(), "track-review-snippets");
+  return path.join(getDataDir(), remoteDataName("track-review-snippets"));
+}
+
+/** Where the job worker leaves captured subtitles until the app takes them over. One folder for every remote. */
+export function getTrackCapturesDir(): string {
+  return path.join(getDataDir(), "track-clips");
 }
 
 export function getWindowStatePath(): string {

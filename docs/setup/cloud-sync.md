@@ -22,7 +22,24 @@ Only set this up if you want to share that library metadata across multiple comp
 
 3. Relaunch Lumex. The footer shows sync status and pending changes. Click it to sync now.
 
-Keep the token private. You can also set `LUMEX_SYNC_URL` and `LUMEX_SYNC_TOKEN`, which override the file. Development builds and the browser UI also read the repository-root configuration.
+Keep the token private. Development builds and the browser UI also read the repository-root configuration.
+
+Lumex uses the first of these that is set:
+
+1. The `LUMEX_SYNC_URL` and `LUMEX_SYNC_TOKEN` environment variables. If only one is set, the other value comes from the next source.
+2. The connection saved in the app, in `sync-connection.json` in the data folder. Its token is encrypted for your user account on this computer, so the file does not work on another one. If the token can't be read, sync stops and asks for it again instead of using a file.
+3. `.lumex-sync.json`, or the older `.gwatch-sync.json`. Lumex only reads these files. Removing the connection saved in the app goes back to them, so delete the file too if you want sync off.
+
+A connection saved in or removed from the app applies right away. Changes to a file or an environment variable need a restart. Changes that have not been sent to a server stay queued on this computer until you connect to that server again.
+
+The server holds one library, so a computer with different cloud storage needs its own sync server. Lumex compares the files themselves, not the remote's name, so your computers can name the same storage differently:
+
+- The first time you choose **Sync Library from Cloud** on a computer, at least half of the server's movies must be in its cloud storage, at the same place. Movies that computer added itself do not count. Otherwise sync pauses and the footer says why. While it is paused, library, folder and playback changes stay queued on that computer.
+- Until that first refresh, Lumex deletes or renames a movie only if the file in this computer's cloud storage is the same one as on the server, by its file ID or else its size.
+- If you connect to a server that this computer last used with another remote, sync waits until you choose **Sync Library from Cloud**.
+- After a match, normal deletes sync as before. Sync pauses only if a refresh finds less than a tenth of a library of 10 or more movies, as when the remote now leads to other storage. It goes on after a refresh that finds the movies again.
+
+If sync pauses although the storage is the right one, choose **Sync Library from Cloud** on a computer that still syncs, so the server's list is current, and then on this one.
 
 ## Control sharing on another computer
 
@@ -83,7 +100,7 @@ With those variables configured, updated clients use the cache automatically. Se
 
 The desktop app always records failed cloud stream requests in `lumex-diagnostics/playback-errors.log` under the system temp directory. With cloud sync configured, it sends those records to your sync server and retries queued uploads when the service is unreachable. Records contain the video's remote path, device hostname, app version, time, backend, HTTP status, byte range, and a classified reason when available. The server keeps the latest 1,000 records.
 
-On Windows, read recent errors using the configuration in Lumex's data folder.
+On Windows, read recent errors using `.lumex-sync.json` in Lumex's data folder. If you saved the connection in the app, set `$sync = @{ url = 'https://<your-sync-server>'; token = '<your token>' }` instead of the first line.
 
 ```powershell
 $sync = Get-Content "$env:APPDATA\Lumex\.lumex-sync.json" -Raw | ConvertFrom-Json

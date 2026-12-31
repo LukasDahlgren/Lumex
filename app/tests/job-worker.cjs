@@ -90,6 +90,9 @@ test("JobWorker stages outside app dir, rejects bad auth, survives client discon
     workerPid = client1.getConnectedPid();
     assert.ok(workerPid > 0 && isPidAlive(workerPid), "worker process should be running");
 
+    // The app sends its TMDB key, because the worker cannot decrypt the saved one.
+    assert.deepEqual(await client1.call("setTmdbKey", { key: "" }), { ok: true });
+
     // Seeded durable effect should have been replayed and ACKed.
     assert.equal(appliedByClient1.length, 1);
     assert.equal(appliedByClient1[0].type, "streamDirty");

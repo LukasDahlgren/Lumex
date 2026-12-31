@@ -1,5 +1,5 @@
 /** The saved track review, and language detection for movies that are being uploaded or cleaned. */
-import { getTrackReviewPath, getTrackSnippetsDir } from "./config";
+import { getTrackCapturesDir, getTrackReviewPath, getTrackSnippetsDir } from "./config";
 import { diagnosticLog } from "./diagnostic-log";
 import { isLabEnabled } from "./labs";
 import { createMediaAiClient, type MediaAiClient } from "./media-ai-client";
@@ -12,7 +12,7 @@ import { probeTrackSource, type TrackSource } from "./track-source";
 let store: TrackReviewStore | undefined;
 
 export function getTrackReviews(): TrackReviewStore {
-  return store ??= new TrackReviewStore(getTrackReviewPath(), getTrackSnippetsDir());
+  return store ??= new TrackReviewStore(getTrackReviewPath(), getTrackSnippetsDir(), getTrackCapturesDir());
 }
 
 /** The service, when it is there and can read pictures; undefined otherwise. Rejects only when `signal` is aborted. */

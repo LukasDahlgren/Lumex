@@ -3,7 +3,8 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { findFfmpeg, findFfprobe, findRclone, getDataDir } from "./config";
+import { remoteDataName } from "./cloud-remote-name";
+import { findFfmpeg, findFfprobe, findRclone, getDataDir, REMOTE_NAME } from "./config";
 import { diagnosticLog } from "./diagnostic-log";
 import { readJsonFile } from "./json-file";
 import type { JobWorkerStateFile } from "./job-worker-protocol";
@@ -14,7 +15,7 @@ export function getWorkerRootDir(): string {
 }
 
 export function getWorkerStatePath(): string {
-  return path.join(getDataDir(), "job-worker-state.json");
+  return path.join(getDataDir(), remoteDataName("job-worker-state.json"));
 }
 
 export function readWorkerStateFile(): JobWorkerStateFile | null {
@@ -316,6 +317,8 @@ export function spawnJobWorker(stageDir: string, version: string): number {
   delete env.NODE_TEST_CONTEXT;
   env.LUMEX_DATA_DIR = getDataDir();
   env.LUMEX_WORKER_VERSION = version;
+  // The user may already have picked another remote for the next start.
+  env.LUMEX_REMOTE = REMOTE_NAME;
   env.LUMEX_WORKER_STATE_FILE = getWorkerStatePath();
 
   const stagedRclone = path.join(stageDir, "resources-bin", process.platform === "win32" ? "rclone.exe" : "rclone");

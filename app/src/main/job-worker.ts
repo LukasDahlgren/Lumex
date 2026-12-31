@@ -10,7 +10,7 @@ import type {
   LibraryRawItem,
   UploadFilesRequest,
 } from "../shared/types";
-import { getDataDir, getLibraryCachePath } from "./config";
+import { getDataDir, getLibraryCachePath, getTrackCapturesDir, getTrackReviewPath, getTrackSnippetsDir, usePushedTmdbKey } from "./config";
 import { diagnosticLog } from "./diagnostic-log";
 import { readJsonFile, writeJsonAtomic } from "./json-file";
 import {
@@ -43,10 +43,10 @@ import type {
   WorkerRpcRequest,
   WorkerRpcResponse,
 } from "./job-worker-protocol";
+import { clearTmdbLookups } from "./media-descriptions";
 import { holdDownloadsForPlayback } from "./playback-bandwidth";
 import { stopStreamServer } from "./rclone";
-import { MAX_CAPTURE_BYTES, type CaptureFile } from "./subtitle-capture";
-import type { CloudFile } from "./track-review";
+import { lookupSavedTracks, openSubtitleFile, workerCaptureBudget } from "./track-review";
 import { protectWindowsPrivatePath } from "./windows-private-paths";
 
 const WORKER_VERSION = (process.env.LUMEX_WORKER_VERSION || "dev").trim();
@@ -100,70 +100,23 @@ function readLibraryFilesFromDisk(): LibraryRawItem[] {
   return [...byPath.values()];
 }
 
-function lookupTrackReviewFromDisk(file: CloudFile) {
-  interface DiskReviews {
-    reviews?: Array<{ path: string; size: number; modTime: string; originalLanguage?: string; overrides?: Record<string, string> }>;
-    ready?: Array<{ path: string; size: number; modTime: string; originalLanguage?: string; overrides?: Record<string, string> }>;
-    dismissed?: Array<{ path: string; size: number; modTime: string }>;
-  }
-  const reviewsPath = path.join(getDataDir(), "track-reviews.json");
-  const raw = readJsonFile<DiskReviews>(reviewsPath) ?? {};
-  const matches = (entry: { path: string; size: number; modTime: string }) =>
-    entry.path === file.path && entry.size === file.size && entry.modTime === file.modTime;
-  const reviewItem = Array.isArray(raw.reviews) ? raw.reviews.find(matches) : undefined;
-  const readyItem = !reviewItem && Array.isArray(raw.ready) ? raw.ready.find(matches) : undefined;
-  const dismissed = Array.isArray(raw.dismissed) ? raw.dismissed.some(matches) : false;
-  return {
-    hasReview: Boolean(reviewItem),
-    known: reviewItem ?? readyItem,
-    dismissed,
-  };
-}
+let capturesFolderReady = false;
 
-function createWorkerSubtitleFile(extension: "sup" | "srt"): CaptureFile {
-  const clipsDir = path.join(getDataDir(), "track-clips");
-  fs.mkdirSync(clipsDir, { recursive: true, mode: 0o700 });
-  const filename = `${crypto.randomUUID()}.${extension}`;
-  const fullPath = path.join(clipsDir, filename);
-  let fd: number | null = fs.openSync(fullPath, "wx", 0o600);
-  return {
-    filename,
-    write(data: Buffer) {
-      if (fd === null) throw new Error("Subtitle capture file is closed.");
-      fs.writeSync(fd, data);
-    },
-    close() {
-      if (fd !== null) {
-        fs.closeSync(fd);
-        fd = null;
-      }
-    },
-    remove() {
-      if (fd !== null) {
-        try { fs.closeSync(fd); } catch { /* Ignore */ }
-        fd = null;
-      }
-      try { fs.unlinkSync(fullPath); } catch { /* Ignore */ }
-    },
-  };
+/** The app moves finished captures out of this folder. Its own folder would be swept while a capture runs. */
+function ensureCapturesFolder(): string {
+  const dir = getTrackCapturesDir();
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (!capturesFolderReady && process.platform === "win32") protectWindowsPrivatePath(dir, "directory");
+  capturesFolderReady = true;
+  return dir;
 }
 
 function workerSubtitleBudget(): number {
-  const clipsDir = path.join(getDataDir(), "track-clips");
-  let used = 0;
   try {
-    for (const name of fs.readdirSync(clipsDir)) {
-      try {
-        const stat = fs.statSync(path.join(clipsDir, name));
-        if (stat.isFile()) used += stat.size;
-      } catch {
-        // Ignore vanished file
-      }
-    }
+    return workerCaptureBudget(getTrackReviewPath(), getTrackSnippetsDir(), ensureCapturesFolder());
   } catch {
-    // Clips dir doesn't exist yet
+    return 0;
   }
-  return Math.max(0, MAX_CAPTURE_BYTES - used);
 }
 
 // --- Messaging & Effect Broadcast ---
@@ -234,8 +187,8 @@ configureJobEngineHost({
   getLibraryFilePaths: () => readLibraryFilesFromDisk().map((file) => file.Path),
   emitEffect: emitWorkerEffect,
   workerTrackMode: {
-    lookupFile: lookupTrackReviewFromDisk,
-    createSubtitleFile: createWorkerSubtitleFile,
+    lookupFile: (file) => lookupSavedTracks(getTrackReviewPath(), file),
+    createSubtitleFile: (extension) => openSubtitleFile(ensureCapturesFolder(), extension),
     subtitleBudget: workerSubtitleBudget,
   },
 });
@@ -375,6 +328,11 @@ async function handleRpc(req: WorkerRpcRequest): Promise<unknown> {
       return { ok: true };
     case "setPlaybackState": {
       holdDownloadsForPlayback(remotePlayerHoldToken, Boolean(p.buffering));
+      return { ok: true };
+    }
+    case "setTmdbKey": {
+      usePushedTmdbKey(typeof p.key === "string" ? p.key : "");
+      clearTmdbLookups();
       return { ok: true };
     }
     case "ackEffects": {

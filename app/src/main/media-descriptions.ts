@@ -1,7 +1,7 @@
 // Movie and show descriptions (overview, art, cast) from disk, the sync server, TMDB and IMDb.
 import { MovieDescription, PosterCacheEntry, ShowEpisodeGuide, ShowGuideEpisode } from "../shared/types";
 import { makeShowKey } from "../shared/episodes";
-import { TMDB_API_KEY } from "./config";
+import { getTmdbApiKey } from "./config";
 import { lookupCloudDescription, saveCloudDescription } from "./cloud-sync";
 import { ART_VERSION, MAX_ROLES, readCachedDescription, sanitizeDescription, writeCachedDescription } from "./description-cache";
 import { rememberEpisodeTitles } from "./episode-titles";
@@ -10,6 +10,7 @@ import { episodeForPath, makePosterKey, resolveDisplay } from "./media-title";
 import { type ScoredPosterCandidate, searchImdbPosters } from "./poster-search";
 import {
   bestMovieTitleMatches,
+  clearTmdbResponseCache,
   getTmdbJson,
   tmdbBackdropUrls,
   tmdbCardBackdropPath,
@@ -191,14 +192,14 @@ export async function getMovieDescription(
     const local = readCachedDescription(key);
     // Movie entries cached before tmdbId was stored refetch once; "More like this" and Discover need the ID.
     const complete = (entry: MovieDescription | null | undefined) => isCompleteDescription(entry) && Boolean(entry?.tmdbId);
-    if (local?.originalTitle && (complete(local) || !TMDB_API_KEY)) return local;
+    if (local?.originalTitle && (complete(local) || !getTmdbApiKey())) return local;
     const shared = sanitizeDescription(await lookupCloudDescription(key));
     if (shared && (complete(shared)
-      || (!TMDB_API_KEY && (shared.originalTitle || !local)))) {
+      || (!getTmdbApiKey() && (shared.originalTitle || !local)))) {
       if (persist) writeCachedDescription(key, shared);
       return shared;
     }
-    if (!TMDB_API_KEY) return local || shared;
+    if (!getTmdbApiKey()) return local || shared;
     const description = await lookupMovieDescription(title, year, posterIdentity, findImdbMatch).catch(() => null);
     if (description && persist) {
       writeCachedDescription(key, description);
@@ -245,7 +246,7 @@ async function findTmdbShow(show: string, year: string): Promise<Record<string, 
 export async function lookupBestShowPoster(show: string, year: string): Promise<PosterCacheEntry> {
   const ts = Math.floor(Date.now() / 1000);
   // Without a TMDB key there is no TV art source; the entry records the miss so it retries later.
-  if (!TMDB_API_KEY) return { posterUrl: null, ts };
+  if (!getTmdbApiKey()) return { posterUrl: null, ts };
   const match = await findTmdbShow(show, year);
   if (!match || !tmdbImagePath(match.poster_path)) return { posterUrl: null, ts };
   return {
@@ -321,13 +322,13 @@ export async function getShowDescription(show: string, year = "", persist = true
   while (showDescriptions.size >= 64) showDescriptions.delete(showDescriptions.keys().next().value as string);
   const result = (async () => {
     const local = readCachedDescription(key);
-    if (local && (isCompleteDescription(local) || !TMDB_API_KEY)) return local;
+    if (local && (isCompleteDescription(local) || !getTmdbApiKey())) return local;
     const shared = sanitizeDescription(await lookupCloudDescription(key));
-    if (shared && (isCompleteDescription(shared) || !TMDB_API_KEY)) {
+    if (shared && (isCompleteDescription(shared) || !getTmdbApiKey())) {
       if (persist) writeCachedDescription(key, shared);
       return shared;
     }
-    if (!TMDB_API_KEY) return local || shared;
+    if (!getTmdbApiKey()) return local || shared;
     const description = await lookupShowDescription(name, showYear).catch(() => null);
     if (description && persist) {
       writeCachedDescription(key, description);
@@ -339,6 +340,13 @@ export async function getShowDescription(show: string, year = "", persist = true
   return result;
 }
 
+/** Forgets answers kept in memory, including misses from before a TMDB key was set. */
+export function clearTmdbLookups(): void {
+  clearTmdbResponseCache();
+  movieDescriptions.clear();
+  showDescriptions.clear();
+}
+
 /** TMDB accepts up to 20 appended requests; season payloads are large, so ask for fewer at a time. */
 const SEASONS_PER_REQUEST = 10;
 
@@ -348,7 +356,7 @@ const SEASONS_PER_REQUEST = 10;
  * short TMDB response cache (titles are remembered on disk), and null means the page lists just the files it has.
  */
 export async function getShowEpisodes(show: string, year = "", persist = true): Promise<ShowEpisodeGuide | null> {
-  if (!TMDB_API_KEY || !show.trim()) return null;
+  if (!getTmdbApiKey() || !show.trim()) return null;
   try {
     const match = await findTmdbShow(show.trim(), year);
     if (!match) return null;

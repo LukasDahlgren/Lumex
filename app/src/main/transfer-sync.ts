@@ -431,6 +431,7 @@ export async function syncTransferStateNow(): Promise<void> {
             },
             signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
           });
+      if (config !== current) return;
 
       if (response.status === 404 || response.status === 405) {
         serverUnsupportedUntil = nowMs() + UNSUPPORTED_BACKOFF_MS;
@@ -447,6 +448,7 @@ export async function syncTransferStateNow(): Promise<void> {
       }
 
       const data = await response.json() as { transfers?: unknown };
+      if (config !== current) return;
       const changed = applyServerTransfers(data?.transfers, nowMs());
       if (changed) {
         source.onRemoteChanged?.();
@@ -462,8 +464,8 @@ export async function syncTransferStateNow(): Promise<void> {
     } catch {
       nextDelay = ERROR_BACKOFF_MS;
     } finally {
-      inFlight = null;
       if (config === current) {
+        inFlight = null;
         if (pendingImmediate) {
           pendingImmediate = false;
           scheduleNext(0);

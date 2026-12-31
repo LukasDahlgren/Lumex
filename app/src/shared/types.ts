@@ -878,6 +878,8 @@ export interface DeleteResponse {
 
 /** One file or folder in the encrypted cloud remote, as listed by the Cloud Storage page. */
 export interface StorageEntry {
+  /** The storage's own file ID, when it has one. */
+  id?: string;
   path: string;
   name: string;
   size: number;
@@ -1360,6 +1362,60 @@ export interface SetupState {
   platform: string;
 }
 
+export interface TmdbKeyStatus {
+  configured: boolean;
+  /** "environment" is TMDB_API_KEY, which wins over a saved key. */
+  source: "environment" | "saved" | null;
+  /** A key is saved in the app, even if the environment wins or it cannot be read. */
+  saved: boolean;
+  /** The saved key cannot be decrypted on this computer and has to be entered again. */
+  unreadable: boolean;
+}
+export type TmdbKeyFailure = "invalid" | "wrong-key" | "unreachable" | "environment" | "encryption-unavailable" | "not-saved";
+export type TmdbKeyResult =
+  | { ok: true; status: TmdbKeyStatus }
+  | { ok: false; reason: TmdbKeyFailure; error: string; status: TmdbKeyStatus };
+
+export interface SyncConnectionStatus {
+  /** The cloudSync Lab. */
+  enabled: boolean;
+  configured: boolean;
+  /** Environment variables win over the saved connection, which wins over a hand-written file. */
+  source: "environment" | "saved" | "file" | null;
+  url: string;
+  saved: boolean;
+  problem: string | null;
+}
+export type SyncConnectionFailure =
+  | "invalid" | "unreachable" | "wrong-token" | "not-lumex" | "server-error"
+  | "lab-disabled" | "environment" | "restart-first" | "encryption-unavailable" | "not-saved";
+export type SyncTestResult = { ok: true } | { ok: false; reason: SyncConnectionFailure; error: string };
+export type SyncConnectionResult =
+  | { ok: true; status: SyncConnectionStatus }
+  | { ok: false; reason: SyncConnectionFailure; error: string; status: SyncConnectionStatus };
+
+export interface CloudRemoteStatus {
+  /** Remote names without the colon. `next` is used from the next start. */
+  current: string;
+  next: string;
+  source: "environment" | "saved" | "default";
+  restartRequired: boolean;
+}
+export interface CloudRemoteList {
+  ok: boolean;
+  /** Encrypted remotes the user can choose. */
+  remotes: string[];
+  /** Encrypted remotes whose names Lumex cannot use. */
+  unsupported: string[];
+  status: CloudRemoteStatus;
+  error?: string;
+  errorKind?: SetupRemoteTestKind;
+}
+export type CloudRemoteFailure = "invalid" | "not-found" | "rclone" | "environment" | "sync-connected" | "not-saved";
+export type CloudRemoteResult =
+  | { ok: true; status: CloudRemoteStatus }
+  | { ok: false; reason: CloudRemoteFailure; error: string; status: CloudRemoteStatus };
+
 export interface LumexBridge {
   getDlnaState: () => Promise<DlnaState>;
   setDlnaRunning: (running: boolean, options?: string | DlnaStartOptions) => Promise<void>;
@@ -1538,6 +1594,17 @@ export interface LumexBridge {
   setupCheckRemote: () => Promise<SetupRemoteInfo>;
   setupTestRemote: () => Promise<SetupRemoteTest>;
   setupFinish: (outcome: "skipped" | "local" | "cloud") => Promise<{ ok: boolean; error?: string }>;
+  getTmdbKeyStatus: () => Promise<TmdbKeyStatus>;
+  saveTmdbKey: (key: string) => Promise<TmdbKeyResult>;
+  removeTmdbKey: () => Promise<TmdbKeyResult>;
+  onTmdbKeyChanged: (cb: (status: TmdbKeyStatus) => void) => () => void;
+  getSyncConnection: () => Promise<SyncConnectionStatus>;
+  /** Without an argument, tests the connection in use. */
+  testSyncConnection: (connection?: { url: string; token: string }) => Promise<SyncTestResult>;
+  saveSyncConnection: (connection: { url: string; token: string }) => Promise<SyncConnectionResult>;
+  removeSyncConnection: () => Promise<SyncConnectionResult>;
+  listCloudRemotes: () => Promise<CloudRemoteList>;
+  chooseCloudRemote: (name: string) => Promise<CloudRemoteResult>;
   openDataDir: () => Promise<{ ok: boolean }>;
   answerQuitPrompt: (choice: "keep" | "quit" | "background") => Promise<void>;
   onConfirmQuit: (cb: (request: { canBackground: boolean; hasTransfers: boolean; hasBrowserShare: boolean }) => void) => () => void;

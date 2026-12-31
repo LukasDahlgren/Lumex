@@ -16,6 +16,7 @@ import type {
   RemoteHostConnectRequest,
   RemoteHostState,
   RenameRequest,
+  TmdbKeyStatus,
   UpdateState,
   UploadFilesRequest,
   WatchlistAddRequest,
@@ -225,6 +226,20 @@ const api: LumexBridge = {
   setupCheckRemote: () => ipcRenderer.invoke("lumex:setupCheckRemote"),
   setupTestRemote: () => ipcRenderer.invoke("lumex:setupTestRemote"),
   setupFinish: (outcome) => ipcRenderer.invoke("lumex:setupFinish", outcome),
+  getTmdbKeyStatus: () => ipcRenderer.invoke("lumex:getTmdbKeyStatus"),
+  saveTmdbKey: (key: string) => ipcRenderer.invoke("lumex:saveTmdbKey", key),
+  removeTmdbKey: () => ipcRenderer.invoke("lumex:removeTmdbKey"),
+  onTmdbKeyChanged: (cb) => {
+    const handler = (_event: IpcRendererEvent, status: TmdbKeyStatus) => cb(status);
+    ipcRenderer.on("lumex:tmdb-key-changed", handler);
+    return () => ipcRenderer.removeListener("lumex:tmdb-key-changed", handler);
+  },
+  getSyncConnection: () => ipcRenderer.invoke("lumex:getSyncConnection"),
+  testSyncConnection: (connection) => ipcRenderer.invoke("lumex:testSyncConnection", connection),
+  saveSyncConnection: (connection) => ipcRenderer.invoke("lumex:saveSyncConnection", connection),
+  removeSyncConnection: () => ipcRenderer.invoke("lumex:removeSyncConnection"),
+  listCloudRemotes: () => ipcRenderer.invoke("lumex:listCloudRemotes"),
+  chooseCloudRemote: (name: string) => ipcRenderer.invoke("lumex:chooseCloudRemote", name),
   listSourceRemoteVideos: (sourceRemote: string, subpath?: string) =>
     ipcRenderer.invoke("lumex:listSourceRemoteVideos", sourceRemote, subpath),
   importFromCloud: (req: ImportCloudRequest) => ipcRenderer.invoke("lumex:importFromCloud", req),

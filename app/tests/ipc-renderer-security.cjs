@@ -103,7 +103,7 @@ function createIpcFixture({ getMainWindow } = {}) {
     "./config": {
       DRIVE_REMOTE: "gdrive:",
       REMOTE: "movies-crypt:",
-      TMDB_API_KEY: "",
+      getTmdbApiKey: () => "",
       VIDEO_EXTS: new Set([".mkv", ".mp4"]),
       encodeRemotePath: (p) => p,
       getDataDir: () => "/tmp/lumex-test",
@@ -238,6 +238,7 @@ function createIpcFixture({ getMainWindow } = {}) {
         calls.push(["deleteRemoteFolder", dir, files.map((f) => f.path), permanent]);
         return { ok: true, removed: files.map((f) => f.path), error: null };
       },
+      sharedFileProblem: async (p) => storage.problems?.[p] ?? null,
       forgetRemoteFile: (p) => calls.push(["forgetRemoteFile", p]),
       listRemoteStorage: async () => { calls.push(["listRemoteStorage"]); return []; },
       listRemoteFolderFiles: async (dir) => { calls.push(["listRemoteFolderFiles", dir]); return storage.folderFiles[dir] || []; },
@@ -1023,6 +1024,17 @@ test("lumex:deleteStorage validates paths and never touches Drive for bad input"
     assert.equal(res.ok, false, `deleteStorage should reject ${JSON.stringify(bad)}`);
   }
   assert.equal(calls.filter(([name]) => name === "deleteRemoteMovie" || name === "deleteRemoteFolder").length, 0);
+});
+
+test("a movie that may belong to another storage is not removed from the sync server", async () => {
+  const { handlers, calls, mainWebContents, mainFrame, storage } = createIpcFixture();
+  const trusted = { sender: mainWebContents, senderFrame: mainFrame };
+  storage.stats = {};
+  storage.problems = { "Gone.mkv": "not checked" };
+  const deleted = await handlers.get("lumex:deleteStorage")(trusted, ["Gone.mkv"], false);
+  assert.deepEqual([deleted.ok, deleted.results[0].error, deleted.removedFiles], [false, "not checked", []]);
+  assert.deepEqual(await handlers.get("lumex:removeFromCache")(trusted, "Gone.mkv"), { ok: false, error: "not checked" });
+  assert.ok(!calls.some(([name]) => name === "forgetRemoteFile"));
 });
 
 test("lumex:deleteStorage deletes files and folders and reports every removed file", async () => {

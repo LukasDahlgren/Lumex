@@ -78,6 +78,7 @@ import { invalidateWindowsHdrCache } from "./windows-hdr";
 import { invalidateMacHdrCache } from "./mac-hdr";
 import { prewarmDarwinMetalCacheDir } from "./native-mac-player";
 import { loadAllCaches } from "./store";
+import { loadSavedTmdbKey } from "./tmdb-key";
 import { refreshCloudOnFocus, startCloudSync, stopCloudSync } from "./cloud-sync";
 import { setPlaybackDiagnosticVersion } from "./playback-diagnostics";
 import { lastPlaybackRequestAt } from "./playback-trace";
@@ -1097,6 +1098,7 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv) || browserAccessArg(proce
       // The checks run in parallel off the main thread; caches are read only after they finish.
       await protectWindowsStartupPaths(app.isPackaged ? getDataDir() : null, process.env.APPDATA);
       loadAllCaches();
+      loadSavedTmdbKey();
       setMovieAddedListener(checkNewMovieForFranchise);
       await initJobWorker();
       startCleanRecovery();

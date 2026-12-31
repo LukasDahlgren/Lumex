@@ -27,6 +27,8 @@ export interface JobWorkerClientHooks {
   onApplyEffect: (effect: SequencedWorkerEffect) => void;
   onDriveCounter?: (direction: "read" | "upload", procKey: string, bytes?: number) => void;
   getPlaybackState: () => { buffering: boolean };
+  /** The worker cannot decrypt the saved key itself. */
+  getTmdbKey?: () => string;
 }
 
 interface PendingRpc {
@@ -58,6 +60,9 @@ export class JobWorkerClient {
   private connectPromise: Promise<boolean> | null = null;
   private snapshot: JobWorkerSnapshot = emptySnapshot();
   private lastAppliedSeq = 0;
+  private lastWorkerToken = "";
+  /** Captured subtitles the app could not record. They and later effects stay on disk for the next launch. */
+  private unsavedSeq = Infinity;
   private disconnectedForQuit = false;
   private hooks: JobWorkerClientHooks;
   private expectedVersion: string | null = null;
@@ -209,10 +214,12 @@ export class JobWorkerClient {
         this.hooks.onApplyEffect(effect);
       } catch (err) {
         diagnosticLog("app", `[job-worker] Failed to replay effect seq=${effect.seq} (${effect.type}): ${String(err)}`);
+        if (effect.type === "addSubtitles") this.unsavedSeq = Math.min(this.unsavedSeq, effect.seq);
       }
       this.lastAppliedSeq = effect.seq;
       if (effect.seq > maxSeq) maxSeq = effect.seq;
     }
+    maxSeq = Math.min(maxSeq, this.unsavedSeq - 1);
     if (maxSeq > 0) {
       ackPendingWorkerEffectsOnDisk(maxSeq);
     }
@@ -230,10 +237,12 @@ export class JobWorkerClient {
         this.hooks.onApplyEffect(effect);
       } catch (err) {
         diagnosticLog("app", `[job-worker] Failed to apply effect seq=${effect.seq} (${effect.type}): ${String(err)}`);
+        if (effect.type === "addSubtitles") this.unsavedSeq = Math.min(this.unsavedSeq, effect.seq);
       }
       this.lastAppliedSeq = effect.seq;
       if (effect.seq > maxSeq) maxSeq = effect.seq;
     }
+    maxSeq = Math.min(maxSeq, this.unsavedSeq - 1);
     if (maxSeq > 0 && this.isConnected()) {
       void this.call("ackEffects", { upToSeq: maxSeq }).catch(() => {});
     }
@@ -284,6 +293,12 @@ export class JobWorkerClient {
           if (!authed) {
             if (msg.type === "auth-ok") {
               authed = true;
+              // Effect numbers belong to one worker. One that replaces an older version can start again at 1.
+              if (this.lastWorkerToken !== state.token) {
+                this.lastWorkerToken = state.token;
+                this.lastAppliedSeq = 0;
+                this.unsavedSeq = Infinity;
+              }
               this.socket = socket;
               this.connectedVersion = msg.version;
               this.connectedPid = msg.pid;
@@ -292,6 +307,7 @@ export class JobWorkerClient {
               this.applyIncomingEffects(msg.pendingEffects);
               const pb = this.hooks.getPlaybackState();
               void this.call("setPlaybackState", pb).catch(() => {});
+              this.pushTmdbKey();
               finish(true);
             } else {
               socket.destroy();
@@ -421,6 +437,12 @@ export class JobWorkerClient {
   pushPlaybackState(buffering: boolean): void {
     if (!this.isConnected()) return;
     void this.call("setPlaybackState", { buffering }).catch(() => {});
+  }
+
+  /** Sends the current TMDB key, or "" for none. A worker from an older version does not know this call. */
+  pushTmdbKey(): void {
+    if (!this.hooks.getTmdbKey || !this.isConnected()) return;
+    void this.call("setTmdbKey", { key: this.hooks.getTmdbKey() }).catch(() => {});
   }
 
   /** Disconnects cleanly on app exit WITHOUT stopping the background worker. */

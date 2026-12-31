@@ -40,6 +40,13 @@ export function startPlaybackDiagnosticUpload(config: NonNullable<typeof connect
   scheduleUpload(0);
 }
 
+export function stopPlaybackDiagnosticUpload(): void {
+  connection = undefined;
+  pending = []; // Saved in the connection's own file.
+  if (timer) clearTimeout(timer);
+  timer = undefined;
+}
+
 function persist(): void {
   if (!connection) return;
   try { writeAtomic(connection.filename, pending); } catch { /* Best effort. */ }
@@ -72,7 +79,8 @@ function scheduleUpload(delay: number): void {
 
 async function upload(): Promise<void> {
   if (!connection) return;
-  const { url, token } = connection;
+  const active = connection;
+  const { url, token } = active;
   const batch = pending.slice(0, 25);
   let delay = 30_000;
   uploading = true;
@@ -85,7 +93,7 @@ async function upload(): Promise<void> {
       redirect: "error",
     });
     await response.body?.cancel();
-    if (response.status === 204) {
+    if (response.status === 204 && connection === active) {
       const sent = new Set(batch.map(entry => entry.id));
       pending = pending.filter(entry => !sent.has(entry.id));
       persist();

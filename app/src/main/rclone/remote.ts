@@ -18,6 +18,7 @@ import {
   utcNowIso,
 } from "../config";
 import {
+  getDriveLibraryEntry,
   getLibrarySnapshot,
   isLumexTempPath,
   migrateMetaCachePath,
@@ -30,6 +31,7 @@ import {
   setCachedSpace,
   setLibrarySnapshot,
 } from "../store";
+import { isSameFile, isStorageUnchecked } from "../sync-storage";
 import { ExecResult, isNotFoundError, requireRcloneBin, runProcess } from "./process";
 import { markStreamDirty } from "./stream-server";
 
@@ -189,6 +191,27 @@ export function verifyRemoteFile(relPath: string): Promise<VerifyRemoteFileResul
   );
 }
 
+const UNCHECKED_STORAGE = "Lumex has not checked yet that this cloud storage holds the library on your sync server, and this file does not match it. Choose Sync Library from Cloud first.";
+
+/**
+ * Why removing or renaming this movie could hit another storage's movie on the sync server, or null.
+ * A file that was just checked can be passed in; otherwise it is looked up.
+ */
+export async function sharedFileProblem(relPath: string, known?: { id?: string; size: number }): Promise<string | null> {
+  if (!isStorageUnchecked()) return null;
+  const cleanPath = relPath.replace(/^\/+/, "");
+  const entry = getDriveLibraryEntry(cleanPath);
+  if (!entry) return null;
+  let file = known && { ID: known.id, Size: known.size };
+  if (!file) {
+    const found = await verifyRemoteFile(cleanPath);
+    if (found.status === "error") return found.error || "Could not check this file in cloud storage";
+    if (!found.info) return UNCHECKED_STORAGE;
+    file = { ID: found.info.ID, Size: found.info.Size };
+  }
+  return isSameFile(entry, file) ? null : UNCHECKED_STORAGE;
+}
+
 export interface RenameRemoteMovieResult {
   ok: boolean;
   targetPath?: string;
@@ -242,6 +265,9 @@ export async function renameRemoteMovie(
   if (!rcloneBin) {
     return { ok: false, error: "rclone was not found" };
   }
+
+  const problem = await sharedFileProblem(cleanOld);
+  if (problem) return { ok: false, error: problem };
 
   let res: ExecResult;
   try {
@@ -329,6 +355,9 @@ export async function deleteRemoteMovie(
     return { ok: false, alreadyMissing: false, error: "rclone was not found" };
   }
 
+  const problem = await sharedFileProblem(cleanPath);
+  if (problem) return { ok: false, alreadyMissing: false, error: problem };
+
   const args = ["deletefile", `${REMOTE}${cleanPath}`];
   if (permanent) {
     args.push("--drive-use-trash=false");
@@ -387,6 +416,7 @@ function parseStorageEntry(raw: unknown, prefix = ""): StorageEntry | null {
   const isDir = rec.IsDir === true;
   const parsedSize = Number.parseInt(String(rec.Size ?? 0), 10);
   return {
+    ...(!isDir && typeof rec.ID === "string" && rec.ID ? { id: rec.ID } : {}),
     path: entryPath,
     name: String(rec.Name ?? entryPath.slice(entryPath.lastIndexOf("/") + 1)),
     size: !isDir && Number.isFinite(parsedSize) && parsedSize > 0 ? parsedSize : 0,
@@ -464,6 +494,11 @@ export async function deleteRemoteFolder(
   if (!cleanDir) return { ok: false, removed: [], error: "Refusing to delete the storage root" };
   const rcloneBin = getResolvedBins().rclone;
   if (!rcloneBin) return { ok: false, removed: [], error: "rclone was not found" };
+
+  for (const file of files) {
+    const problem = await sharedFileProblem(file.path, file);
+    if (problem) return { ok: false, removed: [], error: problem };
+  }
 
   const args = ["purge", `${REMOTE}${cleanDir}`];
   if (permanent) args.push("--drive-use-trash=false");

@@ -67,6 +67,12 @@ const posterSem = new AsyncSemaphore(4);
 const POSTER_RETRY_TTL_SEC = 12 * 3600;
 
 const posterInflight = new Map<string, Promise<void>>();
+let missesOutdatedAt = 0;
+
+/** Looks up posters again that were not found up to this time (seconds), when there was no TMDB key. */
+export function retryPosterMisses(until: number): void {
+  missesOutdatedAt = until;
+}
 
 export function schedulePoster(
   posterKey: string,
@@ -82,7 +88,7 @@ export function schedulePoster(
   if (cached !== undefined) {
     const cachedUrl = cached.posterUrl || cached.url;
     const cachedTs = Number(cached.ts ?? 0);
-    if (cachedUrl || nowSec - cachedTs < POSTER_RETRY_TTL_SEC) {
+    if (cachedUrl || (cachedTs > missesOutdatedAt && nowSec - cachedTs < POSTER_RETRY_TTL_SEC)) {
       return false;
     }
   }
@@ -91,9 +97,12 @@ export function schedulePoster(
     return true;
   }
 
+  const outdatedAt = missesOutdatedAt;
   const run = (async () => {
     try {
       const result = await posterSem.run(() => lookup(title, year));
+      // The TMDB key changed during this lookup: let the miss be retried.
+      if (!result.posterUrl && outdatedAt !== missesOutdatedAt) result.ts = 0;
       setPosterEntry(posterKey, result, true);
     } catch {
       setPosterEntry(

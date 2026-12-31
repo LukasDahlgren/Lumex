@@ -47,6 +47,7 @@ export {
   deleteRemoteMovie,
   fetchDriveSpace,
   forgetRemoteFile,
+  sharedFileProblem,
   listRemoteFolderFiles,
   listRemoteStorage,
   listSourceRemoteVideos,

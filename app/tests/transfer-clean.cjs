@@ -519,3 +519,36 @@ test("a source is deleted, or a movie replaced, only once every wanted subtitle 
     assert.deepEqual([world.cloud.get("Movie.mkv").Size, savedFiles(world), world.stages()], [500, [], []]);
   }
 });
+
+test("the job worker hands its captures over, and stops when they cannot be recorded", async (t) => {
+  for (const broken of [false, true]) {
+    const world = createWorld(t);
+    world.cloud.set("Movie.mkv", world.stamp(500));
+    capturing(world, [{ ordinal: 1, codec: "ass", language: "dan" }], { complete: true });
+    const store = world.reviews();
+    const effects = [];
+    world.jobs.configureJobEngineHost({
+      emitEffect: (effect) => {
+        if (broken && effect.type === "addSubtitles") throw new Error("disk full");
+        effects.push(effect);
+      },
+      workerTrackMode: {
+        lookupFile: () => ({ hasReview: false, dismissed: false }),
+        createSubtitleFile: (extension) => store.createSubtitleFile(extension),
+        subtitleBudget: () => 1024 ** 2,
+      },
+    });
+    const jobId = world.jobs.enqueueCleanMovieJob("Movie.mkv", { file: MOVIE, tracks: { originalLanguage: "en" } });
+    await world.finished(jobId);
+    const kinds = effects.map(({ type }) => type);
+    if (broken) {
+      assert.match((await world.jobs.getMergedJobs())[jobId].log, /Could not save.*Nothing was changed/);
+      assert.equal(world.cloud.get("Movie.mkv").Size, 500);
+      assert.ok(!kinds.includes("removeSubtitleFiles"), "the capture is left behind, not deleted");
+    } else {
+      const [filename] = savedFiles(world);
+      assert.equal(effects.find(({ type }) => type === "addSubtitles").entries[0].filename, filename);
+      assert.ok(kinds.indexOf("convertSavedSubtitles") > kinds.indexOf("replaceTracks"), "conversion waits until the movie is in place");
+    }
+  }
+});

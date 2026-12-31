@@ -1,6 +1,6 @@
 // Opt-in live evaluation after npm run build. Uses public film IDs and no user library or cache.
 const config = require("../dist/main/config");
-if (!config.TMDB_API_KEY) throw new Error("Set TMDB_API_KEY to run the live benchmark");
+if (!config.getTmdbApiKey()) throw new Error("Set TMDB_API_KEY to run the live benchmark");
 const cache = require("../dist/main/discover-cache");
 cache.readCachedSimilar = () => null;
 cache.restoreDiscoverList = async () => {};

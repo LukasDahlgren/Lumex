@@ -1,7 +1,7 @@
 import { AsyncSemaphore } from "./async-semaphore";
 import { tmdbRecords } from "./tmdb-client";
 import { enrichSimilar, relatedRequests, type RelatedRequest } from "./movie-affinity";
-import { TMDB_API_KEY, utcNowIso } from "./config";
+import { getTmdbApiKey, utcNowIso } from "./config";
 import { getProgress } from "./cloud-sync";
 import { readCachedDescription } from "./description-cache";
 import {
@@ -199,7 +199,7 @@ async function resolveTmdbIdForMovie(
   const fresh = readCachedTmdbId(idCacheKey);
   if (fresh.hit) return fresh.tmdbId;
 
-  if (!TMDB_API_KEY || state?.rateLimited) {
+  if (!getTmdbApiKey() || state?.rateLimited) {
     const stale = readCachedTmdbId(idCacheKey, { allowStale: true });
     return stale.hit ? stale.tmdbId : null;
   }
@@ -256,7 +256,7 @@ async function fetchRecommendationsForSeed(
     if (restored) return restored.items;
   }
 
-  if (!TMDB_API_KEY || state.rateLimited) {
+  if (!getTmdbApiKey() || state.rateLimited) {
     return readCachedRecommendations(tmdbId, { allowStale: true })?.items || [];
   }
 
@@ -300,7 +300,7 @@ function collectCachedCandidateMetadata(candidates: Iterable<TmdbRecommendationC
  */
 export async function getDiscoverSuggestions(opts?: { refresh?: boolean; limit?: number }): Promise<DiscoverResponse> {
   const settings = getDiscoverSettings();
-  const hasTmdbKey = Boolean(TMDB_API_KEY);
+  const hasTmdbKey = Boolean(getTmdbApiKey());
 
   if (!settings.enabled) {
     return {
@@ -422,7 +422,7 @@ export async function getSimilarMovies(tmdbId: number, limit?: number): Promise<
     await restoreDiscoverList("similar", tmdbId);
     lists = readCachedSimilar(tmdbId);
   }
-  if (!lists && TMDB_API_KEY) {
+  if (!lists && getTmdbApiKey()) {
     try {
       const data = await tmdbSem.run(() =>
         getTmdbJson(`movie/${tmdbId}`, { language: "en-US", append_to_response: "recommendations,similar,credits,keywords" }),
@@ -496,7 +496,7 @@ export function getWatchlistWithStatus(): WatchlistResponse {
   return {
     ok: true,
     items: matched,
-    hasTmdbKey: Boolean(TMDB_API_KEY),
+    hasTmdbKey: Boolean(getTmdbApiKey()),
   };
 }
 

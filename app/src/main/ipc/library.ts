@@ -52,6 +52,7 @@ import {
   getStreamPort,
   isStreamServerRunning,
   renameRemoteMovie,
+  sharedFileProblem,
   syncLibraryFromDrive,
 } from "../rclone";
 import {
@@ -383,6 +384,8 @@ export function registerLibraryIpcHandlers(ctx: IpcContext): void {
           }
           return { ok: true, removed, path: cleanPath };
         }
+        const problem = await sharedFileProblem(cleanPath);
+        if (problem) return { ok: false, error: problem };
         const removed = removeLibraryItem(cleanPath);
         return { ok: true, removed, path: cleanPath };
       } catch (err) {

@@ -314,13 +314,13 @@ const potterMovie = (tmdbId) => {
 };
 const FOLDER_ID = "00000000-0000-4000-8000-000000000020";
 
-function potterDetector(store, { owned, folders = {}, isOffline = () => false }) {
+function potterDetector(store, { owned, folders = {}, isOffline = () => false, hasKey = () => true }) {
   const lookups = [];
   const detector = new FranchiseDetector({
     store: () => store,
     movies: () => [...owned.map(potterMovie), { path: "Arrival.mkv", title: "Arrival", year: "2016" }],
     tmdb: {
-      hasKey: () => true,
+      hasKey,
       async searchMovieTmdbId(title) {
         if (isOffline()) throw new Error("offline");
         lookups.push(title);
@@ -393,6 +393,20 @@ test("the only owned movie of a collection is not suggested", async () => {
     store.addPending(phoenix);
     await detector.fileNewMovies();
     assert.equal(detector.state().review.length, 0);
+    assert.deepEqual(store.pendingMovies(), []);
+  });
+});
+
+test("a new movie waits for a TMDB key", async () => {
+  await withTempStore(async ({ store }) => {
+    let key = false;
+    const folders = { [FOLDER_ID]: { name: "Harry Potter", kind: "franchise", paths: [potterMovie(671).path] } };
+    const { detector } = potterDetector(store, { owned: [671, 675], folders, hasKey: () => key });
+    store.addPending(phoenix);
+    assert.equal(await detector.fileNewMovies(), false);
+    assert.deepEqual(store.pendingMovies(), [phoenix]);
+    key = true;
+    assert.equal(await detector.fileNewMovies(), true);
     assert.deepEqual(store.pendingMovies(), []);
   });
 });

@@ -6,7 +6,7 @@
  */
 import * as fs from "fs";
 import * as path from "path";
-import { getDataDir, getResolvedBins, REMOTE_NAME } from "./config";
+import { getDataDir, getNextRemoteName, getResolvedBins } from "./config";
 import { writeJsonAtomicOrThrow } from "./json-file";
 import { runProcess } from "./rclone/process";
 import type {
@@ -53,7 +53,7 @@ export function defaultSetupDeps(): SetupDeps {
     run: runRclone,
     dataDir: getDataDir,
     platform: process.platform,
-    remoteName: REMOTE_NAME,
+    remoteName: getNextRemoteName(),
   };
 }
 

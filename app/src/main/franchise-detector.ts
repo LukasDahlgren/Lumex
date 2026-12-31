@@ -6,7 +6,7 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { AsyncSemaphore } from "./async-semaphore";
-import { TMDB_API_KEY } from "./config";
+import { getTmdbApiKey } from "./config";
 import { diagnosticLog } from "./diagnostic-log";
 import { readCachedSimilar, readCachedTmdbId, writeCachedTmdbId } from "./discover-cache";
 import { createFolder, getFolders, setFolderKindLocal, setFolderMembership } from "./folders";
@@ -308,6 +308,7 @@ export class FranchiseDetector {
   fileNewMovies(): Promise<boolean> {
     const run = async (): Promise<boolean> => {
       let changed = false;
+      if (!this.deps.tmdb.hasKey()) return false; // They wait until a key is set.
       const store = this.deps.store();
       for (const moviePath of store.pendingMovies()) {
         try {
@@ -757,6 +758,11 @@ export class FranchiseDetector {
     return this.legacyClassifyPromise;
   }
 
+  /** Checks folders again that were skipped while there was no TMDB key. */
+  forgetLegacyChecks(): void {
+    this.legacyChecked.clear();
+  }
+
   /** Loads TMDB collection details (backdrop, overview, released parts in release order) for a folder. */
   async getFolderCollection(folderId: string, folderPaths?: readonly string[]): Promise<FolderCollectionDetails | null> {
     if (!this.deps.tmdb.hasKey() || !this.deps.tmdb.getCollectionDetails) return null;
@@ -844,7 +850,7 @@ function collectLibraryMovies(): FranchiseMovieInput[] {
 }
 
 const defaultTmdb: FranchiseTmdbApi = {
-  hasKey: () => Boolean(TMDB_API_KEY),
+  hasKey: () => Boolean(getTmdbApiKey()),
   async searchMovieTmdbId(title: string, year: string): Promise<number | null> {
     const key = tmdbIdCacheKey(title, year);
     const cached = readCachedTmdbId(key, { allowStale: false });
@@ -970,6 +976,12 @@ function fileNewMovies(): void {
   void getFranchiseDetector().fileNewMovies().then((changed) => {
     if (changed) foldersChangedListener?.();
   }).catch((error: unknown) => diagnosticLog("app", `Franchise check stopped: ${String(error)}`));
+}
+
+/** Call after a TMDB key was set: movies and folders that waited for one are checked now. */
+export function retryFranchiseChecks(): void {
+  singleton?.forgetLegacyChecks();
+  fileNewMovies();
 }
 
 /** Notes a finished download or upload. It is checked right away, or once `startFranchiseFiling` has run. */

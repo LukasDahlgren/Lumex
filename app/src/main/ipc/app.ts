@@ -1,6 +1,6 @@
 import { app, clipboard, shell } from "electron";
 import type { AppInfo, LabsSettings, LabsState, UpdateState } from "../../shared/types";
-import { DRIVE_REMOTE, getDataDir, getResolvedBins, REMOTE, TMDB_API_KEY } from "../config";
+import { DRIVE_REMOTE, getDataDir, getResolvedBins, REMOTE, getTmdbApiKey } from "../config";
 import { getLabsState, setAllLabsEnabled, updateLabsSettings } from "../labs";
 import { checkRemote, detectRclone, getSetupState, markSetupDone, readSetupState, testRemote } from "../setup-wizard";
 import { getLibrarySnapshot, getLocalLibraryItemsWithStatus } from "../store";
@@ -45,7 +45,7 @@ export function registerAppIpcHandlers(ctx: IpcContext): void {
       rcloneBin: bins.rclone,
       mpvBin: playerBin(),
       ffprobeBin: bins.ffprobe,
-      hasTmdbKey: Boolean(TMDB_API_KEY),
+      hasTmdbKey: Boolean(getTmdbApiKey()),
     };
   });
 

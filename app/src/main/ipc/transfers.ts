@@ -32,6 +32,7 @@ import {
   deleteRemoteMovie,
   fetchDriveSpace,
   forgetRemoteFile,
+  sharedFileProblem,
   listRemoteFolderFiles,
   listRemoteStorage,
   listSourceRemotes,
@@ -115,6 +116,11 @@ export function registerTransfersIpcHandlers(ctx: IpcContext): void {
             continue;
           }
           if (stat.status === "missing") {
+            const problem = await sharedFileProblem(target);
+            if (problem) {
+              results.push({ path: target, ok: false, error: problem });
+              continue;
+            }
             forgetRemoteFile(target);
             forgetDeletedDriveFile(target);
             removedFiles.push(target);

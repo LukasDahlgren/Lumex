@@ -10,7 +10,7 @@ import type {
   UploadFilesRequest,
 } from "../shared/types";
 import { renamePlayback } from "./cloud-sync";
-import { REMOTE } from "./config";
+import { getTmdbApiKey, REMOTE } from "./config";
 import { diagnosticLog } from "./diagnostic-log";
 import { recordDriveCounter } from "./drive-activity";
 import { setFolderMembership } from "./folders";
@@ -165,15 +165,11 @@ function applyWorkerEffect(effect: SequencedWorkerEffect): void {
       }
       break;
     case "addSubtitles":
-      try {
-        getTrackReviews().addSubtitles(effect.entries);
-      } catch (error) {
-        diagnosticLog("app", `Could not save captured subtitles: ${String(error)}`);
-      }
+      getTrackReviews().adoptSubtitles(effect.entries); // When this throws, the effect stays on disk for the next launch.
       break;
     case "removeSubtitleFiles":
       try {
-        getTrackReviews().removeSubtitleFiles(effect.filenames);
+        getTrackReviews().releaseSubtitles(effect.filenames);
       } catch {
         // Best-effort cleanup
       }
@@ -204,6 +200,7 @@ function getWorkerClient(): JobWorkerClient {
         recordDriveCounter(direction, tok, bytes);
       },
       getPlaybackState: () => ({ buffering: isHoldingDownloadsForPlayback() }),
+      getTmdbKey: getTmdbApiKey,
     });
   }
   return workerClient;
@@ -227,6 +224,11 @@ onPlaybackHoldChange((buffering) => {
 export async function initJobWorker(): Promise<void> {
   if (!isExternalJobWorkerEnabled()) return;
   await getWorkerClient().connectExisting();
+}
+
+/** Gives a running job worker the current TMDB key. A new connection gets it by itself. */
+export function pushTmdbKeyToWorker(): void {
+  workerClient?.pushTmdbKey();
 }
 
 /** Disconnects from the detached job worker on app exit so running jobs continue uninterrupted. */

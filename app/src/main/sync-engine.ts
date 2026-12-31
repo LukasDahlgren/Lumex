@@ -3,6 +3,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { SyncStatus } from "../shared/types";
 import { TRACK_NAMES_ENDPOINT, type QueuedEdit } from "./sync-events";
+import { isServerStorage, libraryFiles, looksReplaced } from "./sync-storage";
 export type { SyncStatus } from "../shared/types";
 
 export interface SyncOperation {
@@ -13,12 +14,18 @@ export interface SyncOperation {
 
 const LEGACY_SYNC_DOMAINS = ["library", "overrides", "meta", "posters", "preferences", "progress", "history"] as const;
 const SYNC_DOMAINS = [...LEGACY_SYNC_DOMAINS, "folders", "watchlist", "discover", "playbackSettings"] as const;
+const RECONCILE_ENDPOINT = "/api/library/reconcile";
+/** A refresh that drops fewer files than this from a storage that matched before is sent without a check. */
+const MIN_REMOVED_TO_CHECK = 5;
 const FULL_SYNC_INTERVAL = 15_000;
 const PROGRESS_POLL_INTERVAL = 2_000;
 type SyncDomain = typeof SYNC_DOMAINS[number];
 type Revisions = Partial<Record<SyncDomain, string>>;
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
+
+const removedPaths = (op: SyncOperation): string[] =>
+  Array.isArray(op.payload.removed) ? op.payload.removed.filter((entry): entry is string => typeof entry === "string") : [];
 
 const isWatchlistSyncEndpoint = (endpoint: string): boolean =>
   endpoint.startsWith("/api/watchlist/") || endpoint.startsWith("/api/discover/");
@@ -84,6 +91,16 @@ export class SyncEngine {
   private timer: NodeJS.Timeout | null = null;
   private timerDue = 0;
   private stopped = false;
+  /** This storage held the server's library when they were compared. */
+  private storageVerified: boolean;
+  /** Files this computer added to the server's library before the comparison. They prove nothing. */
+  private ownPaths: string[];
+  /** Set while nothing is exchanged, because the storage does not look like the server's. */
+  private held = false;
+  /** Compare again. Not on every poll: it reads the server's whole state. */
+  private recheck = true;
+  /** The refresh that passed the comparison. A newer one is not sent before its own. */
+  private checkedListing = "";
   private status: SyncStatus;
   // Tokens are kept with their un-applied patches in memory. A restart requests
   // a fresh snapshot instead of trusting tokens whose cache writes may have failed.
@@ -100,6 +117,11 @@ export class SyncEngine {
     watchlistBootstrap?: () => Record<string, unknown> | null;
     playbackSettingsBootstrap?: () => Record<string, unknown> | null;
     apply: (state: Record<string, unknown>, features: SyncFeatures) => void;
+    /** Compares this computer's storage with the server's library before it can delete from it. */
+    storage?: {
+      /** This server was last used with another remote, so nothing is exchanged before a comparison. */
+      changed: boolean;
+    };
     changed?: () => void;
     request?: typeof fetch;
   }) {
@@ -114,7 +136,11 @@ export class SyncEngine {
     this.migrated = Boolean(saved.migrated);
     this.watchlistMigrated = Boolean(saved.watchlistMigrated);
     this.playbackSettingsMigrated = Boolean(saved.playbackSettingsMigrated);
+    // Queues from before this check belong to installs that already sync.
+    this.storageVerified = typeof saved.storageVerified === "boolean" ? saved.storageVerified : this.migrated;
+    this.ownPaths = Array.isArray(saved.ownPaths) ? saved.ownPaths.filter((entry: unknown) => typeof entry === "string") : [];
     this.status = { enabled: true, connected: false, pending: this.pending.length, lastSyncAt: null, error: null };
+    if (this.needsListing()) this.hold();
     if (!this.migrated && !this.pending.some((op) => op.endpoint === "/api/sync/migrate")) {
       this.enqueue("/api/sync/migrate", options.bootstrap());
     } else {
@@ -141,6 +167,95 @@ export class SyncEngine {
 
   getStatus(): SyncStatus { return { ...this.status, pending: this.pending.length }; }
 
+  /** Deletes would reach the server although this storage was never compared with its library. */
+  isStorageUnchecked(): boolean {
+    return Boolean(this.options.storage) && !this.storageVerified && !this.held && !this.hasListing();
+  }
+
+  private needsCheck(op: SyncOperation): boolean {
+    return Boolean(this.options.storage) && op.endpoint === RECONCILE_ENDPOINT && op.id !== this.checkedListing
+      && (!this.storageVerified || removedPaths(op).length >= MIN_REMOVED_TO_CHECK);
+  }
+
+  private hasListing(): boolean { return this.pending.some((op) => op.endpoint === RECONCILE_ENDPOINT); }
+  private needsListing(): boolean {
+    return Boolean(this.options.storage?.changed) && !this.storageVerified && !this.hasListing();
+  }
+
+  private hold(): void {
+    this.held = true;
+    this.status = {
+      ...this.status, connected: false,
+      error: this.storageVerified || this.hasListing()
+        ? "Sync is paused: this computer's cloud storage does not hold the library on your sync server, so syncing could remove movies from it. No movies were removed there, and your library changes stay on this computer. Check the cloud storage, then choose Sync Library from Cloud. For another storage, use another sync server."
+        : "Sync is paused: this sync server was last used with another cloud storage. Choose Sync Library from Cloud, so Lumex can check that this one holds the same library.",
+    };
+  }
+
+  /** Several refreshes become one. An older one, taken from the wrong storage, must not remove what the newest one found. */
+  private mergeListings(): SyncOperation | undefined {
+    const all = this.pending.filter((op) => op.endpoint === RECONCILE_ENDPOINT);
+    const newest = all.at(-1);
+    if (!newest || all.length === 1) return newest;
+    const here = new Set(libraryFiles(newest.payload.files).map((file) => file.Path));
+    const removed = [...new Set(all.flatMap(removedPaths))].filter((entry) => !here.has(entry));
+    const merged = { id: randomUUID(), endpoint: RECONCILE_ENDPOINT, payload: { ...newest.payload, removed } };
+    const old = this.pending;
+    this.pending = old.flatMap((op) => (op === newest ? [merged] : all.includes(op) ? [] : [op]));
+    try { this.persist(); } catch (err) { this.pending = old; throw err; }
+    return merged;
+  }
+
+  /** False when nothing may be sent. Only reads from the server. */
+  private async storageAllowsSync(): Promise<boolean> {
+    if (this.held && !this.recheck) return false;
+    if (this.needsListing()) {
+      this.recheck = false;
+      this.hold();
+      return false;
+    }
+    if (this.pending.some((op) => this.needsCheck(op))) {
+      const listing = this.mergeListings()!;
+      this.recheck = false;
+      let allowed: boolean;
+      try {
+        const response = await (this.options.request || fetch)(`${this.options.url}/api/sync/exchange`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${this.options.token}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ operations: [], revisions: {} }),
+          signal: AbortSignal.timeout(15_000),
+        });
+        if (!response.ok) throw new Error(`Cloud sync returned HTTP ${response.status}`);
+        const library = (await response.json() as { state?: { library?: { files?: unknown } } })?.state?.library;
+        if (!Array.isArray(library?.files)) throw new Error("Invalid cloud sync response; queued changes were retained.");
+        if (this.stopped) return false;
+        const own = new Set(this.ownPaths);
+        const server = libraryFiles(library.files).filter((file) => this.storageVerified || !own.has(file.Path));
+        const files = libraryFiles(listing.payload.files);
+        allowed = this.storageVerified ? !looksReplaced(server, files) : isServerStorage(server, files);
+        if (allowed && !this.storageVerified && files.length) {
+          this.storageVerified = true;
+          this.ownPaths = [];
+          try { this.persist(); } catch (err) {
+            this.storageVerified = false;
+            this.ownPaths = [...own];
+            throw err;
+          }
+        }
+      } catch (err) {
+        this.recheck = true;
+        throw err;
+      }
+      if (!allowed) {
+        this.hold();
+        return false;
+      }
+      this.checkedListing = listing.id;
+    }
+    this.held = false;
+    return true;
+  }
+
   private sendablePending(): SyncOperation[] {
     // Wait until a server confirms newer domain support before sending those ops,
     // so older servers keep syncing library/progress/folders without failing the batch.
@@ -158,6 +273,7 @@ export class SyncEngine {
       migrated: this.migrated,
       watchlistMigrated: this.watchlistMigrated,
       playbackSettingsMigrated: this.playbackSettingsMigrated,
+      ...(this.options.storage ? { storageVerified: this.storageVerified, ...(this.ownPaths.length ? { ownPaths: this.ownPaths } : {}) } : {}),
       pending: this.pending,
     });
   }
@@ -171,11 +287,19 @@ export class SyncEngine {
     if (!ops.length) return;
     const queued = this.pending.length;
     this.pending.push(...ops.map(({ endpoint, payload }) => ({ id: randomUUID(), endpoint, payload: structuredClone(payload) })));
-    try { this.persist(); } catch (err) { this.pending.length = queued; throw err; }
+    const ownPaths = this.ownPaths;
+    if (this.options.storage && !this.storageVerified) {
+      const added = ops.flatMap(({ endpoint, payload }) =>
+        endpoint === "/api/library/upsert" ? String(payload.Path) : endpoint === "/api/movies/rename" ? String(payload.newPath) : []);
+      if (added.length) this.ownPaths = [...new Set([...ownPaths, ...added])];
+    }
+    try { this.persist(); } catch (err) { this.pending.length = queued; this.ownPaths = ownPaths; throw err; }
+    const refreshed = ops.some((op) => op.endpoint === RECONCILE_ENDPOINT);
+    if (refreshed) this.recheck = true;
     this.options.changed?.();
     // Keep an offline retry's backoff, but send new edits ahead of an idle poll.
     this.immediatePending ||= immediate;
-    if (this.status.connected || !this.timer) this.schedule(this.immediatePending ? 0 : 750);
+    if (this.status.connected || !this.timer || (refreshed && this.held)) this.schedule(this.immediatePending ? 0 : 750);
   }
 
   start(): void { this.stopped = false; this.schedule(0); }
@@ -214,6 +338,7 @@ export class SyncEngine {
 
   flush(): Promise<void> {
     if (this.stopped) return Promise.resolve();
+    this.recheck = true;
     if (this.flight && this.progressFlight) return this.flight.then(() => this.flush());
     return this.runExchange(false);
   }
@@ -240,7 +365,16 @@ export class SyncEngine {
   private async exchange(progressOnly: boolean): Promise<void> {
     let notify = !progressOnly;
     try {
-      const batch = progressOnly ? [] : this.sendablePending().slice(0, 100);
+      const checking = this.recheck;
+      const check = this.held || this.needsListing() || this.pending.some((op) => this.needsCheck(op));
+      if (!progressOnly && check && !await this.storageAllowsSync()) {
+        if (checking) this.options.changed?.();
+        return;
+      }
+      let batch = progressOnly ? [] : this.sendablePending().slice(0, 100);
+      // A refresh that finished during the comparison waits for its own.
+      const unchecked = batch.findIndex((op) => this.needsCheck(op));
+      if (unchecked >= 0) batch = batch.slice(0, unchecked);
       const revisions = progressOnly ? { progress: this.revisions.progress } : this.revisions;
       const response = await (this.options.request || fetch)(`${this.options.url}/api/sync/exchange`, {
         method: "POST",
@@ -255,6 +389,9 @@ export class SyncEngine {
         acknowledged?: string[]; state?: Record<string, unknown>; partial?: boolean; revisions?: Revisions;
         progressPolling?: boolean; features?: unknown;
       };
+      // Another connection may have taken over the outbox and the caches. The server knows the IDs of
+      // operations it already applied, so sending them again later is safe.
+      if (this.stopped) return;
       if (progressOnly && result.progressPolling !== true) {
         this.progressPolling = false;
         return;

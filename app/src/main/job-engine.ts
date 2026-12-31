@@ -828,10 +828,14 @@ class SubtitleSaver {
       };
     });
     if (engineHost.emitEffect) {
+      // Set first: files that could not be handed over are left behind rather than removed.
       this.workerSavedFiles = saved.map(({ filename }) => filename);
-      if (entries.length > 0) {
-        engineHost.emitEffect({ type: "addSubtitles", entries });
-        engineHost.emitEffect({ type: "convertSavedSubtitles" });
+      try {
+        if (entries.length > 0) engineHost.emitEffect({ type: "addSubtitles", entries });
+      } catch (error) {
+        this.incomplete = true;
+        diagnosticLog("app", `Could not save the subtitles of ${relPath}: ${String(error)}`);
+        return " Its picture subtitles could not be saved.";
       }
     } else {
       try {

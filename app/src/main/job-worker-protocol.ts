@@ -101,6 +101,7 @@ export type WorkerRpcMethod =
   | "triggerJobQueue"
   | "startCleanRecovery"
   | "setPlaybackState"
+  | "setTmdbKey"
   | "ackEffects"
   | "drainAndExit"
   | "shutdown";

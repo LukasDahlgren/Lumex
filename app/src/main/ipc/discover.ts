@@ -1,5 +1,5 @@
 import type { DiscoverFeedbackRequest, WatchlistAddRequest } from "../../shared/types";
-import { TMDB_API_KEY } from "../config";
+import { getTmdbApiKey } from "../config";
 import {
   addToWatchlistResolved,
   getDiscoverSuggestions,
@@ -90,14 +90,14 @@ export function registerDiscoverIpcHandlers(ctx: IpcContext): void {
   handleTrusted("lumex:addToWatchlist", async (_event, req: unknown) => {
     try {
       if (!req || typeof req !== "object" || Array.isArray(req)) {
-        return { ok: false, items: [], hasTmdbKey: Boolean(TMDB_API_KEY), error: "Invalid watchlist movie" };
+        return { ok: false, items: [], hasTmdbKey: Boolean(getTmdbApiKey()), error: "Invalid watchlist movie" };
       }
       const r = req as Partial<WatchlistAddRequest>;
       let libraryPath: string | null = null;
       if (r.libraryPath !== undefined && r.libraryPath !== null && r.libraryPath !== "") {
         const clean = sanitizeRelPath(r.libraryPath);
         if (!clean) {
-          return { ok: false, items: [], hasTmdbKey: Boolean(TMDB_API_KEY), error: "Invalid movie path" };
+          return { ok: false, items: [], hasTmdbKey: Boolean(getTmdbApiKey()), error: "Invalid movie path" };
         }
         libraryPath = clean;
       }

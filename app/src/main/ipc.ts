@@ -7,6 +7,7 @@ import { isWebShareViewerEnabled } from "./web-share-host";
 import type { IpcContext } from "./ipc/shared";
 import { registerAppIpcHandlers } from "./ipc/app";
 import { registerCloudIpcHandlers } from "./ipc/cloud";
+import { registerConnectionIpcHandlers } from "./ipc/connections";
 import { registerDiscoverIpcHandlers } from "./ipc/discover";
 import { registerLibraryIpcHandlers } from "./ipc/library";
 import { choosePlaybackStart, registerPlaybackIpcHandlers } from "./ipc/playback";
@@ -121,6 +122,7 @@ export function registerIpcHandlers(
     onBrowserShareChanged: options.onBrowserShareChanged,
   });
   registerCloudIpcHandlers(ctx);
+  registerConnectionIpcHandlers(ctx);
   registerRemoteHostIpcHandlers(ctx);
   registerLibraryIpcHandlers(ctx);
   registerDiscoverIpcHandlers(ctx);

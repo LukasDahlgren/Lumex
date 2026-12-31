@@ -1,5 +1,5 @@
 // TMDB HTTP client with a short shared response cache, title matching and TMDB art ranking.
-import { TMDB_API_KEY } from "./config";
+import { getTmdbApiKey } from "./config";
 import { MAX_BACKDROPS } from "./description-cache";
 
 export async function httpGetJson(
@@ -28,12 +28,22 @@ export async function httpGetJson(
 const TMDB_RESPONSE_TTL_MS = 10 * 60 * 1000;
 const tmdbResponses = new Map<string, { expires: number; result: Promise<Record<string, unknown>> }>();
 
+/** Signs a request with a v3 API key (query parameter) or a v4 read token (header). */
+export function tmdbRequest(key: string, endpoint: string, params: Record<string, string> = {}): { url: string; headers: Record<string, string> } {
+  const query = new URLSearchParams(params);
+  const headers: Record<string, string> = {};
+  if (key.length > 40 && key.includes(".")) headers.Authorization = `Bearer ${key}`;
+  else query.set("api_key", key);
+  return { url: `https://api.themoviedb.org/3/${endpoint}?${query}`, headers };
+}
+
 /**
  * The poster match and the movie page search TMDB for the same title, often at the same time.
  * Identical requests share one response for a few minutes; failures are not kept.
  */
 export function getTmdbJson(endpoint: string, params: Record<string, string> = {}): Promise<Record<string, unknown>> {
-  if (!TMDB_API_KEY) {
+  const key = getTmdbApiKey();
+  if (!key) {
     return Promise.reject(new Error("TMDB API key is not configured"));
   }
   const cacheKey = `${endpoint}?${new URLSearchParams(params)}`;
@@ -41,14 +51,8 @@ export function getTmdbJson(endpoint: string, params: Record<string, string> = {
   if (cached && cached.expires > Date.now()) return cached.result;
   tmdbResponses.delete(cacheKey);
   while (tmdbResponses.size >= 200) tmdbResponses.delete(tmdbResponses.keys().next().value as string);
-  const query = new URLSearchParams(params);
-  const headers: Record<string, string> = {};
-  if (TMDB_API_KEY.length > 40 && TMDB_API_KEY.includes(".")) {
-    headers.Authorization = `Bearer ${TMDB_API_KEY}`;
-  } else {
-    query.set("api_key", TMDB_API_KEY);
-  }
-  const result = httpGetJson(`https://api.themoviedb.org/3/${endpoint}?${query}`, headers);
+  const { url, headers } = tmdbRequest(key, endpoint, params);
+  const result = httpGetJson(url, headers);
   tmdbResponses.set(cacheKey, { expires: Date.now() + TMDB_RESPONSE_TTL_MS, result });
   result.catch(() => { if (tmdbResponses.get(cacheKey)?.result === result) tmdbResponses.delete(cacheKey); });
   return result;

@@ -1,7 +1,7 @@
-import fs from "node:fs";
 import path from "node:path";
+import { remoteDataName } from "./cloud-remote-name";
 import { getDataDir } from "./config";
-import { readJsonFile, writeJsonAtomic } from "./json-file";
+import { readJsonFile, writeJsonAtomic, writeJsonAtomicOrThrow } from "./json-file";
 import type { JobWorkerEffect, SequencedWorkerEffect } from "./job-worker-protocol";
 
 interface EffectsFile {
@@ -11,7 +11,7 @@ interface EffectsFile {
 }
 
 export function getWorkerEffectsPath(): string {
-  return path.join(getDataDir(), "job-worker-effects.json");
+  return path.join(getDataDir(), remoteDataName("job-worker-effects.json"));
 }
 
 function loadEffectsFile(): EffectsFile {
@@ -26,17 +26,9 @@ function loadEffectsFile(): EffectsFile {
   return { version: 1, nextSeq, effects };
 }
 
+/** An empty log is kept: the app skips numbers it has seen, so the next worker must not start again at 1. */
 function saveEffectsFile(data: EffectsFile): void {
-  const filePath = getWorkerEffectsPath();
-  if (data.effects.length === 0) {
-    try {
-      fs.unlinkSync(filePath);
-    } catch {
-      // Already removed
-    }
-    return;
-  }
-  writeJsonAtomic(filePath, data, { mode: 0o600 });
+  writeJsonAtomic(getWorkerEffectsPath(), data, { mode: 0o600 });
 }
 
 export class WorkerEffectLog {
@@ -47,6 +39,7 @@ export class WorkerEffectLog {
     return this.state;
   }
 
+  /** Throws when captured subtitles cannot be recorded, because the movie must then keep its own. */
   append(effect: JobWorkerEffect): SequencedWorkerEffect {
     const state = this.ensureLoaded();
     const sequenced: SequencedWorkerEffect = {
@@ -55,7 +48,14 @@ export class WorkerEffectLog {
       createdAt: Date.now(),
     };
     state.effects.push(sequenced);
-    saveEffectsFile(state);
+    if (effect.type === "addSubtitles") {
+      try {
+        writeJsonAtomicOrThrow(getWorkerEffectsPath(), state, { mode: 0o600 });
+      } catch (error) {
+        state.effects.pop();
+        throw error;
+      }
+    } else saveEffectsFile(state);
     return sequenced;
   }
 

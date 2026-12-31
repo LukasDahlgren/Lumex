@@ -1,7 +1,7 @@
 // Poster and movie search across TMDB, IMDb suggestions and iTunes, with candidate scoring.
 import { PosterCacheEntry, PosterSearchResult, TmdbMovieResult, TmdbShowResult } from "../shared/types";
 import { makeShowKey } from "../shared/episodes";
-import { TMDB_API_KEY } from "./config";
+import { getTmdbApiKey } from "./config";
 import { normTitle } from "./media-title";
 import { getTmdbJson, httpGetJson, tmdbImagePath, tmdbNumber, tmdbRecords } from "./tmdb-client";
 
@@ -102,7 +102,7 @@ async function searchTmdbPosters(
   year = "",
   limit = 8
 ): Promise<ScoredPosterCandidate[]> {
-  if (!TMDB_API_KEY || !title) return [];
+  if (!getTmdbApiKey() || !title) return [];
 
   const baseParams: Record<string, string> = {
     query: title,
@@ -309,7 +309,7 @@ async function tmdbMoviesFromImdbSuggestions(query: string, year: string, limit:
  * suggestions go first. Lesser-known hits are flagged so the row can tuck them away.
  */
 export async function searchTmdbMovies(query: string, limit = 20): Promise<TmdbMovieResult[]> {
-  if (!TMDB_API_KEY) return [];
+  if (!getTmdbApiKey()) return [];
   const match = query.trim().match(/^(.*?)[\s(]+((?:19|20)\d{2})\)?$/);
   const title = (match?.[1] || query).trim();
   if (!title) return [];
@@ -334,7 +334,7 @@ export async function searchTmdbMovies(query: string, limit = 20): Promise<TmdbM
 
 /** TMDB TV search for the same row. A trailing year narrows it when that finds something. */
 export async function searchTmdbShows(query: string, limit = 20): Promise<TmdbShowResult[]> {
-  if (!TMDB_API_KEY || !query.trim()) return [];
+  if (!getTmdbApiKey() || !query.trim()) return [];
   const search = async (name: string, year = "") => tmdbRecords((await getTmdbJson("search/tv", {
     query: name, include_adult: "false", ...(year ? { first_air_date_year: year } : {}),
   })).results);
@@ -349,7 +349,7 @@ export async function searchTmdbShows(query: string, limit = 20): Promise<TmdbSh
 
 /** The IMDb id (tt…) for a TMDB movie id, or "" when TMDB has none. */
 export async function getTmdbImdbId(tmdbId: number): Promise<string> {
-  if (!TMDB_API_KEY || !Number.isSafeInteger(tmdbId) || tmdbId <= 0) return "";
+  if (!getTmdbApiKey() || !Number.isSafeInteger(tmdbId) || tmdbId <= 0) return "";
   const data = await getTmdbJson(`movie/${tmdbId}/external_ids`, {});
   return typeof data.imdb_id === "string" && /^tt\d{5,10}$/.test(data.imdb_id) ? data.imdb_id : "";
 }
@@ -364,7 +364,7 @@ export async function searchPosters(
   if (!cleanTitle) return [];
 
   const [tmdbHits, imdbHits, itunesHits] = await Promise.all([
-    TMDB_API_KEY ? searchTmdbPosters(cleanTitle, cleanYear, 8) : Promise.resolve([]),
+    getTmdbApiKey() ? searchTmdbPosters(cleanTitle, cleanYear, 8) : Promise.resolve([]),
     searchImdbPosters(cleanTitle, cleanYear, 8),
     searchItunesPosters(cleanTitle, cleanYear, 6),
   ]);
@@ -399,7 +399,7 @@ export async function lookupBestPoster(title: string, year = ""): Promise<Poster
   }
 
   let candidates: ScoredPosterCandidate[] = [];
-  if (TMDB_API_KEY) {
+  if (getTmdbApiKey()) {
     candidates = await searchTmdbPosters(cleanTitle, cleanYear, 5);
   }
   if (candidates.length === 0) {

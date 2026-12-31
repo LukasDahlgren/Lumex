@@ -4,6 +4,7 @@ import * as path from "path";
 import { isSharedPath, queueSync, queueSyncBatch, type QueuedEdit } from "./sync-events";
 import { sameMediaClassification, sanitizeMediaClassification, type MediaClassification } from "../shared/episodes";
 import { sanitizeSkipMarkers } from "./skip-markers";
+import { usesOwnRemoteData } from "./cloud-remote-name";
 import { loadFolders, removeFolderMovie, removeFolderMovies, renameFolderMovie } from "./folders";
 import { loadWatchlistState } from "./watchlist-store";
 import {
@@ -164,7 +165,8 @@ function loadLibraryCache(): void {
 
   // Zero-read bootstrap: seed initial library cache from existing media-cache.json keys
   const seededByPath = new Map<string, LibraryRawItem>();
-  for (const key of Object.keys(metaCache)) {
+  // The details cache is shared, so for a newly picked remote it would bring back the old remote's library.
+  for (const key of usesOwnRemoteData() ? [] : Object.keys(metaCache)) {
     const lastPipe = key.lastIndexOf("|");
     if (lastPipe <= 0) continue;
     const secondLastPipe = key.lastIndexOf("|", lastPipe - 1);
