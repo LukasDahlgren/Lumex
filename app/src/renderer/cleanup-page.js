@@ -518,7 +518,7 @@ function init({ $, lumex, showToast, openPage, openSettingsToTab, onWaitingChang
     const create = button("btn cleanup-main", "Create", async () => {
       busyCollections.add(item.id);
       update();
-      try { await send(() => lumex.applyFranchise(item.id), () => `Created folder "${item.name}"`); } finally {
+      try { await send(() => lumex.applyFranchise(item.id), () => `Saved folder "${item.name}"`); } finally {
         busyCollections.delete(item.id);
         update();
       }

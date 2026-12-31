@@ -300,3 +300,146 @@ test("FranchiseDetector.classifyLegacyFolders marks pure franchise folders and l
     assert.equal(enriched[mixedId].kind, undefined);
   });
 });
+
+// ---------- new movies ----------
+
+const POTTER = [
+  [671, "Harry Potter and the Philosopher's Stone", "2001"],
+  [672, "Harry Potter and the Chamber of Secrets", "2002"],
+  [675, "Harry Potter and the Order of the Phoenix", "2007"],
+];
+const potterMovie = (tmdbId) => {
+  const [, title, year] = POTTER.find(([id]) => id === tmdbId);
+  return { path: `${title} (${year}).mkv`, title, year };
+};
+const FOLDER_ID = "00000000-0000-4000-8000-000000000020";
+
+function potterDetector(store, { owned, folders = {}, isOffline = () => false }) {
+  const lookups = [];
+  const detector = new FranchiseDetector({
+    store: () => store,
+    movies: () => [...owned.map(potterMovie), { path: "Arrival.mkv", title: "Arrival", year: "2016" }],
+    tmdb: {
+      hasKey: () => true,
+      async searchMovieTmdbId(title) {
+        if (isOffline()) throw new Error("offline");
+        lookups.push(title);
+        return POTTER.find(([, t]) => t === title)?.[0] ?? (title === "Arrival" ? 329865 : null);
+      },
+      async getMovieCollection(id) { return POTTER.some(([p]) => p === id) ? { id: 1241, name: "Harry Potter Collection" } : null; },
+      async getCollectionPartCount() { return 3; },
+      async getCollectionDetails() {
+        return { tmdbCollectionId: 1241, name: "Harry Potter", parts: POTTER.map(([tmdbId, title, year]) => ({ tmdbId, title, year })) };
+      },
+    },
+    client: () => ({
+      async health() { throw new MediaAiError("offline", "offline"); },
+      async groupFranchisesWithLlm() { throw new Error("unused"); },
+    }),
+    createFolderWithMembers: () => assert.fail("must not create a folder by itself"),
+    folders: () => folders,
+    addToFolder(id, moviePath) { folders[id].paths.push(moviePath); },
+  });
+  return { detector, folders, lookups };
+}
+const phoenix = potterMovie(675).path;
+
+test("a new movie joins its franchise folder, also one synced from another device", async () => {
+  for (const applied of [true, false]) {
+    await withTempStore(async ({ store }) => {
+      if (applied) store.recordApplied(FOLDER_ID, 1241);
+      const folders = { [FOLDER_ID]: { name: "Harry Potter", kind: "franchise", paths: [potterMovie(671).path] } };
+      const { detector, lookups } = potterDetector(store, { owned: [671, 672, 675], folders });
+      store.addPending(phoenix);
+      assert.equal(await detector.fileNewMovies(), true);
+      assert.deepEqual(folders[FOLDER_ID].paths, [potterMovie(671).path, phoenix]);
+      assert.deepEqual(store.pendingMovies(), []);
+      assert.equal(detector.state().review.length, 0);
+      assert.ok(!lookups.includes("Arrival"), "movies from other years are not looked up");
+    });
+  }
+});
+
+test("a new movie without a franchise folder becomes one suggestion and leaves custom folders alone", async () => {
+  await withTempStore(async ({ store }) => {
+    const other = {
+      id: "00000000-0000-4000-8000-000000000030", key: "tmdb:9", name: "Other", source: "tmdb", tmdbCollectionId: 9,
+      members: [{ path: "a.mkv", tmdbId: 1, title: "A" }, { path: "b.mkv", tmdbId: 2, title: "B" }],
+    };
+    store.replace([other]);
+    const folders = { [FOLDER_ID]: { name: "Favorites", paths: [potterMovie(671).path] } };
+    const owned = [671, 672];
+    const { detector } = potterDetector(store, { owned, folders });
+    store.addPending(potterMovie(672).path);
+    assert.equal(await detector.fileNewMovies(), false);
+    owned.push(675);
+    store.addPending(phoenix);
+    await detector.fileNewMovies();
+    assert.deepEqual(folders[FOLDER_ID].paths, [potterMovie(671).path]);
+    const review = detector.state().review;
+    assert.deepEqual(review.map((item) => item.name), ["Other", "Harry Potter"]);
+    assert.deepEqual(review[1].members.map((m) => m.tmdbId), [671, 672, 675]);
+
+    detector.dismiss(review[1].id);
+    store.addPending(phoenix);
+    await detector.fileNewMovies();
+    assert.equal(detector.state().review.length, 1);
+  });
+});
+
+test("the only owned movie of a collection is not suggested", async () => {
+  await withTempStore(async ({ store }) => {
+    const { detector } = potterDetector(store, { owned: [675] });
+    store.addPending(phoenix);
+    await detector.fileNewMovies();
+    assert.equal(detector.state().review.length, 0);
+    assert.deepEqual(store.pendingMovies(), []);
+  });
+});
+
+test("a new movie that could not be checked is kept across restarts", async () => {
+  await withTempStore(async ({ file, store }) => {
+    let offline = true;
+    const folders = { [FOLDER_ID]: { name: "Harry Potter", kind: "franchise", paths: [potterMovie(671).path] } };
+    const options = { owned: [671, 675], folders, isOffline: () => offline };
+    store.addPending(phoenix);
+    assert.equal(await potterDetector(store, options).detector.fileNewMovies(), false);
+    offline = false;
+    const reopened = new FranchiseReviewStore(file);
+    assert.deepEqual(reopened.pendingMovies(), [phoenix]);
+    assert.equal(await potterDetector(reopened, options).detector.fileNewMovies(), true);
+    assert.ok(folders[FOLDER_ID].paths.includes(phoenix));
+    assert.deepEqual(new FranchiseReviewStore(file).pendingMovies(), []);
+  });
+});
+
+test("a scan does not offer a second folder for a franchise that has one", async () => {
+  await withTempStore(async ({ store }) => {
+    const folders = { [FOLDER_ID]: { name: "Harry Potter", kind: "franchise", paths: [671, 672].map((id) => potterMovie(id).path) } };
+    const { detector } = potterDetector(store, { owned: [671, 672, 675], folders });
+    // One movie is missing: applying adds it to the folder that is there.
+    assert.equal((await detector.scan()).found, 1);
+    assert.equal(detector.apply(detector.state().review[0].id), FOLDER_ID);
+    assert.equal(folders[FOLDER_ID].paths.length, 3);
+    assert.equal((await detector.scan()).found, 0);
+  });
+});
+
+test("a download replayed before cloud sync starts still reaches the server's library", async (t) => {
+  const { checkNewMovieForFranchise, startFranchiseFiling, getFranchiseDetector } = require("../dist/main/franchise-detector");
+  const { upsertLibraryItem } = require("../dist/main/store");
+  const { setSyncSink } = require("../dist/main/sync-events");
+  t.after(() => setSyncSink(null));
+  setSyncSink(null);
+  // An episode, so that the check itself ends without asking TMDB.
+  const relPath = "Andor (2022) - S01E01.mkv";
+  upsertLibraryItem(relPath, { size: 5, modTime: "2026-01-01T00:00:00Z" });
+  checkNewMovieForFranchise(relPath);
+  const sent = [];
+  setSyncSink((endpoint, payload) => sent.push([endpoint, payload.Path]));
+  startFranchiseFiling(() => assert.fail("no folder changed"));
+  assert.deepEqual(sent, [["/api/library/upsert", relPath]]);
+  await getFranchiseDetector().fileNewMovies();
+  startFranchiseFiling(() => assert.fail("no folder changed"));
+  assert.equal(sent.length, 1, "a checked movie is not sent again");
+});

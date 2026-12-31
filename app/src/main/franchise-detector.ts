@@ -1,12 +1,13 @@
 /**
  * Detects movie franchises and shared universes across the user's library using TMDB collections
- * and (when online) the optional local text LLM via `media-ai`. Ignores existing folders and lets
- * the user review before creating real folders in `movie-folders.json`.
+ * and (when online) the optional local text LLM via `media-ai`. New folders are only suggested, for
+ * the user to review. A newly added movie joins the franchise folder its collection already has.
  */
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { AsyncSemaphore } from "./async-semaphore";
 import { TMDB_API_KEY } from "./config";
+import { diagnosticLog } from "./diagnostic-log";
 import { readCachedSimilar, readCachedTmdbId, writeCachedTmdbId } from "./discover-cache";
 import { createFolder, getFolders, setFolderKindLocal, setFolderMembership } from "./folders";
 import { readJsonFile, writeJsonAtomic } from "./json-file";
@@ -21,7 +22,9 @@ import {
 import { makePosterKey, resolveDisplay } from "./media";
 import { parseTitle } from "./media-title";
 import { resolveEpisode } from "../shared/episodes";
+import { queueSync } from "./sync-events";
 import {
+  getDriveLibraryEntry,
   getLibrarySnapshot,
   getLocalLibraryItemsWithStatus,
   getOverride,
@@ -71,6 +74,8 @@ export interface FranchiseStoreData {
   dismissed: string[];
   /** Maps created folder UUIDs to their TMDB collection ID so folder pages can load backdrop & missing titles. */
   applied?: Record<string, number>;
+  /** Newly added movies that still have to be checked, kept across restarts and TMDB failures. */
+  pending?: string[];
 }
 
 export interface FranchiseDetectorDeps {
@@ -79,6 +84,8 @@ export interface FranchiseDetectorDeps {
   tmdb: FranchiseTmdbApi;
   client(): FranchiseLlmClient;
   createFolderWithMembers(name: string, paths: string[], kind?: FolderKind): string;
+  folders?(): MovieFolders;
+  addToFolder?(folderId: string, moviePath: string): void;
   isEnabled?: () => boolean;
 }
 
@@ -169,7 +176,10 @@ export class FranchiseReviewStore {
         }
       }
     }
-    this.data = { version: 1, review, dismissed, applied };
+    const pending = Array.isArray(raw?.pending)
+      ? [...new Set(raw.pending.filter((p): p is string => typeof p === "string" && p.length > 0 && !p.includes("\0")))]
+      : [];
+    this.data = { version: 1, review, dismissed, applied, pending };
     return this.data;
   }
 
@@ -231,6 +241,24 @@ export class FranchiseReviewStore {
   appliedFolderIds(): Set<string> {
     return new Set(Object.keys(this.load().applied || {}));
   }
+
+  pendingMovies(): string[] {
+    return [...(this.load().pending ?? [])];
+  }
+
+  addPending(moviePath: string): void {
+    const data = this.load();
+    if (data.pending?.includes(moviePath)) return;
+    data.pending = [...(data.pending ?? []), moviePath];
+    this.save();
+  }
+
+  removePending(moviePath: string): void {
+    const data = this.load();
+    if (!data.pending?.includes(moviePath)) return;
+    data.pending = data.pending.filter((p) => p !== moviePath);
+    this.save();
+  }
 }
 
 // ---------- detector ----------
@@ -250,6 +278,128 @@ export class FranchiseDetector {
 
   cancel(): void {
     this.controller?.abort();
+  }
+
+  /** The franchise folder of a collection: the one created for it, else the one holding most of its movies. */
+  private findFranchiseFolder(collectionId: number, collectionPaths: ReadonlySet<string>): { id: string; paths: readonly string[] } | null {
+    const store = this.deps.store();
+    let best: { id: string; paths: readonly string[] } | null = null;
+    let bestCount = 0;
+    for (const [id, folder] of Object.entries(this.deps.folders?.() ?? {})) {
+      const applied = store.appliedCollectionId(id);
+      // Custom folders are the user's own; nothing is added to them.
+      if (folder.kind !== "franchise" && !applied) continue;
+      if (applied === collectionId) return { id, paths: folder.paths };
+      const count = folder.paths.filter((p) => collectionPaths.has(p)).length;
+      if (count > bestCount) {
+        best = { id, paths: folder.paths };
+        bestCount = count;
+      }
+    }
+    return best;
+  }
+
+  private filing: Promise<unknown> = Promise.resolve();
+
+  /**
+   * Checks every pending new movie, one at a time. A movie that fails (TMDB offline, no cloud sync yet)
+   * stays pending for the next call. Resolves to whether any folder changed.
+   */
+  fileNewMovies(): Promise<boolean> {
+    const run = async (): Promise<boolean> => {
+      let changed = false;
+      const store = this.deps.store();
+      for (const moviePath of store.pendingMovies()) {
+        try {
+          if (await this.fileNewMovie(moviePath)) changed = true;
+          store.removePending(moviePath);
+        } catch (error) {
+          diagnosticLog("app", `Could not check ${moviePath} for a franchise; trying again later: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+      return changed;
+    };
+    const result = this.filing.then(run);
+    this.filing = result.catch(() => {});
+    return result;
+  }
+
+  private addMovieToFolder(folder: { id: string; paths: readonly string[] }, moviePath: string): boolean {
+    if (folder.paths.includes(moviePath) || !this.deps.addToFolder) return false;
+    this.deps.addToFolder(folder.id, moviePath);
+    return true;
+  }
+
+  /**
+   * Adds a movie to the franchise folder of its TMDB collection. Without such a folder, a collection
+   * with two or more owned movies becomes a suggestion instead. Returns whether a folder changed.
+   */
+  private async fileNewMovie(moviePath: string): Promise<boolean> {
+    const { tmdb } = this.deps;
+    if (!tmdb.hasKey()) return false;
+    const movies = this.deps.movies();
+    const movie = movies.find((m) => m.path === moviePath);
+    if (!movie) return false; // An episode, or no longer in the library.
+    const tmdbId = await tmdb.searchMovieTmdbId(movie.title, movie.year);
+    if (!tmdbId) return false;
+    const collection = await tmdb.getMovieCollection(tmdbId);
+    if (!collection) return false;
+
+    const known = this.findFranchiseFolder(collection.id, new Set([moviePath]));
+    if (known && this.deps.store().appliedCollectionId(known.id) === collection.id) return this.addMovieToFolder(known, moviePath);
+
+    // Only movies released in the same years as the collection's parts need a lookup.
+    const parts = (await tmdb.getCollectionDetails?.(collection.id))?.parts ?? [];
+    const partIds = new Set([tmdbId, ...parts.map((part) => part.tmdbId)]);
+    const years = new Set(parts.map((part) => Number(part.year)));
+    const sem = new AsyncSemaphore(SCAN_CONCURRENCY);
+    const owned: Array<FranchiseMovieInput & { tmdbId: number }> = [{ ...movie, tmdbId }];
+    await Promise.all(movies.map((other) => sem.run(async () => {
+      if (other.path === moviePath) return;
+      const year = Number(other.year);
+      if (other.year && !years.has(year) && !years.has(year - 1) && !years.has(year + 1)) return;
+      const id = await tmdb.searchMovieTmdbId(other.title, other.year);
+      if (id && partIds.has(id)) owned.push({ ...other, tmdbId: id });
+    })));
+
+    const folder = this.findFranchiseFolder(collection.id, new Set(owned.map((m) => m.path)));
+    if (folder) return this.addMovieToFolder(folder, moviePath);
+    if (this.deps.isEnabled && !this.deps.isEnabled()) return false; // Nowhere to show a suggestion.
+
+    const key = `tmdb:${collection.id}`;
+    const store = this.deps.store();
+    if (store.dismissedKeys().has(key)) return false;
+    const byTmdbId = new Map<number, FranchiseMember>();
+    for (const m of owned) {
+      if (byTmdbId.has(m.tmdbId)) continue;
+      byTmdbId.set(m.tmdbId, {
+        path: m.path,
+        tmdbId: m.tmdbId,
+        title: m.title,
+        ...(m.year ? { year: m.year } : {}),
+        ...(m.posterUrl ? { posterUrl: m.posterUrl } : {}),
+      });
+    }
+    if (byTmdbId.size < 2) return false;
+    const members = [...byTmdbId.values()].sort(compareMembers);
+    const review = store.list();
+    const existing = review.find((item) => item.key === key || item.tmdbCollectionId === collection.id);
+    if (existing) {
+      existing.members = members;
+    } else {
+      review.push({
+        id: randomUUID(),
+        key,
+        name: cleanCollectionName(collection.name),
+        source: "tmdb",
+        tmdbCollectionId: collection.id,
+        ...(parts.length >= members.length ? { totalInCollection: parts.length } : {}),
+        order: "release",
+        members,
+      });
+    }
+    store.replace(review);
+    return false;
   }
 
   async scan(): Promise<FranchiseScanSummary> {
@@ -450,15 +600,20 @@ export class FranchiseDetector {
       }
 
       const dismissed = this.deps.store().dismissedKeys();
+      // Groups that already have a folder with all of their movies need no suggestion.
+      const folderIds = Object.values(this.deps.folders?.() ?? {})
+        .filter((folder) => folder.kind === "franchise")
+        .map((folder) => new Set(resolved.filter((m) => folder.paths.includes(m.path)).map((m) => m.tmdbId)));
+      const hasFolder = (s: FranchiseSuggestion) => folderIds.some((ids) => s.members.every((m) => ids.has(m.tmdbId)));
       for (const s of llmSuggestions) {
-        if (!dismissed.has(s.key)) {
+        if (!dismissed.has(s.key) && !hasFolder(s)) {
           finalSuggestions.push(s);
           summary.llmGroups += 1;
         }
       }
       for (const s of tmdbSuggestions) {
         if (s.tmdbCollectionId && absorbedTmdbCollectionIds.has(s.tmdbCollectionId)) continue;
-        if (!dismissed.has(s.key)) {
+        if (!dismissed.has(s.key) && !hasFolder(s)) {
           finalSuggestions.push(s);
           summary.tmdbGroups += 1;
         }
@@ -479,13 +634,30 @@ export class FranchiseDetector {
     }
   }
 
+  /** Creates the suggested folder, or adds the missing movies when the collection already has one. */
+  private applySuggestion(item: FranchiseSuggestion): string {
+    const store = this.deps.store();
+    const paths = item.members.map((m) => m.path);
+    const folder = item.tmdbCollectionId && this.deps.addToFolder
+      ? this.findFranchiseFolder(item.tmdbCollectionId, new Set(paths)) : null;
+    let folderId: string;
+    if (folder) {
+      folderId = folder.id;
+      for (const p of paths) {
+        if (!folder.paths.includes(p)) this.deps.addToFolder!(folderId, p);
+      }
+    } else {
+      folderId = this.deps.createFolderWithMembers(item.name, paths, "franchise");
+      if (item.tmdbCollectionId) store.recordApplied(folderId, item.tmdbCollectionId);
+    }
+    store.remove(item.id);
+    return folderId;
+  }
+
   apply(id: string): string {
     const item = this.deps.store().get(id);
     if (!item) throw new Error("This franchise suggestion no longer exists.");
-    const folderId = this.deps.createFolderWithMembers(item.name, item.members.map((m) => m.path), "franchise");
-    if (item.tmdbCollectionId) this.deps.store().recordApplied(folderId, item.tmdbCollectionId);
-    this.deps.store().remove(id);
-    return folderId;
+    return this.applySuggestion(item);
   }
 
   applyAll(): { created: number; failed: number; errors: string[] } {
@@ -495,9 +667,7 @@ export class FranchiseDetector {
     const errors: string[] = [];
     for (const item of items) {
       try {
-        const folderId = this.deps.createFolderWithMembers(item.name, item.members.map((m) => m.path), "franchise");
-        if (item.tmdbCollectionId) this.deps.store().recordApplied(folderId, item.tmdbCollectionId);
-        this.deps.store().remove(item.id);
+        this.applySuggestion(item);
         created += 1;
       } catch (error) {
         failed += 1;
@@ -762,9 +932,6 @@ const defaultTmdb: FranchiseTmdbApi = {
   },
 };
 
-// Reference helper for default path building.
-void getFolders;
-
 let singleton: FranchiseDetector | null = null;
 let storeSingleton: FranchiseReviewStore | null = null;
 
@@ -783,6 +950,8 @@ export function getFranchiseDetector(): FranchiseDetector {
         }
         return folderId;
       },
+      folders: getFolders,
+      addToFolder: (folderId, moviePath) => setFolderMembership(folderId, moviePath, true),
       isEnabled: () => isLabEnabled("localAi"),
     });
     onLabsChanged((next, _prev, changed) => {
@@ -792,4 +961,33 @@ export function getFranchiseDetector(): FranchiseDetector {
     });
   }
   return singleton;
+}
+
+let foldersChangedListener: (() => void) | null = null;
+
+function fileNewMovies(): void {
+  if (!foldersChangedListener) return;
+  void getFranchiseDetector().fileNewMovies().then((changed) => {
+    if (changed) foldersChangedListener?.();
+  }).catch((error: unknown) => diagnosticLog("app", `Franchise check stopped: ${String(error)}`));
+}
+
+/** Notes a finished download or upload. It is checked right away, or once `startFranchiseFiling` has run. */
+export function checkNewMovieForFranchise(moviePath: string): void {
+  getFranchiseDetector();
+  storeSingleton!.addPending(moviePath);
+  fileNewMovies();
+}
+
+/** Starts checking new movies. Call after cloud sync starts: folder edits need its queue. */
+export function startFranchiseFiling(onFoldersChanged: () => void): void {
+  getFranchiseDetector();
+  // A job that finished while Lumex was closed is replayed before cloud sync starts, which drops its
+  // library edit. The server ignores folder edits for movies it doesn't know, so send those again first.
+  for (const moviePath of storeSingleton!.pendingMovies()) {
+    const entry = getDriveLibraryEntry(moviePath);
+    if (entry) queueSync("/api/library/upsert", { ...entry });
+  }
+  foldersChangedListener = onFoldersChanged;
+  fileNewMovies();
 }
