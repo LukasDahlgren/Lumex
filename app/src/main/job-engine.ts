@@ -250,6 +250,8 @@ export interface JobEngineHost {
   notify: (title: string, body: string) => void;
   hasActivePlayers: () => boolean;
   onLocalTransfersChanged: () => void;
+  /** A new movie was published by an in-process job. Worker jobs report it with an effect instead. */
+  onMovieAdded: (relPath: string) => void;
   markStreamDirty: (relPath: string) => void;
   recordDriveCounter: (direction: "read" | "upload", proc: ChildProcess, bytes?: number) => void;
   getSanitizedDrivePaths: (deepOnly: boolean) => string[];
@@ -274,6 +276,7 @@ let engineHost: JobEngineHost = {
   notify: () => {},
   hasActivePlayers: () => false,
   onLocalTransfersChanged: () => {},
+  onMovieAdded: () => {},
   markStreamDirty: (relPath) => markStreamDirty(relPath),
   recordDriveCounter: (direction, proc, bytes) => recordDriveCounter(direction, proc, bytes),
   getSanitizedDrivePaths: (deepOnly) => getSanitizedDrivePaths(deepOnly),
@@ -2056,6 +2059,7 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" | "movie-co
         try { setFolderMembership(item.folderId, target, true); }
         catch (error) { diagnosticLog("app", `Uploaded ${target}, but could not add it to the chosen folder: ${String(error)}`); }
       }
+      engineHost.onMovieAdded(target);
     }
     engineHost.markStreamDirty(target);
     const questions = recordTracks(target, published, kept, originalLanguage, found);

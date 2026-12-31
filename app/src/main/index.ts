@@ -39,6 +39,7 @@ import {
   stopWebShareHostMdns,
 } from "./web-share-host";
 import { flushDiscoverCache } from "./discover-cache";
+import { checkNewMovieForFranchise, startFranchiseFiling } from "./franchise-detector";
 import { flushDriveActivity, getDriveActivity } from "./drive-activity";
 import { macProfileEnabled, startMacProfile } from "./mac-profile";
 import { startWindowsProfile, windowsProfileEnabled } from "./windows-profile";
@@ -48,6 +49,7 @@ import {
   hasActiveJobs,
   hasRunningTransfers,
   initJobWorker,
+  setMovieAddedListener,
   isExternalJobWorkerEnabled,
   notifyPlaybackActiveChanged,
   setJobsChangeListener,
@@ -1100,6 +1102,7 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv) || browserAccessArg(proce
       // The checks run in parallel off the main thread; caches are read only after they finish.
       await protectWindowsStartupPaths(app.isPackaged ? getDataDir() : null, process.env.APPDATA);
       loadAllCaches();
+      setMovieAddedListener(checkNewMovieForFranchise);
       await initJobWorker();
       startCleanRecovery();
       startDeepCleanQueue();
@@ -1107,6 +1110,9 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv) || browserAccessArg(proce
       startCloudSync((change = { reload: true }) => {
         if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("lumex:cloud-state", change);
         notifyWebShareCloudChange(change);
+      });
+      startFranchiseFiling(() => {
+        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("lumex:cloud-state", { reload: false });
       });
       setPlaybackStreamErrorListener((relPath, message) => {
         if (!stopFailedPlayback(relPath)) return; // Ignore metadata probes and duplicate failures.

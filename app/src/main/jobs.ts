@@ -100,6 +100,21 @@ export function isExternalJobWorkerEnabled(): boolean {
   return externalWorkerEnabled;
 }
 
+let movieAddedListener: ((relPath: string) => void) | null = null;
+
+/** Called with every movie a job adds to the library. Set it before `initJobWorker`, which replays missed ones. */
+export function setMovieAddedListener(listener: ((relPath: string) => void) | null): void {
+  movieAddedListener = listener;
+}
+
+function noteMovieAdded(relPath: string): void {
+  try {
+    movieAddedListener?.(relPath);
+  } catch (error) {
+    diagnosticLog("app", `Could not check the new movie ${relPath}: ${String(error)}`);
+  }
+}
+
 function applyWorkerEffect(effect: SequencedWorkerEffect): void {
   switch (effect.type) {
     case "notify":
@@ -120,6 +135,7 @@ function applyWorkerEffect(effect: SequencedWorkerEffect): void {
           diagnosticLog("app", `Uploaded ${effect.relPath}, but could not add it to the chosen folder: ${String(error)}`);
         }
       }
+      noteMovieAdded(effect.relPath);
       break;
     }
     case "addMovieCopy":
@@ -205,6 +221,7 @@ engine.configureJobEngineHost({
   notify: showDesktopNotification,
   hasActivePlayers: () => hasActivePlayers(),
   onLocalTransfersChanged: () => notifyAllSubscribers(),
+  onMovieAdded: noteMovieAdded,
 });
 
 // Forward playback buffering changes to the detached worker when connected.
