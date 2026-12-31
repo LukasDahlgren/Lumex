@@ -9,7 +9,7 @@ Drop new ideas here, one line each. Move them to a section below once decided.
 ## Decided
 
 - **Two ways to share: browser streaming and TVs (DLNA).** Browser streaming is the main one and must be as easy as possible to start. It belongs in the basic app, not in Labs.
-- **Remove the Samsung TV app.** It is too specific. Support for the major TV systems may come later.
+- **No Samsung TV app.** It was too specific and has been removed; the `samsung-tv-app` tag has the last version with it. Support for the major TV systems may come later.
 - **Launch with fast video conversion on NVIDIA (Windows) and Apple silicon (Mac) only.** Other computers convert on the CPU. Say so clearly; AMD and Intel support comes later.
 - **Only cloud storage may need a terminal at launch.** Installing and updating Lumex, local files and home sharing never need one. People who want cloud storage set up rclone themselves with a clear guide; creating it inside Lumex comes later. Building from source and self-hosting are for advanced users.
 
@@ -17,15 +17,14 @@ Drop new ideas here, one line each. Move them to a section below once decided.
 
 ### Sharing
 
-- [ ] Remove the Samsung TV app: `tv/tizen/`, its build scripts, tests, setup guide, Lab, the "TV access" card and the phone remote for the TV. Tag the last commit that has it. Keep the QR/code pairing and `lumex.local` code if home browser streaming uses them.
 - [ ] Browser streaming on the home network without Caddy, a domain or a separate gateway: turn it on, scan a QR code or type a short code, watch.
   - Electron has no Argon2id, so a built-in sign-in needs scrypt.
+  - The pairing code, QR code and `lumex.local` modules are still in `app/src/main` (`web-share-pairing.ts`, `qr-code.ts`, `web-share-mdns.ts`), unused for now.
   - Plain HTTP has no `Secure` cookies or Screen Wake Lock. Explain the risk in the app and test playback on real phones.
-- [ ] Redesign the Sharing page. It is ugly and shows too much at once: stats, sessions, remembered devices, gateway status and cache settings all sit at the same level.
-  - Lead with two simple cards, "Browser streaming" and "TVs (DLNA)": on or off, how to connect, and what is playing now.
-  - Move sessions, devices, bandwidth and gateway details behind an "Advanced" or details view.
-  - Design it together with home browser streaming, after the Samsung TV app is gone, so it is only done once. Follow `design.md`.
-- [ ] Use one name per feature in the app, README and docs: "Browser streaming" and "TVs (DLNA)".
+- [ ] Finish the Sharing page. The first version of the new design is in, and still needs work and a look in the running app.
+  - Without a viewer password, browser streaming cannot be turned on, and the password field is hidden under Advanced.
+  - Add home browser streaming to it once that works. Follow `design.md`.
+- [ ] Use one name per feature in the app, README and docs: "Browser streaming" and "TVs (DLNA)". The tray panel and some messages still say "Browser access".
 - [ ] Keep existing own-domain setups working.
 
 ### Different computers
@@ -34,10 +33,7 @@ Limits were set for the developer's own machines. Each one should get a safe aut
 
 **Settings, with "Automatic" as the default**
 
-- [ ] Browser streams at once: fixed at 4 (`maxStreams` in `web-share-browser.ts`).
-- [ ] Video conversions at once: fixed at 1 for browsers (`maxTranscodes`) and 2 for DLNA (`MAX_CONCURRENT_TRANSCODES` in `dlna-proxy.ts`). Use one shared limit, since both use the same hardware.
-- [ ] Upload bandwidth for sharing: fixed at 500 Mbps for a 600 Mbps line (`aggregateMbps`, `sourceMbps`). Many home connections are far slower.
-- [ ] Video conversion hardware: Automatic, the supported GPU, or CPU only.
+- [ ] Add these four to Settings. The limits and the bridge calls (`getPerformanceSettings`, `setPerformanceSettings`) are done; only the screen is missing: browser streams at once, video conversions at once, upload bandwidth for sharing, and video conversion hardware.
 
 **Automatic only**
 
@@ -48,30 +44,27 @@ Limits were set for the developer's own machines. Each one should get a safe aut
 
 **Hardware support**
 
-- [ ] State the supported hardware in the README's requirements, and that playing original files does not need it.
 - [ ] Show it in the app too: when no supported GPU is found, say that conversion runs on the CPU and may be slow.
+- [ ] Find out why several NVIDIA conversions at once can hang the graphics card. On an RTX 3070 with driver 621.47, 4K HDR test runs in parallel stopped making progress at 100% GPU load, with driver errors in the Windows event log (2027-01-01). Test one, two and three at once with nothing else running, then set the automatic limit from the result. A stuck conversion must also end by itself.
+- [ ] **Browser streaming, 4K HDR on NVIDIA:** the GPU test in `app/tests/gpu-sharing.cjs` ("Web Sharing HLS transcodes 4K HDR10") times out waiting for a segment, with NVIDIA driver errors in the event log. It fails with nothing else running, and also on the code before the release cleanup (`dfc32553`). The matching DLNA test passes. Find out whether the code, the test or the driver is at fault before the release.
 - [ ] Test conversion with no supported GPU. When a computer can't keep up, prefer the original file or a lower resolution, and tell the viewer why.
 
 ### Repository
 
-- [ ] Add a `LICENSE` file. `app/package.json` says GPL-3.0-only, but the repository has no license text.
-- [ ] Correct the README's sharing section. It says browser sharing works out of the box, which is not true yet.
-- [ ] Replace the personal default hostname in `deploy/windows/web-share/` and the real TV address in `app/tests/tv-app.cjs` (goes away with the TV app).
-- [ ] Run a proper secret scan over the full git history. A quick pattern search on 2026-12-31 found no real keys, but it was not exhaustive.
+- [ ] Keep this repository. Check the current files once more for private data, and commit with GitHub's no-reply email on every computer.
+- [ ] Publish a new release before announcing. The latest one is far behind the README.
 
 ### First run
 
 - [ ] TMDB key. Today it can only be set as the `TMDB_API_KEY` environment variable, which new users won't find.
   - Add an optional step to the setup assistant: why it helps, a link to TMDB's API settings page, a field to paste the key, a check that it works, and **Skip**.
-  - Add the same field to Settings, stored encrypted and applied without a restart. The environment variable keeps working.
+  - Add the same field to Settings. Saving, checking and encrypting the key is done (`saveTmdbKey`); only the screens are missing.
   - Where something is missing because there is no key (Discover, cast, franchises), show a short reminder that links to that setting. No repeated popups.
-  - Add a short guide to the README or setup docs, and list what works without a key.
 - [ ] Install and set up Lumex on a clean Windows PC and a clean Mac, following only the README. Local files and home sharing must work without opening a terminal.
-- [ ] Make the installers the first step in the README. Releases already have them, but the quick start only covers building from source.
-- [ ] Update the rclone guide and the setup assistant for Google Drive: people need their own Google client ID, because [rclone's shared one](https://rclone.org/drive/) is being retired during 2026. The guide calls it optional.
 - [ ] Follow the rclone guide from start to finish on Windows and Mac with at least one provider.
-- [ ] Cloud storage name: let people pick any encrypted remote found in their rclone config. Today it must be called `movies-crypt` or be set with `LUMEX_REMOTE`.
-- [ ] Cross-device sync: add fields for the server address and token in Settings, with a connection test. Today it needs a hand-written `.lumex-sync.json` or environment variables. It stays in Labs.
+- [ ] Cloud storage name: add a picker to Settings. Listing and choosing an encrypted remote is done (`listCloudRemotes`, `chooseCloudRemote`); only the screen is missing.
+- [ ] Cross-device sync: add fields for the server address and token in Settings. Testing and saving them is done (`testSyncConnection`, `saveSyncConnection`); only the screen is missing. It stays in Labs.
+- [ ] Show why sync is paused when the cloud storage doesn't match the sync server's library, and let someone who really replaced or emptied their storage continue after a clear warning. The protection itself exists, but has no way past it in the app.
 - [ ] Decide how to handle the macOS warning for apps that are not notarized.
 
 ## Proposed, not decided
