@@ -12,6 +12,7 @@ import * as fs from "fs";
 import * as http from "http";
 import * as path from "path";
 import { normalizeCustomDomain } from "./web-share-http";
+import { isLabEnabled, labDisabledError } from "./labs";
 import type {
   BrowserAccessMode,
   WebShareGatewayDevice,
@@ -43,6 +44,8 @@ export interface ManagementClientOptions {
   timeoutMs?: number;
   passwordTimeoutMs?: number;
   fsImpl?: Pick<typeof fs, "statSync" | "readFileSync">;
+  /** Optional override for the Public Web Share Gateway Labs gate (defaults to isLabEnabled("publicGateway")). */
+  isPublicGatewayEnabled?: () => boolean;
 }
 
 export type KeyLoadResult =
@@ -214,6 +217,7 @@ export function createWebShareManagementClient(options: ManagementClientOptions 
   const defaultTimeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const passwordTimeoutMs = options.passwordTimeoutMs ?? PASSWORD_TIMEOUT_MS;
   const fsImpl = options.fsImpl ?? fs;
+  const isPublicGatewayEnabled = options.isPublicGatewayEnabled ?? (() => isLabEnabled("publicGateway"));
 
   const request = (
     method: "GET" | "POST",
@@ -371,10 +375,19 @@ export function createWebShareManagementClient(options: ManagementClientOptions 
       }
 
       const passwordConfigured = health.body.passwordConfigured === true;
-      const { accessMode } = health.body;
-      const host = normalizeCustomDomain(health.body.host);
+      const publicGatewayEnabled = isPublicGatewayEnabled();
+      const rawAccessMode = health.body.accessMode;
+      // When Public Web Share Gateway is disabled in Labs, do not expose "public" mode or public gateway hostnames
+      // (saved gateway config on disk is preserved). Treat a saved "public" mode as non-public ("tailscale").
+      const effectiveAccessMode: BrowserAccessMode | undefined =
+        rawAccessMode === "tailscale"
+          ? "tailscale"
+          : rawAccessMode === "public"
+            ? (publicGatewayEnabled ? "public" : "tailscale")
+            : undefined;
+      const host = publicGatewayEnabled ? normalizeCustomDomain(health.body.host) : undefined;
       const access = {
-        ...(accessMode === "tailscale" || accessMode === "public" ? { accessMode } as const : {}),
+        ...(effectiveAccessMode ? { accessMode: effectiveAccessMode } : {}),
         ...(host ? { host } : {}),
       };
       const sessionsRes = await request("GET", "/sessions");
@@ -431,6 +444,10 @@ export function createWebShareManagementClient(options: ManagementClientOptions 
     },
 
     async setAccessMode(mode: BrowserAccessMode): Promise<WebShareManagementActionResult> {
+      if (mode === "public" && !isPublicGatewayEnabled()) {
+        const message = labDisabledError("publicGateway");
+        return { ok: false, error: message as WebShareManagementErrorCode, message };
+      }
       const res = await request("POST", "/access", { mode });
       if (res.ok) return { ok: true };
       return {

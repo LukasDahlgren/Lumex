@@ -76,6 +76,11 @@ function init({ $, lumex, showToast, openPage, openSettingsToTab, onWaitingChang
   let timer;
   let turn = 0;
 
+  const labEnabled = (key) => (window.LumexLabs ? window.LumexLabs.isEnabled(key) : true);
+  const tabLab = (tab) => (tab === "tracks" ? "deepCleanTools" : "localAi");
+  const tabEnabled = (tab) => labEnabled(tabLab(tab));
+  const enabledTabs = () => TABS.filter(tabEnabled);
+
   // ---------- helpers ----------
 
   const make = (tag, className, text) => {
@@ -651,12 +656,16 @@ function init({ $, lumex, showToast, openPage, openSettingsToTab, onWaitingChang
   }
 
   function renderAll() {
-    const next = countWaiting(state.tracks, state.names, state.collections);
+    const next = countWaiting(
+      tabEnabled("tracks") ? state.tracks : null,
+      tabEnabled("names") ? state.names : null,
+      tabEnabled("collections") ? state.collections : null,
+    );
     const changed = TABS.some((tab) => next[tab] !== waiting[tab]);
     waiting = next;
-    renderTracks(state.tracks);
-    renderNames(state.names);
-    renderCollections(state.collections);
+    if (tabEnabled("tracks")) renderTracks(state.tracks);
+    if (tabEnabled("names")) renderNames(state.names);
+    if (tabEnabled("collections")) renderCollections(state.collections);
     if (changed) onWaitingChange?.();
   }
 
@@ -668,7 +677,8 @@ function init({ $, lumex, showToast, openPage, openSettingsToTab, onWaitingChang
   };
 
   function renderAiNotice() {
-    const missing = ai && (activeTab === "tracks" ? !ai.online : !ai.online || !ai.llmReady);
+    const missing = labEnabled("localAi") && tabEnabled(activeTab) && ai
+      && (activeTab === "tracks" ? !ai.online : !ai.online || !ai.llmReady);
     $("cleanupAiNotice").hidden = !missing;
     if (!missing) return;
     const status = ai.online ? "Local AI has no text model" : "Local AI is offline";
@@ -680,6 +690,11 @@ function init({ $, lumex, showToast, openPage, openSettingsToTab, onWaitingChang
   }
 
   async function refreshAi() {
+    if (!labEnabled("localAi")) {
+      ai = null;
+      renderAiNotice();
+      return;
+    }
     const refreshBtn = $("mediaAiRefreshBtn");
     refreshBtn.disabled = true;
     try {
@@ -705,6 +720,7 @@ function init({ $, lumex, showToast, openPage, openSettingsToTab, onWaitingChang
   }
 
   async function saveAiAddress() {
+    if (!labEnabled("localAi")) return;
     setAiError("");
     try {
       const result = await lumex.setMediaAiUrl($("mediaAiUrlInput").value.trim());
@@ -724,14 +740,30 @@ function init({ $, lumex, showToast, openPage, openSettingsToTab, onWaitingChang
   async function refresh() {
     clearTimeout(timer);
     const mine = ++turn;
-    const [tracks, names, collections] = await Promise.all(
-      [lumex.getTrackReview, lumex.getTitleReview, lumex.getFranchiseReview].map(async (get) => {
-        // The next refresh tries again.
-        try { return await get(); } catch { return null; }
-      }));
+    const tracksOn = labEnabled("deepCleanTools");
+    const aiOn = labEnabled("localAi");
+    if (!tracksOn && !aiOn) {
+      state = { tracks: null, names: null, collections: null };
+      renderAll();
+      return;
+    }
+    const fetchIf = async (enabled, get) => {
+      if (!enabled) return null;
+      // The next refresh tries again.
+      try { return await get(); } catch { return null; }
+    };
+    const [tracks, names, collections] = await Promise.all([
+      fetchIf(tracksOn, lumex.getTrackReview),
+      fetchIf(aiOn, lumex.getTitleReview),
+      fetchIf(aiOn, lumex.getFranchiseReview),
+    ]);
     // A newer refresh has the newer answers.
     if (mine !== turn) return;
-    state = { tracks: tracks ?? state.tracks, names: names ?? state.names, collections: collections ?? state.collections };
+    state = {
+      tracks: tracksOn ? (tracks ?? state.tracks) : null,
+      names: aiOn ? (names ?? state.names) : null,
+      collections: aiOn ? (collections ?? state.collections) : null,
+    };
     renderAll();
     const scanning = [state.tracks, state.names, state.collections].some((job) => job?.scan.running);
     timer = setTimeout(refresh, !visible() ? (scanning ? 5000 : BACKGROUND_MS) : renamingAll ? 500 : scanning ? 1000 : 3000);
@@ -742,8 +774,27 @@ function init({ $, lumex, showToast, openPage, openSettingsToTab, onWaitingChang
   const tabs = Array.from($("cleanupTabs").querySelectorAll("[data-cleanup-tab]"));
   const panels = Array.from(page.querySelectorAll("[data-cleanup-panel]"));
 
+  function applyLabsVisibility() {
+    const visibleTabs = enabledTabs();
+    for (const tab of tabs) {
+      tab.hidden = !tabEnabled(tab.dataset.cleanupTab);
+    }
+    if (!visibleTabs.length) {
+      releaseClips();
+      for (const panel of panels) panel.hidden = true;
+      renderAiNotice();
+      return;
+    }
+    if (!tabEnabled(activeTab)) {
+      showTab(visibleTabs[0]);
+    } else {
+      for (const panel of panels) panel.hidden = panel.dataset.cleanupPanel !== activeTab;
+      renderAiNotice();
+    }
+  }
+
   function showTab(name, focus = false) {
-    if (!TABS.includes(name)) return;
+    if (!TABS.includes(name) || !tabEnabled(name)) return;
     if (name !== activeTab) releaseClips();
     activeTab = name;
     for (const tab of tabs) {
@@ -759,8 +810,12 @@ function init({ $, lumex, showToast, openPage, openSettingsToTab, onWaitingChang
   $("cleanupTabs").addEventListener("keydown", (event) => {
     const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
     if (!step) return;
+    const visibleTabs = enabledTabs();
+    if (visibleTabs.length < 2) return;
     event.preventDefault();
-    showTab(TABS[(TABS.indexOf(activeTab) + step + TABS.length) % TABS.length], true);
+    const index = visibleTabs.indexOf(activeTab);
+    const nextIndex = ((index < 0 ? 0 : index) + step + visibleTabs.length) % visibleTabs.length;
+    showTab(visibleTabs[nextIndex], true);
   });
 
   for (const [tab, job] of Object.entries(jobs)) {
@@ -774,8 +829,10 @@ function init({ $, lumex, showToast, openPage, openSettingsToTab, onWaitingChang
     });
   }
   $("cleanupOpenBtn").addEventListener("click", () => {
+    const visibleTabs = enabledTabs();
+    if (!visibleTabs.length) return;
     // Open where the work is.
-    showTab(TABS.find((tab) => waiting[tab]) ?? activeTab);
+    showTab(visibleTabs.find((tab) => waiting[tab]) ?? (tabEnabled(activeTab) ? activeTab : visibleTabs[0]));
     openPage();
   });
 
@@ -837,16 +894,38 @@ function init({ $, lumex, showToast, openPage, openSettingsToTab, onWaitingChang
     const now = !dialog.open ? null : !summaryPane.hidden ? summaryPane : !aiPane.hidden ? aiPane : null;
     if (now === shownPane) return;
     shownPane = now;
-    if (now === summaryPane) void refresh();
-    if (now === aiPane) { setAiError(""); void refreshAi(); }
+    if (now === summaryPane && enabledTabs().length) void refresh();
+    if (now === aiPane && labEnabled("localAi")) { setAiError(""); void refreshAi(); }
   });
   for (const node of [dialog, summaryPane, aiPane]) panes.observe(node, { attributes: true, attributeFilter: ["hidden", "open"] });
 
+  if (window.LumexLabs && typeof window.LumexLabs.onChange === "function") {
+    window.LumexLabs.onChange((_features, _state, changed) => {
+      if (!changed || changed.includes("deepCleanTools") || changed.includes("localAi")) {
+        applyLabsVisibility();
+        if (!labEnabled("localAi")) {
+          ai = null;
+          renderAiNotice();
+        }
+        if (!labEnabled("deepCleanTools")) releaseClips();
+        void refresh();
+        if (pageOpen() && labEnabled("localAi")) void refreshAi();
+      }
+    });
+  }
+
+  applyLabsVisibility();
   void refresh();
   return {
     refresh,
-    waiting: () => waiting.tracks + waiting.names + waiting.collections,
-    show() { void refresh(); void refreshAi(); },
+    waiting: () => (tabEnabled("tracks") ? waiting.tracks : 0)
+      + (tabEnabled("names") ? waiting.names : 0)
+      + (tabEnabled("collections") ? waiting.collections : 0),
+    show() {
+      applyLabsVisibility();
+      void refresh();
+      if (labEnabled("localAi")) void refreshAi();
+    },
     hide() { releaseClips(); },
   };
 }

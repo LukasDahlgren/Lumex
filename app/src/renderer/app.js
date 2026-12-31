@@ -67,7 +67,8 @@ let folderRemotePaths = {};
 let activeFolder = null;
 let sidebarMoreExpanded = false;
 let libraryExpanded = true;
-let foldersExpanded = true;
+let franchisesExpanded = false;
+let foldersExpanded = false;
 
 const $ = (id) => document.getElementById(id);
 
@@ -456,6 +457,10 @@ function renderBadges(m) {
   return badges.map((b) => `<span class="badge ${b.cls}"${b.title ? ` title="${escapeHtml(b.title)}"` : ""}>${escapeHtml(b.text)}</span>`).join("");
 }
 
+function isFranchiseFolder(folder) {
+  return folder?.kind === "franchise";
+}
+
 function sortedFolders() {
   return Object.entries(movieFolders).sort((a, b) => a[1].name.localeCompare(b[1].name, undefined, { numeric: true, sensitivity: "base" }));
 }
@@ -587,17 +592,39 @@ function renderFolders(now) {
     </div>
   ` : "";
 
-  if (activeFolder) foldersExpanded = true;
+  if (activeFolder) {
+    if (isFranchiseFolder(movieFolders[activeFolder])) franchisesExpanded = true;
+    else foldersExpanded = true;
+  }
   const folders = sortedFolders();
-  const folderRowsHtml = folders.map(([id, folder]) => {
+  const franchiseFolders = folders.filter(([, folder]) => isFranchiseFolder(folder));
+  const userFolders = folders.filter(([, folder]) => !isFranchiseFolder(folder));
+
+  const renderFolderRow = ([id, folder], icon) => {
     const active = activeFolder === id;
     const count = folder.paths.filter((p) => knownPaths.has(p) || Boolean(folderRemotePaths[p] && knownPaths.has(folderRemotePaths[p]))).length;
     return `<button class="sidebar-item ${active ? "active" : ""}" type="button" data-folder-id="${escapeHtml(id)}" aria-pressed="${active}" title="${escapeHtml(folder.name)}">
-      ${ICONS.folder}
+      ${icon}
       <span class="sidebar-item-label">${escapeHtml(folder.name)}</span>
       <span class="chip-count">${count}</span>
     </button>`;
-  }).join("");
+  };
+
+  const franchisesHtml = franchiseFolders.length > 0 ? `
+    <div class="sidebar-section">
+      <div class="sidebar-section-head">
+        <button class="sidebar-section-toggle" type="button" data-toggle-franchises aria-expanded="${franchisesExpanded}" aria-label="Toggle Franchises">
+          <svg class="sidebar-section-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>
+          <span>Franchises</span>
+        </button>
+      </div>
+      <div class="sidebar-section-items"${franchisesExpanded ? "" : " hidden"}>
+        ${franchiseFolders.map((entry) => renderFolderRow(entry, ICONS.franchise)).join("")}
+      </div>
+    </div>
+  ` : "";
+
+  const folderRowsHtml = userFolders.map((entry) => renderFolderRow(entry, ICONS.folder)).join("");
 
   const foldersHtml = `
     <div class="sidebar-section">
@@ -616,7 +643,7 @@ function renderFolders(now) {
     </div>
   `;
 
-  setHtmlIfChanged($("folderNav"), topHtml + sharingHtml + libraryHtml + foldersHtml);
+  setHtmlIfChanged($("folderNav"), topHtml + sharingHtml + libraryHtml + franchisesHtml + foldersHtml);
   syncSharingNav();
   sharingCtl?.refreshNav();
   const moreWrap = $("sidebarMore");
@@ -830,6 +857,13 @@ $("folderNav").addEventListener("click", (event) => {
     button.setAttribute("aria-expanded", String(libraryExpanded));
     const items = button.closest(".sidebar-section")?.querySelector(".sidebar-section-items");
     if (items) items.hidden = !libraryExpanded;
+    return;
+  }
+  if (button.hasAttribute("data-toggle-franchises")) {
+    franchisesExpanded = !franchisesExpanded;
+    button.setAttribute("aria-expanded", String(franchisesExpanded));
+    const items = button.closest(".sidebar-section")?.querySelector(".sidebar-section-items");
+    if (items) items.hidden = !franchisesExpanded;
     return;
   }
   if (button.hasAttribute("data-toggle-folders")) {
@@ -1137,15 +1171,18 @@ function openCleanConfirmModal(movie) {
   dialog.setAttribute("aria-labelledby", "movie-clean-title");
   const sizeText = humanSize(movie.size || 0);
   const alreadyRemuxed = isMovieCleaned(movie);
+  const deepCleanEnabled = !window.LumexLabs || window.LumexLabs.isEnabled("deepCleanTools");
+  const deepCleanHtml = deepCleanEnabled ? `
+    <label class="confirm-check upload-move-check deep-clean-check" style="margin-bottom:16px;">
+      <input type="checkbox" data-clean-deep ${alreadyRemuxed ? "checked disabled" : ""} />
+      <span>Deep clean (re-encode). Runs in the background queue, one movie at a time, and may drop Dolby Vision or Atmos.</span>
+    </label>` : "";
   dialog.innerHTML = `
     <div class="card-details-head"><h2 id="movie-clean-title">Clean movie (for TV/DLNA)</h2><button type="button" aria-label="Close" class="url-chip-btn">✕</button></div>
     <p style="margin:0 0 12px;color:var(--muted);line-height:1.45;">Clean <strong>${escapeHtml(movie._parsed?.title || movie.title || movie.name)}</strong> inside the sandbox, verify the result, and replace the cloud file. Standard cleaning rebuilds the container and preserves the encoded video and audio.</p>
     <div class="card-details-field"><span class="details-k">File size</span><span class="details-v">${escapeHtml(sizeText)}</span></div>
     <p style="margin:12px 0 16px;color:var(--muted);font-size:12.5px;line-height:1.45;">This will download <strong>${escapeHtml(sizeText)}</strong> and upload the cleaned copy through your encrypted cloud remote. Both count toward Drive quota. Progress and Cancel appear in Transfers.</p>
-    <label class="confirm-check upload-move-check deep-clean-check" style="margin-bottom:16px;">
-      <input type="checkbox" data-clean-deep ${alreadyRemuxed ? "checked disabled" : ""} />
-      <span>Deep clean (re-encode). Runs in the background queue, one movie at a time, and may drop Dolby Vision or Atmos.</span>
-    </label>
+    ${deepCleanHtml}
     <div style="display:flex;justify-content:flex-end;gap:8px;">
       <button type="button" class="btn" data-clean-cancel>Cancel</button>
       <button type="button" class="btn btn-primary" data-clean-confirm>Clean movie</button>
@@ -1157,16 +1194,16 @@ function openCleanConfirmModal(movie) {
   dialog.querySelector("[data-clean-confirm]").onclick = async (e) => {
     const confirmBtn = e.currentTarget;
     confirmBtn.disabled = true;
-    deepCleanCheck.disabled = true;
+    if (deepCleanCheck) deepCleanCheck.disabled = true;
     try {
-      const result = await lumex.cleanMovie(movie.path, deepCleanCheck.checked);
+      const result = await lumex.cleanMovie(movie.path, Boolean(deepCleanEnabled && deepCleanCheck?.checked));
       if (!result?.ok) throw new Error(result?.error || "Could not start cleaning job");
       close();
       showToast(result.queued ? "Deep Clean queued in Transfers" : "Cleaning started in Transfers", "ok");
       void pollJobs();
     } catch (err) {
       confirmBtn.disabled = false;
-      deepCleanCheck.disabled = alreadyRemuxed;
+      if (deepCleanCheck) deepCleanCheck.disabled = alreadyRemuxed;
       showToast(err.message || "Could not start cleaning job", "err");
     }
   };
@@ -3192,6 +3229,59 @@ window.LumexDiscoverWatchlist?.init({
   },
 });
 initPreferences();
+function syncLabsSettingsUi(features) {
+  const f = features || window.LumexLabs?.get?.() || {};
+  const keys = window.LumexLabs?.KEYS || [];
+  let enabledCount = 0;
+  for (const key of keys) {
+    const input = document.querySelector(`[data-lab-toggle="${key}"]`);
+    const on = Boolean(f[key]);
+    if (on) enabledCount++;
+    if (input) input.checked = on;
+  }
+  const allCheck = $("labsEnableAllCheck");
+  if (allCheck) {
+    allCheck.checked = keys.length > 0 && enabledCount === keys.length;
+    allCheck.indeterminate = enabledCount > 0 && enabledCount < keys.length;
+  }
+  const hint = $("labsSummaryHint");
+  if (hint) {
+    hint.textContent = enabledCount === 0
+      ? "All Labs are off."
+      : enabledCount === keys.length
+        ? "All 8 Labs are on."
+        : `${enabledCount} of ${keys.length} Labs on.`;
+  }
+  // If the currently active settings tab was hidden by turning off its Lab, fall back to Labs.
+  const activeTab = document.querySelector('#settingsNav [role="tab"][aria-selected="true"]');
+  if (activeTab && activeTab.hidden) {
+    $("settingsTabLabs")?.click();
+  }
+}
+if (window.LumexLabs) {
+  const allCheck = $("labsEnableAllCheck");
+  allCheck?.addEventListener("change", () => {
+    void window.LumexLabs.setAll(Boolean(allCheck.checked)).then((f) => syncLabsSettingsUi(f));
+  });
+  for (const input of document.querySelectorAll("[data-lab-toggle]")) {
+    input.addEventListener("change", () => {
+      const key = input.getAttribute("data-lab-toggle");
+      if (!key) return;
+      void window.LumexLabs.set({ [key]: Boolean(input.checked) }).then((f) => syncLabsSettingsUi(f));
+    });
+  }
+  window.LumexLabs.onChange((features, _state, changed) => {
+    syncLabsSettingsUi(features);
+    if (panePage?.name === "cleanup" && !features.deepCleanTools && !features.localAi) {
+      closePanePage();
+    }
+    if (changed.includes("remoteHost")) renderRemoteHostStatus();
+    if (changed.includes("cloudSync")) void refreshCloudState(false);
+    if (changed.includes("deepCleanTools")) void pollJobs();
+    if (changed.includes("deepCleanTools") || changed.includes("localAi")) renderFolders(Date.now());
+  });
+  void window.LumexLabs.load().then((f) => syncLabsSettingsUi(f));
+}
 setAddMode("url");
 renderUploadQueue();
 initAppInfo();

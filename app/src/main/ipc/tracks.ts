@@ -3,6 +3,7 @@ import { createMediaAiClient, getMediaAiAddress, setMediaAiUrl } from "../media-
 import { diagnosticLog } from "../diagnostic-log";
 import { buildFolderRemotePaths, getFolders } from "../folders";
 import { getFranchiseDetector } from "../franchise-detector";
+import { isLabEnabled, labDisabledError } from "../labs";
 import { getTitleFixer } from "../title-fixer";
 import { getTrackLibrary } from "../track-library";
 import { getTrackReviews } from "../track-service";
@@ -57,13 +58,32 @@ function optionalLibraryPaths(raw: unknown): string | string[] | undefined {
 
 /** Track languages: the local AI service, library scans, and the review of tracks it could not name. */
 export function registerTracksIpcHandlers({ handleTrusted }: IpcContext): void {
+  const emptyTrackReview = (): TrackReviewState => ({
+    scan: { running: false, done: 0, total: 0 },
+    review: [],
+    ready: [],
+    subtitles: { review: [], waiting: 0 },
+  });
+  const emptyTitleReview = (): TitleReviewState => ({
+    scan: { running: false, done: 0, total: 0 },
+    apply: { running: false, done: 0, total: 0 },
+    review: [],
+  });
+  const emptyFranchiseReview = (): FranchiseReviewState => ({
+    scan: { running: false, done: 0, total: 0 },
+    review: [],
+  });
+
   handleTrusted("lumex:getMediaAiStatus", async (): Promise<MediaAiStatus> => {
+    if (!isLabEnabled("localAi")) {
+      return { url: "", source: "default", online: false, error: labDisabledError("localAi") };
+    }
     const { url, source, error } = getMediaAiAddress();
     if (error) return { url, source, online: false, error };
     try {
       const health = await createMediaAiClient().health();
       // Subtitles that were saved while it was away can be read now.
-      if (health.ocrReady) getTrackLibrary().convertSubtitles();
+      if (health.ocrReady && isLabEnabled("deepCleanTools")) getTrackLibrary().convertSubtitles();
       return {
         url, source, online: true,
         device: health.whisperDevice, model: health.whisperModel,
@@ -75,64 +95,88 @@ export function registerTracksIpcHandlers({ handleTrusted }: IpcContext): void {
     }
   });
 
-  handleTrusted("lumex:setMediaAiUrl", (_event, url: unknown): Result => attempt(() => setMediaAiUrl(url)));
-  handleTrusted("lumex:getTrackReview", (): TrackReviewState => getTrackLibrary().state());
+  handleTrusted("lumex:setMediaAiUrl", (_event, url: unknown): Result =>
+    !isLabEnabled("localAi") ? { ok: false, error: labDisabledError("localAi") } : attempt(() => setMediaAiUrl(url)));
+  handleTrusted("lumex:getTrackReview", (): TrackReviewState =>
+    !isLabEnabled("deepCleanTools") ? emptyTrackReview() : getTrackLibrary().state());
 
-  handleTrusted("lumex:scanTracks", (_event, rawPath?: unknown): Promise<Result> => new Promise((resolve) => {
-    // Answers once the scan has started; its progress is part of the review state.
-    try {
-      const library = getTrackLibrary();
-      const scan = library.scan(optionalPath(rawPath));
-      scan.catch((error: unknown) => {
-        diagnosticLog("app", `Track scan stopped: ${errorMessage(error)}`);
+  handleTrusted("lumex:scanTracks", (_event, rawPath?: unknown): Promise<Result> => {
+    if (!isLabEnabled("deepCleanTools")) return Promise.resolve({ ok: false, error: labDisabledError("deepCleanTools") });
+    return new Promise((resolve) => {
+      // Answers once the scan has started; its progress is part of the review state.
+      try {
+        const library = getTrackLibrary();
+        const scan = library.scan(optionalPath(rawPath));
+        scan.catch((error: unknown) => {
+          diagnosticLog("app", `Track scan stopped: ${errorMessage(error)}`);
+          resolve({ ok: false, error: errorMessage(error) });
+        });
+        setImmediate(() => resolve({ ok: true }));
+      } catch (error) {
         resolve({ ok: false, error: errorMessage(error) });
-      });
-      setImmediate(() => resolve({ ok: true }));
-    } catch (error) {
-      resolve({ ok: false, error: errorMessage(error) });
-    }
-  }));
-  handleTrusted("lumex:cancelTrackScan", (): Result => attempt(() => getTrackLibrary().cancel()));
+      }
+    });
+  });
+  handleTrusted("lumex:cancelTrackScan", (): Result =>
+    !isLabEnabled("deepCleanTools") ? { ok: false, error: labDisabledError("deepCleanTools") } : attempt(() => getTrackLibrary().cancel()));
 
   // The renderer names a track and a clip number, never a file.
   handleTrusted("lumex:getTrackSnippet", (_event, id: unknown, type: unknown, ordinal: unknown, index: unknown): Uint8Array | null =>
-    isId(id) && isType(type) && isIndex(ordinal) && isIndex(index) ? getTrackReviews().snippet(id, type, ordinal, index) ?? null : null);
+    !isLabEnabled("deepCleanTools") ? null
+      : isId(id) && isType(type) && isIndex(ordinal) && isIndex(index) ? getTrackReviews().snippet(id, type, ordinal, index) ?? null : null);
 
-  handleTrusted("lumex:decideTrack", (_event, id: unknown, type: unknown, ordinal: unknown, decision: unknown): Result =>
-    isId(id) && isType(type) && isIndex(ordinal) && isDecision(decision) && getTrackReviews().decide(id, type, ordinal, decision)
-      ? { ok: true } : { ok: false, error: "This track is no longer in review." });
-  handleTrusted("lumex:decideSubtitle", (_event, id: unknown, decision: unknown): Result => attempt(() => {
-    if (!isId(id) || !isDecision(decision) || !decision) throw new Error("These subtitles are no longer in review.");
-    getTrackLibrary().decideSubtitle(id, decision);
-  }));
-  handleTrusted("lumex:dismissTrackReview", (_event, id: unknown): Result =>
-    isId(id) && getTrackReviews().dismiss(id) ? { ok: true } : { ok: false, error: "This review no longer exists." });
-  handleTrusted("lumex:applyTrackReview", (_event, id: unknown): Result => attempt(() => {
-    if (!isId(id)) throw new Error("This review no longer exists.");
-    getTrackLibrary().apply(id);
-  }));
+  handleTrusted("lumex:decideTrack", (_event, id: unknown, type: unknown, ordinal: unknown, decision: unknown): Result => {
+    if (!isLabEnabled("deepCleanTools")) return { ok: false, error: labDisabledError("deepCleanTools") };
+    return isId(id) && isType(type) && isIndex(ordinal) && isDecision(decision) && getTrackReviews().decide(id, type, ordinal, decision)
+      ? { ok: true } : { ok: false, error: "This track is no longer in review." };
+  });
+  handleTrusted("lumex:decideSubtitle", (_event, id: unknown, decision: unknown): Result => {
+    if (!isLabEnabled("deepCleanTools")) return { ok: false, error: labDisabledError("deepCleanTools") };
+    return attempt(() => {
+      if (!isId(id) || !isDecision(decision) || !decision) throw new Error("These subtitles are no longer in review.");
+      getTrackLibrary().decideSubtitle(id, decision);
+    });
+  });
+  handleTrusted("lumex:dismissTrackReview", (_event, id: unknown): Result => {
+    if (!isLabEnabled("deepCleanTools")) return { ok: false, error: labDisabledError("deepCleanTools") };
+    return isId(id) && getTrackReviews().dismiss(id) ? { ok: true } : { ok: false, error: "This review no longer exists." };
+  });
+  handleTrusted("lumex:applyTrackReview", (_event, id: unknown): Result => {
+    if (!isLabEnabled("deepCleanTools")) return { ok: false, error: labDisabledError("deepCleanTools") };
+    return attempt(() => {
+      if (!isId(id)) throw new Error("This review no longer exists.");
+      getTrackLibrary().apply(id);
+    });
+  });
   handleTrusted("lumex:cleanReadyTracks", (_event, rawPath?: unknown): Result & { queued: number } => {
+    if (!isLabEnabled("deepCleanTools")) return { ok: false, error: labDisabledError("deepCleanTools"), queued: 0 };
     let queued = 0;
     return { ...attempt(() => { queued = getTrackLibrary().cleanReady(optionalPath(rawPath)); }), queued };
   });
 
   // Raw filename / messy title fixing via local LLM + TMDB verification.
-  handleTrusted("lumex:getTitleReview", (): TitleReviewState => getTitleFixer().state());
-  handleTrusted("lumex:scanMessyTitles", (_event, rawPath?: unknown): Promise<Result> => new Promise((resolve) => {
-    try {
-      const fixer = getTitleFixer();
-      const scan = fixer.scan(optionalLibraryPaths(rawPath));
-      scan.catch((error: unknown) => {
-        diagnosticLog("app", `Title scan stopped: ${errorMessage(error)}`);
+  handleTrusted("lumex:getTitleReview", (): TitleReviewState =>
+    !isLabEnabled("localAi") ? emptyTitleReview() : getTitleFixer().state());
+  handleTrusted("lumex:scanMessyTitles", (_event, rawPath?: unknown): Promise<Result> => {
+    if (!isLabEnabled("localAi")) return Promise.resolve({ ok: false, error: labDisabledError("localAi") });
+    return new Promise((resolve) => {
+      try {
+        const fixer = getTitleFixer();
+        const scan = fixer.scan(optionalLibraryPaths(rawPath));
+        scan.catch((error: unknown) => {
+          diagnosticLog("app", `Title scan stopped: ${errorMessage(error)}`);
+          resolve({ ok: false, error: errorMessage(error) });
+        });
+        setImmediate(() => resolve({ ok: true }));
+      } catch (error) {
         resolve({ ok: false, error: errorMessage(error) });
-      });
-      setImmediate(() => resolve({ ok: true }));
-    } catch (error) {
-      resolve({ ok: false, error: errorMessage(error) });
-    }
-  }));
-  handleTrusted("lumex:cancelTitleScan", (): Result => attempt(() => getTitleFixer().cancel()));
+      }
+    });
+  });
+  handleTrusted("lumex:cancelTitleScan", (): Result =>
+    !isLabEnabled("localAi") ? { ok: false, error: labDisabledError("localAi") } : attempt(() => getTitleFixer().cancel()));
   handleTrusted("lumex:applyTitleReview", async (_event, id: unknown, tmdbId?: unknown): Promise<Result> => {
+    if (!isLabEnabled("localAi")) return { ok: false, error: labDisabledError("localAi") };
     try {
       if (!isId(id)) throw new Error("This title suggestion no longer exists.");
       const parsedTmdbId = tmdbId === undefined || tmdbId === null ? undefined
@@ -145,6 +189,7 @@ export function registerTracksIpcHandlers({ handleTrusted }: IpcContext): void {
     }
   });
   handleTrusted("lumex:applyAllVerifiedTitles", async (): Promise<Result & { applied: number; failed?: number }> => {
+    if (!isLabEnabled("localAi")) return { ok: false, applied: 0, error: labDisabledError("localAi") };
     try {
       const { applied, failed, errors } = await getTitleFixer().applyAllVerified();
       return {
@@ -157,38 +202,49 @@ export function registerTracksIpcHandlers({ handleTrusted }: IpcContext): void {
       return { ok: false, applied: 0, error: errorMessage(error) };
     }
   });
-  handleTrusted("lumex:dismissTitleReview", (_event, id: unknown): Result =>
-    isId(id) && getTitleFixer().dismiss(id) ? { ok: true } : { ok: false, error: "This title suggestion no longer exists." });
+  handleTrusted("lumex:dismissTitleReview", (_event, id: unknown): Result => {
+    if (!isLabEnabled("localAi")) return { ok: false, error: labDisabledError("localAi") };
+    return isId(id) && getTitleFixer().dismiss(id) ? { ok: true } : { ok: false, error: "This title suggestion no longer exists." };
+  });
 
   // Automatic franchise & universe detection (TMDB collections + optional local LLM).
-  handleTrusted("lumex:getFranchiseReview", (): FranchiseReviewState => getFranchiseDetector().state());
-  handleTrusted("lumex:scanFranchises", (): Promise<Result> => new Promise((resolve) => {
-    try {
-      const scan = getFranchiseDetector().scan();
-      scan.catch((error: unknown) => {
-        diagnosticLog("app", `Franchise scan stopped: ${errorMessage(error)}`);
+  handleTrusted("lumex:getFranchiseReview", (): FranchiseReviewState =>
+    !isLabEnabled("localAi") ? emptyFranchiseReview() : getFranchiseDetector().state());
+  handleTrusted("lumex:scanFranchises", (): Promise<Result> => {
+    if (!isLabEnabled("localAi")) return Promise.resolve({ ok: false, error: labDisabledError("localAi") });
+    return new Promise((resolve) => {
+      try {
+        const scan = getFranchiseDetector().scan();
+        scan.catch((error: unknown) => {
+          diagnosticLog("app", `Franchise scan stopped: ${errorMessage(error)}`);
+          resolve({ ok: false, error: errorMessage(error) });
+        });
+        setImmediate(() => resolve({ ok: true }));
+      } catch (error) {
         resolve({ ok: false, error: errorMessage(error) });
-      });
-      setImmediate(() => resolve({ ok: true }));
-    } catch (error) {
-      resolve({ ok: false, error: errorMessage(error) });
-    }
-  }));
-  handleTrusted("lumex:cancelFranchiseScan", (): Result => attempt(() => getFranchiseDetector().cancel()));
+      }
+    });
+  });
+  handleTrusted("lumex:cancelFranchiseScan", (): Result =>
+    !isLabEnabled("localAi") ? { ok: false, error: labDisabledError("localAi") } : attempt(() => getFranchiseDetector().cancel()));
   handleTrusted("lumex:applyFranchise", (_event, id: unknown): Result & { folderId?: string; folders?: MovieFolders; folderRemotePaths?: Record<string, string> } => {
+    if (!isLabEnabled("localAi")) return { ok: false, error: labDisabledError("localAi") };
     try {
       if (!isId(id)) throw new Error("This franchise suggestion no longer exists.");
-      const folderId = getFranchiseDetector().apply(id);
-      const folders = getFolders();
+      const detector = getFranchiseDetector();
+      const folderId = detector.apply(id);
+      const folders = detector.enrichFolders(getFolders());
       return { ok: true, folderId, folders, folderRemotePaths: buildFolderRemotePaths(folders) };
     } catch (error) {
       return { ok: false, error: errorMessage(error) };
     }
   });
   handleTrusted("lumex:applyAllFranchises", (): Result & { created: number; failed?: number; folders?: MovieFolders; folderRemotePaths?: Record<string, string> } => {
+    if (!isLabEnabled("localAi")) return { ok: false, created: 0, error: labDisabledError("localAi") };
     try {
-      const { created, failed, errors } = getFranchiseDetector().applyAll();
-      const folders = getFolders();
+      const detector = getFranchiseDetector();
+      const { created, failed, errors } = detector.applyAll();
+      const folders = detector.enrichFolders(getFolders());
       return {
         ok: failed === 0 || created > 0,
         created,
@@ -201,8 +257,10 @@ export function registerTracksIpcHandlers({ handleTrusted }: IpcContext): void {
       return { ok: false, created: 0, error: errorMessage(error) };
     }
   });
-  handleTrusted("lumex:dismissFranchise", (_event, id: unknown): Result =>
-    isId(id) && getFranchiseDetector().dismiss(id) ? { ok: true } : { ok: false, error: "This franchise suggestion no longer exists." });
+  handleTrusted("lumex:dismissFranchise", (_event, id: unknown): Result => {
+    if (!isLabEnabled("localAi")) return { ok: false, error: labDisabledError("localAi") };
+    return isId(id) && getFranchiseDetector().dismiss(id) ? { ok: true } : { ok: false, error: "This franchise suggestion no longer exists." };
+  });
   handleTrusted("lumex:getFolderCollection", async (_event, folderId: unknown) => {
     if (!isId(folderId)) return null;
     const folder = getFolders()[folderId];

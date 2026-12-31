@@ -85,6 +85,7 @@ function controllerWith({ syncAddress, setAccessMode }) {
     handleTrusted: (name, fn) => handlers.set(name, fn),
     getMainWindow: () => null, syncSharingPowerSaveBlocker() {}, choosePlaybackStart: async () => null,
   }, {
+    isLabEnabled: () => true,
     isViewerEnabled: () => true,
     setViewerEnabled: async () => {},
     management: {

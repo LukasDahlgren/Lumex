@@ -5,6 +5,8 @@ const { test } = require("node:test");
 
 const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
 const { MediaAiClient, createMediaAiClient, getMediaAiAddress, normalizeMediaAiUrl, setMediaAiUrl } = require(path.join(dist, "main/media-ai-client.js"));
+const { updateLabsSettings } = require(path.join(dist, "main/labs.js"));
+updateLabsSettings({ localAi: true });
 
 /** A service whose answers the test controls. */
 async function service(t, answer) {

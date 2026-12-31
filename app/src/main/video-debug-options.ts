@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { getDataDir } from "./config";
 import { diagnosticLog } from "./diagnostic-log";
+import { isLabEnabled } from "./labs";
 
 /**
  * Diagnostic rendering overrides for the Windows player, for A/B tests of HDR and tone-mapping
@@ -75,7 +76,7 @@ let lastReport = "";
 /** The valid overrides in file order (last one wins), or an empty map when there is no file. */
 export function readDebugOptions(): Map<string, string> {
   const options = new Map<string, string>();
-  if (process.platform !== "win32") return options;
+  if (process.platform !== "win32" || !isLabEnabled("diagnostics")) return options;
   let text: string;
   try {
     text = fs.readFileSync(debugOptionsPath(), "utf8");

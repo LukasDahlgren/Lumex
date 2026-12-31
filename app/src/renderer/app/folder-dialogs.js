@@ -38,14 +38,16 @@ function openFolderEditor(mode = "create") {
   folderEditorMode = mode;
   folderEditorId = mode === "create" ? null : host.activeFolder;
   const deleting = mode === "delete";
-  $("folderEditorHeading").textContent = deleting ? "Delete folder?" : mode === "rename" ? "Rename folder" : "New folder";
+  const isFranchise = Boolean(folderEditorId && host.movieFolders[folderEditorId]?.kind === "franchise");
+  const noun = isFranchise ? "franchise" : "folder";
+  $("folderEditorHeading").textContent = deleting ? `Delete ${noun}?` : mode === "rename" ? `Rename ${noun}` : "New folder";
   $("folderNameInput").value = folderEditorId ? host.movieFolders[folderEditorId].name : "";
   $("folderNameInput").required = !deleting;
   $("folderNameField").hidden = deleting;
   $("folderEditorHint").textContent = deleting
     ? `Delete “${host.movieFolders[folderEditorId].name}”? Your movies will stay in your library and any other folders.`
     : "Organize your movies without moving any files.";
-  $("folderEditorSaveBtn").textContent = deleting ? "Delete folder" : mode === "rename" ? "Save name" : "Create folder";
+  $("folderEditorSaveBtn").textContent = deleting ? `Delete ${noun}` : mode === "rename" ? "Save name" : "Create folder";
   $("folderEditorError").textContent = "";
   $("folderEditor").showModal();
   (deleting ? $("folderEditorSaveBtn") : $("folderNameInput")).focus();
@@ -62,22 +64,23 @@ async function deleteActiveFolder() {
   const id = host.activeFolder;
   const folder = host.movieFolders[id];
   if (!folder || folderDeleteBusy) return;
-  const snapshot = { name: folder.name, paths: [...folder.paths] };
+  const snapshot = { name: folder.name, paths: [...folder.paths], kind: folder.kind };
+  const noun = snapshot.kind === "franchise" ? "franchise" : "folder";
   folderDeleteBusy = true;
   try {
     acceptFolderResult(await lumex.deleteFolder(id));
   } catch (err) {
-    showToast(err.message || "Could not delete folder", "err");
+    showToast(err.message || `Could not delete ${noun}`, "err");
     return;
   } finally { folderDeleteBusy = false; }
   // Leave the deleted folder for the library, unless the user already moved on.
   if (host.activeFolder === id) navigateHome();
   else refreshFolderLibrary();
-  showUndoToast(`Deleted folder “${snapshot.name}”. Movies kept in your library.`, async () => {
-    const result = acceptFolderResult(await lumex.restoreFolder(snapshot.name, snapshot.paths));
+  showUndoToast(`Deleted ${noun} “${snapshot.name}”. Movies kept in your library.`, async () => {
+    const result = acceptFolderResult(await lumex.restoreFolder(snapshot.name, snapshot.paths, snapshot.kind));
     if (!host.movieFolders[result.id]) return;
     navigateToView(result.id, "all");
-    showToast(`Restored folder “${snapshot.name}”`, "ok");
+    showToast(`Restored ${noun} “${snapshot.name}”`, "ok");
   });
 }
 

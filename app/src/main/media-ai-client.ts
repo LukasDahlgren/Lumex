@@ -9,6 +9,7 @@ import https from "node:https";
 import { BlockList, isIP, type LookupFunction } from "node:net";
 import { getMediaAiSettingsPath } from "./config";
 import { readJsonFile, writeJsonAtomicOrThrow } from "./json-file";
+import { isLabEnabled, labDisabledError } from "./labs";
 import { normalizeLanguageCode } from "./track-policy";
 
 export const DEFAULT_MEDIA_AI_URL = "http://127.0.0.1:8788";
@@ -89,6 +90,7 @@ export function getMediaAiAddress(): MediaAiAddress {
 
 /** An empty address goes back to the default. */
 export function setMediaAiUrl(raw: unknown): void {
+  if (!isLabEnabled("localAi")) throw new Error(labDisabledError("localAi"));
   if (process.env.LUMEX_MEDIA_AI_URL?.trim()) throw new Error("LUMEX_MEDIA_AI_URL sets this address.");
   const url = typeof raw === "string" && !raw.trim() ? undefined : normalizeMediaAiUrl(raw);
   writeJsonAtomicOrThrow(getMediaAiSettingsPath(), url && url !== DEFAULT_MEDIA_AI_URL ? { url } : {}, { mode: 0o600 });
@@ -254,7 +256,11 @@ export class MediaAiError extends Error {
 export class MediaAiClient {
   private readonly origin: string;
 
-  constructor(url: string = DEFAULT_MEDIA_AI_URL, private readonly timeouts: MediaAiTimeouts = {}) {
+  constructor(
+    url: string = DEFAULT_MEDIA_AI_URL,
+    private readonly timeouts: MediaAiTimeouts = {},
+    private readonly requireLab = false,
+  ) {
     this.origin = normalizeMediaAiUrl(url);
   }
 
@@ -435,6 +441,9 @@ export class MediaAiClient {
   }
 
   private async request(kind: keyof typeof LIMITS, path: string, body: object | undefined, signal?: AbortSignal): Promise<unknown> {
+    if (this.requireLab && !isLabEnabled("localAi")) {
+      throw new MediaAiError(labDisabledError("localAi"), "offline");
+    }
     signal?.throwIfAborted();
     const limits = LIMITS[kind];
     const payload = body && Buffer.from(JSON.stringify(body));
@@ -482,7 +491,10 @@ export class MediaAiClient {
   }
 }
 
-/** A client for the configured address. Throws when that address is not allowed. */
+/** A client for the configured address. Throws when Local AI is disabled or the address is not allowed. */
 export function createMediaAiClient(): MediaAiClient {
-  return new MediaAiClient(getMediaAiAddress().url);
+  if (!isLabEnabled("localAi")) {
+    throw new MediaAiError(labDisabledError("localAi"), "offline");
+  }
+  return new MediaAiClient(getMediaAiAddress().url, {}, true);
 }

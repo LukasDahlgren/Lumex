@@ -153,3 +153,22 @@ test("offline folder operations survive restart and pull only the changed folder
   assert.deepEqual(Object.keys(patches[1]), ["folders"]);
   assert.equal(folders.getFolders()[id].name, "Updated on laptop");
 });
+
+test("franchise kind persists through create, restore, and legacy cloud pulls", (t) => {
+  const { sent } = fixture(t);
+  const id = folders.createFolder("Dune", "franchise");
+  assert.deepEqual(folders.getFolders()[id], { name: "Dune", paths: [], kind: "franchise" });
+  assert.deepEqual(sent[0], { endpoint: "/api/folders/create", payload: { id, name: "Dune", kind: "franchise" } });
+  folders.loadFolders();
+  assert.equal(folders.getFolders()[id].kind, "franchise");
+  // Older servers that do not return `kind` must not clear a locally known franchise kind.
+  folders.applyFolders({ [id]: { name: "Dune", paths: ["Dune.2021.mkv"] } });
+  assert.equal(folders.getFolders()[id].kind, "franchise");
+  const restored = folders.restoreFolder("Dune", ["Dune.2021.mkv"], "franchise");
+  assert.equal(folders.getFolders()[restored].kind, "franchise");
+  const custom = folders.createFolder("Weekend");
+  assert.equal(folders.getFolders()[custom].kind, undefined);
+  assert.equal(folders.setFolderKindLocal(custom, "franchise"), true);
+  assert.equal(folders.setFolderKindLocal(custom, "franchise"), false);
+  assert.equal(folders.getFolders()[custom].kind, "franchise");
+});

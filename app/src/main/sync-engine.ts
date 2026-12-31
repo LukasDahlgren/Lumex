@@ -185,6 +185,7 @@ export class SyncEngine {
   }
 
   refreshOnFocus(): void {
+    if (this.stopped) return;
     const lastSyncAt = this.status.lastSyncAt;
     if (this.status.connected && lastSyncAt && Date.now() - Date.parse(lastSyncAt) >= 1000) {
       this.schedule(0);
@@ -212,6 +213,7 @@ export class SyncEngine {
   }
 
   flush(): Promise<void> {
+    if (this.stopped) return Promise.resolve();
     if (this.flight && this.progressFlight) return this.flight.then(() => this.flush());
     return this.runExchange(false);
   }

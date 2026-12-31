@@ -1,13 +1,37 @@
 import { app, clipboard, shell } from "electron";
-import type { AppInfo, UpdateState } from "../../shared/types";
+import type { AppInfo, LabsSettings, LabsState, UpdateState } from "../../shared/types";
 import { DRIVE_REMOTE, getDataDir, getResolvedBins, REMOTE, TMDB_API_KEY } from "../config";
+import { getLabsState, setAllLabsEnabled, updateLabsSettings } from "../labs";
 import { checkRemote, detectRclone, getSetupState, markSetupDone, readSetupState, testRemote } from "../setup-wizard";
 import { getLibrarySnapshot, getLocalLibraryItemsWithStatus } from "../store";
 import { checkForUpdates, downloadUpdate, getUpdateState, installUpdate, openReleasePage } from "../updater";
 import { errorMessage, playerBin, type IpcContext } from "./shared";
 
 export function registerAppIpcHandlers(ctx: IpcContext): void {
-  const { handleTrusted, answerQuitPrompt } = ctx;
+  const { handleTrusted, answerQuitPrompt, getMainWindow } = ctx;
+
+  const broadcastLabsState = (state: LabsState): void => {
+    const win = getMainWindow();
+    if (win && !win.isDestroyed()) {
+      win.webContents.send("lumex:labs-changed", state);
+    }
+  };
+
+  handleTrusted("lumex:getLabsSettings", async (): Promise<LabsState> => {
+    return getLabsState();
+  });
+
+  handleTrusted("lumex:updateLabsSettings", async (_event, patch: Partial<LabsSettings>): Promise<LabsState> => {
+    const next = updateLabsSettings(patch && typeof patch === "object" ? patch : {});
+    broadcastLabsState(next);
+    return next;
+  });
+
+  handleTrusted("lumex:setAllLabsEnabled", async (_event, enabled: unknown): Promise<LabsState> => {
+    const next = setAllLabsEnabled(Boolean(enabled));
+    broadcastLabsState(next);
+    return next;
+  });
 
   handleTrusted("lumex:getAppInfo", async (): Promise<AppInfo> => {
     const bins = getResolvedBins();

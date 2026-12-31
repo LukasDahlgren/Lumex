@@ -232,7 +232,10 @@ test("TitleFixer skips files gracefully when the local LLM is offline or not con
   assert.equal(fixer.state().review.length, 0);
 });
 
-test("proofreadSrtWithLlm fixes OCR typos while preserving exact timestamps and falling back cleanly", async () => {
+test("proofreadSrtWithLlm fixes OCR typos while preserving exact timestamps and falling back cleanly", async (t) => {
+  const { updateLabsSettings } = require(path.join(dist, "main/labs.js"));
+  updateLabsSettings({ deepCleanTools: true });
+  t.after(() => updateLabsSettings({ deepCleanTools: false }));
   const original = [
     "1",
     "00:00:01,234 --> 00:00:03,456",

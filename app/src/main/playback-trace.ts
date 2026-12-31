@@ -1,4 +1,5 @@
 import { diagnosticLog } from "./diagnostic-log";
+import { isLabEnabled } from "./labs";
 const TRUE_VALUES = new Set(["1", "true", "yes", "on"]);
 
 let playRequestedAt: number | undefined;
@@ -15,6 +16,7 @@ export function isPlaybackProfiling(): boolean {
 }
 
 export function isPlaybackTraceEnabled(): boolean {
+  if (!isLabEnabled("diagnostics")) return false;
   return TRUE_VALUES.has((process.env.LUMEX_TRACE_PLAYBACK || "").trim().toLowerCase())
     || process.argv.includes("--trace-playback");
 }

@@ -12,8 +12,13 @@
 
 const DOWN = new Set(["reconnecting", "unreachable", "host-off", "signed-out"]);
 
+function isRemoteHostLabEnabled() {
+  return typeof window === "undefined" || !window.LumexLabs || window.LumexLabs.isEnabled("remoteHost");
+}
+
 /** True while the host's movies cannot be played. */
 function isRemoteHostDown(state) {
+  if (!isRemoteHostLabEnabled()) return false;
   return Boolean(state?.enabled) && DOWN.has(state.status);
 }
 
@@ -44,6 +49,7 @@ function describeLocalFallback(state) {
  *   local    true while hosts are set up but this computer's own library is used
  */
 function describeRemoteHost(state, { hasMovies = false } = {}) {
+  if (!isRemoteHostLabEnabled()) return null;
   if (!state?.enabled || state.status === "off") return state?.auto?.enabled ? describeLocalFallback(state) : null;
   const host = state.hostLabel || state.url || "the remote host";
   const kept = Number(state.movieCount) > 0 ? " Your library stays visible meanwhile." : "";

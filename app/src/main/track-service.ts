@@ -1,6 +1,7 @@
 /** The saved track review, and language detection for movies that are being uploaded or cleaned. */
 import { getTrackReviewPath, getTrackSnippetsDir } from "./config";
 import { diagnosticLog } from "./diagnostic-log";
+import { isLabEnabled } from "./labs";
 import { createMediaAiClient, type MediaAiClient } from "./media-ai-client";
 import type { ValidatedRemuxStreams } from "./remux-input";
 import { detectUnknownTracks, hasUnknownTracks, logDetection, unclearSubtitleRoles, type TrackDetection } from "./track-detect";
@@ -15,6 +16,7 @@ export function getTrackReviews(): TrackReviewStore {
 
 /** The service, when it is there and can read pictures; undefined otherwise. Rejects only when `signal` is aborted. */
 export async function connectOcr(signal?: AbortSignal): Promise<Pick<MediaAiClient, "ocrPgs" | "detectTextLanguage"> | undefined> {
+  if (!isLabEnabled("deepCleanTools")) return undefined;
   try {
     const client = createMediaAiClient();
     return (await client.health(signal)).ocrReady ? client : undefined;
@@ -42,6 +44,7 @@ export async function detectBeforeTransfer(options: {
   signal: AbortSignal;
   onStart?: () => void | Promise<void>;
 }): Promise<TransferDetection | undefined> {
+  if (!isLabEnabled("deepCleanTools")) return undefined;
   const { source, ffmpegBin, ffprobeBin, originalLanguage } = options;
   const signal = AbortSignal.any([options.signal, AbortSignal.timeout(TRANSFER_DETECT_MS)]);
   try {

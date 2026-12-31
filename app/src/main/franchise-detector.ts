@@ -8,9 +8,10 @@ import path from "node:path";
 import { AsyncSemaphore } from "./async-semaphore";
 import { TMDB_API_KEY } from "./config";
 import { readCachedSimilar, readCachedTmdbId, writeCachedTmdbId } from "./discover-cache";
-import { createFolder, getFolders, setFolderMembership } from "./folders";
+import { createFolder, getFolders, setFolderKindLocal, setFolderMembership } from "./folders";
 import { readJsonFile, writeJsonAtomic } from "./json-file";
 import { getFranchiseReviewPath } from "./config";
+import { isLabEnabled, labDisabledError, onLabsChanged } from "./labs";
 import {
   createMediaAiClient,
   MediaAiError,
@@ -32,10 +33,12 @@ import { bestMovieTitleMatches, getTmdbJson, tmdbImagePath, tmdbRecords } from "
 import type {
   FolderCollectionDetails,
   FolderCollectionPart,
+  FolderKind,
   FranchiseMember,
   FranchiseReviewState,
   FranchiseScanSummary,
   FranchiseSuggestion,
+  MovieFolders,
 } from "../shared/types";
 
 const SCAN_CONCURRENCY = 4;
@@ -75,7 +78,8 @@ export interface FranchiseDetectorDeps {
   movies(): FranchiseMovieInput[];
   tmdb: FranchiseTmdbApi;
   client(): FranchiseLlmClient;
-  createFolderWithMembers(name: string, paths: string[]): string;
+  createFolderWithMembers(name: string, paths: string[], kind?: FolderKind): string;
+  isEnabled?: () => boolean;
 }
 
 // ---------- helpers ----------
@@ -223,6 +227,10 @@ export class FranchiseReviewStore {
     const id = this.load().applied?.[folderId];
     return typeof id === "number" && Number.isSafeInteger(id) && id > 0 ? id : undefined;
   }
+
+  appliedFolderIds(): Set<string> {
+    return new Set(Object.keys(this.load().applied || {}));
+  }
 }
 
 // ---------- detector ----------
@@ -245,6 +253,9 @@ export class FranchiseDetector {
   }
 
   async scan(): Promise<FranchiseScanSummary> {
+    if (this.deps.isEnabled && !this.deps.isEnabled()) {
+      throw new Error(labDisabledError("localAi"));
+    }
     if (this.scanState.running) throw new Error("A franchise scan is already running.");
     const controller = new AbortController();
     this.controller = controller;
@@ -471,7 +482,7 @@ export class FranchiseDetector {
   apply(id: string): string {
     const item = this.deps.store().get(id);
     if (!item) throw new Error("This franchise suggestion no longer exists.");
-    const folderId = this.deps.createFolderWithMembers(item.name, item.members.map((m) => m.path));
+    const folderId = this.deps.createFolderWithMembers(item.name, item.members.map((m) => m.path), "franchise");
     if (item.tmdbCollectionId) this.deps.store().recordApplied(folderId, item.tmdbCollectionId);
     this.deps.store().remove(id);
     return folderId;
@@ -484,7 +495,7 @@ export class FranchiseDetector {
     const errors: string[] = [];
     for (const item of items) {
       try {
-        const folderId = this.deps.createFolderWithMembers(item.name, item.members.map((m) => m.path));
+        const folderId = this.deps.createFolderWithMembers(item.name, item.members.map((m) => m.path), "franchise");
         if (item.tmdbCollectionId) this.deps.store().recordApplied(folderId, item.tmdbCollectionId);
         this.deps.store().remove(item.id);
         created += 1;
@@ -499,6 +510,82 @@ export class FranchiseDetector {
   }
 
   private readonly collectionCache = new Map<number, { fetchedAt: number; details: FolderCollectionDetails | null }>();
+  private readonly legacyChecked = new Set<string>();
+  private legacyClassifyPromise: Promise<boolean> | null = null;
+
+  /** Returns a copy of `folders` with `kind: "franchise"` applied to any folder tracked in `applied`. */
+  enrichFolders(source: MovieFolders): MovieFolders {
+    const appliedIds = this.deps.store().appliedFolderIds();
+    if (!appliedIds.size) return source;
+    const out: MovieFolders = {};
+    for (const [id, folder] of Object.entries(source)) {
+      out[id] = !folder.kind && appliedIds.has(id) ? { ...folder, kind: "franchise" } : folder;
+    }
+    return out;
+  }
+
+  /**
+   * One-time background migration for pre-`kind` franchise folders (e.g. synced from another device
+   * before `kind` existed). Marks a folder as `"franchise"` only when its checked movies belong to
+   * a single TMDB collection with a clear majority (>= 2 movies and >= 60%), so custom mixed folders
+   * stay in Folders.
+   */
+  classifyLegacyFolders(
+    source: MovieFolders,
+    markFranchise: (id: string) => boolean = (id) => setFolderKindLocal(id, "franchise"),
+  ): Promise<boolean> {
+    if (this.legacyClassifyPromise) return this.legacyClassifyPromise;
+    const run = async (): Promise<boolean> => {
+      let changed = false;
+      const store = this.deps.store();
+      const pending: Array<[string, readonly string[]]> = [];
+      for (const [id, folder] of Object.entries(source)) {
+        if (folder.kind === "franchise") continue;
+        if (store.appliedCollectionId(id)) {
+          if (markFranchise(id)) changed = true;
+          continue;
+        }
+        if (this.legacyChecked.has(id) || folder.paths.length < 2) continue;
+        this.legacyChecked.add(id);
+        pending.push([id, folder.paths]);
+      }
+      if (!pending.length || !this.deps.tmdb.hasKey()) return changed;
+
+      const byPath = new Map(this.deps.movies().map((m) => [m.path, m]));
+      for (const [folderId, folderPaths] of pending) {
+        const counts = new Map<number, number>();
+        let checked = 0;
+        for (const p of folderPaths.slice(0, 6)) {
+          const movie = byPath.get(p);
+          let title = movie?.title || "";
+          let year = movie?.year || "";
+          if (!title) {
+            const parsed = parseTitle(path.posix.basename(p.replace(/\\/g, "/")));
+            title = parsed.title;
+            year = parsed.year || "";
+          }
+          if (!title) continue;
+          try {
+            const tmdbId = await this.deps.tmdb.searchMovieTmdbId(title, year);
+            if (!tmdbId) continue;
+            checked += 1;
+            const info = await this.deps.tmdb.getMovieCollection(tmdbId);
+            if (info) counts.set(info.id, (counts.get(info.id) ?? 0) + 1);
+          } catch { /* Best-effort lookup. */ }
+        }
+        if (counts.size === 1) {
+          const [[collectionId, matched]] = [...counts.entries()];
+          if (matched >= 2 && matched >= Math.ceil(checked * 0.6)) {
+            store.recordApplied(folderId, collectionId);
+            if (markFranchise(folderId)) changed = true;
+          }
+        }
+      }
+      return changed;
+    };
+    this.legacyClassifyPromise = run().finally(() => { this.legacyClassifyPromise = null; });
+    return this.legacyClassifyPromise;
+  }
 
   /** Loads TMDB collection details (backdrop, overview, released parts in release order) for a folder. */
   async getFolderCollection(folderId: string, folderPaths?: readonly string[]): Promise<FolderCollectionDetails | null> {
@@ -689,13 +776,19 @@ export function getFranchiseDetector(): FranchiseDetector {
       movies: collectLibraryMovies,
       tmdb: defaultTmdb,
       client: () => createMediaAiClient(),
-      createFolderWithMembers(name: string, paths: string[]): string {
-        const folderId = createFolder(name);
+      createFolderWithMembers(name: string, paths: string[], kind?: FolderKind): string {
+        const folderId = createFolder(name, kind);
         for (const p of paths) {
           setFolderMembership(folderId, p, true);
         }
         return folderId;
       },
+      isEnabled: () => isLabEnabled("localAi"),
+    });
+    onLabsChanged((next, _prev, changed) => {
+      if (changed.includes("localAi") && !next.localAi) {
+        singleton?.cancel();
+      }
     });
   }
   return singleton;

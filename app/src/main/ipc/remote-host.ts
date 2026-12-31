@@ -3,6 +3,7 @@ import { app, powerMonitor } from "electron";
 import type { RemoteHostActionResponse, RemoteHostConnectRequest, RemoteHostState } from "../../shared/types";
 import { getDataDir } from "../config";
 import { diagnosticLog } from "../diagnostic-log";
+import { isLabEnabled, labDisabledError } from "../labs";
 import { isPlayerBusy } from "../player";
 import { getRemoteHosts, refreshRemoteHosts, sendRemoteAction } from "../remote-control";
 import {
@@ -24,6 +25,7 @@ import { errorMessage, type IpcContext } from "./shared";
 
 /** The owner's other computers that allow control and say where they share, each with its web address. */
 async function findSharingComputers() {
+  if (!isLabEnabled("remoteHost")) return [];
   await refreshRemoteHosts({ watch: false });
   return getRemoteHosts().map(({ deviceId, publicUrl, macs = [] }) => {
     const url = publicUrl && URL.canParse(publicUrl) ? new URL(publicUrl).origin : "";
@@ -36,6 +38,7 @@ async function findSharingComputers() {
  * sends the packet itself and also asks every other computer that is on.
  */
 async function wakeComputer(macs: string[]): Promise<boolean> {
+  if (!isLabEnabled("remoteHost")) return false;
   const here = sendMagicPackets(macs).catch(() => false);
   const others = await findSharingComputers().catch(() => []);
   const helpers = others.filter((computer) => !computer.macs.some((mac) => macs.includes(mac)));
@@ -47,9 +50,18 @@ async function wakeComputer(macs: string[]): Promise<boolean> {
 }
 
 let picker: RemoteHostPicker | null = null;
+let pickerListenersAttached = false;
+let storedGetMainWindow: IpcContext["getMainWindow"] | null = null;
 
 /** Starts choosing the computer to stream from. Call once the IPC handlers are registered. */
-export function startRemoteHostPicker(getMainWindow: IpcContext["getMainWindow"]): void {
+export function startRemoteHostPicker(getMainWindow?: IpcContext["getMainWindow"]): void {
+  if (getMainWindow) storedGetMainWindow = getMainWindow;
+  if (!isLabEnabled("remoteHost")) return;
+  const resolveWindow = storedGetMainWindow ?? (() => null);
+  if (picker) {
+    picker.start();
+    return;
+  }
   const auto = picker = new RemoteHostPicker({
     file: () => path.join(getDataDir(), "remote-host-auto.json"),
     getState: getRemoteHostState,
@@ -58,16 +70,21 @@ export function startRemoteHostPicker(getMainWindow: IpcContext["getMainWindow"]
     disconnect: disconnectRemoteHost,
     isBusy: () => isPlayerBusy() || isRemoteHostStreaming(),
     isInUse: () => {
-      const win = getMainWindow();
+      const win = resolveWindow();
       return Boolean(win && !win.isDestroyed() && win.isFocused());
     },
     findMacs: findSharingComputers,
     wake: wakeComputer,
     onChange: setRemoteHostAuto,
   });
-  powerMonitor.on("resume", () => auto.noteResume());
-  // Only the library window counts: the menu bar panel is not a reason to wake another computer.
-  app.on("browser-window-focus", (_event, win) => { if (win === getMainWindow()) auto.noteUse(); });
+  if (!pickerListenersAttached) {
+    pickerListenersAttached = true;
+    powerMonitor.on("resume", () => { if (isLabEnabled("remoteHost")) picker?.noteResume(); });
+    // Only the library window counts: the menu bar panel is not a reason to wake another computer.
+    app.on("browser-window-focus", (_event, win) => {
+      if (isLabEnabled("remoteHost") && win === (storedGetMainWindow?.() ?? null)) picker?.noteUse();
+    });
+  }
   auto.start();
 }
 
@@ -75,17 +92,24 @@ export function stopRemoteHostPicker(): void {
   picker?.stop();
 }
 
+function remoteHostDisabledResponse(): RemoteHostActionResponse {
+  return { ok: false, state: getRemoteHostState(), error: labDisabledError("remoteHost") };
+}
+
 export function registerRemoteHostIpcHandlers(ctx: IpcContext): void {
   const { handleTrusted, getMainWindow } = ctx;
 
   onRemoteHostStateChange((state) => {
-    picker?.noteState(state);
+    if (isLabEnabled("remoteHost")) picker?.noteState(state);
     const win = getMainWindow();
     if (win && !win.isDestroyed()) win.webContents.send("lumex:remoteHostState", getRemoteHostState());
   });
-  powerMonitor?.on?.("resume", () => handleRemoteHostWake());
+  powerMonitor?.on?.("resume", () => { if (isLabEnabled("remoteHost")) handleRemoteHostWake(); });
 
   handleTrusted("lumex:setRemoteHostAuto", (_event, change: unknown): RemoteHostState => {
+    if (!isLabEnabled("remoteHost")) {
+      return { ...getRemoteHostState(), error: labDisabledError("remoteHost") };
+    }
     picker?.set(change && typeof change === "object" ? change : {});
     return getRemoteHostState();
   });
@@ -95,6 +119,7 @@ export function registerRemoteHostIpcHandlers(ctx: IpcContext): void {
   handleTrusted(
     "lumex:connectRemoteHost",
     async (_event, req: RemoteHostConnectRequest): Promise<RemoteHostActionResponse> => {
+      if (!isLabEnabled("remoteHost")) return remoteHostDisabledResponse();
       try {
         const url = typeof req?.url === "string" ? req.url : "";
         const password = typeof req?.password === "string" ? req.password : "";
@@ -108,6 +133,7 @@ export function registerRemoteHostIpcHandlers(ctx: IpcContext): void {
   handleTrusted(
     "lumex:disconnectRemoteHost",
     async (): Promise<RemoteHostActionResponse> => {
+      if (!isLabEnabled("remoteHost")) return remoteHostDisabledResponse();
       try {
         picker?.chooseByHand();
         return await disconnectRemoteHost();
@@ -120,6 +146,7 @@ export function registerRemoteHostIpcHandlers(ctx: IpcContext): void {
   handleTrusted(
     "lumex:testRemoteHost",
     async (): Promise<RemoteHostActionResponse> => {
+      if (!isLabEnabled("remoteHost")) return remoteHostDisabledResponse();
       try {
         const state = getRemoteHostState();
         if (picker && !state.enabled && state.auto.enabled && state.savedHosts.length) {
@@ -139,6 +166,7 @@ export function registerRemoteHostIpcHandlers(ctx: IpcContext): void {
 
   const savedHostAction = (channel: string, run: (url: string) => Promise<RemoteHostActionResponse>) =>
     handleTrusted(channel, async (_event, url: unknown): Promise<RemoteHostActionResponse> => {
+      if (!isLabEnabled("remoteHost")) return remoteHostDisabledResponse();
       try {
         return await run(typeof url === "string" ? url : "");
       } catch (err) {

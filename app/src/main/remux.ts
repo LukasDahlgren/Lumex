@@ -109,17 +109,31 @@ function indexedConsumer(
   inputBytes: number | undefined,
   options: RemuxOptions,
   indexer: MatroskaStreamIndexer,
+  onDelivered?: (bytes: number) => void,
+  reserveIndex = true,
 ): RemuxStreamConsumer {
-  if (options.quality?.mp4) return (body, signal) => consume(flattenFragmentedMp4(body), signal);
-  // Deep Clean re-encodes, so its output size has nothing to do with the source.
-  const cuesAt = !options.deepClean && inputBytes !== undefined ? reservedCuesOffset(streams, inputBytes) : undefined;
+  const deliver = (indexed: ReadableStream<Uint8Array>, signal: AbortSignal) => {
+    if (!onDelivered) return consume(indexed, signal);
+    const counted = indexed.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        onDelivered(chunk.byteLength);
+        controller.enqueue(chunk);
+      },
+    }), { signal });
+    return consume(counted, signal);
+  };
+  if (options.quality?.mp4) return (body, signal) => deliver(flattenFragmentedMp4(body), signal);
+  // Deep Clean re-encodes, and dropping audio or bitmap subtitle tracks shrinks the output by an
+  // unknown amount; reserving the source size would pad those savings right back with Void zeroes.
+  const cuesAt = reserveIndex && !options.deepClean && inputBytes !== undefined
+    ? reservedCuesOffset(streams, inputBytes) : undefined;
   if (cuesAt === undefined) {
     return (body, signal) => {
       options.onIndex?.("appended-only", 0);
-      return consume(appendMatroskaIndex(body, indexer), signal);
+      return deliver(appendMatroskaIndex(body, indexer), signal);
     };
   }
-  return (body, signal) => consume(reserveMatroskaIndex(body, cuesAt, options.onIndex, indexer), signal);
+  return (body, signal) => deliver(reserveMatroskaIndex(body, cuesAt, options.onIndex, indexer), signal);
 }
 
 /** Build sandboxed FFmpeg arguments for either lossless container remux or deep-clean re-encode. */
@@ -393,6 +407,7 @@ async function remuxAttempt(
   let checking: Promise<void> | undefined;
   let complete = false;
   let streamedBytes = 0;
+  let deliveredBytes = 0;
   let capture: ReturnType<NonNullable<RemuxOptions["captureSubtitles"]>>;
   try {
     initialSignal.throwIfAborted();
@@ -440,8 +455,10 @@ async function remuxAttempt(
     if ((options.deepClean || options.quality) && streams.video.some((track) => track.dolbyVisionOnly)) {
       throw new Error("This movie's Dolby Vision format (profile 5) cannot be converted without ruining its colors. The original movie is unchanged.");
     }
+    const sourceHadPgs = Boolean(streams.pgsSubtitles?.length);
     // Filter before anything is sized or mapped, so every encoder path below sees the same tracks.
     const filtered = filterTracksForRemux(streams, options);
+    const droppedHeavyTracks = sourceHadPgs || filtered.dropped.some((track) => track.type === "audio");
     streams = { ...streams, ...filtered };
     options.onTracks?.(filtered, streams.duration);
     if (options.quality?.mp4) options = { ...options, quality: fitMovieCopyQuality(options.quality, streams, inputBytes) };
@@ -455,7 +472,9 @@ async function remuxAttempt(
       throw new Error("Could not determine video duration for streaming remux. Try uploading a local copy.");
     }
     const indexer = new MatroskaStreamIndexer();
-    const consumeIndexed = typeof outputPath === "function" ? indexedConsumer(outputPath, streams, inputBytes, options, indexer) : undefined;
+    const consumeIndexed = typeof outputPath === "function"
+      ? indexedConsumer(outputPath, streams, inputBytes, options, indexer, (bytes) => { deliveredBytes += bytes; }, !droppedHeavyTracks)
+      : undefined;
 
     const budget = options.quality && downloadOutputBudget(streams, options.quality);
     const preferredLimit = Math.min(
@@ -580,16 +599,17 @@ async function remuxAttempt(
     proc.once("exit", (code) => {
       if (code !== 0) pipeAbort.abort();
     });
-    let lastSize = 0n;
+    let lastProgressBytes = 0n;
     let lastProgress = performance.now();
     monitor = setInterval(() => {
       if (checking || signal.aborted) return;
       checking = (async () => {
         const size = staged ? (await staged.stat({ bigint: true })).size : BigInt(streamedBytes);
         await space?.check(size);
+        const progress = staged ? size : BigInt(streamedBytes) + BigInt(deliveredBytes);
         const now = performance.now();
-        if (size > lastSize || options.sourceOptions?.waitWhilePaused?.()) lastProgress = now;
-        lastSize = size;
+        if (progress > lastProgressBytes || options.sourceOptions?.waitWhilePaused?.()) lastProgress = now;
+        lastProgressBytes = progress;
         if (now - lastProgress >= REMUX_STALL_MS) throw new Error("Remux output stalled for three minutes.");
       })().catch((error) => guard.abort(error)).finally(() => { checking = undefined; });
     }, 250);

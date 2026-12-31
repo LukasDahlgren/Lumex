@@ -56,8 +56,8 @@ test("FranchiseDetector builds TMDB-only groups when LLM is offline", async () =
         async health() { throw new MediaAiError("offline", "offline"); },
         async groupFranchisesWithLlm() { throw new Error("should not be called"); },
       }),
-      createFolderWithMembers(name, paths) {
-        created.push({ name, paths });
+      createFolderWithMembers(name, paths, kind) {
+        created.push({ name, paths, kind });
         return "folder-1";
       },
     });
@@ -76,7 +76,7 @@ test("FranchiseDetector builds TMDB-only groups when LLM is offline", async () =
     assert.deepEqual(review[0].members.map((m) => m.tmdbId), [120, 121]);
 
     detector.apply(review[0].id);
-    assert.deepEqual(created, [{ name: "The Lord of the Rings", paths: ["Movies/LOTR1.mkv", "Movies/LOTR2.mkv"] }]);
+    assert.deepEqual(created, [{ name: "The Lord of the Rings", paths: ["Movies/LOTR1.mkv", "Movies/LOTR2.mkv"], kind: "franchise" }]);
     assert.equal(detector.state().review.length, 0);
   });
 });
@@ -253,5 +253,50 @@ test("FranchiseDetector.getFolderCollection resolves collection from folder path
     ]);
     assert.equal(details?.tmdbCollectionId, 726871);
     assert.equal(details?.parts.length, 2);
+  });
+});
+
+test("FranchiseDetector.classifyLegacyFolders marks pure franchise folders and leaves custom folders alone", async () => {
+  await withTempStore(async ({ store }) => {
+    const detector = new FranchiseDetector({
+      store: () => store,
+      movies: () => [
+        { path: "Movies/Dune.mkv", title: "Dune", year: "2021" },
+        { path: "Movies/Dune2.mkv", title: "Dune: Part Two", year: "2024" },
+        { path: "Movies/Arrival.mkv", title: "Arrival", year: "2016" },
+        { path: "Movies/Interstellar.mkv", title: "Interstellar", year: "2014" },
+        { path: "Movies/Inception.mkv", title: "Inception", year: "2010" },
+      ],
+      tmdb: {
+        hasKey: () => true,
+        async searchMovieTmdbId(title) {
+          return { Dune: 438631, "Dune: Part Two": 693134, Arrival: 329865, Interstellar: 157336, Inception: 27205 }[title] ?? null;
+        },
+        async getMovieCollection(id) {
+          if (id === 438631 || id === 693134) return { id: 726871, name: "Dune Collection" };
+          return null;
+        },
+        async getCollectionPartCount() { return 2; },
+      },
+      client: () => ({
+        async health() { throw new MediaAiError("offline", "offline"); },
+        async groupFranchisesWithLlm() { throw new Error("unused"); },
+      }),
+      createFolderWithMembers: () => "folder-id",
+    });
+
+    const duneId = "00000000-0000-4000-8000-000000000010";
+    const mixedId = "00000000-0000-4000-8000-000000000011";
+    const source = {
+      [duneId]: { name: "Dune", paths: ["Movies/Dune.mkv", "Movies/Dune2.mkv"] },
+      [mixedId]: { name: "Sci-Fi Favorites", paths: ["Movies/Dune.mkv", "Movies/Dune2.mkv", "Movies/Arrival.mkv", "Movies/Interstellar.mkv", "Movies/Inception.mkv"] },
+    };
+    const marked = [];
+    const changed = await detector.classifyLegacyFolders(source, (id) => { marked.push(id); return true; });
+    assert.equal(changed, true);
+    assert.deepEqual(marked, [duneId]);
+    const enriched = detector.enrichFolders(source);
+    assert.equal(enriched[duneId].kind, "franchise");
+    assert.equal(enriched[mixedId].kind, undefined);
   });
 });

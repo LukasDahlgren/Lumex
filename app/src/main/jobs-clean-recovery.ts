@@ -22,6 +22,25 @@ import { finishCleanSwap, type CleanSwap } from "./clean-swap";
 
 const execFileAsync = promisify(execFile);
 
+export interface CleanRecoveryHooks {
+  onStreamDirty?: (relPath: string) => void;
+  onCommit?: (swap: CleanSwap, file: LibraryRawItem) => void;
+}
+
+let recoveryHooks: CleanRecoveryHooks = {};
+
+export function configureCleanRecoveryHooks(hooks: CleanRecoveryHooks): void {
+  recoveryHooks = hooks;
+}
+
+function notifyStreamDirty(relPath: string): void {
+  if (recoveryHooks.onStreamDirty) {
+    recoveryHooks.onStreamDirty(relPath);
+  } else {
+    markStreamDirty(relPath);
+  }
+}
+
 export function cleanJournalDir(): string {
   return path.join(getDataDir(), ".lumex-clean-recovery");
 }
@@ -47,15 +66,19 @@ export async function recoverCleanSwap(journal: string, swap: CleanSwap, rclone:
       try {
         await execFileAsync(rclone, ["moveto", REMOTE + from, REMOTE + to, "--immutable", "--retries", "1"], options);
       } finally {
-        markStreamDirty(from);
-        markStreamDirty(to);
+        notifyStreamDirty(from);
+        notifyStreamDirty(to);
       }
     },
     async trash(relPath) {
       await execFileAsync(rclone, ["deletefile", REMOTE + relPath, "--drive-use-trash=true"], options);
-      markStreamDirty(relPath);
+      notifyStreamDirty(relPath);
     },
     commit(file: LibraryRawItem) {
+      if (recoveryHooks.onCommit) {
+        recoveryHooks.onCommit(swap, file);
+        return;
+      }
       const { original, target } = swap;
       if (target !== original) {
         renameLibraryItem(original, target);
@@ -63,12 +86,12 @@ export async function recoverCleanSwap(journal: string, swap: CleanSwap, rclone:
         migrateMetaCachePath(original, target);
         renamePlayback(original, target);
         renameActivePlayback(original, target);
-        markStreamDirty(original);
+        notifyStreamDirty(original);
       }
       const updated = upsertLibraryItem(target, { size: file.Size, modTime: file.ModTime, mimeType: file.MimeType });
       const cacheKey = `${updated.Path}|${updated.Size}|${updated.ModTime}`;
       setMetaEntry(cacheKey, swap.meta);
-      markStreamDirty(target);
+      notifyStreamDirty(target);
     },
   }, publish);
   fs.unlinkSync(journal);

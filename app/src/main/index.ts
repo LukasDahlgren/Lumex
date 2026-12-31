@@ -42,7 +42,19 @@ import { flushDiscoverCache } from "./discover-cache";
 import { flushDriveActivity, getDriveActivity } from "./drive-activity";
 import { macProfileEnabled, startMacProfile } from "./mac-profile";
 import { startWindowsProfile, windowsProfileEnabled } from "./windows-profile";
-import { getMergedJobs, hasActiveJobs, hasRunningTransfers, setJobsChangeListener, startCleanRecovery, startDeepCleanQueue, stopAllJobs } from "./jobs";
+import {
+  disconnectJobWorker,
+  getMergedJobs,
+  hasActiveJobs,
+  hasRunningTransfers,
+  initJobWorker,
+  isExternalJobWorkerEnabled,
+  notifyPlaybackActiveChanged,
+  setJobsChangeListener,
+  startCleanRecovery,
+  startDeepCleanQueue,
+  stopAllJobs,
+} from "./jobs";
 import {
   setPlayerQuitHandler,
   setPlayerWindowHandlers,
@@ -59,7 +71,8 @@ import {
 } from "./player";
 import { closePlaybackProxy, getPrefetchCacheMemoryBytes, getStreamPid, getStreamPort, sampleStreamDriveReads, startStreamIdleWatchdog, stopStreamIdleWatchdog, stopStreamServer, setPlaybackStreamErrorListener, setStreamServerStartedListener, setUnindexedPlaybackListener } from "./rclone";
 import { startRemoteHostPicker, stopRemoteHostPicker } from "./ipc/remote-host";
-import { closeRemoteHost } from "./remote-host";
+import { closeRemoteHost, getRemoteHostState, suspendRemoteHost } from "./remote-host";
+import { isLabEnabled, onLabsChanged } from "./labs";
 import { openHostCache } from "./web-share-host-cache-service";
 import { cancelAllSpeculativePrefetches, prefetchNextEpisode, scheduleContinueWatchingPrefetch, setPrefetchBatteryCheck } from "./playback-prefetch";
 import { invalidateWindowsHdrCache } from "./windows-hdr";
@@ -72,7 +85,7 @@ import { lastPlaybackRequestAt } from "./playback-trace";
 import { diagnosticLog } from "./diagnostic-log";
 import { writeJsonAtomic } from "./json-file";
 import { createTray, destroyTray, popupTrayContextMenu, refreshTrayMenu, resolveIconPath, updateTrayBrowserShare, updateTrayTooltip } from "./tray";
-import { registerRemoteControlHost } from "./remote-control";
+import { registerRemoteControlHost, syncRemoteControlLabState } from "./remote-control";
 import { startLocalControl, stopLocalControl } from "./local-control";
 import { destroySharingPanel, getLocalSharing, initNativeSharingMenu, runSharingAction, setNativeSharingMenuTooltip, startSharingPanelWatch, toggleSharingPanel } from "./sharing-panel";
 import { destroySharedNativeMacPlayerHost } from "./native-mac-player-host";
@@ -483,13 +496,18 @@ async function askQuitNatively(parent: BrowserWindow | null, request: QuitConfir
   return response === 1 ? "quit" : response === 2 && request.canBackground ? "background" : "keep";
 }
 
+function hasBlockingInProcessTransfers(): boolean {
+  // When jobs run in the detached worker process, they survive closing the window, quitting, and updating.
+  return !isExternalJobWorkerEnabled() && hasActiveJobs();
+}
+
 async function confirmCloseOrQuit(windowToClose?: BrowserWindow): Promise<void> {
   if (closePromptOpen) {
     // A second close/quit while the in-app prompt is up just brings it forward.
     if (resolveQuitPrompt && mainWindow && !mainWindow.isDestroyed()) showMainWindow();
     return;
   }
-  const hasTransfers = hasActiveJobs();
+  const hasTransfers = hasBlockingInProcessTransfers();
   const hasBrowserShare = isWebShareViewerEnabled();
   if (!hasTransfers && !hasBrowserShare) {
     if (!windowToClose) {
@@ -583,6 +601,7 @@ function cleanupBeforeQuit(): void {
     // Ignore cleanup errors
   }
   try {
+    disconnectJobWorker();
     stopAllJobs();
   } catch {
     // Ignore cleanup errors
@@ -933,7 +952,7 @@ function createMainWindow(initialHtml?: string): BrowserWindow {
       return;
     }
 
-    if (closePromptOpen || hasActiveJobs() || (process.platform !== "darwin" && isWebShareViewerEnabled())) {
+    if (closePromptOpen || hasBlockingInProcessTransfers() || (process.platform !== "darwin" && isWebShareViewerEnabled())) {
       event.preventDefault();
       void confirmCloseOrQuit(win);
       return;
@@ -1081,6 +1100,7 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv) || browserAccessArg(proce
       // The checks run in parallel off the main thread; caches are read only after they finish.
       await protectWindowsStartupPaths(app.isPackaged ? getDataDir() : null, process.env.APPDATA);
       loadAllCaches();
+      await initJobWorker();
       startCleanRecovery();
       startDeepCleanQueue();
       setPlaybackDiagnosticVersion(app.getVersion());
@@ -1155,10 +1175,12 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv) || browserAccessArg(proce
       setPlayerWindowHandlers({
         onPreloadEpisode: prefetchNextEpisode,
         onPlaybackLoaded: () => {
+          notifyPlaybackActiveChanged(true);
           startPlaybackPowerSaveBlocker();
           hideMainWindowForPlayback();
         },
         onPlaybackClosed: () => {
+          notifyPlaybackActiveChanged(hasActivePlayers());
           stopPlaybackPowerSaveBlocker();
           restoreMainWindowAfterPlayback();
           if (!isQuitting) runAfterLibraryRestore(scheduleContinueWatchingPrefetch);
@@ -1183,14 +1205,51 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv) || browserAccessArg(proce
           },
         },
       ));
-      startRemoteHostPicker(() => mainWindow);
+      if (isLabEnabled("remoteHost")) startRemoteHostPicker(() => mainWindow);
       const controller = sharingController;
       if (pendingAccessMode) void controller.setBrowserAccessMode(pendingAccessMode);
       else controller.refreshBrowserAccessMode?.();
       const sharingHost = { getSharing: () => getLocalSharing(controller), act: (action: HostAction) => runSharingAction(controller, action) };
       registerRemoteControlHost(sharingHost);
       // Fleet's agent only exists on Windows.
-      if (process.platform === "win32") void startLocalControl(sharingHost);
+      if (process.platform === "win32" && isLabEnabled("localControl")) void startLocalControl(sharingHost);
+      onLabsChanged((next, _prev, changed) => {
+        if (changed.includes("remoteHost")) {
+          if (next.remoteHost) {
+            startRemoteHostPicker(() => mainWindow);
+            syncRemoteControlLabState();
+          } else {
+            stopRemoteHostPicker();
+            suspendRemoteHost();
+            syncRemoteControlLabState();
+          }
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send("lumex:remoteHostState", getRemoteHostState());
+          }
+        }
+        if (changed.includes("cloudSync")) {
+          if (next.cloudSync) startCloudSync();
+          else stopCloudSync();
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send("lumex:cloud-state", { reload: false });
+          }
+        }
+        if (changed.includes("deepCleanTools") && next.deepCleanTools) {
+          startDeepCleanQueue();
+        }
+        if (changed.includes("localControl") && process.platform === "win32") {
+          if (next.localControl) void startLocalControl(sharingHost);
+          else stopLocalControl();
+        }
+        if (changed.includes("tizenTv") && !next.tizenTv) {
+          stopWebShare();
+          stopWebShareHostMdns();
+        }
+        if (changed.includes("diagnostics") && !next.diagnostics && stopPerformanceProfile) {
+          stopPerformanceProfile();
+          stopPerformanceProfile = undefined;
+        }
+      });
       const iconPath = resolveIconPath(false, process.platform === "darwin");
       if (iconPath) {
         app.setAboutPanelOptions({ iconPath });
@@ -1232,13 +1291,14 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv) || browserAccessArg(proce
       initAutoUpdater({
         getMainWindow: () => mainWindow,
         canInstall: async () => {
+          if (isExternalJobWorkerEnabled()) return true;
           if (hasActiveJobs()) return false;
           const jobs = await getMergedJobs();
           return !hasActiveJobs() && !Object.values(jobs).some((job) => !job.queueId &&
             (job.status === "running" || job.status === "queued" || job.status === "paused"));
         },
         beforeInstall: () => {
-          if (hasActiveJobs()) throw new Error("Wait for active transfers before installing an update.");
+          if (hasBlockingInProcessTransfers()) throw new Error("Wait for active transfers before installing an update.");
           isQuitting = true;
           cleanupBeforeQuit();
         },
@@ -1296,13 +1356,13 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv) || browserAccessArg(proce
   });
 
   app.on("window-all-closed", () => {
-    if (process.platform !== "darwin" && !isWebShareViewerEnabled() && !hasActiveJobs()) {
+    if (process.platform !== "darwin" && !isWebShareViewerEnabled() && !hasBlockingInProcessTransfers()) {
       app.quit();
     }
   });
 
   app.on("before-quit", (event) => {
-    if (!isQuitting && (closePromptOpen || hasActiveJobs() || isWebShareViewerEnabled())) {
+    if (!isQuitting && (closePromptOpen || hasBlockingInProcessTransfers() || isWebShareViewerEnabled())) {
       event.preventDefault();
       void confirmCloseOrQuit();
       return;

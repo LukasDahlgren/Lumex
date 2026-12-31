@@ -216,7 +216,7 @@ test("metadata reuses Railway and persists exact-version results without cloud m
     config.getResolvedBins = () => ({ ffprobe: "fixture-ffprobe", rclone: "fixture-rclone", mpv: null });
     config.findFfmpeg = () => "fixture-ffmpeg";
     Module._load = function (request, parent, isMain) {
-      if (parent?.filename === path.join(dist, "main/jobs.js") || parent?.filename === path.join(dist, "main/jobs-clean-recovery.js")) {
+      if (parent?.filename === path.join(dist, "main/jobs.js") || parent?.filename === path.join(dist, "main/job-engine.js") || parent?.filename === path.join(dist, "main/jobs-clean-recovery.js")) {
         if (request === "electron") return { Notification: { isSupported: () => false } };
         if (request === "./tray") return { resolveIconPath: () => null };
         if (request === "./media") return { ...media, findOriginalLanguage: async () => undefined };

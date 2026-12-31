@@ -20,6 +20,7 @@ import { renamePlayback } from "./cloud-sync";
 import { getTitleReviewPath } from "./config";
 import { followDeepCleanRename } from "./jobs";
 import { readJsonFile, writeJsonAtomic } from "./json-file";
+import { isLabEnabled, labDisabledError, onLabsChanged } from "./labs";
 import {
   createMediaAiClient,
   MediaAiError,
@@ -133,6 +134,7 @@ export interface TitleFixerDeps {
     relPath: string,
     choice: TitleReviewCandidate & { season?: number; episode?: number },
   ): Promise<void> | void;
+  isEnabled?: () => boolean;
 }
 
 // ---------- helpers ----------
@@ -546,6 +548,9 @@ export class TitleFixer {
   }
 
   async scan(relPaths?: string | readonly string[]): Promise<void> {
+    if (this.deps.isEnabled && !this.deps.isEnabled()) {
+      throw new Error(labDisabledError("localAi"));
+    }
     if (this.scanState.running) throw new Error("A title scan is already running.");
     const all = this.deps.files();
     const explicit = relPaths !== undefined;
@@ -1155,6 +1160,12 @@ export function getTitleFixer(): TitleFixer {
       client: createMediaAiClient,
       tmdb: defaultTitleTmdbApi,
       applyOverride: applyTitleOverride,
+      isEnabled: () => isLabEnabled("localAi"),
+    });
+    onLabsChanged((next, _prev, changed) => {
+      if (changed.includes("localAi") && !next.localAi) {
+        fixerInstance?.cancel();
+      }
     });
   }
   return fixerInstance;

@@ -122,6 +122,13 @@ function initSharingPage(host) {
   const pairedGroup = $("sharingPairedGroup");
   const pairedEl = $("webShareDevices");
   const rows = new Map();
+
+  // Labs gates. TV app providers (e.g. Apple TV, Android TV) can be added alongside "tizenTv".
+  const TV_APP_LAB_KEYS = ["tizenTv"];
+  const isLabOn = (key) => (window.LumexLabs ? window.LumexLabs.isEnabled(key) : true);
+  const isPublicGatewayEnabled = () => isLabOn("publicGateway");
+  const isTvAppEnabled = () => (window.LumexLabs ? TV_APP_LAB_KEYS.some((k) => window.LumexLabs.isEnabled(k)) : true);
+  const isRemoteHostEnabled = () => isLabOn("remoteHost");
   let webDevices = [];
   let onlineWebKeys = new Set();
   let shown = false;
@@ -341,7 +348,7 @@ function initSharingPage(host) {
     const summary = $("sharingSummary");
     if (!summary) return;
     const viewer = Boolean(mgmtState?.viewerEnabled || activity?.browser?.enabled);
-    const web = Boolean(activity?.webRunning ?? webRunning);
+    const web = isTvAppEnabled() && Boolean(activity?.webRunning ?? webRunning);
     const tv = Boolean(activity?.dlnaRunning ?? (dlnaState?.status === "running"));
     const active = [];
     if (viewer) active.push("Browser access");
@@ -653,7 +660,7 @@ function initSharingPage(host) {
 
     const urlRow = $("webSharePublicUrlRow");
     const urlText = $("webSharePublicUrl");
-    const publicUrl = browser?.publicUrl || "";
+    const publicUrl = isPublicGatewayEnabled() ? (browser?.publicUrl || "") : "";
     if (urlRow) urlRow.hidden = !publicUrl;
     if (urlText && publicUrl) urlText.textContent = publicUrl;
 
@@ -841,19 +848,28 @@ function initSharingPage(host) {
       errEl.textContent = gw.error && gw.message ? gw.message : mgmtActionError;
     }
 
+    const publicGatewayOn = isPublicGatewayEnabled();
+    const accessBlock = $("webShareAccessBlock");
+    if (accessBlock) accessBlock.hidden = !publicGatewayOn;
     const access = $("webShareAccessMode");
     if (access) {
-      access.disabled = mgmtBusy || !gw.reachable || !gw.accessMode;
+      access.disabled = !publicGatewayOn || mgmtBusy || !gw.reachable || !gw.accessMode;
       // Never change the select while its menu may be open.
       if (document.activeElement !== access || access.disabled) access.value = gw.accessMode || "";
-      access.querySelector('option[value="public"]').disabled = !gw.passwordConfigured;
-      $("webShareAccessHint").textContent = !gw.reachable
-        ? "Connect the gateway to see or change this."
-        : !gw.accessMode
-          ? "This gateway can't limit access yet, so anyone on the internet can reach the sign-in page. Update it to change this."
-          : gw.accessMode === "public"
-            ? "Anyone on the internet can reach the sign-in page. The viewer password lets them in."
-            : "Only devices on your Tailscale network can connect, and they still sign in with the viewer password.";
+      const publicOpt = access.querySelector('option[value="public"]');
+      if (publicOpt) publicOpt.disabled = !publicGatewayOn || !gw.passwordConfigured;
+      const accessHint = $("webShareAccessHint");
+      if (accessHint) {
+        accessHint.textContent = !publicGatewayOn
+          ? "Enable Public Web Share Gateway in Settings → Labs to allow internet access."
+          : !gw.reachable
+            ? "Connect the gateway to see or change this."
+            : !gw.accessMode
+              ? "This gateway can't limit access yet, so anyone on the internet can reach the sign-in page. Update it to change this."
+              : gw.accessMode === "public"
+                ? "Anyone on the internet can reach the sign-in page. The viewer password lets them in."
+                : "Only devices on your Tailscale network can connect, and they still sign in with the viewer password.";
+      }
     }
 
     const pwExpand = $("webSharePasswordExpandBtn");
@@ -1130,6 +1146,7 @@ function initSharingPage(host) {
 
   if (hasMgmtApi) {
     $("webSharePublicCopyBtn")?.addEventListener("click", async () => {
+      if (!isPublicGatewayEnabled()) return;
       const url = lastBrowserActivity?.publicUrl;
       if (!url) return;
       try {
@@ -1173,6 +1190,10 @@ function initSharingPage(host) {
     $("webShareAccessMode")?.addEventListener("change", async () => {
       const mode = $("webShareAccessMode").value;
       if (mgmtBusy || !mode || mode === mgmtState?.gateway?.accessMode) return;
+      if (mode === "public" && !isPublicGatewayEnabled()) {
+        $("webShareAccessMode").value = mgmtState?.gateway?.accessMode || "";
+        return;
+      }
       mgmtBusy = true;
       mgmtActionError = "";
       renderMgmtState(mgmtState);
@@ -1343,8 +1364,12 @@ function initSharingPage(host) {
     $("remoteControlToggleBtn").disabled = !available && !allowed;
     setText("remoteControlError", error || status.problem || (available ? "" : "Set up cloud sync on both computers to use this."));
   };
-  const refreshRemoteControl = () => lumex.getRemoteControl?.().then((status) => renderRemoteControl(status)).catch(() => {});
+  const refreshRemoteControl = () => {
+    if (!isRemoteHostEnabled()) return Promise.resolve();
+    return lumex.getRemoteControl?.().then((status) => renderRemoteControl(status)).catch(() => {});
+  };
   $("remoteControlToggleBtn")?.addEventListener("click", async () => {
+    if (!isRemoteHostEnabled()) return;
     $("remoteControlToggleBtn").disabled = true;
     try {
       renderRemoteControl(await lumex.setRemoteControlAllowed(!remoteControl?.allowed));
@@ -1375,7 +1400,7 @@ function initSharingPage(host) {
   const syncNavIndicator = () => {
     const viewerOn = Boolean(mgmtState?.viewerEnabled);
     const dlnaOn = dlnaState?.status === "running";
-    const anyOn = viewerOn || dlnaOn || webRunning;
+    const anyOn = viewerOn || dlnaOn || (isTvAppEnabled() && webRunning);
     const pending = dlnaOn && Array.isArray(dlnaState?.pendingDevices) ? dlnaState.pendingDevices.length : 0;
     const live = $("sharingNavLive");
     if (live) live.hidden = !anyOn || pending > 0;
@@ -1412,21 +1437,67 @@ function initSharingPage(host) {
     syncNavIndicator();
   }).catch(() => {});
   const applyWebState = (state) => {
+    if (!isTvAppEnabled()) {
+      webRunning = false;
+      webError = "";
+      webDevices = [];
+      renderPaired();
+      if (lastActivity) renderActivity(lastActivity);
+      return;
+    }
     webRunning = Boolean(state?.running);
     webError = state?.error || "";
     webDevices = Array.isArray(state?.devices) ? state.devices : [];
     renderPaired();
     if (lastActivity) renderActivity(lastActivity);
   };
+  const syncLabsVisibility = () => {
+    const tvOn = isTvAppEnabled();
+    const publicGwOn = isPublicGatewayEnabled();
+    const remoteOn = isRemoteHostEnabled();
+    setHidden("sharingLocalSection", !tvOn);
+    setHidden("webShareCard", !tvOn);
+    setHidden("webShareAccessBlock", !publicGwOn);
+    setHidden("remoteControlCard", !remoteOn);
+    if (!publicGwOn) setHidden("webSharePublicUrlRow", true);
+    if (!tvOn) {
+      webRunning = false;
+      webError = "";
+      webDevices = [];
+    }
+    if (mgmtState) renderMgmtState(mgmtState);
+    if (lastBrowserActivity) renderBrowserStats(lastBrowserActivity, mgmtState);
+    if (lastActivity) renderSummary(lastActivity);
+    syncNavIndicator();
+  };
+  syncLabsVisibility();
   lumex.onWebShareState?.((state) => {
+    if (!isTvAppEnabled()) return;
     applyWebState(state);
     syncNavIndicator();
     if (shown) void poll();
   });
-  lumex.getWebShareState?.().then((state) => {
-    applyWebState(state);
-    syncNavIndicator();
-  }).catch(() => {});
+  if (isTvAppEnabled()) {
+    lumex.getWebShareState?.().then((state) => {
+      applyWebState(state);
+      syncNavIndicator();
+    }).catch(() => {});
+  }
+  window.LumexLabs?.onChange?.((_features, _state, changed) => {
+    syncLabsVisibility();
+    if (Array.isArray(changed) && changed.some((k) => TV_APP_LAB_KEYS.includes(k)) && isTvAppEnabled()) {
+      lumex.getWebShareState?.().then((state) => {
+        applyWebState(state);
+        syncNavIndicator();
+      }).catch(() => {});
+    }
+    if (Array.isArray(changed) && changed.includes("publicGateway") && hasMgmtApi) {
+      void refreshMgmt();
+    }
+    if (Array.isArray(changed) && changed.includes("remoteHost") && isRemoteHostEnabled()) {
+      void refreshRemoteControl();
+    }
+  });
   document.addEventListener("visibilitychange", syncTimer);
 
   return {

@@ -3,6 +3,7 @@
  * the local track AI service, which gets only the subtitle stream and the movie's length, never a name or path.
  */
 import path from "node:path";
+import { isLabEnabled } from "./labs";
 import { MediaAiError, type LanguageGuess, type MediaAiClient } from "./media-ai-client";
 import { MAX_SIDECAR_SUBTITLE_BYTES } from "./sidecar-subtitles";
 import { reviewLines, srtLines } from "./track-detect";
@@ -82,6 +83,7 @@ export async function proofreadSrtWithLlm(
   client: Pick<MediaAiClient, "proofreadSrt">,
   signal?: AbortSignal,
 ): Promise<string> {
+  if (!isLabEnabled("deepCleanTools")) return srt;
   const cues = parseSanitizedSrt(srt);
   if (!cues.length) return srt;
   const updated = new Map<number, string>();

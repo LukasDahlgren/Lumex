@@ -33,13 +33,13 @@ export function parseMovieCopyKinds(value: unknown): MovieCopyKind[] {
 }
 
 /** A movie without its extension: cleaning can turn an .mp4 into an .mkv, and its copies stay valid. */
-function movieKey(relPath: string): string {
+export function movieCopyKey(relPath: string): string {
   const { dir, name } = path.posix.parse(relPath);
   return dir ? `${dir}/${name}` : name;
 }
 
 export function sameMovieKey(a: string, b: string): boolean {
-  return movieKey(a) === movieKey(b);
+  return movieCopyKey(a) === movieCopyKey(b);
 }
 
 export function movieCopyPath(moviePath: string, kind: MovieCopyKind): string {
@@ -47,14 +47,14 @@ export function movieCopyPath(moviePath: string, kind: MovieCopyKind): string {
   return `${dir ? `${dir}/` : ""}.lumex-copy-${kind}-${name}.mp4`;
 }
 
-function parseCopyPath(relPath: string): { key: string; kind: MovieCopyKind } | null {
+export function parseMovieCopyPath(relPath: string): { key: string; kind: MovieCopyKind } | null {
   const { dir, base } = path.posix.parse(relPath);
   const match = COPY_FILE.exec(base);
   return match ? { key: dir ? `${dir}/${match[2]}` : match[2], kind: match[1] as MovieCopyKind } : null;
 }
 
 export function isMovieCopyPath(relPath: string): boolean {
-  return parseCopyPath(relPath) !== null;
+  return parseMovieCopyPath(relPath) !== null;
 }
 
 let copies: Map<string, StoredMovieCopy[]> | undefined;
@@ -62,7 +62,7 @@ let copies: Map<string, StoredMovieCopy[]> | undefined;
 function index(list: Iterable<CopyFile>): Map<string, StoredMovieCopy[]> {
   const out = new Map<string, StoredMovieCopy[]>();
   for (const { path: copyPath, size, modTime } of list) {
-    const parsed = typeof copyPath === "string" ? parseCopyPath(copyPath) : null;
+    const parsed = typeof copyPath === "string" ? parseMovieCopyPath(copyPath) : null;
     if (!parsed || !Number.isSafeInteger(size) || size <= 0) continue;
     const others = (out.get(parsed.key) ?? []).filter((copy) => copy.kind !== parsed.kind);
     out.set(parsed.key, [...others, { kind: parsed.kind, path: copyPath, size, modTime: String(modTime ?? "") }]);
@@ -88,7 +88,7 @@ export function setMovieCopies(list: Iterable<CopyFile>): void {
 
 /** A movie's finished copies, smallest kind first. */
 export function getMovieCopies(moviePath: string): StoredMovieCopy[] {
-  const found = all().get(movieKey(moviePath)) ?? [];
+  const found = all().get(movieCopyKey(moviePath)) ?? [];
   return MOVIE_COPY_KINDS.flatMap((kind) => found.filter((copy) => copy.kind === kind));
 }
 

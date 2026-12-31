@@ -138,9 +138,12 @@ export function getDataDir(): string {
   }
 
   const electronApp = getElectronApp();
+  const envDataDir = !electronApp?.isPackaged ? (process.env.LUMEX_DATA_DIR || "").trim() : "";
   let dir: string;
 
-  if (electronApp?.isPackaged && electronApp.getPath) {
+  if (envDataDir) {
+    dir = path.resolve(envDataDir);
+  } else if (electronApp?.isPackaged && electronApp.getPath) {
     dir = electronApp.getPath("userData");
   } else if (process.env.NODE_TEST_CONTEXT) {
     // Under `node --test`: never read or write this checkout's development data.
@@ -227,6 +230,10 @@ export function getMovieCopiesPath(): string {
 
 export function getMediaAiSettingsPath(): string {
   return path.join(getDataDir(), "media-ai-settings.json");
+}
+
+export function getLabsSettingsPath(): string {
+  return path.join(getDataDir(), "labs-settings.json");
 }
 
 export function getTrackReviewPath(): string {

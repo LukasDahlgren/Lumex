@@ -1,9 +1,11 @@
 import { spawn } from "node:child_process";
 import { diagnosticLog } from "./diagnostic-log";
+import { isLabEnabled } from "./labs";
 import { startProfileSampler, type ProbeReading, type ProcessReading, type ProfileProbe, type ProfileSnapshot } from "./profile-sampler";
 import { windowsPowerShell } from "./windows-tools";
 
 export function windowsProfileEnabled(platform = process.platform, args = process.argv): boolean {
+  if (!isLabEnabled("diagnostics")) return false;
   return platform === "win32" && args.includes("--profile-windows");
 }
 

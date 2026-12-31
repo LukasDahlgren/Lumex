@@ -1,10 +1,12 @@
 import { execFile } from "node:child_process";
 import { diagnosticLog } from "./diagnostic-log";
+import { isLabEnabled } from "./labs";
 import { parsePsBatchOutput } from "./mac-worker-limits";
 import { startProfileSampler, type ProcessReading, type ProfileSnapshot } from "./profile-sampler";
 import { createSanitizedEnv } from "./sandbox";
 
 export function macProfileEnabled(platform = process.platform, args = process.argv): boolean {
+  if (!isLabEnabled("diagnostics")) return false;
   return platform === "darwin" && args.includes("--profile-mac");
 }
 

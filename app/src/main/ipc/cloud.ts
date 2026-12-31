@@ -1,4 +1,4 @@
-import type { Preferences } from "../../shared/types";
+import type { FolderKind, Preferences } from "../../shared/types";
 import {
   getHistory,
   getPreferences,
@@ -10,7 +10,9 @@ import {
   syncNow,
 } from "../cloud-sync";
 import { buildFolderRemotePaths, createFolder, deleteFolder, getFolders, renameFolder, restoreFolder, setFolderMembership } from "../folders";
+import { getFranchiseDetector } from "../franchise-detector";
 import { triggerJobQueue } from "../jobs";
+import { isLabEnabled } from "../labs";
 import { getLibrarySnapshot, getLocalLibraryEntry } from "../store";
 import { getWatchlistCount } from "../watchlist-store";
 import { errorMessage, sanitizeRelPath, type IpcContext } from "./shared";
@@ -24,7 +26,11 @@ export function registerCloudIpcHandlers(ctx: IpcContext): void {
     return next;
   });
   handleTrusted("lumex:getCloudState", () => {
-    const folders = getFolders();
+    const detector = getFranchiseDetector();
+    const folders = detector.enrichFolders(getFolders());
+    void detector.classifyLegacyFolders(folders).then((changed) => {
+      if (changed) ctx.getMainWindow()?.webContents.send("lumex:cloud-state", { reload: false });
+    }).catch(() => {});
     return {
       preferences: getPreferences(),
       folders,
@@ -53,12 +59,12 @@ export function registerCloudIpcHandlers(ctx: IpcContext): void {
       return { ok: true, progress: resetMovieProgress(clean) };
     } catch (err) { return { ok: false, error: errorMessage(err) }; }
   });
-  handleTrusted("lumex:syncNow", () => syncNow());
+  handleTrusted("lumex:syncNow", () => (isLabEnabled("cloudSync") ? syncNow() : Promise.resolve()));
 
   const folderAction = (action: () => string | void) => {
     try {
       const id = action();
-      const folders = getFolders();
+      const folders = getFranchiseDetector().enrichFolders(getFolders());
       return { ok: true, id, folders, folderRemotePaths: buildFolderRemotePaths(folders) };
     }
     catch (err) { return { ok: false, error: errorMessage(err) }; }
@@ -66,13 +72,14 @@ export function registerCloudIpcHandlers(ctx: IpcContext): void {
   handleTrusted("lumex:createFolder", (_event, name: string) => folderAction(() => createFolder(name)));
   handleTrusted("lumex:renameFolder", (_event, id: string, name: string) => folderAction(() => renameFolder(id, name)));
   handleTrusted("lumex:deleteFolder", (_event, id: string) => folderAction(() => deleteFolder(id)));
-  handleTrusted("lumex:restoreFolder", (_event, name: string, paths: unknown) => folderAction(() => {
+  handleTrusted("lumex:restoreFolder", (_event, name: string, paths: unknown, kind?: unknown) => folderAction(() => {
     if (!Array.isArray(paths) || paths.length > 10_000) throw new Error("Invalid folder members");
     const library = new Set(getLibrarySnapshot().files.map((file) => file.Path));
     // Movies deleted while the folder was gone are left out; everything else returns.
     const members = paths.map((p) => (typeof p === "string" ? sanitizeRelPath(p) : null))
       .filter((p): p is string => Boolean(p) && (library.has(p as string) || Boolean(getLocalLibraryEntry(p as string))));
-    return restoreFolder(name, members);
+    const cleanKind: FolderKind | undefined = kind === "franchise" ? "franchise" : undefined;
+    return restoreFolder(name, members, cleanKind);
   }));
   handleTrusted("lumex:setFolderMembership", (_event, id: string, moviePath: string, included: boolean) => folderAction(() => {
     const clean = sanitizeRelPath(moviePath);

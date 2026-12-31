@@ -38,7 +38,8 @@ function loadIsolatedModule(filePath, mocks) {
         if (relFromBase in mocks) return mocks[relFromBase];
         const jsFile = resolved.endsWith(".js") ? resolved : `${resolved}.js`;
         // Keep extracted siblings such as jobs-clean-recovery on the fixture's config, remote and store.
-        if ((jsFile.startsWith(moduleBase + path.sep) || jsFile.startsWith(moduleBase + "-")) && fs.existsSync(jsFile)) {
+        const isJobSibling = path.basename(moduleBase) === "job-engine" && path.basename(jsFile).startsWith("jobs-");
+        if ((jsFile.startsWith(moduleBase + path.sep) || jsFile.startsWith(moduleBase + "-") || isJobSibling) && fs.existsSync(jsFile)) {
           return loadOne(jsFile);
         }
       }
@@ -92,7 +93,7 @@ test("transfer job rclone RC requires Basic auth (401 unauthenticated, fetchRcSt
   const configMod = require(path.join(dist, "main/config.js"));
   const rcloneMod = require(path.join(dist, "main/rclone.js"));
 
-  const jobsMod = loadIsolatedModule(path.join(dist, "main/jobs.js"), {
+  const jobsMod = loadIsolatedModule(path.join(dist, "main/job-engine.js"), {
     electron: { Notification: { isSupported: () => false } },
     "./tray": { resolveIconPath: () => null },
     "./track-service": trackServiceMock(path.join(tmp, "tracks")),
@@ -426,7 +427,7 @@ test("rclone child process env strips LUMEX_SYNC_TOKEN, TMDB_API_KEY, and LUMEX_
 
   // 4. jobs.ts runCopyUrlJob (checks --rc-no-auth removal + RC auth env + secret scrubbing)
   const copyUrlCalls = [];
-  const jobsForUrl = loadIsolatedModule(path.join(dist, "main/jobs.js"), {
+  const jobsForUrl = loadIsolatedModule(path.join(dist, "main/job-engine.js"), {
     electron: { Notification: { isSupported: () => false } },
     "./tray": { resolveIconPath: () => null },
     "./track-service": trackServiceMock(path.join(os.tmpdir(), "lumex-unused-tracks")),
@@ -542,7 +543,7 @@ test("local upload TOCTOU: swapping file on disk after FD open uploads original 
       },
     };
 
-    const jobsMod = loadIsolatedModule(path.join(dist, "main/jobs.js"), {
+    const jobsMod = loadIsolatedModule(path.join(dist, "main/job-engine.js"), {
       "node:fs": wrappedFs,
       electron: { Notification: { isSupported: () => false } },
       "./tray": { resolveIconPath: () => null },
@@ -684,7 +685,7 @@ test("Native ingest and on-demand Deep Clean publish verified output on an encry
   let urlBytes;
   let urlFilename = "From URL.mkv";
   let onStageVerified;
-  const jobs = loadIsolatedModule(path.join(dist, "main/jobs.js"), {
+  const jobs = loadIsolatedModule(path.join(dist, "main/job-engine.js"), {
     electron: { Notification: { isSupported: () => false } },
     "./tray": { resolveIconPath: () => null },
     "./track-service": trackServiceMock(path.join(root, "tracks")),

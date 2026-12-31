@@ -5,6 +5,7 @@ import type {
   DlnaSettings,
   DlnaStartOptions,
   WebShareManagementActionResult,
+  WebShareManagementErrorCode,
   WebShareManagementState,
 } from "../../shared/types";
 import type { SharingLimit } from "../../shared/sharing-panel";
@@ -18,11 +19,16 @@ import {
   updateDlnaSettings,
 } from "../dlna";
 import {
+  TV_APP_PROVIDER_LABS,
+  isAnyTvAppProviderEnabled,
   newWebSharePairingCode,
   revokeWebShareDevice,
   setWebShareStateListener,
   stopWebShare,
+  stoppedTvAppState,
+  tvAppDisabledError,
 } from "../web-share";
+import { isLabEnabled, labDisabledError, type LabsFeatureKey } from "../labs";
 import { getCloudflareTokenFile, getConfiguredCustomDomain, isWebShareViewerEnabled, setWebShareViewerEnabled, stopWebShareViewerPlayback, getWebShareHostState, initWebShareTrust, startWebShareHost, withActiveMdnsUrl } from "../web-share-host";
 import { getWebShareManagementClient, type WebShareManagementClient } from "../web-share-management";
 import { syncBrowserAccessAddress, type AddressSyncResult } from "../web-share-access";
@@ -38,6 +44,7 @@ export interface SharingIpcDependencies {
   setViewerEnabled?: (enabled: boolean) => Promise<void>;
   onBrowserShareChanged?: (enabled: boolean) => void;
   syncAddress?: (mode: BrowserAccessMode, host: string | undefined) => Promise<AddressSyncResult>;
+  isLabEnabled?: (key: LabsFeatureKey) => boolean;
 }
 
 export interface SharingController {
@@ -80,6 +87,10 @@ export function registerSharingIpcHandlers(
   const { handleTrusted, getMainWindow, syncSharingPowerSaveBlocker, choosePlaybackStart } = ctx;
   const isViewerEnabled = deps.isViewerEnabled ?? isWebShareViewerEnabled;
   const setViewerEnabled = deps.setViewerEnabled ?? setWebShareViewerEnabled;
+  const checkLab = deps.isLabEnabled ?? isLabEnabled;
+  const isTvAppEnabled = (): boolean => (deps.isLabEnabled
+    ? Object.values(TV_APP_PROVIDER_LABS).some((key) => deps.isLabEnabled!(key))
+    : isAnyTvAppProviderEnabled());
   const notifyBrowserShareChanged = () => {
     const enabled = isViewerEnabled();
     deps.onBrowserShareChanged?.(enabled);
@@ -107,7 +118,20 @@ export function registerSharingIpcHandlers(
   let accessRefreshInFlight: Promise<void> | null = null;
   const ACCESS_MODE_CACHE_MS = 5_000;
 
-  const rememberAccessMode = (state: WebShareManagementState): WebShareManagementState => {
+  const sanitizePublicGatewayState = (state: WebShareManagementState): WebShareManagementState => {
+    if (checkLab("publicGateway")) return state;
+    const { host: _host, accessMode, ...restGateway } = state.gateway;
+    return {
+      ...state,
+      gateway: {
+        ...restGateway,
+        ...(accessMode === "tailscale" || accessMode === "public" ? { accessMode: "tailscale" as const } : {}),
+      },
+    };
+  };
+
+  const rememberAccessMode = (rawState: WebShareManagementState): WebShareManagementState => {
+    const state = sanitizePublicGatewayState(rawState);
     lastAccessCheckAt = Date.now();
     lastAccessMode = state.gateway.reachable && (state.gateway.accessMode === "tailscale" || state.gateway.accessMode === "public")
       ? state.gateway.accessMode
@@ -137,7 +161,7 @@ export function registerSharingIpcHandlers(
     tokenFile: getCloudflareTokenFile(),
   }));
   const pointAddress = async ({ gateway }: WebShareManagementState): Promise<AddressSyncResult | null> => {
-    if (!gateway.accessMode) return null;
+    if (!gateway.accessMode || !checkLab("publicGateway")) return null;
     const result = await syncAddress(gateway.accessMode, gateway.host);
     diagnosticLog("app", `[BrowserShare] Web address for ${gateway.accessMode}: ${result.status}${"reason" in result ? ` (${result.reason})` : ""}`);
     return result;
@@ -152,6 +176,10 @@ export function registerSharingIpcHandlers(
   };
 
   const setBrowserAccessMode = (mode: BrowserAccessMode): Promise<WebShareManagementActionResult> => inAccessQueue(async () => {
+    if (mode === "public" && !checkLab("publicGateway")) {
+      const msg = labDisabledError("publicGateway");
+      return { ok: false, error: msg as WebShareManagementErrorCode, message: msg };
+    }
     const client = managementClient();
     if (!client) return { ok: false, error: "unavailable", message: "Web Share management client is unavailable." };
     const result = await client.setAccessMode(mode);
@@ -198,21 +226,34 @@ export function registerSharingIpcHandlers(
   const publishWebShareState = (state: WebShareState) => {
     syncSharingPowerSaveBlocker();
     const win = getMainWindow();
-    if (win && !win.isDestroyed()) win.webContents.send(WEB_SHARE_IPC.stateEvent, state);
+    if (win && !win.isDestroyed()) {
+      win.webContents.send(WEB_SHARE_IPC.stateEvent, isTvAppEnabled() ? state : stoppedTvAppState());
+    }
   };
   initWebShareTrust();
   setWebShareStateListener((state) => publishWebShareState(withActiveMdnsUrl(state)));
 
-  handleTrusted(WEB_SHARE_IPC.getState, () => getWebShareHostState());
+  handleTrusted(WEB_SHARE_IPC.getState, () => (isTvAppEnabled() ? getWebShareHostState() : stoppedTvAppState()));
   handleTrusted(WEB_SHARE_IPC.setRunning, async (_event, running: unknown) => {
+    if (!isTvAppEnabled()) {
+      if (running === true) return stoppedTvAppState(tvAppDisabledError());
+      if (running === false) {
+        await stopWebShare();
+        return stoppedTvAppState();
+      }
+      return stoppedTvAppState();
+    }
     if (running === true) return startWebShareHost(publishWebShareState);
     if (running === false) return stopWebShare();
     return getWebShareHostState();
   });
-  handleTrusted(WEB_SHARE_IPC.newPairingCode, () => withActiveMdnsUrl(newWebSharePairingCode()));
-  handleTrusted(WEB_SHARE_IPC.revokeDevice, (_event, deviceId: unknown) =>
-    typeof deviceId === "string" ? withActiveMdnsUrl(revokeWebShareDevice(deviceId)) : getWebShareHostState(),
+  handleTrusted(WEB_SHARE_IPC.newPairingCode, () =>
+    isTvAppEnabled() ? withActiveMdnsUrl(newWebSharePairingCode()) : stoppedTvAppState(tvAppDisabledError()),
   );
+  handleTrusted(WEB_SHARE_IPC.revokeDevice, (_event, deviceId: unknown) => {
+    if (!isTvAppEnabled()) return stoppedTvAppState(tvAppDisabledError());
+    return typeof deviceId === "string" ? withActiveMdnsUrl(revokeWebShareDevice(deviceId)) : getWebShareHostState();
+  });
 
   const setBrowserShareEnabled = async (enabled: boolean): Promise<WebShareManagementActionResult> => {
     try {
@@ -350,12 +391,23 @@ export function registerSharingIpcHandlers(
 
   handleTrusted("lumex:getWebShareHostCache", () => getHostCacheStatus());
   handleTrusted("lumex:setWebShareHostCache", (_event, sizeGb: unknown) => setHostCacheSize(sizeGb));
-  handleTrusted("lumex:getRemoteControl", () => getRemoteControlStatus());
+  handleTrusted("lumex:getRemoteControl", () => {
+    if (!checkLab("remoteHost")) {
+      return { available: false, allowed: false, problem: labDisabledError("remoteHost") };
+    }
+    return getRemoteControlStatus();
+  });
   handleTrusted("lumex:getRemoteSharing", async () => {
+    if (!checkLab("remoteHost")) return [];
     await refreshRemoteHosts();
     return getRemoteHosts();
   });
-  handleTrusted("lumex:setRemoteControlAllowed", (_event, allowed: unknown) => setRemoteControlAllowed(allowed));
+  handleTrusted("lumex:setRemoteControlAllowed", (_event, allowed: unknown) => {
+    if (!checkLab("remoteHost")) {
+      return { available: false, allowed: false, problem: labDisabledError("remoteHost") };
+    }
+    return setRemoteControlAllowed(allowed);
+  });
   handleTrusted("lumex:getSharingActivity", () => getSharingActivity());
   handleTrusted("lumex:getDlnaSettings", () => getDlnaSettings());
   handleTrusted("lumex:updateDlnaSettings", (_event, patch: Partial<DlnaSettings>) =>
@@ -374,8 +426,14 @@ export function registerSharingIpcHandlers(
       pendingEndAll = true;
       return flushPendingEnd(managementClient());
     },
-    setTvAccessRunning: async (running) =>
-      withActiveMdnsUrl(running ? await startWebShareHost(publishWebShareState) : await stopWebShare()),
+    setTvAccessRunning: async (running) => {
+      if (!isTvAppEnabled()) {
+        if (running) return stoppedTvAppState(tvAppDisabledError());
+        await stopWebShare();
+        return stoppedTvAppState();
+      }
+      return withActiveMdnsUrl(running ? await startWebShareHost(publishWebShareState) : await stopWebShare());
+    },
     setDlnaRunning: (running) => {
       if (running) startDlnaServer(undefined, publishDlnaState);
       else stopDlnaServer(publishDlnaState);

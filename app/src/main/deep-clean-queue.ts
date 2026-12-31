@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { writeJsonAtomic } from "./json-file";
+import { isLabEnabled, labDisabledError, onLabsChanged } from "./labs";
 import type { MovieCopyKind } from "../shared/types";
 import { isMovieCopyKind } from "./movie-copies";
 
@@ -56,6 +57,8 @@ export interface DeepCleanQueueOptions {
   canStart?: () => boolean;
   /** Skip movies that no longer need cleaning. */
   isAlreadyDone?: (relPath: string, copy?: MovieCopyKind) => boolean;
+  /** Optional gate for whether Deep Clean entries (non-copy) may run. Defaults to `isLabEnabled("deepCleanTools")`. */
+  isDeepCleanEnabled?: () => boolean;
   onChange?: () => void;
 }
 
@@ -125,12 +128,28 @@ export class DeepCleanQueue {
   /** Cancels requested while the run was still being created. */
   private readonly earlyCancels = new Set<string>();
   private timer: ReturnType<typeof setTimeout> | undefined;
+  private unsubscribeLabs: (() => void) | undefined;
   private settled: Promise<void> = Promise.resolve();
   /** Staging objects left behind by a previous process. */
   readonly orphanStages: Array<{ path: string; stage: string }> = [];
 
   constructor(private readonly options: DeepCleanQueueOptions) {
     this.load();
+    if (!this.options.isDeepCleanEnabled) {
+      this.unsubscribeLabs = onLabsChanged((next, prev) => {
+        if (!prev.deepCleanTools && next.deepCleanTools && !this.closing) {
+          this.pump();
+        }
+      });
+    }
+  }
+
+  private isDeepCleanAllowed(): boolean {
+    try {
+      return this.options.isDeepCleanEnabled ? this.options.isDeepCleanEnabled() : isLabEnabled("deepCleanTools");
+    } catch {
+      return false;
+    }
   }
 
   private load(): void {
@@ -199,6 +218,9 @@ export class DeepCleanQueue {
   }
 
   enqueue(relPath: string, copy?: MovieCopyKind): { ok: boolean; entry?: DeepCleanEntry; error?: string } {
+    if (!copy && !this.isDeepCleanAllowed()) {
+      return { ok: false, error: labDisabledError("deepCleanTools") };
+    }
     const cleanPath = String(relPath || "").replace(/\\/g, "/").replace(/^\/+/, "");
     if (!cleanPath || cleanPath.includes("\0") || cleanPath.split("/").includes("..")) return { ok: false, error: "Invalid movie path." };
     const existing = this.find(cleanPath, copy);
@@ -331,6 +353,8 @@ export class DeepCleanQueue {
   /** Stop launching work. A run that ends after this stays queued for the next launch. */
   shutdown(): void {
     this.closing = true;
+    this.unsubscribeLabs?.();
+    this.unsubscribeLabs = undefined;
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
     this.save();
@@ -349,13 +373,17 @@ export class DeepCleanQueue {
 
   pump(): void {
     if (this.closing || this.current || this.starting) return;
+    const deepCleanEnabled = this.isDeepCleanAllowed();
     // Entries that were finished elsewhere (e.g. deep cleaned through the movie dialog) are dropped.
-    const dropped = this.entries.filter((entry) => entry.state === "queued" && this.options.isAlreadyDone?.(entry.path, entry.copy));
+    // When Deep Clean is disabled, keep queued Deep Clean entries untouched on disk.
+    const dropped = this.entries.filter(
+      (entry) => entry.state === "queued" && (Boolean(entry.copy) || deepCleanEnabled) && this.options.isAlreadyDone?.(entry.path, entry.copy),
+    );
     if (dropped.length) {
       this.entries = this.entries.filter((entry) => !dropped.includes(entry));
       this.changed();
     }
-    const next = this.entries.find((entry) => entry.state === "queued");
+    const next = this.entries.find((entry) => entry.state === "queued" && (Boolean(entry.copy) || deepCleanEnabled));
     if (!next) return;
     if (this.blocked()) { this.scheduleRecheck(); return; }
     this.starting = true;

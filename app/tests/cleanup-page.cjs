@@ -27,6 +27,7 @@ function handlers() {
     "../folders": { getFolders: () => ({}) },
     "../franchise-detector": { getFranchiseDetector: () => assert.fail("not used here") },
     "../diagnostic-log": { diagnosticLog() {} },
+    "../labs": { isLabEnabled: () => true, labDisabledError: (k) => `${k} disabled` },
     "./shared": { errorMessage: (error) => error.message, sanitizeRelPath: (raw) => typeof raw === "string" && raw && !raw.split(/[\\/]/).includes("..") ? raw : null },
   };
   const mod = new Module(filename, module);

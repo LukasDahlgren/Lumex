@@ -96,6 +96,19 @@ Click **Add** (or press `N`) to choose how a video enters your library. All clou
 - Share videos to a smart TV over a hardened, approval-gated DLNA proxy on your local network. Text subtitles (embedded or a `.srt` next to the movie) reach the TV as SRT, and Blu-ray/DVD image subtitles (PGS, VobSub) are burned into the picture when the TV has no text subtitle to show (on by default; turn it off in TV Sharing settings).
 - Optionally sync your cloud library index, watch history, playback position, and virtual folders across computers using a self-hosted sync server (not required for streaming—single-device playback works without any server). [Cross-device sync](docs/setup/cloud-sync.md).
 
+## Settings → Labs (optional power-user modules)
+
+Core encrypted cloud and local playback, sandboxing, lossless container cleaning, and basic LAN TV/Web Sharing work out of the box on any Windows or macOS machine. Setup-specific and power-user capabilities live under **Settings → Labs** (off by default on a fresh install, non-destructive when toggled off):
+
+- **Local AI** — Connects to a local OpenAI-compatible LLM server for franchise detection, title cleanup, and AI-assisted metadata/recommendations.
+- **Remote Host & Wake-on-LAN** — Offloads heavy transcoding or hosting to another machine on your network, with automatic Wake-on-LAN.
+- **Cloud Sync** — Syncs library metadata, watch state, and shared caches across devices via the optional self-hosted sync server (`server/`).
+- **Deep Clean & Track Tools** — Batch re-encoding queue, automated audio/subtitle track cleanup & review, and PGS subtitle OCR. *(Lossless **Clean container** stays in Core.)*
+- **Public Web Share Gateway** — Integrates with an external Caddy + Gateway reverse proxy (`gateway/`, `deploy/windows/`) for password- and token-gated remote browser access.
+- **External Local Control** — Exposes a loopback control API for external local dashboards (such as Fleet).
+- **Samsung / Tizen TV** — Companion pairing and controls for the Tizen TV client (`tv/tizen/`).
+- **Diagnostics & Tracing** — Deep drive/playback request tracing, profiling, and video debug options.
+
 ## More guides
 
 Browse the [documentation index](docs/README.md) for setup guides and development notes.

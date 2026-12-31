@@ -346,6 +346,11 @@ let deepCleanIdleOnly = false;
 let movieCopyTempDisk = false;
 
 async function refreshDeepCleanQueue() {
+  if (window.LumexLabs && !window.LumexLabs.isEnabled("deepCleanTools")) {
+    deepCleanItems = [];
+    deepCleanIdleOnly = false;
+    return;
+  }
   let state;
   try { state = await lumex.getDeepCleanQueue(); } catch { return; }
   deepCleanItems = Array.isArray(state?.items) ? state.items : [];

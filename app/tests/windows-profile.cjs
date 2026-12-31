@@ -3,6 +3,8 @@ const path = require("node:path");
 const { test } = require("node:test");
 const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
 const { windowsProfileEnabled, startWindowsProfile, aggregateGpu, createWindowsProbe } = require(path.join(dist, "main/windows-profile.js"));
+const { updateLabsSettings } = require(path.join(dist, "main/labs.js"));
+updateLabsSettings({ diagnostics: true });
 const { summarizeVoPasses } = require(path.join(dist, "main/profile-sampler.js"));
 const { tracePlayback, markPlaybackRequested } = require(path.join(dist, "main/playback-trace.js"));
 const turn = () => new Promise(setImmediate);

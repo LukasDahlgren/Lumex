@@ -31,6 +31,11 @@ let highQualityVideo = true;
 const defaultSubtitleAppearance = { scale: 1, yellow: false, background: false };
 let savedSubtitleAppearance = defaultSubtitleAppearance;
 
+// TV app providers backed by the local Web Share server. Peer TV OS lab keys
+// (e.g. "appleTv", "androidTv") can be added alongside "tizenTv".
+const TV_APP_LAB_KEYS = ["tizenTv"];
+const isTvAppEnabled = () => (window.LumexLabs ? TV_APP_LAB_KEYS.some((k) => window.LumexLabs.isEnabled(k)) : true);
+
 function readSubtitleForm() {
   return {
     scale: Number($("subtitleScale").value) / 100,
@@ -1218,6 +1223,7 @@ if (sharingToggleBtn && lumex.getDlnaState) {
     renderDlnaState(state);
   }).catch(() => {});
   sharingToggleBtn.addEventListener("click", async () => {
+    if (!isTvAppEnabled()) return;
     const stopping = webShareRunning;
     const stopAnimation = stopping ? new Promise((resolve) => setTimeout(resolve, 500)) : null;
     if (stopping) {
@@ -1379,6 +1385,7 @@ if (sharingToggleBtn && lumex.getDlnaState) {
       }
     });
     wsNewCode.addEventListener("click", async () => {
+      if (!isTvAppEnabled()) return;
       wsNewCode.disabled = true;
       try {
         wsRender(await lumex.newWebSharePairingCode());
@@ -1388,8 +1395,33 @@ if (sharingToggleBtn && lumex.getDlnaState) {
         wsNewCode.disabled = false;
       }
     });
-    lumex.onWebShareState(wsRender);
-    lumex.getWebShareState().then(wsRender).catch(() => {});
+    const syncTvAppCard = () => {
+      const enabled = isTvAppEnabled();
+      wsCard.hidden = !enabled;
+      if (!enabled) {
+        if (wsTimer) {
+          clearInterval(wsTimer);
+          wsTimer = null;
+        }
+        webShareRunning = false;
+        webShareUrl = "";
+        renderDlnaState();
+      }
+    };
+    syncTvAppCard();
+    lumex.onWebShareState((state) => {
+      if (!isTvAppEnabled()) return;
+      wsRender(state);
+    });
+    if (isTvAppEnabled()) {
+      lumex.getWebShareState().then(wsRender).catch(() => {});
+    }
+    window.LumexLabs?.onChange?.((_features, _state, changed) => {
+      syncTvAppCard();
+      if (Array.isArray(changed) && changed.some((k) => TV_APP_LAB_KEYS.includes(k)) && isTvAppEnabled()) {
+        lumex.getWebShareState().then(wsRender).catch(() => {});
+      }
+    });
   }
 }
 

@@ -14,6 +14,7 @@ import type { SharingPanelActionResult } from "../shared/sharing-panel";
 import { getDataDir } from "./config";
 import { diagnosticLog } from "./diagnostic-log";
 import { writeJsonAtomicOrThrow } from "./json-file";
+import { isLabEnabled, onLabsChanged } from "./labs";
 import type { RemoteControlHost } from "./remote-control";
 import { isHostAction, parseSharingPanelAction } from "./sharing-panel-state";
 
@@ -25,6 +26,7 @@ const digest = (value: string) => createHash("sha256").update(value).digest();
 
 let server: http.Server | null = null;
 let openFile: string | null = null;
+let unsubscribeLabs: (() => void) | null = null;
 
 function reply(res: http.ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
@@ -54,7 +56,16 @@ async function runAction(host: RemoteControlHost, raw: unknown): Promise<Sharing
 
 /** Resolves once Fleet can connect. A failure is only logged: Lumex works without it. */
 export async function startLocalControl(host: RemoteControlHost, file = controlFile()): Promise<void> {
+  if (!isLabEnabled("localControl")) {
+    stopLocalControl();
+    return;
+  }
   stopLocalControl();
+  unsubscribeLabs = onLabsChanged((next, prev) => {
+    if (prev.localControl && !next.localControl) {
+      stopLocalControl();
+    }
+  });
   const key = randomBytes(32).toString("base64url");
   const expected = digest(key);
   const own = http.createServer({ maxHeaderSize: 8192, requestTimeout: 10_000 }, (req, res) => {
@@ -95,6 +106,8 @@ export async function startLocalControl(host: RemoteControlHost, file = controlF
 }
 
 export function stopLocalControl(): void {
+  unsubscribeLabs?.();
+  unsubscribeLabs = null;
   server?.close();
   server?.closeAllConnections();
   server = null;

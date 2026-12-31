@@ -9,7 +9,7 @@ const OUTSIDE = { "x-forwarded-for": "203.0.113.5" };
 const HOME = { "x-forwarded-for": "192.168.1.20" };
 
 test("only Tailscale's ranges and this computer count as the tailnet", () => {
-  for (const ip of ["100.64.0.0", "100.108.87.46", "100.127.255.255", "::ffff:100.67.29.74", "fd7a:115c:a1e0::1", "127.0.0.1", "::1"]) {
+  for (const ip of ["100.64.0.0", "100.64.0.10", "100.127.255.255", "::ffff:100.64.0.11", "fd7a:115c:a1e0::1", "127.0.0.1", "::1"]) {
     assert.equal(isTailnetAddress(ip), true, ip);
   }
   for (const ip of ["100.63.255.255", "100.128.0.0", "192.168.1.20", "10.0.0.1", "203.0.113.5", "::ffff:203.0.113.5", "fd7a:115c:a1e1::1", "2001:db8::1", "", "nope"]) {

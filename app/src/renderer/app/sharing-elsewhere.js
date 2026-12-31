@@ -26,8 +26,10 @@ function init({ $, lumex, el, setArt, formatRate, formatClock, isOff, onChange }
   let fetchedAt = 0;
   let timer = null;
   let polling = false;
+  let wantLive = false;
 
-  const freshHosts = () => (Date.now() - fetchedAt < STALE_MS ? hosts : []);
+  const isRemoteHostLabEnabled = () => !window.LumexLabs || window.LumexLabs.isEnabled("remoteHost");
+  const freshHosts = () => (isRemoteHostLabEnabled() && Date.now() - fetchedAt < STALE_MS ? hosts : []);
 
   const streamRow = (s) => {
     const row = el("div", "sharing-client");
@@ -110,6 +112,12 @@ function init({ $, lumex, el, setArt, formatRate, formatClock, isOff, onChange }
   };
 
   const poll = async () => {
+    if (!isRemoteHostLabEnabled()) {
+      hosts = [];
+      fetchedAt = 0;
+      render();
+      return;
+    }
     if (polling) return;
     polling = true;
     try {
@@ -130,6 +138,30 @@ function init({ $, lumex, el, setArt, formatRate, formatClock, isOff, onChange }
     });
   }
 
+  const syncLive = () => {
+    if (wantLive && isRemoteHostLabEnabled()) {
+      if (!timer) {
+        timer = setInterval(poll, POLL_MS);
+        void poll();
+      }
+    } else {
+      if (timer) {
+        clearInterval(timer);
+        timer = null;
+      }
+      if (!isRemoteHostLabEnabled()) {
+        hosts = [];
+        fetchedAt = 0;
+        render();
+      }
+    }
+  };
+
+  window.LumexLabs?.onChange?.((_features, _state, changed) => {
+    if (!changed || !changed.includes("remoteHost")) return;
+    syncLive();
+  });
+
   return {
     render,
     isShown: (name) => services.some((s) => s.name === name && s.shown),
@@ -141,13 +173,8 @@ function init({ $, lumex, el, setArt, formatRate, formatClock, isOff, onChange }
       return [`${host.deviceName} is sharing ${list}.`];
     }).join(" "),
     setLive(live) {
-      if (live && !timer) {
-        timer = setInterval(poll, POLL_MS);
-        void poll();
-      } else if (!live && timer) {
-        clearInterval(timer);
-        timer = null;
-      }
+      wantLive = Boolean(live);
+      syncLive();
     },
     closeLocal() {
       for (const service of services) service.localOpen = false;

@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes } from "node:crypto";
 import { promisify } from "node:util";
 import { createRcloneEnv, getResolvedBins, REMOTE_NAME } from "./config";
+import { isLabEnabled } from "./labs";
 import { tracePlayback } from "./playback-trace";
 import type { LibraryRawItem } from "../shared/types";
 
@@ -42,15 +43,17 @@ export async function librarySecret(): Promise<Buffer | undefined> {
 
 export function configureSharedCache(connection?: Connection): void {
   shared?.stop();
-  shared = connection && process.env.LUMEX_SHARED_CACHE !== "0" ? new SharedCache(connection) : undefined;
+  shared = connection && isLabEnabled("cloudSync") && process.env.LUMEX_SHARED_CACHE !== "0"
+    ? new SharedCache(connection)
+    : undefined;
 }
 
 export function isSharedCacheEnabled(): boolean {
-  return shared !== undefined;
+  return isLabEnabled("cloudSync") && shared !== undefined;
 }
 
 export function mediaCache(item?: LibraryRawItem): MediaCache | undefined {
-  if (!shared || !item?.ModTime || !item.Path || item.Path.startsWith("@local/") || !Number.isSafeInteger(item.Size) || item.Size <= 0) return;
+  if (!isLabEnabled("cloudSync") || !shared || !item?.ModTime || !item.Path || item.Path.startsWith("@local/") || !Number.isSafeInteger(item.Size) || item.Size <= 0) return;
   const client = shared;
   const version = JSON.stringify([item.Size, item.ModTime, item.ID || ""]);
   return {
@@ -91,16 +94,17 @@ export interface SharedDerived {
  * without a disk cache and after a restart. They are "index" objects under names of their own, so
  * every deployed server accepts them and keeps them as long as the seek index.
  */
-export function sharedDerived(movie: { relPath: string; size: number; modTime?: string }, client = shared): SharedDerived | undefined {
-  if (!client || !movie.modTime || !(movie.size > 0)) return;
+export function sharedDerived(movie: { relPath: string; size: number; modTime?: string }, client?: SharedCache): SharedDerived | undefined {
+  const target = client ?? (isLabEnabled("cloudSync") ? shared : undefined);
+  if (!target || !movie.modTime || !(movie.size > 0)) return;
   const revision = JSON.stringify([movie.size, movie.modTime]);
   const slot = (name: string) => JSON.stringify(["derived", movie.relPath, name]);
   return {
-    read: (name, signal) => client.read("index", slot(name), revision, MAX_DERIVED_BYTES, signal),
+    read: (name, signal) => target.read("index", slot(name), revision, MAX_DERIVED_BYTES, signal),
     write: (name, data) => {
       if (data.length > MAX_DERIVED_BYTES) return;
-      void client.has("index", slot(name), revision).then((stored) => {
-        if (!stored) return client.write("index", slot(name), revision, data);
+      void target.has("index", slot(name), revision).then((stored) => {
+        if (!stored) return target.write("index", slot(name), revision, data);
       });
     },
   };
@@ -108,7 +112,7 @@ export function sharedDerived(movie: { relPath: string; size: number; modTime?: 
 
 /** Bytes stored against the server's limit, or undefined when the server can't say. */
 export function sharedCacheUsage(signal?: AbortSignal): Promise<{ bytes: number; limit: number } | undefined> {
-  return shared ? shared.usage(signal) : Promise.resolve(undefined);
+  return isLabEnabled("cloudSync") && shared ? shared.usage(signal) : Promise.resolve(undefined);
 }
 
 /** Resolves once every upload started so far has finished or failed. */
@@ -117,13 +121,14 @@ export function sharedUploadsSettled(): Promise<void> {
 }
 
 export async function readSharedTmdb(key: string): Promise<unknown> {
-  const data = await shared?.read("tmdb", key, "en-US/v1", 512 * 1024);
+  if (!isLabEnabled("cloudSync") || !shared) return;
+  const data = await shared.read("tmdb", key, "en-US/v1", 512 * 1024);
   if (!data) return;
   try { return JSON.parse(data.toString()); } catch { return; }
 }
 
 export function writeSharedTmdb(key: string, value: unknown): void {
-  if (!shared) return;
+  if (!isLabEnabled("cloudSync") || !shared) return;
   const data = Buffer.from(JSON.stringify(value));
   if (data.length <= 512 * 1024) void shared.write("tmdb", key, "en-US/v1", data);
 }

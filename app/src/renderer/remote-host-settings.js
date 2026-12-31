@@ -43,6 +43,8 @@ function initRemoteHostSettings(host) {
   let currentState = null;
   let savedKey = "";
 
+  const isRemoteHostLabEnabled = () => !window.LumexLabs || window.LumexLabs.isEnabled("remoteHost");
+
   function setError(message) {
     if (!errorEl) return;
     errorEl.textContent = message || "";
@@ -152,6 +154,7 @@ function initRemoteHostSettings(host) {
   }
 
   async function setAuto(change) {
+    if (!isRemoteHostLabEnabled()) return;
     try {
       renderState(await lumex.setRemoteHostAuto(change));
     } catch (err) {
@@ -213,6 +216,10 @@ function initRemoteHostSettings(host) {
   }
 
   async function refresh() {
+    if (!isRemoteHostLabEnabled()) {
+      renderState(null);
+      return;
+    }
     try {
       const state = await lumex.getRemoteHostState();
       renderState(state);
@@ -222,7 +229,7 @@ function initRemoteHostSettings(host) {
   }
 
   async function handleConnect() {
-    if (busy) return;
+    if (busy || !isRemoteHostLabEnabled()) return;
     setError("");
     const url = (urlInput?.value || "").trim();
     const password = passwordInput?.value || "";
@@ -259,7 +266,7 @@ function initRemoteHostSettings(host) {
   }
 
   async function handleTest() {
-    if (busy) return;
+    if (busy || !isRemoteHostLabEnabled()) return;
     setError("");
     const wasDown = isRemoteHostDown(currentState);
     const wasLocal = !currentState?.enabled;
@@ -286,7 +293,7 @@ function initRemoteHostSettings(host) {
   }
 
   async function handleDisconnect() {
-    if (busy) return;
+    if (busy || !isRemoteHostLabEnabled()) return;
     setError("");
     const wasAuto = isAuto(currentState);
     busy = true;
@@ -312,7 +319,7 @@ function initRemoteHostSettings(host) {
   }
 
   async function handleSavedConnect(saved) {
-    if (busy) return;
+    if (busy || !isRemoteHostLabEnabled()) return;
     setError("");
     if (!saved.remembered && (!currentState?.enabled || isAuto(currentState))) {
       askPassword(saved.url);
@@ -339,7 +346,7 @@ function initRemoteHostSettings(host) {
   }
 
   async function handleForget(saved) {
-    if (busy) return;
+    if (busy || !isRemoteHostLabEnabled()) return;
     setError("");
     busy = true;
     renderState(currentState);
@@ -380,7 +387,16 @@ function initRemoteHostSettings(host) {
     void refresh();
   });
 
-  lumex.onRemoteHostState?.((state) => renderState(state));
+  lumex.onRemoteHostState?.((state) => renderState(isRemoteHostLabEnabled() ? state : null));
+  window.LumexLabs?.onChange?.((_features, _state, changed) => {
+    if (!changed || !changed.includes("remoteHost")) return;
+    setError("");
+    if (isRemoteHostLabEnabled()) {
+      void refresh();
+    } else {
+      renderState(null);
+    }
+  });
 
   initializedApi = { refresh };
   return initializedApi;

@@ -1,11 +1,16 @@
 import type { WebShareState } from "./web-share-protocol";
 import type { RemoteHostSharing } from "./sharing-panel";
 import type { EpisodeInfo, MediaClassification } from "./episodes";
+import type { LabsSettings, LabsState } from "./labs";
 export type { EpisodeInfo, MediaClassification } from "./episodes";
+export type { LabsFeatureKey, LabsSettings, LabsState } from "./labs";
 
+export type FolderKind = "franchise";
 export interface MovieFolder {
   name: string;
   paths: string[];
+  /** Present when the folder represents a movie franchise/collection rather than a custom user folder. */
+  kind?: FolderKind;
 }
 export type MovieFolders = Record<string, MovieFolder>;
 export interface FolderResponse {
@@ -1424,7 +1429,7 @@ export interface LumexBridge {
   createFolder: (name: string) => Promise<FolderResponse>;
   renameFolder: (id: string, name: string) => Promise<FolderResponse>;
   deleteFolder: (id: string) => Promise<FolderResponse>;
-  restoreFolder: (name: string, paths: string[]) => Promise<FolderResponse>;
+  restoreFolder: (name: string, paths: string[], kind?: FolderKind) => Promise<FolderResponse>;
   setFolderMembership: (id: string, path: string, included: boolean) => Promise<FolderResponse>;
   getActivePlayback: () => Promise<ActivePlayback[]>;
   controlPlayback: (id: string, action: PlaybackAction, positionSec?: number) => Promise<{ ok: boolean; error?: string }>;
@@ -1437,6 +1442,10 @@ export interface LumexBridge {
   syncNow: () => Promise<void>;
   onCloudState: (cb: (change: { reload: boolean; progress?: Record<string, MovieProgress | null>; watchlistChanged?: boolean }) => void) => () => void;
   getAppInfo: () => Promise<AppInfo>;
+  getLabsSettings: () => Promise<LabsState>;
+  updateLabsSettings: (patch: Partial<LabsSettings>) => Promise<LabsState>;
+  setAllLabsEnabled: (enabled: boolean) => Promise<LabsState>;
+  onLabsChanged: (cb: (state: LabsState) => void) => () => void;
   onTitlebarHover: (cb: (hovered: boolean) => void) => () => void;
   getRemoteHostState: () => Promise<RemoteHostState>;
   connectRemoteHost: (req: RemoteHostConnectRequest) => Promise<RemoteHostActionResponse>;

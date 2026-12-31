@@ -1,4 +1,5 @@
 import type { ActivePlayback, OverlayStats } from "../shared/types";
+import { onLabsChanged } from "./labs";
 import { setPlaybackProfileListener } from "./playback-trace";
 
 /** Shared by `--profile-mac` and `--profile-windows`. Each platform supplies how processes and the GPU are read. */
@@ -182,8 +183,9 @@ export function startProfileSampler(snapshot: () => ProfileSnapshot, probe: Prof
   void sample();
   const timer = setInterval(sample, PROFILE_INTERVAL_MS);
   timer.unref();
-  return () => {
+  const stop = () => {
     if (stopped) return;
+    unsubscribeLabs();
     clearInterval(timer);
     setPlaybackProfileListener();
     for (const [phase, total] of totals) {
@@ -194,4 +196,10 @@ export function startProfileSampler(snapshot: () => ProfileSnapshot, probe: Prof
     stopped = true;
     onStop?.();
   };
+  const unsubscribeLabs = onLabsChanged((next, _prev, changed) => {
+    if (changed.includes("diagnostics") && !next.diagnostics) {
+      stop();
+    }
+  });
+  return stop;
 }

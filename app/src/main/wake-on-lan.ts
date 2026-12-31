@@ -3,6 +3,7 @@
  * has to come from a computer that is on that network and awake.
  */
 import dgram from "node:dgram";
+import { isLabEnabled } from "./labs";
 import { normalizeMac } from "./lan-mac";
 import { parseIpv4Octets, privateLanInterfaces, type LanInterface } from "./lan-network";
 
@@ -60,9 +61,11 @@ function sendFrom(lan: LanInterface, packets: Buffer[], port: number): Promise<b
 
 /** Resolves to false when nothing could be sent, for example without a home network. */
 export async function sendMagicPackets(
-  macs: readonly string[], interfaces: LanInterface[] = privateLanInterfaces(), port = WAKE_PORT,
+  macs: readonly string[], interfaces?: LanInterface[], port = WAKE_PORT,
 ): Promise<boolean> {
+  if (interfaces === undefined && !isLabEnabled("remoteHost")) return false;
+  const targets = interfaces ?? privateLanInterfaces();
   const packets = macs.flatMap((raw) => normalizeMac(raw) ?? []).slice(0, MAX_MACS).map(magicPacket);
   if (!packets.length) return false;
-  return (await Promise.all(interfaces.map((lan) => sendFrom(lan, packets, port)))).some(Boolean);
+  return (await Promise.all(targets.map((lan) => sendFrom(lan, packets, port)))).some(Boolean);
 }

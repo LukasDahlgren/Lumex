@@ -13,6 +13,7 @@ import type {
 } from "../../shared/types";
 import { parseDownloadQuality } from "../download-quality";
 import { getDriveActivity } from "../drive-activity";
+import { isLabEnabled, labDisabledError } from "../labs";
 import {
   cancelDeepClean,
   cancelJob,
@@ -216,7 +217,7 @@ export function registerTransfersIpcHandlers(ctx: IpcContext): void {
           filename,
           dest,
           cookie,
-          deepClean: Boolean(req.deepClean),
+          deepClean: isLabEnabled("deepCleanTools") && Boolean(req.deepClean),
           copies: parseMovieCopyKinds(req.copies),
           folderId,
         };
@@ -314,7 +315,10 @@ export function registerTransfersIpcHandlers(ctx: IpcContext): void {
           return { ok: false, error: "Local files do not need cloud cleaning" };
         }
         // Deep Clean is always a background step in its own persistent queue.
-        if (deepClean === true) {
+        if (deepClean) {
+          if (!isLabEnabled("deepCleanTools")) {
+            return { ok: false, error: labDisabledError("deepCleanTools") };
+          }
           const queued = enqueueDeepClean(cleanPath);
           return queued.ok ? { ok: true, queued: true } : { ok: false, error: queued.error };
         }
@@ -326,15 +330,27 @@ export function registerTransfersIpcHandlers(ctx: IpcContext): void {
     },
   );
 
-  handleTrusted("lumex:getDeepCleanQueue", () => getDeepCleanQueueState());
-  handleTrusted("lumex:cancelDeepClean", async (_event, id: unknown) =>
-    typeof id === "string" ? cancelDeepClean(id) : { ok: false, error: "Invalid Deep Clean id" });
-  handleTrusted("lumex:retryDeepClean", (_event, id: unknown) =>
-    typeof id === "string" ? retryDeepClean(id) : { ok: false, error: "Invalid Deep Clean id" });
-  handleTrusted("lumex:moveDeepClean", (_event, id: unknown, direction: unknown) =>
-    typeof id === "string" && (direction === "up" || direction === "down" || direction === "top")
-      ? moveDeepClean(id, direction) : { ok: false, error: "Invalid Deep Clean move" });
+  handleTrusted("lumex:getDeepCleanQueue", async () => {
+    if (!isLabEnabled("deepCleanTools")) {
+      return { idleOnly: false, tempDisk: false, items: [] };
+    }
+    return getDeepCleanQueueState();
+  });
+  handleTrusted("lumex:cancelDeepClean", async (_event, id: unknown) => {
+    if (!isLabEnabled("deepCleanTools")) return { ok: false, error: labDisabledError("deepCleanTools") };
+    return typeof id === "string" ? cancelDeepClean(id) : { ok: false, error: "Invalid Deep Clean id" };
+  });
+  handleTrusted("lumex:retryDeepClean", (_event, id: unknown) => {
+    if (!isLabEnabled("deepCleanTools")) return { ok: false, error: labDisabledError("deepCleanTools") };
+    return typeof id === "string" ? retryDeepClean(id) : { ok: false, error: "Invalid Deep Clean id" };
+  });
+  handleTrusted("lumex:moveDeepClean", (_event, id: unknown, direction: unknown) => {
+    if (!isLabEnabled("deepCleanTools")) return { ok: false, error: labDisabledError("deepCleanTools") };
+    return typeof id === "string" && (direction === "up" || direction === "down" || direction === "top")
+      ? moveDeepClean(id, direction) : { ok: false, error: "Invalid Deep Clean move" };
+  });
   handleTrusted("lumex:setDeepCleanIdleOnly", (_event, idleOnly: unknown) => {
+    if (!isLabEnabled("deepCleanTools")) return { ok: false, error: labDisabledError("deepCleanTools") };
     if (typeof idleOnly !== "boolean") return { ok: false, error: "Invalid setting" };
     setDeepCleanIdleOnly(idleOnly);
     return { ok: true };
@@ -369,7 +385,7 @@ export function registerTransfersIpcHandlers(ctx: IpcContext): void {
           paths: rawPaths,
           dest,
           move: Boolean(req?.move),
-          deepClean: Boolean(req?.deepClean),
+          deepClean: isLabEnabled("deepCleanTools") && Boolean(req?.deepClean),
           copies: parseMovieCopyKinds(req?.copies),
           folderId,
         });
@@ -442,7 +458,7 @@ export function registerTransfersIpcHandlers(ctx: IpcContext): void {
           paths: rawPaths,
           dest,
           removeSource: Boolean(req?.removeSource),
-          deepClean: Boolean(req?.deepClean),
+          deepClean: isLabEnabled("deepCleanTools") && Boolean(req?.deepClean),
           copies: parseMovieCopyKinds(req?.copies),
           folderId,
         });

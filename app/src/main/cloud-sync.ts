@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { DEV_DATA_DIR, getDataDir, REPO_ROOT, REMOTE } from "./config";
+import { isLabEnabled } from "./labs";
 import { applySharedState, getSharedState } from "./store";
 import { isSharedPath, queueSync, setSyncSink } from "./sync-events";
 import { SyncEngine, SyncStatus, writeAtomic } from "./sync-engine";
@@ -69,9 +70,13 @@ export function notifyCloudChange(change: CloudChange): void { notify?.(change);
 function notifyProgress(relPath: string): void { notify?.({ reload: false, progress: { [relPath]: getProgress(relPath) } }); }
 export function getHistory(): WatchHistoryItem[] { return history.map((item) => ({ ...item })); }
 export function getSyncStatus(): SyncStatus {
+  if (!isLabEnabled("cloudSync")) {
+    return { enabled: false, connected: false, pending: 0, lastSyncAt: null, error: null };
+  }
   return engine?.getStatus() || { enabled: false, connected: false, pending: 0, lastSyncAt: null, error: disabledError };
 }
 export function syncNow(): Promise<void> {
+  if (!isLabEnabled("cloudSync")) return Promise.resolve();
   return Promise.all([
     engine?.flush() || Promise.resolve(),
     syncDriveActivityNow(),
@@ -80,6 +85,7 @@ export function syncNow(): Promise<void> {
 }
 
 export function refreshCloudOnFocus(): void {
+  if (!isLabEnabled("cloudSync")) return;
   engine?.refreshOnFocus();
   refreshTransferSyncOnFocus();
 }
@@ -90,6 +96,7 @@ export type CloudMetaLookup =
 
 /** A failed/unsupported Railway lookup is not evidence that metadata is missing. */
 export async function lookupCloudMeta(cacheKey: string): Promise<CloudMetaLookup> {
+  if (!isLabEnabled("cloudSync")) return { status: "disabled" };
   if (!cloudConnection) return { status: disabledError ? "unavailable" : "disabled" };
   try {
     const response = await fetch(`${cloudConnection.url}/api/meta/lookup?cacheKey=${encodeURIComponent(cacheKey)}`, {
@@ -115,7 +122,7 @@ export async function lookupCloudMeta(cacheKey: string): Promise<CloudMetaLookup
  * queued batch containing an unknown endpoint would fail the whole batch.
  */
 export async function lookupCloudDescription(key: string): Promise<unknown> {
-  if (!cloudConnection) return null;
+  if (!isLabEnabled("cloudSync") || !cloudConnection) return null;
   try {
     const response = await fetch(`${cloudConnection.url}/api/descriptions/lookup?key=${encodeURIComponent(key)}`, {
       headers: { Authorization: `Bearer ${cloudConnection.token}` },
@@ -129,7 +136,7 @@ export async function lookupCloudDescription(key: string): Promise<unknown> {
 }
 
 export async function saveCloudDescription(key: string, description: unknown): Promise<void> {
-  if (!cloudConnection) return;
+  if (!isLabEnabled("cloudSync") || !cloudConnection) return;
   try {
     await fetch(`${cloudConnection.url}/api/descriptions`, {
       method: "POST",
@@ -269,8 +276,22 @@ function getPlaybackSettingsSyncBootstrap(): Record<string, unknown> | null {
   };
 }
 
-export function startCloudSync(changed: (change?: CloudChange) => void): void {
-  notify = changed;
+export function startCloudSync(changed?: (change?: CloudChange) => void): void {
+  if (changed) notify = changed;
+  const onChanged = notify ?? (() => {});
+  // Always load local preferences and watch history, even when Cloud Sync is disabled in Labs.
+  preferences = read<Preferences>(dataFile("preferences.json"), {});
+  const saved = read<{ progress: Record<string, MovieProgress>; history: WatchHistoryItem[] }>(dataFile("watch-history.json"), { progress: {}, history: [] });
+  progress = saved.progress || {}; history = saved.history || [];
+
+  // Tear down any previous remote sync instance cleanly before (re)starting or staying local-only.
+  if (engine || cloudConnection) stopCloudSync();
+  disabledError = null;
+  if (!isLabEnabled("cloudSync")) {
+    setSyncSink(null);
+    return;
+  }
+
   // Set when an exchange applies new shared data; status-only exchanges skip the library reload.
   let sharedDataChanged = false;
   let watchlistChanged = false;
@@ -283,7 +304,7 @@ export function startCloudSync(changed: (change?: CloudChange) => void): void {
     sharedDataChanged = false;
     watchlistChanged = false;
     progressPatch = {};
-    changed(reload
+    onChanged(reload
       ? { reload, ...(wlChanged ? { watchlistChanged: true } : {}) }
       : {
           reload: false,
@@ -291,9 +312,6 @@ export function startCloudSync(changed: (change?: CloudChange) => void): void {
           ...(wlChanged ? { watchlistChanged: true } : {}),
         });
   };
-  preferences = read<Preferences>(dataFile("preferences.json"), {});
-  const saved = read<{ progress: Record<string, MovieProgress>; history: WatchHistoryItem[] }>(dataFile("watch-history.json"), { progress: {}, history: [] });
-  progress = saved.progress || {}; history = saved.history || [];
   try {
     // Never read sync configs from untrusted process.cwd(); use trusted app/data directories only.
     const dataDir = getDataDir();
@@ -384,7 +402,7 @@ export function startCloudSync(changed: (change?: CloudChange) => void): void {
   } catch (err) {
     disabledError = err instanceof Error ? err.message : "Could not initialize cloud sync";
     setSyncSink(() => { throw new Error(disabledError!); });
-    changed({ reload: true });
+    onChanged({ reload: true });
   }
 }
 
@@ -394,4 +412,8 @@ export function stopCloudSync(): void {
   stopTransferSync();
   stopRemoteControl();
   engine?.stop();
+  engine = null;
+  cloudConnection = null;
+  disabledError = null;
+  setSyncSink(null);
 }

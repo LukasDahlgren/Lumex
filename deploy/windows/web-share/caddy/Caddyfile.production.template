@@ -1,4 +1,4 @@
-# Lumex Web Share — Production Caddyfile template (Windows service)
+# Lumex Web Share â€” Production Caddyfile template (Windows service)
 #
 # TLS-ALPN-01 on TCP 443 ONLY: HTTP port 80 is never opened or redirected.
 # Admin API is disabled (`admin off`). Unknown hosts/SNI fail closed (`strict_sni_host on`).
@@ -6,7 +6,7 @@
 # No ACME email: Let's Encrypt no longer sends expiry notices, and Caddy renews on its own.
 #
 # Required environment variables (in caddy.env):
-#   LUMEX_WEB_SHARE_HOST   - Dedicated HTTPS hostname (e.g. lumex.lukasdahlgren.com)
+#   LUMEX_WEB_SHARE_HOST   - Dedicated HTTPS hostname (e.g. lumex.example.com)
 #   LUMEX_EDGE_KEY         - High-entropy shared secret between Caddy and local gateway
 #   LUMEX_LOG_DIR          - ACL-protected directory for redacted JSON access logs
 # Optional environment variables:

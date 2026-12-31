@@ -8,6 +8,8 @@ const { test } = require("node:test");
 
 const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
 const { startLocalControl, stopLocalControl } = require(path.join(dist, "main/local-control"));
+const { updateLabsSettings } = require(path.join(dist, "main/labs"));
+updateLabsSettings({ localControl: true });
 
 const off = { on: false, busy: false };
 const SHARING = { switches: { browser: off, tv: off, dlna: off }, streams: [], bitsPerSecond: 0, pending: [] };

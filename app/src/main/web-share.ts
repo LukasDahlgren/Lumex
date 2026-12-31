@@ -60,6 +60,41 @@ import {
 import type { TrackChoice } from "./movie-playback-settings";
 import { applyTrackNames, describeWebTrack, resolveWebTrack, type TrackMemory } from "./web-share-track-memory";
 import { MOVIE_ID_RE, parseCommand, parsePlayerState, sanitizeLibrary, sanitizeMovieInfo } from "./web-share-sanitize";
+import { isLabEnabled, labDisabledError, type LabsFeatureKey } from "./labs";
+
+// ---------- TV app provider Labs registry ----------
+
+/**
+ * TV app providers backed by the local Web Share pairing/playback server.
+ * Peer TV OS integrations (e.g. Apple TV, Android TV) can be registered here alongside
+ * Samsung / Tizen TV so all TV-app Labs gating stays centralized.
+ */
+export type TvAppProviderId = "tizen";
+
+export const TV_APP_PROVIDER_LABS: Readonly<Record<TvAppProviderId, LabsFeatureKey>> = Object.freeze({
+  tizen: "tizenTv",
+});
+
+export function isTvAppProviderEnabled(provider: TvAppProviderId): boolean {
+  return isLabEnabled(TV_APP_PROVIDER_LABS[provider]);
+}
+
+export function isAnyTvAppProviderEnabled(): boolean {
+  return (Object.keys(TV_APP_PROVIDER_LABS) as TvAppProviderId[]).some((id) => isTvAppProviderEnabled(id));
+}
+
+export function tvAppDisabledError(provider: TvAppProviderId = "tizen"): string {
+  return labDisabledError(TV_APP_PROVIDER_LABS[provider]);
+}
+
+export function stoppedTvAppState(error?: string): WebShareState {
+  return {
+    running: false,
+    urls: [],
+    devices: [],
+    ...(error ? { error } : {}),
+  };
+}
 
 // ---------- Integration interfaces ----------
 
@@ -1706,6 +1741,12 @@ export function getWebShareState(): WebShareState {
 
 /** Start (or restart) Web Sharing. Resolves with the resulting state; errors are reported in state.error. */
 export async function startWebShare(opts: WebShareStartOptions): Promise<WebShareState> {
+  // Enforce TV app Labs gating on production LAN starts (unit tests inject loopback bindAddress).
+  if (!opts.bindAddress && !isAnyTvAppProviderEnabled()) {
+    const disabled = stoppedTvAppState(tvAppDisabledError());
+    try { (opts.onState ?? stateCallback)?.(disabled); } catch { /* renderer push failures are not fatal */ }
+    return disabled;
+  }
   if (active) await stopWebShare({ silent: true });
   const generation = ++startGeneration;
   stateCallback = opts.onState ?? stateCallback;

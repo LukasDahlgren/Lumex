@@ -11,6 +11,7 @@ import type { RemoteControlStatus } from "../shared/types";
 import type { HostAction, HostSharing, RemoteHostSharing, SharingPanelActionResult } from "../shared/sharing-panel";
 import { getDataDir } from "./config";
 import { readJsonFile, writeJsonAtomic } from "./json-file";
+import { isLabEnabled, labDisabledError } from "./labs";
 import { isHostAction, parseHostDetails, parseRemoteHosts, parseSharingPanelAction } from "./sharing-panel-state";
 
 export type RemoteAction = HostAction;
@@ -52,6 +53,8 @@ let hosts: RemoteHostSharing[] = [];
 
 const settingsFile = () => config?.settingsFile ?? path.join(getDataDir(), "remote-control.json");
 const isAllowed = () => readJsonFile<{ allowed?: unknown }>(settingsFile())?.allowed === true;
+/** Unit tests pass a mock `request`; production calls are gated by the `remoteHost` Labs toggle. */
+const isActive = () => Boolean(config?.request) || isLabEnabled("remoteHost");
 
 async function call(route: string, body?: unknown): Promise<unknown> {
   if (!config) throw new Error("Cloud sync is not set up.");
@@ -74,7 +77,7 @@ async function call(route: string, body?: unknown): Promise<unknown> {
 function schedule(delayMs: number): void {
   if (timer) clearTimeout(timer);
   timer = null;
-  if (!config || !host || !isAllowed()) return;
+  if (!config || !host || !isActive() || !isAllowed()) return;
   timer = setTimeout(() => void report(), delayMs);
   timer.unref();
 }
@@ -113,7 +116,7 @@ async function runCommand(raw: unknown): Promise<void> {
 
 async function report(): Promise<void> {
   const current = config;
-  if (!current || !host || reporting || !isAllowed()) return;
+  if (!current || !host || reporting || !isActive() || !isAllowed()) return;
   reporting = true;
   let next = IDLE_REPORT_MS;
   try {
@@ -136,11 +139,13 @@ async function report(): Promise<void> {
 }
 
 export function getRemoteControlStatus(): RemoteControlStatus {
+  if (!isActive()) return { available: false, allowed: false };
   const allowed = isAllowed();
   return { available: config !== null, allowed, ...(allowed && problem ? { problem } : {}) };
 }
 
 export async function setRemoteControlAllowed(allowed: unknown): Promise<RemoteControlStatus> {
+  if (!isActive()) throw new Error(labDisabledError("remoteHost"));
   if (typeof allowed !== "boolean") throw new Error("Invalid value.");
   if (allowed && !config) throw new Error("Set up cloud sync first.");
   writeJsonAtomic(settingsFile(), { allowed });
@@ -165,6 +170,19 @@ export function startRemoteControl(next: RemoteControlConfig): void {
   schedule(0);
 }
 
+/** Suspends or resumes remote control when the `remoteHost` Labs toggle changes, without touching remote-control.json. */
+export function syncRemoteControlLabState(): void {
+  if (!isActive()) {
+    if (timer) clearTimeout(timer);
+    timer = null;
+    hosts = [];
+    results = [];
+    problem = undefined;
+    return;
+  }
+  schedule(0);
+}
+
 export function stopRemoteControl(): void {
   config = null;
   if (timer) clearTimeout(timer);
@@ -177,7 +195,7 @@ export function stopRemoteControl(): void {
 // ---------- The panel, controlling another computer ----------
 
 export function getRemoteHosts(): RemoteHostSharing[] {
-  return hosts;
+  return isActive() ? hosts : [];
 }
 
 /**
@@ -185,6 +203,10 @@ export function getRemoteHosts(): RemoteHostSharing[] {
  * and keeps the previous list.
  */
 export async function refreshRemoteHosts({ watch = true }: { watch?: boolean } = {}): Promise<void> {
+  if (!isActive()) {
+    hosts = [];
+    return;
+  }
   if (!config) return;
   const reply = await call(`hosts?excludeDevice=${encodeURIComponent(config.deviceId)}${watch ? "" : "&watch=false"}`) as { hosts?: unknown };
   hosts = parseRemoteHosts(reply.hosts);
@@ -192,9 +214,10 @@ export async function refreshRemoteHosts({ watch = true }: { watch?: boolean } =
 
 /** Resolves once the other computer says how it went. */
 export async function sendRemoteAction(deviceId: string, action: RemoteAction): Promise<SharingPanelActionResult> {
+  if (!isActive()) return { ok: false, message: labDisabledError("remoteHost") };
   const { id } = await call("command", { deviceId, action }) as { id?: unknown };
   const deadline = Date.now() + ANSWER_TIMEOUT_MS;
-  while (config && Date.now() < deadline) {
+  while (config && isActive() && Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, ANSWER_POLL_MS));
     await refreshRemoteHosts().catch(() => undefined);
     const result = hosts.find((h) => h.deviceId === deviceId)?.results.find((r) => r.id === id);

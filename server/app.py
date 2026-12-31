@@ -110,8 +110,10 @@ ALTER TABLE overrides ADD COLUMN IF NOT EXISTS markers JSONB;
 CREATE TABLE IF NOT EXISTS movie_folders (
     id UUID PRIMARY KEY,
     name TEXT NOT NULL,
+    kind TEXT,
     deleted BOOLEAN NOT NULL DEFAULT FALSE
 );
+ALTER TABLE movie_folders ADD COLUMN IF NOT EXISTS kind TEXT;
 CREATE TABLE IF NOT EXISTS movie_folder_members (
     folder_id UUID NOT NULL REFERENCES movie_folders(id),
     path TEXT NOT NULL,
@@ -849,8 +851,15 @@ def _read_state(domains: set[str]) -> dict:
                         state["overrides"][r["path"]] = ov
 
             if "folders" in domains:
-                cur.execute("SELECT id, name FROM movie_folders WHERE NOT deleted ORDER BY id")
-                state["folders"] = {str(r["id"]): {"name": r["name"], "paths": []} for r in cur.fetchall()}
+                cur.execute("SELECT id, name, kind FROM movie_folders WHERE NOT deleted ORDER BY id")
+                state["folders"] = {
+                    str(r["id"]): (
+                        {"name": r["name"], "paths": [], "kind": r["kind"]}
+                        if r["kind"] == "franchise"
+                        else {"name": r["name"], "paths": []}
+                    )
+                    for r in cur.fetchall()
+                }
                 cur.execute("SELECT folder_id, path FROM movie_folder_members ORDER BY folder_id, path")
                 for r in cur.fetchall():
                     folder = state["folders"].get(str(r["folder_id"]))
@@ -1650,9 +1659,13 @@ def _folder_name(payload: dict) -> str:
 
 def create_folder(payload: dict[str, Any]):
     folder_id, name = _folder_id(payload), _folder_name(payload)
+    kind = "franchise" if payload.get("kind") == "franchise" else None
     with db_connection() as conn:
         # Tombstones keep delayed/offline creates from reviving deleted folders.
-        conn.execute("INSERT INTO movie_folders (id, name) VALUES (%s, %s) ON CONFLICT DO NOTHING", (folder_id, name))
+        conn.execute(
+            "INSERT INTO movie_folders (id, name, kind) VALUES (%s, %s, %s) ON CONFLICT DO NOTHING",
+            (folder_id, name, kind),
+        )
 
 
 def rename_folder(payload: dict[str, Any]):

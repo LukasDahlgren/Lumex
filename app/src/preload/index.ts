@@ -8,6 +8,8 @@ import type {
   DlnaStartOptions,
   DlnaState,
   ImportCloudRequest,
+  LabsSettings,
+  LabsState,
   LumexBridge,
   MovieProgress,
   HdrPrompt,
@@ -82,7 +84,7 @@ const api: LumexBridge = {
   createFolder: (name) => ipcRenderer.invoke("lumex:createFolder", name),
   renameFolder: (id, name) => ipcRenderer.invoke("lumex:renameFolder", id, name),
   deleteFolder: (id) => ipcRenderer.invoke("lumex:deleteFolder", id),
-  restoreFolder: (name, paths) => ipcRenderer.invoke("lumex:restoreFolder", name, paths),
+  restoreFolder: (name, paths, kind) => ipcRenderer.invoke("lumex:restoreFolder", name, paths, kind),
   setFolderMembership: (id, path, included) => ipcRenderer.invoke("lumex:setFolderMembership", id, path, included),
   onHdrPrompt: (cb) => {
     const handler = (_event: IpcRendererEvent, prompt: HdrPrompt) => cb(prompt);
@@ -106,6 +108,14 @@ const api: LumexBridge = {
     return () => ipcRenderer.removeListener("lumex:cloud-state", handler);
   },
   getAppInfo: () => ipcRenderer.invoke("lumex:getAppInfo"),
+  getLabsSettings: () => ipcRenderer.invoke("lumex:getLabsSettings"),
+  updateLabsSettings: (patch: Partial<LabsSettings>) => ipcRenderer.invoke("lumex:updateLabsSettings", patch),
+  setAllLabsEnabled: (enabled: boolean) => ipcRenderer.invoke("lumex:setAllLabsEnabled", Boolean(enabled)),
+  onLabsChanged: (cb: (state: LabsState) => void) => {
+    const handler = (_event: IpcRendererEvent, state: LabsState) => cb(state);
+    ipcRenderer.on("lumex:labs-changed", handler);
+    return () => ipcRenderer.removeListener("lumex:labs-changed", handler);
+  },
   onTitlebarHover: (cb) => {
     const handler = (_event: IpcRendererEvent, hovered: boolean) => cb(hovered);
     ipcRenderer.on("lumex:titlebar-hover", handler);

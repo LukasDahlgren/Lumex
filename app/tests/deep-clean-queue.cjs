@@ -10,6 +10,8 @@ const { trackServiceMock } = require("./helpers/track-service.cjs");
 
 const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
 const { createDeepCleanQueue } = require(path.join(dist, "main/deep-clean-queue.js"));
+const { updateLabsSettings } = require(path.join(dist, "main/labs.js"));
+updateLabsSettings({ deepCleanTools: true });
 
 const tick = (ms = 5) => new Promise((resolve) => setTimeout(resolve, ms));
 async function until(check, label, ms = 5000) {
@@ -318,7 +320,7 @@ function createWorld(t, { cloud = new Map(), dataDir } = {}) {
   mocks["./movie-copies"] = loadIsolatedModule(path.join(dist, "main/movie-copies.js"), mocks);
   mocks["./jobs-external"] = loadIsolatedModule(path.join(dist, "main/jobs-external.js"), mocks);
   mocks["./jobs-clean-recovery"] = loadIsolatedModule(path.join(dist, "main/jobs-clean-recovery.js"), mocks);
-  const jobs = loadIsolatedModule(path.join(dist, "main/jobs.js"), mocks);
+  const jobs = loadIsolatedModule(path.join(dist, "main/job-engine.js"), mocks);
   t.after(() => { try { jobs.stopAllJobs(); } catch { /* already stopped */ } });
   const queueFile = path.join(dataDir, "deep-clean-queue.json");
   const finished = async (jobId) => until(async () => ["done", "error", "cancelled"].includes((await jobs.getMergedJobs())[jobId]?.status), `job ${jobId}`);

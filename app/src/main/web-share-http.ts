@@ -40,7 +40,7 @@ export function isAllowedClient(remoteAddress: string | undefined): boolean {
   return normalizeClientIp(remoteAddress) !== null;
 }
 
-/** Validate and normalize an optional custom HTTPS domain (e.g. "lumex.lukasdahlgren.com"). */
+/** Validate and normalize an optional custom HTTPS domain (e.g. "lumex.example.com"). */
 export function normalizeCustomDomain(raw: unknown): string | undefined {
   if (typeof raw !== "string") return undefined;
   const cleaned = raw.trim().toLowerCase().replace(/\.$/, "");

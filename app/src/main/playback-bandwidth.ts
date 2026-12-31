@@ -1,10 +1,27 @@
 import { setTimeout } from "node:timers/promises";
 
 const bufferingPlayers = new Set<object>();
+const holdListeners = new Set<(holding: boolean) => void>();
+
+export function onPlaybackHoldChange(listener: (holding: boolean) => void): () => void {
+  holdListeners.add(listener);
+  return () => { holdListeners.delete(listener); };
+}
+
+export function isHoldingDownloadsForPlayback(): boolean {
+  return bufferingPlayers.size > 0;
+}
 
 export function holdDownloadsForPlayback(player: object, hold: boolean): void {
+  const wasHolding = bufferingPlayers.size > 0;
   if (hold) bufferingPlayers.add(player);
   else bufferingPlayers.delete(player);
+  const nowHolding = bufferingPlayers.size > 0;
+  if (wasHolding !== nowHolding) {
+    for (const listener of holdListeners) {
+      try { listener(nowHolding); } catch { /* Ignore listener errors */ }
+    }
+  }
 }
 
 export function prioritizePlayback(

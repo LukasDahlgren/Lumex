@@ -74,11 +74,15 @@ import {
   broadcastWebShareProgress,
   configureWebShareTrust,
   getWebShareState,
+  isAnyTvAppProviderEnabled,
   startWebShare,
+  stoppedTvAppState,
+  tvAppDisabledError,
   type WebShareMediaSource,
   type WebSharePoster,
   type WebShareProgressMeta,
 } from "./web-share";
+import { isLabEnabled } from "./labs";
 import { enqueueCopyUrlJob, getMergedJobs, onJobsChanged } from "./jobs";
 import { parseMovieCopyKinds } from "./movie-copies";
 import { isValidFilename, sanitizeOptionalFolderId, sanitizeOptionalSubdir } from "./ipc/shared";
@@ -1363,6 +1367,7 @@ function onProgress(
  * whenever watch progress changes on this desktop or arrives from another device via cloud sync.
  */
 export function notifyWebShareCloudChange(change: CloudChange): void {
+  if (!isAnyTvAppProviderEnabled()) return;
   if (!change?.progress || !getWebShareState().running) return;
   const relPaths = Object.keys(change.progress);
   if (!relPaths.length) return;
@@ -1539,6 +1544,7 @@ export function withActiveMdnsUrl(state: WebShareState): WebShareState {
 
 /** Current Web Sharing state including the active `lumex.local` URL when running. */
 export function getWebShareHostState(): WebShareState {
+  if (!isAnyTvAppProviderEnabled()) return stoppedTvAppState();
   return withActiveMdnsUrl(getWebShareState());
 }
 
@@ -1603,12 +1609,14 @@ function readHostSettings(): WebShareHostSettings | null {
 }
 
 export function getConfiguredCustomDomain(): string | undefined {
+  if (!isLabEnabled("publicGateway")) return undefined;
   const fromEnv = normalizeCustomDomain(process.env.LUMEX_WEB_SHARE_DOMAIN);
   if (fromEnv) return fromEnv;
   return normalizeCustomDomain(readHostSettings()?.customDomain);
 }
 
 export function getCloudflareTokenFile(): string | undefined {
+  if (!isLabEnabled("publicGateway")) return undefined;
   const file = readHostSettings()?.cloudflareTokenFile;
   return typeof file === "string" && file.trim() ? file.trim() : undefined;
 }
@@ -1616,6 +1624,11 @@ export function getCloudflareTokenFile(): string | undefined {
 export async function startWebShareHost(
   onState: (s: WebShareState) => void,
 ): Promise<WebShareState> {
+  if (!isAnyTvAppProviderEnabled()) {
+    const disabled = stoppedTvAppState(tvAppDisabledError());
+    try { onState(disabled); } catch { /* renderer push failures are not fatal */ }
+    return disabled;
+  }
   const generation = ++hostGeneration;
   await stopWebShareHostMdns();
   clearSessionCaches();

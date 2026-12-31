@@ -25,6 +25,7 @@ import type { AddressInfo } from "node:net";
 import { diagnosticLog } from "./diagnostic-log";
 import { encodeRemotePath, getDataDir } from "./config";
 import { writeJsonAtomicOrThrow } from "./json-file";
+import { isLabEnabled, labDisabledError } from "./labs";
 import { parseQuality } from "./web-share-hls-playlist";
 import { MOVIE_ID_RE } from "./web-share-sanitize";
 import type { BrowserLibrary, BrowserMovie, BrowserMovieInfo } from "../shared/web-share-browser";
@@ -2962,6 +2963,16 @@ export class RemoteHostManager {
     });
   }
 
+  /** Stops background timers, active leases, and loopback proxy without altering remote-host.json. */
+  suspend(): void {
+    this.epoch += 1;
+    this.stopTimers();
+    this.releaseAllLeases();
+    this.closeProxyServer();
+    this.clearArtCache();
+    this.publishState();
+  }
+
   close(): void {
     this.closed = true;
     this.stopTimers();
@@ -2977,47 +2988,89 @@ export class RemoteHostManager {
 
 const defaultManager = new RemoteHostManager();
 
-export const isRemoteHostEnabled = (): boolean => defaultManager.isEnabled();
-export const getRemoteHostState = (): RemoteHostState => defaultManager.getState();
-export const onRemoteHostStateChange = (cb: (state: RemoteHostState) => void): (() => void) => defaultManager.onStateChange(cb);
-export const setRemoteHostAuto = (auto: RemoteHostAuto): void => defaultManager.setAuto(auto);
-export const checkRemoteHost = (url: string): Promise<boolean> => defaultManager.checkHost(url);
-export const isRemoteHostStreaming = (): boolean => defaultManager.isStreaming();
-export const handleRemoteHostWake = (): void => defaultManager.handleWake();
+function disabledRemoteHostState(): RemoteHostState {
+  return {
+    configured: false,
+    status: "off",
+    remembered: false,
+    enabled: false,
+    connected: false,
+    url: "",
+    hostLabel: "",
+    needsAuth: false,
+    movieCount: 0,
+    lastSyncedAt: null,
+    error: null,
+    savedHosts: [],
+    auto: { enabled: false, order: [], wake: false, canWake: false },
+  };
+}
+
+function remoteHostLabDisabledAction(): RemoteHostActionResponse {
+  return { ok: false, state: disabledRemoteHostState(), error: labDisabledError("remoteHost") };
+}
+
+export const isRemoteHostEnabled = (): boolean =>
+  isLabEnabled("remoteHost") && defaultManager.isEnabled();
+export const getRemoteHostState = (): RemoteHostState =>
+  (isLabEnabled("remoteHost") ? defaultManager.getState() : disabledRemoteHostState());
+export const onRemoteHostStateChange = (cb: (state: RemoteHostState) => void): (() => void) =>
+  defaultManager.onStateChange(cb);
+export const setRemoteHostAuto = (auto: RemoteHostAuto): void => {
+  if (!isLabEnabled("remoteHost")) return;
+  defaultManager.setAuto(auto);
+};
+export const checkRemoteHost = (url: string): Promise<boolean> =>
+  (isLabEnabled("remoteHost") ? defaultManager.checkHost(url) : Promise.resolve(false));
+export const isRemoteHostStreaming = (): boolean =>
+  isLabEnabled("remoteHost") && defaultManager.isStreaming();
+export const handleRemoteHostWake = (): void => {
+  if (!isLabEnabled("remoteHost")) return;
+  defaultManager.handleWake();
+};
 export const connectRemoteHost = (url: string, password: string): Promise<RemoteHostActionResponse> =>
-  defaultManager.connect(url, password);
-export const disconnectRemoteHost = (): Promise<RemoteHostActionResponse> => defaultManager.disconnect();
-export const connectSavedRemoteHost = (url: string): Promise<RemoteHostActionResponse> => defaultManager.connectSaved(url);
-export const forgetRemoteHost = (url: string): Promise<RemoteHostActionResponse> => defaultManager.forget(url);
-export const testRemoteHost = (): Promise<RemoteHostActionResponse> => defaultManager.testConnection();
+  (isLabEnabled("remoteHost") ? defaultManager.connect(url, password) : Promise.resolve(remoteHostLabDisabledAction()));
+export const disconnectRemoteHost = (): Promise<RemoteHostActionResponse> =>
+  (isLabEnabled("remoteHost") ? defaultManager.disconnect() : Promise.resolve(remoteHostLabDisabledAction()));
+export const connectSavedRemoteHost = (url: string): Promise<RemoteHostActionResponse> =>
+  (isLabEnabled("remoteHost") ? defaultManager.connectSaved(url) : Promise.resolve(remoteHostLabDisabledAction()));
+export const forgetRemoteHost = (url: string): Promise<RemoteHostActionResponse> =>
+  (isLabEnabled("remoteHost") ? defaultManager.forget(url) : Promise.resolve(remoteHostLabDisabledAction()));
+export const testRemoteHost = (): Promise<RemoteHostActionResponse> =>
+  (isLabEnabled("remoteHost") ? defaultManager.testConnection() : Promise.resolve(remoteHostLabDisabledAction()));
 export const getRemoteLibraryFiles = (forceRefresh = false): Promise<LibraryFilePayload[]> =>
-  defaultManager.buildLibraryFiles(forceRefresh);
+  (isLabEnabled("remoteHost") ? defaultManager.buildLibraryFiles(forceRefresh) : Promise.resolve([]));
 export const getCachedRemoteMovie = (movieId: string): BrowserMovie | null =>
-  defaultManager.getCachedMovie(movieId);
+  (isLabEnabled("remoteHost") ? defaultManager.getCachedMovie(movieId) : null);
 export const fetchRemoteMovieInfo = (movieId: string): Promise<BrowserMovieInfo | null> =>
-  defaultManager.fetchMovieInfo(movieId);
+  (isLabEnabled("remoteHost") ? defaultManager.fetchMovieInfo(movieId) : Promise.resolve(null));
 export const prefetchRemoteMovie = (movieId: string, reason: "page" | "hover" = "page"): Promise<void> =>
-  defaultManager.prefetchMovie(movieId, reason);
+  (isLabEnabled("remoteHost") ? defaultManager.prefetchMovie(movieId, reason) : Promise.resolve());
 export const cancelRemoteMoviePrefetch = (movieId?: string): Promise<void> =>
-  defaultManager.cancelPrefetch(movieId);
+  (isLabEnabled("remoteHost") ? defaultManager.cancelPrefetch(movieId) : Promise.resolve());
 export const setRemoteMovieFavorite = (moviePath: string, favorite: boolean): Promise<{ ok: boolean; favorite?: boolean; error?: string }> => {
+  if (!isLabEnabled("remoteHost")) return Promise.resolve({ ok: false, error: labDisabledError("remoteHost") });
   const id = parseRemoteMovieId(moviePath);
   if (!id) return Promise.resolve({ ok: false, error: "Invalid remote movie path" });
   return defaultManager.setFavorite(id, favorite);
 };
 export const copyUrlOnRemoteHost = (req: CopyUrlRequest): Promise<{ ok: boolean; jobId?: string; error?: string }> =>
-  defaultManager.copyUrl(req);
+  (isLabEnabled("remoteHost") ? defaultManager.copyUrl(req) : Promise.resolve({ ok: false, error: labDisabledError("remoteHost") }));
 export const getRemoteMovieDescription = (title: string, year: string, posterUrl?: string, moviePath?: string): MovieDescription | null =>
-  defaultManager.getMovieDescription(title, year, posterUrl, moviePath);
+  (isLabEnabled("remoteHost") ? defaultManager.getMovieDescription(title, year, posterUrl, moviePath) : null);
 export const getRemoteShowDescription = (show: string): MovieDescription | null =>
-  defaultManager.getShowDescription(show);
+  (isLabEnabled("remoteHost") ? defaultManager.getShowDescription(show) : null);
 export const createRemotePlayerStreams = (
   movieId: string,
   infoOrPromise?: BrowserMovieInfo | Promise<BrowserMovieInfo | null> | null,
   quality?: string,
 ): Promise<{ ok: true; streams: RemotePlayerStreams } | { ok: false; error: string }> =>
-  defaultManager.createPlayerStreams(movieId, infoOrPromise, quality);
-export const getRemoteStreamPort = (): number => defaultManager.getStreamPort();
+  (isLabEnabled("remoteHost")
+    ? defaultManager.createPlayerStreams(movieId, infoOrPromise, quality)
+    : Promise.resolve({ ok: false, error: labDisabledError("remoteHost") }));
+export const getRemoteStreamPort = (): number =>
+  (isLabEnabled("remoteHost") ? defaultManager.getStreamPort() : 0);
 export const isPermittedRemoteStreamUrl = (url: string, kind: "movie" | "subtitle"): boolean =>
-  defaultManager.isPermittedStreamUrl(url, kind);
+  isLabEnabled("remoteHost") && defaultManager.isPermittedStreamUrl(url, kind);
+export const suspendRemoteHost = (): void => defaultManager.suspend();
 export const closeRemoteHost = (): void => defaultManager.close();

@@ -1,4 +1,4 @@
-# Lumex Web Share — Production Caddyfile template for Tailscale-only access (Windows service)
+# Lumex Web Share â€” Production Caddyfile template for Tailscale-only access (Windows service)
 #
 # Same as Caddyfile.production.template, but certificates are proven through Cloudflare DNS (DNS-01), so they
 # renew while the web address points at a Tailscale address. Needs a Caddy build with dns.providers.cloudflare.
@@ -8,7 +8,7 @@
 # No ACME email: Let's Encrypt no longer sends expiry notices, and Caddy renews on its own.
 #
 # Required environment variables (in caddy.env):
-#   LUMEX_WEB_SHARE_HOST   - Dedicated HTTPS hostname (e.g. lumex.lukasdahlgren.com)
+#   LUMEX_WEB_SHARE_HOST   - Dedicated HTTPS hostname (e.g. lumex.example.com)
 #   LUMEX_EDGE_KEY         - High-entropy shared secret between Caddy and local gateway
 #   LUMEX_LOG_DIR          - ACL-protected directory for redacted JSON access logs
 #   LUMEX_CF_API_TOKEN     - Cloudflare API token limited to Zone:DNS:Edit for this zone

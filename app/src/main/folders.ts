@@ -4,7 +4,7 @@ import { randomUUID, createHash } from "node:crypto";
 import { getDataDir } from "./config";
 import { hasSyncSink, isSharedPath, queueSync } from "./sync-events";
 import { writeAtomic } from "./sync-engine";
-import type { MovieFolder, MovieFolders } from "../shared/types";
+import type { FolderKind, MovieFolder, MovieFolders } from "../shared/types";
 
 /** Matches `remoteMoviePath(movieIdFor(relPath))` so Remote Host clients can match cloud folder paths. */
 export function remotePathForCloudPath(relPath: string): string {
@@ -40,7 +40,8 @@ function normalizeFolders(value: unknown): MovieFolders {
     const folder = raw as MovieFolder;
     if (typeof folder.name !== "string" || !folder.name.trim() || folder.name.length > 100 || !Array.isArray(folder.paths)
       || folder.paths.some((p) => typeof p !== "string" || !p || p.includes("\0"))) throw new Error("Invalid movie folder");
-    result[id] = { name: folder.name.trim(), paths: [...new Set(folder.paths)] };
+    const kind: FolderKind | undefined = folder.kind === "franchise" ? "franchise" : undefined;
+    result[id] = { name: folder.name.trim(), paths: [...new Set(folder.paths)], ...(kind ? { kind } : {}) };
   }
   return result;
 }
@@ -51,6 +52,7 @@ export function applyFolders(value: unknown): void {
   const next = normalizeFolders(value);
   for (const [id, folder] of Object.entries(next)) {
     folder.paths = [...new Set([...folder.paths.filter(isSharedPath), ...(folders[id]?.paths.filter((p) => !isSharedPath(p)) || [])])];
+    if (!folder.kind && folders[id]?.kind === "franchise") folder.kind = "franchise";
   }
   if (JSON.stringify(folders) === JSON.stringify(next)) return;
   writeAtomic(filename(), next);
@@ -72,13 +74,22 @@ function requireFolder(id: string): MovieFolder {
   return folders[id];
 }
 
-export function createFolder(name: string): string {
+export function createFolder(name: string, kind?: FolderKind): string {
   name = cleanName(name);
+  const cleanKind: FolderKind | undefined = kind === "franchise" ? "franchise" : undefined;
   const id = randomUUID();
-  queue("/api/folders/create", { id, name });
-  folders[id] = { name, paths: [] };
+  queue("/api/folders/create", { id, name, ...(cleanKind ? { kind: cleanKind } : {}) });
+  folders[id] = { name, paths: [], ...(cleanKind ? { kind: cleanKind } : {}) };
   save();
   return id;
+}
+/** Marks an existing folder's kind locally (used to migrate pre-kind franchise folders). */
+export function setFolderKindLocal(id: string, kind: FolderKind): boolean {
+  const folder = folders[id];
+  if (!folder || folder.kind === kind) return false;
+  folder.kind = kind;
+  save();
+  return true;
 }
 export function renameFolder(id: string, name: string): void {
   const folder = requireFolder(id);
@@ -98,17 +109,18 @@ export function deleteFolder(id: string): void {
  * Undo for deleteFolder. The cloud tombstones deleted folder IDs, so the folder comes back under
  * a new ID with its name and the given members (callers pass only paths still in the library).
  */
-export function restoreFolder(name: string, paths: unknown): string {
+export function restoreFolder(name: string, paths: unknown, kind?: FolderKind): string {
   name = cleanName(name);
+  const cleanKind: FolderKind | undefined = kind === "franchise" ? "franchise" : undefined;
   if (!Array.isArray(paths)) throw new Error("Invalid folder members");
   const members = [...new Set(paths.filter((p): p is string => typeof p === "string" && Boolean(p) && !p.includes("\0")
     && !p.split("/").some((part) => part === ".." || part === ".")))];
   const id = randomUUID();
-  queue("/api/folders/create", { id, name });
+  queue("/api/folders/create", { id, name, ...(cleanKind ? { kind: cleanKind } : {}) });
   for (const moviePath of members) {
     if (isSharedPath(moviePath)) queue("/api/folders/member", { id, path: moviePath, included: true });
   }
-  folders[id] = { name, paths: members };
+  folders[id] = { name, paths: members, ...(cleanKind ? { kind: cleanKind } : {}) };
   save();
   return id;
 }

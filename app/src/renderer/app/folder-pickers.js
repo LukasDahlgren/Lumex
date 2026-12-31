@@ -26,6 +26,7 @@ let activeNewFolderPicker = null;
 const DEST_NONE_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m5.6 5.6 12.8 12.8"/></svg>';
 const DEST_ROOT_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 18a5 5 0 1 1 .8-9.94A7 7 0 0 1 21 11a3.5 3.5 0 0 1-1.5 7Z"/></svg>';
 const DEST_FOLDER_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>';
+const DEST_FRANCHISE_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3h10"/><path d="M5 7h14"/><rect width="18" height="11" x="3" y="11" rx="2"/></svg>';
 
 function normalizeDestFolder(raw) {
   const s = String(raw ?? "").trim().replace(/\\/g, "/").replace(/\/{2,}/g, "/").replace(/^\/+|\/+$/g, "");
@@ -114,7 +115,10 @@ function renderAppFolderPicker(parts) {
   if (typeof parts.menu.replaceChildren !== "function") return;
   parts.menu.replaceChildren();
   appendFolderOption(parts.menu, current, "", "No folder", 0, "", DEST_NONE_ICON);
-  for (const [id, folderName] of entries) appendFolderOption(parts.menu, current, id, folderName, 0);
+  for (const [id, folderName] of entries) {
+    const icon = host.movieFolders[id]?.kind === "franchise" ? DEST_FRANCHISE_ICON : "";
+    appendFolderOption(parts.menu, current, id, folderName, 0, "", icon);
+  }
 }
 
 function appendFolderOption(menu, current, value, label, depth, meta = "", iconHtml = "") {
