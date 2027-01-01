@@ -368,6 +368,7 @@ function renderMovieFileDetails(movie, expanded, action) {
       ["Audio format", getMetaAudio(meta)],
       ["Audio tracks", meta.audioTracks],
       ["Subtitle tracks", meta.subtitleTracks],
+      ["External subtitles", (movie.sidecars || []).map((sidecar) => sidecar.title).filter(Boolean).join(", ")],
       ["TV compatibility", isMovieCleaned(movie) ? "Cleaned" : ""],
     ]],
     ["Skip markers", transfer || remote || !window.LumexSkipMarkers ? []

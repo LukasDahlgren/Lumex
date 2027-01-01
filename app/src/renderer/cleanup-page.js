@@ -480,7 +480,7 @@ function init({ $, lumex, showToast, openPage, openSettingsToTab, hasTmdbKey, on
     try {
       const library = await lumex.getLibrary();
       pickerFiles = (Array.isArray(library?.files) ? library.files : [])
-        .filter((file) => typeof file?.path === "string" && typeof file?.name === "string")
+        .filter((file) => file?.isVideo !== false && typeof file?.path === "string" && typeof file?.name === "string")
         .map(({ path, name, title }) => ({ path, name, title: title || name }))
         .sort((a, b) => a.title.localeCompare(b.title));
     } catch { pickerFiles = []; }

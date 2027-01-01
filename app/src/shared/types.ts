@@ -492,6 +492,16 @@ export interface LibraryFilePayload {
   missingOnDisk?: boolean;
   /** Set when the file is a TV episode (manual classification, else detection); null for movies. */
   episode?: EpisodeInfo | null;
+  /** Sidecar subtitle files next to this movie, for the movie page. */
+  sidecars?: LibrarySidecarSubtitle[];
+}
+
+export interface LibrarySidecarSubtitle {
+  name: string;
+  title: string;
+  lang?: string;
+  forced?: boolean;
+  hearingImpaired?: boolean;
 }
 
 export interface LibraryResponse {

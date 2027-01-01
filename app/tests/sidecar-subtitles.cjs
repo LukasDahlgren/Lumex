@@ -1,5 +1,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 
 const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
@@ -121,6 +123,28 @@ test("a choice on a cleaned movie survives a conversion that renames its audio",
     assert.equal(resolveTrackChoice(audio("Commentary"), "audio", choice), undefined, "never a differently titled track");
   }
   assert.equal(resolveTrackChoice(converted, "audio", { id: 1, lang: "eng", title: "English · AC3 2.0 (Commentary)" }), undefined);
+});
+
+test("a movie payload lists the sidecar subtitles that belong to it", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-sidecar-library-"));
+  const config = require(path.join(dist, "main/config"));
+  config.getDataDir = () => root;
+  const store = require(path.join(dist, "main/store"));
+  const { buildLibraryFilePayload } = require(path.join(dist, "main/media"));
+  store.setLibrarySnapshot([
+    { Path: "Phantom Thread (2017).mkv", Name: "Phantom Thread (2017).mkv", Size: 8e9, ModTime: "", MimeType: "" },
+    { Path: "Phantom Thread (2017).en.sdh.srt", Name: "Phantom Thread (2017).en.sdh.srt", Size: 80_000, ModTime: "", MimeType: "" },
+    { Path: "Once Upon a Time.en.srt", Name: "Once Upon a Time.en.srt", Size: 80_000, ModTime: "", MimeType: "" },
+  ], null, "now");
+  const movie = buildLibraryFilePayload({
+    Path: "Phantom Thread (2017).mkv",
+    Name: "Phantom Thread (2017).mkv",
+    Size: 8e9,
+    ModTime: "",
+    MimeType: "",
+  }).file;
+  assert.deepEqual(movie.sidecars, [{ name: "Phantom Thread (2017).en.sdh.srt", title: "English · SDH", lang: "en", hearingImpaired: true }]);
+  fs.rmSync(root, { recursive: true, force: true });
 });
 
 test("stored track choices are validated", () => {

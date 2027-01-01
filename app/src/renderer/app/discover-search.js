@@ -115,6 +115,7 @@ function isOwnedTmdbMovie(item) {
   const keys = new Set([normalizeOwnedTitle(item.title), normalizeOwnedTitle(item.originalTitle)].filter(Boolean));
   const year = Number(item.year) || 0;
   return host.allMovies.some((m) => {
+    if (m.isVideo === false) return false;
     if (!keys.has(normalizeOwnedTitle(m._parsed?.title)) && !keys.has(normalizeOwnedTitle(m.originalTitle))) return false;
     const ownedYear = Number(m._parsed?.year) || 0;
     return !year || !ownedYear || Math.abs(ownedYear - year) <= 1;

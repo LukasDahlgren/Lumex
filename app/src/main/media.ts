@@ -10,7 +10,8 @@ import {
 import { type EpisodeInfo } from "../shared/episodes";
 import { readCachedDescription } from "./description-cache";
 import { peekSavedImdbRating } from "./imdb-ratings";
-import { getOverride, getPosterEntry, isVideoItem, lookupMetaCached, setPosterEntry } from "./store";
+import { findSidecarSubtitles } from "./sidecar-subtitles";
+import { getLibrarySnapshot, getOverride, getPosterEntry, isVideoItem, lookupMetaCached, setPosterEntry } from "./store";
 import { AsyncSemaphore } from "./async-semaphore";
 import { isProbeInflight } from "./media-probe";
 import {
@@ -285,6 +286,16 @@ export function buildLibraryFilePayload(
   const probing = isProbeInflight(cacheKey);
   const episode = isVideo ? episodeForPath(relPath, extras?.localPath) : null;
   const moviePoster = resolveMoviePoster(relPath, name, isVideo, episode);
+  const source = extras?.source ?? "drive";
+  const sidecars = isVideo && source === "drive"
+    ? findSidecarSubtitles(relPath, getLibrarySnapshot().files).map(({ name: sidecarName, title, lang, forced, hearingImpaired }) => ({
+      name: sidecarName,
+      title,
+      ...(lang ? { lang } : {}),
+      ...(forced ? { forced } : {}),
+      ...(hearingImpaired ? { hearingImpaired } : {}),
+    }))
+    : [];
 
   return {
     file: {
@@ -300,8 +311,9 @@ export function buildLibraryFilePayload(
       favorite,
       probing,
       ...moviePoster,
-      source: extras?.source ?? "drive",
+      source,
       episode,
+      ...(sidecars.length ? { sidecars } : {}),
       ...(extras?.localPath ? { localPath: extras.localPath } : {}),
       ...(extras?.missingOnDisk ? { missingOnDisk: true } : {}),
     },

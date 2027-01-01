@@ -476,11 +476,15 @@ function movieInFolder(movie, folder) {
   return paths.has(movie.path) || Boolean(movie.cloudPath && paths.has(movie.cloudPath));
 }
 
+function isLibraryMovie(movie) {
+  return Boolean(movie) && movie.isVideo !== false;
+}
+
 function folderMovies() {
   if (activeFolder && !movieFolders[activeFolder]) activeFolder = null;
-  if (!activeFolder) return allMovies;
+  if (!activeFolder) return allMovies.filter(isLibraryMovie);
   const paths = folderPathSet(movieFolders[activeFolder]);
-  return allMovies.filter((movie) => paths.has(movie.path) || Boolean(movie.cloudPath && paths.has(movie.cloudPath)));
+  return allMovies.filter((movie) => isLibraryMovie(movie) && (paths.has(movie.path) || Boolean(movie.cloudPath && paths.has(movie.cloudPath))));
 }
 
 const RECENT_MOVIE_DAYS = 5;
@@ -493,8 +497,8 @@ function isRecentMovie(movie, now) {
 function renderFolders(now) {
   folderMovies();
   const knownPaths = new Set(allMovies.map((movie) => movie.path));
-  const activeAll = allMovies.filter((m) => !m.archived);
-  const archivedCount = allMovies.filter((m) => m.archived).length;
+  const activeAll = allMovies.filter((m) => isLibraryMovie(m) && !m.archived);
+  const archivedCount = allMovies.filter((m) => isLibraryMovie(m) && m.archived).length;
   const continueCount = LumexShows.continueWatching(activeAll).length;
   const localCount = activeAll.filter((m) => isLocalMovie(m)).length;
   const unwatchedCount = activeAll.filter((m) => !m.progress?.watched && !LumexShows.isEpisode(m)).length;
@@ -958,12 +962,13 @@ function getFilteredMovies(now) {
   const homeFilter = activeFilter === "all" ? ($("homeFilterSelect")?.value || "all") : "all";
   const listsEpisodes = LumexShows.listsEpisode(activeFilter, activeFolder, Boolean(q));
   const continuePaths = activeFilter === "continue"
-    ? new Set(LumexShows.continueWatching(allMovies.filter((m) => !m.archived)).map((m) => m.path)) : null;
+    ? new Set(LumexShows.continueWatching(allMovies.filter((m) => isLibraryMovie(m) && !m.archived)).map((m) => m.path)) : null;
 
   const searchType = isLibrarySearch() ? getSearchType() : "all";
   const showEpisodes = new Set(matchingShows().flatMap((show) => show.episodes));
 
   const filtered = folderMovies().filter((m) => {
+    if (!isLibraryMovie(m)) return false;
     if (!listsEpisodes && LumexShows.isEpisode(m)) return false;
     if (searchType !== "all" && LumexShows.isEpisode(m) !== (searchType === "shows")) return false;
     if (showEpisodes.has(m)) return false;
@@ -988,7 +993,8 @@ function getFilteredMovies(now) {
       ? [m.meta.resolution, m.meta.hdr, getMetaVideoCodec(m.meta), getMetaAudio(m.meta)].filter(Boolean).join(" ").toLowerCase()
       : "";
     const folderNames = Object.values(movieFolders).filter((folder) => movieInFolder(m, folder)).map((folder) => folder.name).join(" ");
-    const hay = `${m.originalTitle || ""} ${title} ${year || ""} ${m.path} ${metaText} ${isImax(m) ? "IMAX" : ""} ${folderNames} ${m.searchText || ""}`.toLowerCase();
+    const sidecarText = (m.sidecars || []).map((sidecar) => `${sidecar.title || ""} ${sidecar.name || ""}`).join(" ");
+    const hay = `${m.originalTitle || ""} ${title} ${year || ""} ${m.path} ${metaText} ${isImax(m) ? "IMAX" : ""} ${folderNames} ${m.searchText || ""} ${sidecarText}`.toLowerCase();
     return q.split(/\s+/).every((tok) => hay.includes(tok));
   });
 
@@ -1839,7 +1845,7 @@ function renderMovies(opts = {}) {
     libraryCommit = null;
     window._renderedMovies = [];
     renderMoviePage();
-    updateStatsBar(allMovies.filter((m) => !m.archived).length);
+    updateStatsBar(allMovies.filter((m) => isLibraryMovie(m) && !m.archived).length);
     window.LumexDiscoverWatchlist.renderView(activeFilter);
     return;
   }
@@ -1864,7 +1870,7 @@ function renderMovies(opts = {}) {
   list.classList.remove("is-show-page");
 
   if (isHome) {
-    const activeAll = allMovies.filter((m) => !m.archived);
+    const activeAll = allMovies.filter((m) => isLibraryMovie(m) && !m.archived);
     if (activeAll.length > 0) {
       const livePaths = new Set(playback.activePlayback.map((session) => session.path));
       // The movie in the player leads the shelf; the rest follow the last time they played.
@@ -2289,7 +2295,7 @@ async function loadLibrary(refresh = false, opts = {}) {
     const data = refresh ? await lumex.syncDrive() : await lumex.getLibrary();
     if (!data || data.error) throw new Error((data && data.error) || "Failed to load library");
 
-    allMovies = (data.files || []).map((m) => ({
+    allMovies = (data.files || []).filter(isLibraryMovie).map((m) => ({
       ...m,
       archived: Boolean(m.archived || (m.override && m.override.archived)),
       favorite: Boolean(m.favorite || (m.override && m.override.favorite)),

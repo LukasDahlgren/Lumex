@@ -76,6 +76,25 @@ function appFixture(files) {
   return { api: context.window.testApi, list: nodes.get("movieList"), nodes, bridge, context: Object.assign(context, { makeNode }) };
 }
 
+test("Home lists movies only, not sidecar subtitles or leftover preview sprites", async () => {
+  const { api, list, nodes } = appFixture([
+    { path: "Dune.2021.mkv", name: "Dune.2021.mkv", size: 1, isVideo: true, sidecars: [{ name: "Dune.2021.en.sdh.srt", title: "English · SDH" }] },
+    { path: "Dune.2021.en.srt", name: "Dune.2021.en.srt", size: 1, isVideo: false },
+    { path: ".lumex-sprites/060d6951977f426dbc2cfbcf.jpg", name: "060d6951977f426dbc2cfbcf.jpg", size: 1, isVideo: false },
+  ]);
+  await api.loadLibrary(false);
+  api.renderMovies();
+  assert.deepEqual(api.movies().map((movie) => movie.path), ["Dune.2021.mkv"]);
+  const allMovies = list.innerHTML.match(/data-home-row="all"[\s\S]*$/)?.[0] || "";
+  assert.match(allMovies, /Dune/);
+  assert.equal((allMovies.match(/class="movie-card/g) || []).length, 1);
+  assert.doesNotMatch(list.innerHTML, /060d6951977f426dbc2cfbcf/);
+  assert.doesNotMatch(list.innerHTML, /Dune 2021 en srt/i);
+  api.openMoviePage(api.movies()[0]);
+  assert.match(nodes.get("moviePageContent").innerHTML, /External subtitles/);
+  assert.match(nodes.get("moviePageContent").innerHTML, /English · SDH/);
+});
+
 test("Home renders Continue Watching, generated shelves and All Movies as markup", async () => {
   const progress = { positionSec: 1200, durationSec: 6000, watched: false, playCount: 1, lastPlayedAt: "2026-12-19T12:00:00.000Z" };
   const { api, list } = appFixture([

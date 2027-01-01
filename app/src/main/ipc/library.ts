@@ -69,6 +69,7 @@ import {
   getLibrarySnapshot,
   getLocalLibraryEntry,
   getLocalLibraryItemsWithStatus,
+  isVideoItem,
   getMetaCache,
   getOverride,
   getPosterCache,
@@ -138,11 +139,14 @@ export function registerLibraryIpcHandlers(ctx: IpcContext): void {
         }
       }
       for (const remoteFile of remoteFiles) {
+        if (remoteFile.isVideo === false) continue;
         const cloudPath = cloudByRemotePath.get(remoteFile.path);
         files.push(cloudPath ? { ...remoteFile, cloudPath } : remoteFile);
       }
     } else {
       for (const item of snapshot.files) {
+        // Sidecar subtitles and leftover preview sprites stay in the snapshot for playback and Storage.
+        if (!isVideoItem(item.Path)) continue;
         const { file, posterPending } = buildLibraryFilePayload(item, { source: "drive" });
         totalBytes += file.size;
         if (posterPending) {
@@ -153,6 +157,7 @@ export function registerLibraryIpcHandlers(ctx: IpcContext): void {
     }
 
     for (const local of localItems) {
+      if (!isVideoItem(local.path) && !isVideoItem(local.name)) continue;
       const { file, posterPending } = buildLibraryFilePayload(
         {
           Path: local.path,
