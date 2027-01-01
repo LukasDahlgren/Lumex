@@ -43,8 +43,8 @@ export function setHomeShareListener(listener: () => void): void {
 }
 
 /**
- * What the single switch in the tray, the Mac panel and remote control shows: the owner's domain where that is
- * set up, and the home network otherwise. ipc/sharing.ts changes the same one.
+ * What the tray's single switch shows: the owner's domain where that is set up, and the home network
+ * otherwise. ipc/sharing.ts changes the same one. The Mac panel uses At home and Away from home instead.
  */
 export function isBrowserSwitchOn(): boolean {
   return isDomainSharingSetUp() ? isWebShareViewerEnabled() : getHomeShare().isEnabled();
@@ -53,4 +53,24 @@ export function isBrowserSwitchOn(): boolean {
 /** Browser streaming is on in any way: at home, through the owner's domain, or both. */
 export function isBrowserStreamingOn(): boolean {
   return isWebShareViewerEnabled() || getHomeShare().isEnabled();
+}
+
+/** The Sharing page's At home and Away from home switches, for the Mac panel and remote control. */
+export function localSharingWays(): {
+  home: { on: boolean; error?: string };
+  away: { on: boolean; error?: string };
+  awayKind: "tailscale" | "domain";
+} {
+  const home = getHomeShare().getState();
+  const domain = isDomainSharingSetUp();
+  const awayOn = domain ? isWebShareViewerEnabled() : home.tailscale.on;
+  const awayError = domain ? undefined
+    : home.tailscale.error
+      || (home.tailscale.on && !home.tailscale.url ? "Paused. Open Tailscale on this computer to continue." : undefined)
+      || (!home.tailscale.on && !home.tailscale.available ? "Needs Tailscale on this computer" : undefined);
+  return {
+    home: { on: home.status !== "off", ...(home.error ? { error: home.error } : {}) },
+    away: { on: awayOn, ...(awayError ? { error: awayError } : {}) },
+    awayKind: domain ? "domain" : "tailscale",
+  };
 }

@@ -28,7 +28,7 @@ import { resolveIconPath } from "./tray";
 import { createNativeMacMenu, type NativeMacMenuEvent, type NativeMacMenuHandle } from "./native-mac-menu";
 import { fetchUpNextPosterBase64 } from "./up-next";
 import { lanMacs, sendMagicPackets } from "./wake-on-lan";
-import { isBrowserSwitchOn } from "./home-share-service";
+import { isBrowserSwitchOn, localSharingWays } from "./home-share-service";
 
 const WIDTH = 340;
 const MIN_HEIGHT = 120;
@@ -108,6 +108,7 @@ function movieFor(relPath: string): PanelMovie | null {
 export function getLocalSharing(controller: SharingController | null | undefined = deps?.getController()): HostSharing {
   controller?.refreshBrowserAccessMode?.();
   const { maxBitrateMbps = 0, maxResolution = 0 } = getDlnaSettings();
+  const ways = localSharingWays();
   const sharing = buildSharingPanelState({
     activity: getSharingActivity(),
     dlna: getDlnaState(),
@@ -117,6 +118,9 @@ export function getLocalSharing(controller: SharingController | null | undefined
     limit: { maxBitrateMbps, maxResolution },
     accessMode: controller?.getBrowserAccessMode?.(),
     driveBitsPerSecond: getDriveActivity().readPerSecond * 8,
+    home: ways.home,
+    away: ways.away,
+    awayKind: ways.awayKind,
   });
   return { ...sharing, macs: lanMacs() };
 }
@@ -136,9 +140,20 @@ function hostSharing(id: string): HostSharing {
     return { switches: { browser: off, tv: off, dlna: off }, streams: [], bitsPerSecond: 0, pending: [] };
   }
   const { deviceId, deviceName, results, ...sharing } = remote;
-  const withBusy = (name: SharingPanelSwitch) =>
+  const withBusy = (name: "browser" | "tv" | "dlna") =>
     ({ ...sharing.switches[name], busy: sharing.switches[name].busy || remoteBusy.has(`${id}:${name}`) });
-  return { ...sharing, switches: { browser: withBusy("browser"), tv: withBusy("tv"), dlna: withBusy("dlna") } };
+  const wayBusy = (name: "home" | "away") => {
+    const way = sharing[name];
+    return way ? { ...way, busy: way.busy || remoteBusy.has(`${id}:${name}`) } : undefined;
+  };
+  const home = wayBusy("home");
+  const away = wayBusy("away");
+  return {
+    ...sharing,
+    switches: { browser: withBusy("browser"), tv: withBusy("tv"), dlna: withBusy("dlna") },
+    ...(home ? { home } : {}),
+    ...(away ? { away } : {}),
+  };
 }
 
 /** Fetched and shrunk here, so the panel's page needs no network access. It shows once it has loaded. */
@@ -288,6 +303,14 @@ async function setSwitch(controller: SharingController, name: SharingPanelSwitch
   try {
     if (name === "browser") {
       const result = await controller.setBrowserStreaming(on);
+      return { ok: result.ok, ...(result.message ? { message: result.message } : {}) };
+    }
+    if (name === "home") {
+      const result = await controller.setHomeShare(on);
+      return { ok: result.ok, ...(result.message ? { message: result.message } : {}) };
+    }
+    if (name === "away") {
+      const result = await controller.setAwayShare(on);
       return { ok: result.ok, ...(result.message ? { message: result.message } : {}) };
     }
     controller.setDlnaRunning(on);

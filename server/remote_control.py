@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS remote_commands (
 
 DeviceId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
 PlaybackId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{8,128}$")]
-SwitchName = Literal["browser", "tv", "dlna"]
+SwitchName = Literal["browser", "tv", "dlna", "home", "away"]
 AccessMode = Literal["tailscale", "public"]
 Seconds = Annotated[float, Field(ge=0, le=10**7)]
 OCTET = r"(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])"
@@ -100,6 +100,9 @@ class HostState(BaseModel):
     accessMode: AccessMode | None = None
     publicUrl: str | None = Field(default=None, max_length=300, pattern=r"^https://\S+$")
     macs: list[Mac] | None = Field(default=None, max_length=4)
+    home: SwitchState | None = None
+    away: SwitchState | None = None
+    awayKind: Literal["tailscale", "domain"] | None = None
 
 
 class HostReport(BaseModel):

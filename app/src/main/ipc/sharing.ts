@@ -53,6 +53,10 @@ export interface SharingController {
    * owner's domain where that is set up, and the home network otherwise (isBrowserSwitchOn shows the same one).
    */
   setBrowserStreaming: (enabled: boolean) => Promise<{ ok: boolean; message?: string }>;
+  /** At home, matching the Sharing page. */
+  setHomeShare: (enabled: boolean) => Promise<{ ok: boolean; message?: string }>;
+  /** Away from home: the owner's domain where that is set up, and Tailscale otherwise. */
+  setAwayShare: (enabled: boolean) => Promise<{ ok: boolean; message?: string }>;
   setBrowserAccessMode: (mode: BrowserAccessMode) => Promise<WebShareManagementActionResult>;
   /** Last known gateway access mode ("tailscale" or "public"), or undefined when unreachable/unsupported. */
   getBrowserAccessMode?: () => BrowserAccessMode | undefined;
@@ -297,6 +301,21 @@ export function registerSharingIpcHandlers(
     return error ? { ok: false, message: error } : { ok: true };
   };
 
+  const setHomeShare = async (enabled: boolean): Promise<{ ok: boolean; message?: string }> => {
+    await homeShare.setEnabled(enabled);
+    const { error, status } = homeShare.getState();
+    if (enabled && status === "off") return { ok: false, message: error || "Could not start sharing at home." };
+    return { ok: true };
+  };
+
+  const setAwayShare = async (enabled: boolean): Promise<{ ok: boolean; message?: string }> => {
+    if (isDomainSetUp()) return setBrowserShareEnabled(enabled);
+    await homeShare.setTailscale(enabled);
+    const { tailscale } = homeShare.getState();
+    if (enabled && !tailscale.on) return { ok: false, message: tailscale.error || "Could not start sharing away from home." };
+    return { ok: true };
+  };
+
   handleTrusted("lumex:getWebShareManagementState", async (): Promise<WebShareManagementState> => loadManagementState());
 
   const domainSetup = () => deps.domainSetup ?? getMacDomainSetup();
@@ -440,6 +459,8 @@ export function registerSharingIpcHandlers(
   return {
     setBrowserShareEnabled,
     setBrowserStreaming,
+    setHomeShare,
+    setAwayShare,
     setBrowserAccessMode,
     getBrowserAccessMode: () => lastAccessMode,
     refreshBrowserAccessMode,

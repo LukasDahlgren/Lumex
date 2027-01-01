@@ -3,7 +3,7 @@ import type { BrowserAccessMode, DlnaState, SharingActivity, SharingActivityClie
 import { WEB_SHARE_BROWSER_DEFAULTS } from "../shared/web-share-browser";
 import { normalizeMac } from "./lan-mac";
 import type {
-  HostAction, HostSharing, RemoteHostSharing, SharingLimit, SharingPanelAction, SharingPanelStream, SharingPanelSwitch, SharingPanelTransfer,
+  HostAction, HostSharing, RemoteHostSharing, SharingAwayKind, SharingLimit, SharingPanelAction, SharingPanelStream, SharingPanelSwitch, SharingPanelTransfer, SharingSwitchState,
 } from "../shared/sharing-panel";
 
 export interface PanelMovie {
@@ -25,6 +25,10 @@ export interface SharingPanelInput {
   accessMode?: BrowserAccessMode;
   /** What this computer is reading from the cloud drive right now. */
   driveBitsPerSecond: number;
+  /** At home and Away from home, when this Lumex has those switches. */
+  home?: { on: boolean; error?: string };
+  away?: { on: boolean; error?: string };
+  awayKind?: SharingAwayKind;
 }
 
 const STATUS_LABEL: Record<string, string> = {
@@ -93,7 +97,7 @@ export function buildSharingPanelState(input: SharingPanelInput): HostSharing {
       id: `browser:${s.playbackId}`,
       source: "browser",
       title: s.title || title || "Movie",
-      device: "Browser",
+      device: s.deviceName || "Browser",
       status: (s.status && STATUS_LABEL[s.status]) || "Streaming",
       delivery: s.delivery,
       ...specs,
@@ -108,7 +112,11 @@ export function buildSharingPanelState(input: SharingPanelInput): HostSharing {
     const stream = clientStream(c, input);
     if (stream) streams.push(stream);
   }
-  const publicUrl = browserOn ? httpsUrl(activity.browser?.publicUrl) : undefined;
+  const publicUrl = (input.away?.on ?? browserOn) ? httpsUrl(activity.browser?.publicUrl) : undefined;
+  const way = (name: "home" | "away", value: { on: boolean; error?: string } | undefined): SharingSwitchState | undefined =>
+    value ? { on: value.on, busy: busy.has(name), ...(value.error ? { error: value.error } : {}) } : undefined;
+  const home = way("home", input.home);
+  const away = way("away", input.away);
   return {
     switches: {
       browser: { on: browserOn, busy: busy.has("browser") },
@@ -120,6 +128,9 @@ export function buildSharingPanelState(input: SharingPanelInput): HostSharing {
         ...(dlna.error ? { error: dlna.error } : {}),
       },
     },
+    ...(home ? { home } : {}),
+    ...(away ? { away } : {}),
+    ...(input.awayKind === "tailscale" || input.awayKind === "domain" ? { awayKind: input.awayKind } : {}),
     pending: (dlna.pendingDevices ?? []).map((d) => ({ ip: d.ip, name: tvName(d.ip, d.userAgent, dlna) })),
     streams,
     bitsPerSecond: activity.totals.bitsPerSecond,
@@ -177,13 +188,23 @@ function parseMacs(raw: unknown): string[] {
  * The parts of a report that came after its first version, within the sync server's limits. A host uses it
  * on what it sends too: the server refuses a whole report for one bad field.
  */
-export function parseHostDetails(raw: unknown): Pick<HostSharing, "pending" | "limit" | "health" | "accessMode" | "publicUrl" | "macs"> {
+function parseWay(raw: unknown): SharingSwitchState | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const s = record(raw);
+  if (typeof s.on !== "boolean") return undefined;
+  return { on: s.on, busy: s.busy === true, ...(text(s.error) ? { error: text(s.error) } : {}) };
+}
+
+export function parseHostDetails(raw: unknown): Pick<HostSharing, "pending" | "limit" | "health" | "accessMode" | "publicUrl" | "macs" | "home" | "away" | "awayKind"> {
   const state = record(raw);
   const limit = parseSharingLimit(state.limit);
   const health = parseHealth(state.health);
   const accessMode = state.accessMode === "tailscale" || state.accessMode === "public" ? state.accessMode : undefined;
   const publicUrl = httpsUrl(state.publicUrl);
   const macs = parseMacs(state.macs);
+  const home = parseWay(state.home);
+  const away = parseWay(state.away);
+  const awayKind = state.awayKind === "tailscale" || state.awayKind === "domain" ? state.awayKind : undefined;
   return {
     pending: (Array.isArray(state.pending) ? state.pending : []).map(record)
       .filter((d) => LAN_IP_RE.test(text(d.ip))).slice(0, MAX_PENDING)
@@ -193,6 +214,9 @@ export function parseHostDetails(raw: unknown): Pick<HostSharing, "pending" | "l
     ...(accessMode ? { accessMode } : {}),
     ...(publicUrl ? { publicUrl } : {}),
     ...(macs.length ? { macs } : {}),
+    ...(home ? { home } : {}),
+    ...(away ? { away } : {}),
+    ...(awayKind ? { awayKind } : {}),
   };
 }
 
@@ -225,7 +249,7 @@ export function parseRemoteHosts(raw: unknown): RemoteHostSharing[] {
     const { deviceId, deviceName, state: rawState } = record(item);
     if (typeof deviceId !== "string" || !DEVICE_ID_RE.test(deviceId)) return [];
     const state = record(rawState);
-    const switchState = (name: SharingPanelSwitch) => {
+    const switchState = (name: "browser" | "tv" | "dlna") => {
       const s = record(record(state.switches)[name]);
       return { on: s.on === true, busy: s.busy === true, ...(text(s.error) ? { error: text(s.error) } : {}) };
     };
@@ -328,7 +352,7 @@ export function parseSharingPanelAction(raw: unknown): SharingPanelAction | null
   const a = raw as Record<string, unknown>;
   switch (a.type) {
     case "switch":
-      return (a.name === "browser" || a.name === "tv" || a.name === "dlna") && typeof a.on === "boolean"
+      return (a.name === "browser" || a.name === "tv" || a.name === "dlna" || a.name === "home" || a.name === "away") && typeof a.on === "boolean"
         ? { type: "switch", name: a.name, on: a.on } : null;
     case "wake": {
       const macs = parseMacs(a.macs);

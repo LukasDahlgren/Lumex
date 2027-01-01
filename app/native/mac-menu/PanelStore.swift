@@ -77,11 +77,11 @@ final class PanelStore: ObservableObject {
         if let pending = pendingAction(for: "switch:\(name.rawValue)"), let on = pending.switchOn {
             return on
         }
-        return state.switches[name].on
+        return state.switchStatus(name).on
     }
 
     func isSwitchBusy(_ name: SharingSwitchName) -> Bool {
-        pendingAction(for: "switch:\(name.rawValue)") != nil || state.switches[name].busy
+        pendingAction(for: "switch:\(name.rawValue)") != nil || state.switchStatus(name).busy
     }
 
     var effectiveComputer: String {
@@ -95,8 +95,8 @@ final class PanelStore: ObservableObject {
         if let err = actionError, err.computer == state.computer, !err.text.isEmpty {
             return err.text
         }
-        for name in SharingSwitchName.allCases {
-            if let err = state.switches[name].error, !err.isEmpty {
+        for name in [SharingSwitchName.home, .away, .browser, .dlna] {
+            if let err = state.switchStatus(name).error, !err.isEmpty {
                 return err
             }
         }
@@ -140,7 +140,7 @@ final class PanelStore: ObservableObject {
 
     func toggleSwitch(_ name: SharingSwitchName) {
         guard !isSwitchBusy(name) else { return }
-        let nextOn = !state.switches[name].on
+        let nextOn = !state.switchStatus(name).on
         sendAction(
             controlKey: "switch:\(name.rawValue)",
             payload: ["type": "switch", "name": name.rawValue, "on": nextOn],

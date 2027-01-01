@@ -19,6 +19,7 @@ const build = (over = {}) => buildSharingPanelState({
   web: { running: false, urls: [], devices: [], ...over.web }, browserOn: Boolean(over.browserOn), busy: new Set(over.busy),
   movie: (p) => (p === DUNE ? { title: "Dune", resolution: "4K", hdr: "HDR10", posterUrl: "https://img.test/dune.jpg" } : null),
   limit: { maxBitrateMbps: 20, maxResolution: 0 }, driveBitsPerSecond: 7e6,
+  home: over.home, away: over.away, awayKind: over.awayKind,
 });
 const browserStream = (over) => ({
   playbackId: "playback-1", sessionId: "s", movieId: "m", relPath: DUNE, delivery: "direct",
@@ -30,6 +31,19 @@ test("switches follow each service, and a change in flight is busy", () => {
   assert.deepEqual(s.switches, { browser: { on: true, busy: true }, tv: { on: false, busy: false }, dlna: { on: true, busy: true } },
     "the removed TV app's switch is still reported, always off, for older remotes");
   assert.equal(build({ dlna: { error: "No network" } }).switches.dlna.error, "No network");
+});
+
+test("At home and Away from home are reported beside the older Browser streaming switch", () => {
+  const s = build({
+    browserOn: true, busy: ["away"],
+    home: { on: true }, away: { on: true, error: "Paused. Open Tailscale on this computer to continue." }, awayKind: "tailscale",
+  });
+  assert.deepEqual(s.home, { on: true, busy: false });
+  assert.deepEqual(s.away, { on: true, busy: true, error: "Paused. Open Tailscale on this computer to continue." });
+  assert.equal(s.awayKind, "tailscale");
+  assert.equal(s.switches.browser.on, true, "older remotes still read the combined switch");
+  const named = build({ activity: { browser: { limits: { maxTranscodes: 1 }, totals: { activeTranscodes: 0 }, streams: [browserStream({ deviceName: "Pixel" })] } } });
+  assert.equal(named.streams[0].device, "Pixel");
 });
 
 test("the limit, health and public address describe this computer", () => {
@@ -73,7 +87,8 @@ test("TVs appear while they play, with the name they were given", () => {
 
 test("only well-formed panel actions are accepted", () => {
   for (const ok of [
-    { type: "switch", name: "dlna", on: true }, { type: "stop-stream", playbackId: "playback-1" },
+    { type: "switch", name: "dlna", on: true }, { type: "switch", name: "home", on: true }, { type: "switch", name: "away", on: false },
+    { type: "stop-stream", playbackId: "playback-1" },
     { type: "answer-tv", ip: "192.168.1.9", decision: "block" }, { type: "quit" },
     { type: "set-limit", maxBitrateMbps: 0, maxResolution: 1080 }, { type: "set-limit", maxBitrateMbps: 8, maxResolution: 0 },
     { type: "set-access-mode", mode: "tailscale" }, { type: "set-access-mode", mode: "public" },
@@ -154,7 +169,10 @@ function loadPanel(controller, remote = {}, dir = fs.mkdtempSync(path.join(os.tm
     },
     "./tray": { resolveIconPath: () => null },
     "./sharing-dashboard": { getSharingActivity: () => activity() },
-    "./home-share-service": { isBrowserSwitchOn: () => false },
+    "./home-share-service": {
+      isBrowserSwitchOn: () => false,
+      localSharingWays: () => ({ home: { on: false }, away: { on: false }, awayKind: "tailscale" }),
+    },
   };
   const file = path.join(distMain, "sharing-panel.js");
   const instance = new Module(file, module);
@@ -193,6 +211,8 @@ test("only the panel's own page may act, and a failure comes back as a message",
   const calls = [];
   const p = loadPanel({
     setBrowserStreaming: async (on) => { calls.push(on); return { ok: false, message: "Set a password first." }; },
+    setHomeShare: async (on) => { calls.push(["home", on]); return { ok: true }; },
+    setAwayShare: async (on) => { calls.push(["away", on]); return { ok: false, message: "Needs Tailscale on this computer" }; },
     setDlnaRunning: () => { throw new Error("Bad name."); },
   });
   try {
@@ -204,6 +224,9 @@ test("only the panel's own page may act, and a failure comes back as a message",
     await assert.rejects(act({ sender: webContents, senderFrame: { url: "file:///sharing-panel.html" } }, { type: "quit" }, ""), /Untrusted/);
     assert.deepEqual(await act(own, { type: "switch", name: "browser", on: true }, ""), { ok: false, message: "Set a password first." });
     assert.deepEqual(calls, [true]);
+    assert.deepEqual(await act(own, { type: "switch", name: "home", on: true }, ""), { ok: true });
+    assert.deepEqual(await act(own, { type: "switch", name: "away", on: true }, ""), { ok: false, message: "Needs Tailscale on this computer" });
+    assert.deepEqual(calls, [true, ["home", true], ["away", true]]);
     assert.deepEqual(await act(own, { type: "switch", name: "dlna", on: true }, ""), { ok: false, message: "Bad name." });
     assert.equal(p.windows[0].sent.at(-1).switches.dlna.busy, false, "a failed change releases its switch");
   } finally {

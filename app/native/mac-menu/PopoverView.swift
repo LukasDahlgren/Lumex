@@ -107,7 +107,7 @@ struct SharingPopoverView: View {
             }
 
             if !isOffline {
-                browserSection
+                waysSection
                 streamsSection
                 tvSection
             }
@@ -438,20 +438,20 @@ struct SharingPopoverView: View {
 
     // MARK: - Settings / Controls
 
-    private var browserSection: some View {
+    private var waysSection: some View {
+        let split = store.state.splitWays
         let mode = store.effectiveAccessMode
-        let hint: String = {
-            switch mode {
-            case "tailscale": return "Only devices on your Tailscale network"
-            case "public": return "Anyone with the viewer password"
-            default: return "Watch from any browser"
-            }
-        }()
+        let awayOn = store.isSwitchOn(split ? .away : .browser)
         return VStack(alignment: .leading, spacing: 2) {
             Separator()
                 .padding(.bottom, 4)
-            switchRow(.browser, title: "Browser streaming", hint: hint)
-            if let mode {
+            if split {
+                switchRow(.home, title: "At home", hint: wayHint(.home))
+                switchRow(.away, title: "Away from home", hint: wayHint(.away))
+            } else {
+                switchRow(.browser, title: "Browser streaming", hint: browserHint)
+            }
+            if let mode, !split || awayOn {
                 accessModeControl(mode: mode)
             }
             if let url = store.state.publicUrl, !url.isEmpty {
@@ -468,44 +468,46 @@ struct SharingPopoverView: View {
         .padding(.bottom, 4)
     }
 
-    /// What is active inside the folded TVs section.
-    private var tvSummary: String {
-        var parts = [store.isSwitchOn(.dlna) ? "DLNA on" : "Off"]
-        if let limit = store.effectiveLimit {
-            if limit.maxBitrateMbps > 0 { parts.append("\(limit.maxBitrateMbps) Mbps") }
-            if limit.maxResolution > 0 { parts.append("\(limit.maxResolution)p") }
+    private var browserHint: String {
+        if let error = store.state.switches.browser.error, !error.isEmpty { return error }
+        switch store.effectiveAccessMode {
+        case "tailscale": return "Only devices on your Tailscale network"
+        case "public": return "Anyone with the viewer password"
+        default: return "Watch from any browser"
         }
-        return parts.joined(separator: " · ")
     }
 
-    /// The controls that are rarely needed, folded away at the end.
+    private func wayHint(_ name: SharingSwitchName) -> String {
+        if let error = store.state.switchStatus(name).error, !error.isEmpty { return error }
+        if name == .home { return "Your Wi-Fi" }
+        if store.state.awayKind == "domain" {
+            switch store.effectiveAccessMode {
+            case "tailscale": return "Your domain · Tailscale only"
+            case "public": return "Your domain · Public"
+            default: return "Your domain"
+            }
+        }
+        return "Tailscale"
+    }
+
     private var tvSection: some View {
         VStack(alignment: .leading, spacing: 0) {
             Separator()
-            DisclosureRow(title: "TVs", summary: tvSummary, expanded: store.tvSettingsExpanded) {
-                withAnimation(.tabSwitch(reduceMotion: reduceMotion)) {
-                    store.tvSettingsExpanded.toggle()
+            VStack(alignment: .leading, spacing: 2) {
+                switchRow(.dlna, title: "TVs", hint: store.state.switches.dlna.error?.isEmpty == false ? store.state.switches.dlna.error! : "DLNA")
+
+                if store.isSwitchOn(.dlna), let limit = store.effectiveLimit {
+                    limitControls(limit: limit, local: isLocal)
+                } else if store.isSwitchOn(.dlna) && !isLocal && store.effectiveLimit == nil {
+                    Text("To set the bitrate for TVs from here, update Lumex on the host and your sync server.")
+                        .font(Theme.sub)
+                        .foregroundStyle(Theme.text2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
                 }
             }
-
-            if store.tvSettingsExpanded {
-                VStack(alignment: .leading, spacing: 2) {
-                    switchRow(.dlna, title: "TVs (DLNA)", hint: "For your TV's media player")
-
-                    if store.isSwitchOn(.dlna), let limit = store.effectiveLimit {
-                        limitControls(limit: limit, local: isLocal)
-                    } else if store.isSwitchOn(.dlna) && !isLocal {
-                        Text("To set the bitrate for TVs from here, update Lumex on the host and your sync server.")
-                            .font(Theme.sub)
-                            .foregroundStyle(Theme.text2)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 6)
-                    }
-                }
-                .padding(.bottom, 6)
-                .transition(.opacity)
-            }
+            .padding(.bottom, 6)
         }
     }
 
@@ -675,7 +677,7 @@ struct SharingPopoverView: View {
                 .animation(.tabSwitch(reduceMotion: reduceMotion), value: limit.maxResolution)
             }
 
-            Text("\(local ? "This Mac" : "The host") converts movies above it, one at a time.")
+            Text("TVs can't change quality. \(local ? "This Mac" : "The host") converts movies above it, one at a time.")
                 .font(Theme.sub)
                 .foregroundStyle(Theme.text2)
                 .fixedSize(horizontal: false, vertical: true)

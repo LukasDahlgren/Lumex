@@ -140,7 +140,7 @@ test("what the server says about other computers is reduced to known fields", ()
   assert.deepEqual(parseRemoteHosts("nope"), []);
 
   assert.deepEqual(host.pending, []);
-  for (const key of ["limit", "health", "publicUrl", "macs"]) assert.equal(key in host, false, `${key} is unknown for an older host`);
+  for (const key of ["limit", "health", "publicUrl", "macs", "home", "away", "awayKind"]) assert.equal(key in host, false, `${key} is unknown for an older host`);
   const parse = (state) => parseRemoteHosts([{ deviceId: "pc", state }])[0];
   const good = {
     pending: [{ ip: "172.16.0.9", name: "LG TV" }], limit: { maxBitrateMbps: 200, maxResolution: 720 },

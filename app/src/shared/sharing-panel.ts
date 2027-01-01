@@ -2,11 +2,21 @@
 import type { BrowserAccessMode, SharingDelivery } from "./types";
 
 /** "tv" was the removed TV app. Older versions of Lumex still send and read it. */
-export type SharingPanelSwitch = "browser" | "tv" | "dlna";
+export type SharingPanelSwitch = "browser" | "tv" | "dlna" | "home" | "away";
+
+/** One sharing switch as the panel and remotes see it. */
+export interface SharingSwitchState {
+  on: boolean;
+  busy: boolean;
+  error?: string;
+}
+
+/** Away from home is the owner's domain once that is set up, and Tailscale otherwise. */
+export type SharingAwayKind = "tailscale" | "domain";
 
 export interface SharingPanelStream {
   id: string;
-  source: SharingPanelSwitch;
+  source: "browser" | "tv" | "dlna";
   title: string;
   device: string;
   status: string;
@@ -35,7 +45,7 @@ export interface SharingLimit {
 
 /** What one computer is sharing. The same shape describes this computer and a remote one. */
 export interface HostSharing {
-  switches: Record<SharingPanelSwitch, { on: boolean; busy: boolean; error?: string }>;
+  switches: Record<"browser" | "tv" | "dlna", SharingSwitchState>;
   streams: SharingPanelStream[];
   bitsPerSecond: number;
   /** TVs waiting for approval. */
@@ -49,6 +59,12 @@ export interface HostSharing {
   publicUrl?: string;
   /** Network hardware addresses, so another computer at home can wake this one. */
   macs?: string[];
+  /** At home, matching the Sharing page. Absent on a host with an older Lumex. */
+  home?: SharingSwitchState;
+  /** Away from home, matching the Sharing page. Absent on a host with an older Lumex. */
+  away?: SharingSwitchState;
+  /** What Away from home turns on. Absent on a host with an older Lumex. */
+  awayKind?: SharingAwayKind;
 }
 
 /** Another computer that allows control, as it last reported itself. */

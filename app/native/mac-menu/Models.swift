@@ -3,6 +3,8 @@ import Foundation
 enum SharingSwitchName: String, Codable, CaseIterable, Sendable {
     case browser
     case dlna
+    case home
+    case away
 }
 
 struct SwitchStatus: Codable, Equatable, Sendable {
@@ -19,6 +21,7 @@ struct SwitchesState: Codable, Equatable, Sendable {
         switch name {
         case .browser: return browser
         case .dlna: return dlna
+        case .home, .away: return SwitchStatus(on: false, busy: false)
         }
     }
 
@@ -96,10 +99,24 @@ struct SharingPanelState: Codable, Equatable, Sendable {
     var accessMode: String?
     var publicUrl: String?
     var macs: [String]?
+    var home: SwitchStatus?
+    var away: SwitchStatus?
+    var awayKind: String?
     var computers: [SharingComputer]
     var computer: String
     var host: SharingHostInfo?
     var transfers: [SharingTransfer]
+
+    var splitWays: Bool { home != nil && away != nil }
+
+    func switchStatus(_ name: SharingSwitchName) -> SwitchStatus {
+        switch name {
+        case .home: return home ?? SwitchStatus(on: false, busy: false)
+        case .away: return away ?? SwitchStatus(on: false, busy: false)
+        case .browser: return switches.browser
+        case .dlna: return switches.dlna
+        }
+    }
 
     static let empty = SharingPanelState(
         switches: .empty,
@@ -111,6 +128,9 @@ struct SharingPanelState: Codable, Equatable, Sendable {
         accessMode: nil,
         publicUrl: nil,
         macs: nil,
+        home: nil,
+        away: nil,
+        awayKind: nil,
         computers: [],
         computer: "",
         host: nil,

@@ -80,6 +80,28 @@ function controlOf(action) {
 
 const pendingAction = (control) => inFlight.get(`${lastState?.computer ?? ""}|${control}`);
 
+const splitWays = (state) => Boolean(state?.home && state?.away);
+
+function switchState(state, name) {
+  if (name === "home") return state.home;
+  if (name === "away") return state.away;
+  return state.switches[name];
+}
+
+function wayHint(state, name, accessMode) {
+  const current = switchState(state, name);
+  if (current?.error) return current.error;
+  if (name === "home") return "Your Wi-Fi";
+  if (name === "away") {
+    if (state.awayKind === "domain") {
+      return accessMode === "tailscale" ? "Your domain · Tailscale only" : accessMode === "public" ? "Your domain · Public" : "Your domain";
+    }
+    return "Tailscale";
+  }
+  if (name === "dlna") return "DLNA";
+  return HINTS[name];
+}
+
 /** aria-disabled instead of disabled, which would drop keyboard focus. act() ignores the extra clicks. */
 function setBusy(node, disabled, busy = disabled) {
   node.setAttribute("aria-disabled", String(disabled));
@@ -366,36 +388,31 @@ function healthText({ health, streams }) {
   return `Reading from Drive ${formatRate(health.driveBitsPerSecond)}${conversions}`;
 }
 
-/** What is active inside the folded TVs section. */
-function tvSummary(state, shown) {
-  const { maxBitrateMbps, maxResolution } = pendingAction("set-limit") ?? state.limit ?? {};
-  return [
-    shown.dlna ? "DLNA on" : "Off",
-    maxBitrateMbps && `${maxBitrateMbps} Mbps`,
-    maxResolution && `${maxResolution}p`,
-  ].filter(Boolean).join(" · ");
-}
-
-/** Browser streaming is always in view. The TV controls fold away at the end of the panel. */
+/** At home, Away from home and TVs match the Sharing page. An older host still has one Browser streaming switch. */
 function renderSettings(state) {
   const local = !state.host;
   $("browserSection").hidden = $("settings").hidden = !local && !state.host.online;
+  const split = splitWays(state);
+  $("homeSwitch").hidden = $("awaySwitch").hidden = !split;
+  $("browserSwitch").hidden = split;
 
   const pendingAccess = pendingAction("set-access-mode");
   const accessMode = pendingAccess?.mode ?? state.accessMode;
   const shown = {};
   for (const node of switches) {
     const name = node.dataset.switch;
+    const current = switchState(state, name);
+    if (!current) continue;
     const pending = pendingAction(`switch:${name}`);
-    const on = shown[name] = pending ? pending.on : state.switches[name].on;
+    const on = shown[name] = pending ? pending.on : current.on;
     node.setAttribute("aria-checked", String(on));
-    setBusy(node, Boolean(pending) || state.switches[name].busy);
+    setBusy(node, Boolean(pending) || current.busy);
     const access = name === "browser" && ACCESS_HINTS[accessMode];
-    setText(node.querySelector("[data-hint]"), access || HINTS[name]);
+    setText(node.querySelector("[data-hint]"), current.error || access || wayHint(state, name, accessMode));
   }
-  setText($("settingsSummary"), tvSummary(state, shown));
 
-  $("accessMode").hidden = !accessMode;
+  const awayOn = split ? shown.away : shown.browser;
+  $("accessMode").hidden = !accessMode || (split && !awayOn);
   if (accessMode) {
     renderRadios(
       $("accessModeChoices"),
@@ -409,7 +426,7 @@ function renderSettings(state) {
   $("limitMissing").hidden = local || Boolean(state.limit) || !shown.dlna;
   if (state.limit) renderLimit(state.limit);
   else dropDraft();
-  setText($("limitNote"), `${local ? "This Mac" : "The host"} converts movies above it, one at a time.`);
+  setText($("limitNote"), `TVs can't change quality. ${local ? "This Mac" : "The host"} converts movies above it, one at a time.`);
   $("copyLink").hidden = !state.publicUrl;
   setText($("copyLink"), copied ? "Copied" : "Copy browser link");
   setBusy($("copyLink"), Boolean(pendingAction("copy-link")));
@@ -483,7 +500,7 @@ function render(state) {
   renderSettings(state);
 
   const failed = actionError?.computer === state.computer ? actionError.text : "";
-  const error = failed || Object.values(state.switches).map((s) => s.error).find(Boolean) || "";
+  const error = failed || [...Object.values(state.switches), state.home, state.away].map((s) => s?.error).find(Boolean) || "";
   $("error").hidden = !error;
   setText($("error"), error);
   // These act on this Mac, which would be easy to misread under a host's name.
@@ -508,7 +525,8 @@ async function copyLink() {
 for (const node of switches) {
   node.addEventListener("click", () => {
     const name = node.dataset.switch;
-    if (lastState && !lastState.switches[name].busy) void act({ type: "switch", name, on: !lastState.switches[name].on });
+    const current = lastState && switchState(lastState, name);
+    if (current && !current.busy) void act({ type: "switch", name, on: !current.on });
   });
 }
 for (const node of document.querySelectorAll("[data-action]")) {
@@ -520,14 +538,6 @@ for (const node of document.querySelectorAll("[data-action]")) {
   });
 }
 for (const id of ["computers", "accessModeChoices", "limitResolutionChoices"]) initRadioGroup($(id));
-
-$("settingsToggle").addEventListener("click", () => {
-  const open = $("settingsToggle").getAttribute("aria-expanded") !== "true";
-  $("settingsToggle").setAttribute("aria-expanded", String(open));
-  $("settingsBody").hidden = !open;
-  fitHeight();
-  if (open) $("panel").scrollTop = $("panel").scrollHeight; // In a full panel they would otherwise open out of sight.
-});
 
 document.addEventListener("keydown", (event) => {
   if (event.key === "Tab" || event.key.startsWith("Arrow")) document.body.classList.add("keyboard-nav");

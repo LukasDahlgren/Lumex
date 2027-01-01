@@ -436,7 +436,8 @@ class ConditionalReadTests(unittest.TestCase):
         self.assertEqual(HostState(**old).model_dump(mode="json", exclude_none=True), old)
         details = {"pairingCode": "123456", "pending": [{"ip": "192.168.1.9", "name": "Samsung TV"}],
                    "limit": {"maxBitrateMbps": 0, "maxResolution": 1080}, "publicUrl": "https://lumex.example/",
-                   "health": {"driveBitsPerSecond": 5.0, "conversions": 1, "maxConversions": 1}, "macs": ["3c:22:fb:01:0a:ff"]}
+                   "health": {"driveBitsPerSecond": 5.0, "conversions": 1, "maxConversions": 1}, "macs": ["3c:22:fb:01:0a:ff"],
+                   "home": {"on": True, "busy": False}, "away": {"on": False, "busy": False}, "awayKind": "tailscale"}
         self.assertEqual(HostState(**old, **details).model_dump(mode="json", exclude_none=True), {**old, **details})
         for bad in ({"pairingCode": "<b>"}, {"pending": [{"ip": "10.0.0.256", "name": "TV"}]}, {"pending": details["pending"] * 21},
                     {"limit": {"maxBitrateMbps": 201, "maxResolution": 0}}, {"publicUrl": "http://lumex.example/"}, {"macs": ["3C-22"]}):
@@ -1169,6 +1170,8 @@ class SyncTests(unittest.TestCase):
         state = {"switches": {"browser": {"on": False}}, "streams": [], "accessMode": "tailscale", "results": []}
         report = {"deviceId": "windows-pc", "deviceName": "Windows PC", "state": state}
         turn_on = {"deviceId": "windows-pc", "action": {"type": "switch", "name": "browser", "on": True}}
+        turn_home = {"deviceId": "windows-pc", "action": {"type": "switch", "name": "home", "on": True}}
+        turn_away = {"deviceId": "windows-pc", "action": {"type": "switch", "name": "away", "on": True}}
         stop = {"deviceId": "windows-pc", "action": {"type": "stop-stream", "playbackId": "playback-1"}}
         answer = {"deviceId": "windows-pc", "action": {"type": "answer-tv", "ip": "192.168.1.9", "decision": "remember"}}
         limit = {"deviceId": "windows-pc", "action": {"type": "set-limit", "maxBitrateMbps": 20, "maxResolution": 1080}}
@@ -1183,7 +1186,7 @@ class SyncTests(unittest.TestCase):
             self.assertFalse(call("POST", "report", report)["watched"], "a quiet check does not watch")
             self.assertEqual([h["deviceName"] for h in call("GET", "hosts?excludeDevice=mac")["hosts"]], ["Windows PC"])
 
-            actions = (turn_on, stop, answer, limit, access, wake)
+            actions = (turn_on, turn_home, turn_away, stop, answer, limit, access, wake)
             sent = [call("POST", "command", body)["id"] for body in actions]
             collected = call("POST", "report", report)
             self.assertTrue(collected["watched"])

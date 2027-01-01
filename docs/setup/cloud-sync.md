@@ -43,11 +43,11 @@ If sync pauses although the storage is the right one, choose **Sync Library from
 
 ## Control sharing on another computer
 
-On the computer that shares, open **Sharing → Advanced** and choose **Allow control** next to **Control from your Mac**. The Lumex menu bar panel on your Mac then lists that computer while Lumex runs there. From the panel you can turn **Browser streaming** and **TVs (DLNA)** on or off, see or stop its streams, approve or block waiting TVs, and, while DLNA is on, set the highest bitrate it sends to TVs.
+On the computer that shares, open **Sharing → Advanced** and choose **Allow control** next to **Control from your Mac**. The Lumex menu bar panel on your Mac then lists that computer while Lumex runs there. From the panel you can turn **At home**, **Away from home** and **TVs** on or off, see or stop its streams, approve or block waiting TVs, and, while TVs are on, set the highest bitrate it sends to them.
 
 The Sharing page on your other computers uses the same setting. When a service is off on the computer you are using but on at the other one, the page shows that computer's name and streams instead of an empty dashboard. Choose **Show this computer** to get its own settings back.
 
-- Both computers need the same sync server, with `server/` redeployed at this version or later. TV approvals, the bitrate for TVs and waking a computer do not work until the server is updated.
+- Both computers need the same sync server, with `server/` redeployed at this version or later. **At home**, **Away from home**, TV approvals, the bitrate for TVs and waking a computer do not work until the server is updated.
 - Permission is stored only on the computer that gives it. After that, anyone holding your sync token can control its sharing, so keep the token private.
 - While control is allowed, that computer sends its sharing switches, the titles being watched with their poster addresses, the names and local addresses of waiting TVs, its browser streaming address, and its network hardware (MAC) addresses to your sync server. The server keeps only the latest report and deletes it when you choose **Stop allowing**.
 - The panel does not set anything up. Streaming through [your own domain](sharing.md#your-own-domain) still needs its gateway and password on that computer.
