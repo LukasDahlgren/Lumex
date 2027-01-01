@@ -17,13 +17,11 @@ Drop new ideas here, one line each. Move them to a section below once decided.
 
 ### Sharing
 
-- [ ] Browser streaming on the home network without Caddy, a domain or a separate gateway: turn it on, scan a QR code or type a short code, watch.
-  - Electron has no Argon2id, so a built-in sign-in needs scrypt.
-  - The pairing code, QR code and `lumex.local` modules are still in `app/src/main` (`web-share-pairing.ts`, `qr-code.ts`, `web-share-mdns.ts`), unused for now.
-  - Plain HTTP has no `Secure` cookies or Screen Wake Lock. Explain the risk in the app and test playback on real phones.
+- [ ] Browser streaming on the home network without Caddy, a domain or a separate gateway: turn it on, scan a QR code or type a short code, watch. Built (`home-share*.ts`), still to be tried on real phones.
+  - Plain HTTP has no Screen Wake Lock. Check that the screen stays on during a movie.
+  - A device is remembered per address, so it needs a new code when it switches between `lumex.local` and the IP address, or when the computer gets another IP address.
+- [ ] Offer the same thing away from home through Tailscale, without a domain.
 - [ ] Finish the Sharing page. The first version of the new design is in, and still needs work and a look in the running app.
-  - Without a viewer password, browser streaming cannot be turned on, and the password field is hidden under Advanced.
-  - Add home browser streaming to it once that works. Follow `design.md`.
 - [ ] Use one name per feature in the app, README and docs: "Browser streaming" and "TVs (DLNA)". The tray panel and some messages still say "Browser access".
 - [ ] Keep existing own-domain setups working.
 

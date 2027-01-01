@@ -87,3 +87,10 @@ export function selectPrivateLanAddress(
 ): string | null {
   return privateLanInterfaces(interfaces)[0]?.address ?? null;
 }
+
+/** The network part of an address, such as "192.168.1.0/255.255.255.0". Null for anything malformed. */
+export function subnetOf(address: string | undefined, netmask: string): string | null {
+  const ip = parseIpv4Octets(address);
+  const mask = parseIpv4Octets(netmask);
+  return ip && mask ? `${ip.map((octet, i) => octet & mask[i]).join(".")}/${netmask}` : null;
+}

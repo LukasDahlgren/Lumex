@@ -25,8 +25,7 @@ type ViewerProgressStatus = "playing" | "paused" | "ended";
 const isProgressStatus = (status: unknown): status is ViewerProgressStatus =>
   status === "playing" || status === "paused" || status === "ended";
 
-interface Options extends WebShareViewerServiceOptions {
-  key: string;
+export interface ViewerOptions extends WebShareViewerServiceOptions {
   pagesDir: string;
   limiters: PlaybackLimiters;
   /** Browser playbacks at once, and the conversion slots shared with TV sharing. */
@@ -38,7 +37,24 @@ interface Options extends WebShareViewerServiceOptions {
   onViewerProgress?(id: string, token: string, position: number, duration: number | undefined, status: ViewerProgressStatus, stop: boolean): void;
   onViewerPlayed?(id: string): void;
   onViewerEnd?(id: string, token: string): void;
-  port?: number;
+}
+
+/** One way in to the viewer, with its own loopback port and service key. */
+interface ChannelState {
+  key: string;
+  closed: boolean;
+  /** Requests signed at or before this time are refused, after a "revoke all" on this channel. */
+  cutoff: number;
+  /** Session of every playback that came in through this channel. */
+  active: Map<string, string>;
+}
+
+export interface ViewerChannel {
+  port: number;
+  /** Ends the playbacks of these sessions and refuses requests already signed for them. */
+  revokeSessions(ids: string[]): void;
+  /** Stops listening and ends this channel's playbacks. Other channels keep playing. */
+  close(): void;
 }
 
 const types: Record<string, string> = {
@@ -83,8 +99,8 @@ async function readBody(req: http.IncomingMessage, max: number): Promise<Buffer>
   return Buffer.concat(chunks);
 }
 
-export async function listenViewer(opts: Options) {
-  if (!/^[!-~]{32,}$/.test(opts.key)) throw new Error("Missing Web Share service key");
+/** The viewer itself. It answers nobody until a channel is opened. */
+export function createViewer(opts: ViewerOptions) {
   const { catalog } = opts;
   const service = new WebShareViewerService(opts);
   const admission = new WebSharePlaybackAdmission({ newId: () => crypto.randomBytes(24).toString("base64url"), maxRangesPerPlayback: 5,
@@ -92,7 +108,7 @@ export async function listenViewer(opts: Options) {
   // Real playback took a preload's slot. The preload keeps its token, so Play can still continue it.
   admission.onConversionTaken((playbackId) => opts.cancelClient(playbackId));
   const probes = new PlaybackWorkLimiter({ perKey: 3, total: 6 });
-  const active = new Map<string, string>();
+  const channels = new Set<ChannelState>();
   const completed = new Set<string>();
   const played = new Set<string>();
   const latestReport = new Map<string, number>();
@@ -118,7 +134,7 @@ export async function listenViewer(opts: Options) {
     played.delete(playbackId);
     latestReport.delete(playbackId);
     completed.delete(playbackId);
-    active.delete(playbackId);
+    for (const channel of channels) channel.active.delete(playbackId);
     opts.onViewerEnd?.(movieId, playbackId);
     // An explicit release may be the detail-page preload giving way to Play: the host keeps a
     // short pipeline for the same viewer session's next token (it decides which ones qualify).
@@ -127,14 +143,20 @@ export async function listenViewer(opts: Options) {
   });
   const used = new Map<string, number>();
   const revoked = new Map<string, number>();
-  let cutoff = 0;
   let closed = false;
   const sweep = setInterval(() => {
     for (const map of [used, revoked]) for (const [k, until] of map) if (until < Date.now()) map.delete(k);
   }, skew);
   sweep.unref();
 
-  async function handle(req: http.IncomingMessage, res: http.ServerResponse) {
+  function revokeSessions(ids: Iterable<string>): void {
+    for (const id of ids) {
+      revoked.set(id, Date.now() + skew * 2);
+      admission.revokeSession(id);
+    }
+  }
+
+  async function handle(req: http.IncomingMessage, res: http.ServerResponse, channel: ChannelState) {
     setSecurityHeaders(res);
     res.setHeader("Cache-Control", "no-store");
     const fail = (status: number, error: string) => sendJson(res, status, { ok: false, error });
@@ -147,27 +169,24 @@ export async function listenViewer(opts: Options) {
     const h = req.headers;
     const method = req.method || "";
     const target = req.url || "";
-    if (closed || req.socket.remoteAddress !== "127.0.0.1" || h.host !== "127.0.0.1:" + req.socket.localPort ||
+    if (closed || channel.closed || req.socket.remoteAddress !== "127.0.0.1" || h.host !== "127.0.0.1:" + req.socket.localPort ||
         h.cookie || h.authorization || h.origin || Object.keys(req.headersDistinct).some(k => k.startsWith("x-lumex-") && req.headersDistinct[k]!.length !== 1)) return deny();
     const header = (name: string) => String(h["x-lumex-gateway-" + name] || "");
     const time = Number(header("time"));
     const proof = header("proof");
     if (!Number.isSafeInteger(time) || Math.abs(Date.now() - time) > skew || !/^[\w-]{43}$/.test(proof)) return deny();
     const valid = (parts: string[]) => {
-      const expected = crypto.createHmac("sha256", opts.key).update(parts.join("\n")).digest("base64url");
+      const expected = crypto.createHmac("sha256", channel.key).update(parts.join("\n")).digest("base64url");
       return crypto.timingSafeEqual(Buffer.from(proof), Buffer.from(expected)) && Math.abs(Date.now() - time) <= skew;
     };
     if (method === "POST" && target === "/__gateway/revoke") {
       const raw = await readBody(req, 32768);
       if (!valid(["lumex-gateway-revoke-v1", String(time), digest(raw)])) return deny();
       const notice = parseJson(raw);
-      if (notice.all === true) cutoff = Math.max(cutoff, time);
-      const ids = notice.all === true ? [...active.values()] : notice.sessionIds;
+      if (notice.all === true) channel.cutoff = Math.max(channel.cutoff, time);
+      const ids = notice.all === true ? [...channel.active.values()] : notice.sessionIds;
       if (!Array.isArray(ids) || !ids.every(id => /^[a-f0-9]{32}$/.test(id))) return deny();
-      for (const id of ids) {
-        revoked.set(id, Date.now() + skew * 2);
-        admission.revokeSession(id);
-      }
+      revokeSessions(ids);
       res.writeHead(204).end();
       return;
     }
@@ -180,7 +199,7 @@ export async function listenViewer(opts: Options) {
     const sid = header("session");
     const signed = ["lumex-gateway-v1", method, target, sid, header("profile"), header("role"), header("expires"), String(time)];
     if (method === "POST") signed.push(header("nonce"), digest(raw));
-    if (!valid(signed) || time <= cutoff || revoked.has(sid) || closed) return deny();
+    if (!valid(signed) || time <= channel.cutoff || revoked.has(sid) || closed || channel.closed) return deny();
     const session = validateViewerSession({ sessionId: sid, profileId: header("profile"), role: header("role"), expiresAtMs: Number(header("expires")) }, Date.now());
     if (!session || (r.permission && !roleCan(session.role, r.permission))) return deny();
     if (method === "POST") {
@@ -240,10 +259,10 @@ export async function listenViewer(opts: Options) {
         return image ? sendCacheable(req, res, image.contentType, image.data, IMAGE_CACHE_CONTROL) : missing();
       }
       case "stream": {
-        if (!await catalog.isMoviePlayable(id) || abort.signal.aborted || revoked.has(sid) || time <= cutoff) return missing();
+        if (!await catalog.isMoviePlayable(id) || abort.signal.aborted || revoked.has(sid) || time <= channel.cutoff || channel.closed) return missing();
         const result = admission.tryAcquire(session, id, false);
         if (!result.ok) return result.error === "busy" ? busy(result.retryAfterSec) : deny();
-        active.set(result.playbackId, sid);
+        channel.active.set(result.playbackId, sid);
         return json({ token: result.playbackId, idleTimeoutSec: admission.leaseMs / 1000 });
       }
       case "lease": {
@@ -420,33 +439,60 @@ export async function listenViewer(opts: Options) {
     } finally { (range as PlaybackRange | null)?.close(); }
   }
 
-  const server = http.createServer({ maxHeaderSize: 16384, requestTimeout: 15000 }, (req, res) => {
-    void handle(req, res).catch(err => {
-      if (res.destroyed) return;
-      if (res.headersSent) return res.destroy();
-      if (err instanceof ViewerApiError) return sendJson(res, err.status, { ok: false, error: err.code });
-      sendJson(res, 503, { ok: false, error: "unavailable" });
-    });
-  });
-  server.maxConnections = 256;
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(opts.port ?? 47102, "127.0.0.1", resolve);
-  }).catch(err => { clearInterval(sweep); throw err; });
   return {
-    port: (server.address() as import("node:net").AddressInfo).port,
+    async openChannel({ key, port = 47102 }: { key: string; port?: number }): Promise<ViewerChannel> {
+      if (!/^[!-~]{32,}$/.test(key)) throw new Error("Missing Web Share service key");
+      const channel: ChannelState = { key, closed: false, cutoff: 0, active: new Map() };
+      const server = http.createServer({ maxHeaderSize: 16384, requestTimeout: 15000 }, (req, res) => {
+        void handle(req, res, channel).catch(err => {
+          if (res.destroyed) return;
+          if (res.headersSent) return res.destroy();
+          if (err instanceof ViewerApiError) return sendJson(res, err.status, { ok: false, error: err.code });
+          sendJson(res, 503, { ok: false, error: "unavailable" });
+        });
+      });
+      server.maxConnections = 256;
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(port, "127.0.0.1", resolve);
+      });
+      channels.add(channel);
+      return {
+        port: (server.address() as import("node:net").AddressInfo).port,
+        revokeSessions,
+        close() {
+          if (channel.closed) return;
+          channel.closed = true;
+          revokeSessions(new Set(channel.active.values()));
+          channels.delete(channel);
+          server.close();
+          server.closeAllConnections();
+        },
+      };
+    },
     /** Drive bytes read by HLS inputs, which are not tied to one response. */
     recordSourceBytes: (n: number) => admission.addSourceBytes(n),
     stats: () => admission.stats(),
     setMaxStreams: (maxStreams: number) => admission.setMaxStreams(maxStreams),
     snapshot: () => admission.snapshot(),
     stopPlayback: (playbackId: string) => admission.stopPlayback(playbackId),
+    /** Ends every playback. Close the channels too: this does not stop them listening. */
     close() {
       closed = true;
       clearInterval(sweep);
       admission.close();
-      server.close();
-      server.closeAllConnections();
     },
   };
+}
+
+/** A viewer with a single channel, closed together. */
+export async function listenViewer({ key, port, ...options }: ViewerOptions & { key: string; port?: number }) {
+  const viewer = createViewer(options);
+  try {
+    const channel = await viewer.openChannel({ key, port });
+    return { ...viewer, port: channel.port, close() { viewer.close(); channel.close(); } };
+  } catch (err) {
+    viewer.close();
+    throw err;
+  }
 }

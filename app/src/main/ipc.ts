@@ -4,6 +4,7 @@ import { ipcMain, powerSaveBlocker, type BrowserWindow } from "electron";
 import { diagnosticLog } from "./diagnostic-log";
 import { getDlnaState } from "./dlna";
 import { isWebShareViewerEnabled } from "./web-share-host";
+import { getHomeShare } from "./home-share-service";
 import type { IpcContext } from "./ipc/shared";
 import { registerAppIpcHandlers } from "./ipc/app";
 import { registerCloudIpcHandlers } from "./ipc/cloud";
@@ -42,6 +43,7 @@ let sharingPowerSaveBlockerId: number | null = null;
 export function syncSharingPowerSaveBlocker(active?: boolean): void {
   const shouldHold = active ?? (
     isWebShareViewerEnabled() ||
+    getHomeShare().isStreaming() || // It can stay on for good, so only watching keeps the computer awake.
     getDlnaState().status === "running" ||
     getDlnaState().status === "starting"
   );

@@ -84,6 +84,7 @@ import { setPlaybackDiagnosticVersion } from "./playback-diagnostics";
 import { lastPlaybackRequestAt } from "./playback-trace";
 import { diagnosticLog } from "./diagnostic-log";
 import { writeJsonAtomic } from "./json-file";
+import { getHomeShare, isBrowserStreamingOn, isBrowserSwitchOn } from "./home-share-service";
 import { createTray, destroyTray, popupTrayContextMenu, refreshTrayMenu, resolveIconPath, updateTrayBrowserShare, updateTrayTooltip } from "./tray";
 import { registerRemoteControlHost, syncRemoteControlLabState } from "./remote-control";
 import { startLocalControl, stopLocalControl } from "./local-control";
@@ -187,22 +188,22 @@ async function toggleBrowserShareFromTray(): Promise<void> {
   if (!sharingController || browserShareTrayToggleInFlight || isQuitting) return;
   browserShareTrayToggleInFlight = true;
   try {
-    const nextEnabled = !isWebShareViewerEnabled();
-    const result = await sharingController.setBrowserShareEnabled(nextEnabled);
+    const nextEnabled = !isBrowserSwitchOn();
+    const result = await sharingController.setBrowserStreaming(nextEnabled);
     if (!result.ok) {
-      const detail = result.message || (nextEnabled ? "Could not start browser access." : "Could not stop browser access.");
+      const detail = result.message || (nextEnabled ? "Could not start browser streaming." : "Could not stop browser streaming.");
       diagnosticLog("app", `[BrowserShare] Tray toggle failed: ${detail}`);
       if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
         void dialog.showMessageBox(mainWindow, {
           type: "warning",
-          title: "Browser access",
+          title: "Browser streaming",
           message: detail,
           buttons: ["OK"],
         });
       } else {
         void dialog.showMessageBox({
           type: "warning",
-          title: "Browser access",
+          title: "Browser streaming",
           message: detail,
           buttons: ["OK"],
         });
@@ -508,7 +509,7 @@ async function confirmCloseOrQuit(windowToClose?: BrowserWindow): Promise<void> 
     return;
   }
   const hasTransfers = hasBlockingInProcessTransfers();
-  const hasBrowserShare = isWebShareViewerEnabled();
+  const hasBrowserShare = isBrowserStreamingOn();
   if (!hasTransfers && !hasBrowserShare) {
     if (!windowToClose) {
       isQuitting = true;
@@ -540,8 +541,9 @@ async function confirmCloseOrQuit(windowToClose?: BrowserWindow): Promise<void> 
           closeViewerNow: closeWebShareViewerNow,
           endAllSessions: () => sharingController?.endAllBrowserSessions() ?? Promise.resolve(false),
         });
-        updateTrayBrowserShare(false);
       }
+      getHomeShare().closeNow();
+      updateTrayBrowserShare(false);
       isQuitting = true;
       requestQuit();
     } else if (choice === "background" && backgroundTarget && !backgroundTarget.isDestroyed()) {
@@ -609,6 +611,7 @@ function cleanupBeforeQuit(): void {
   try {
     cancelAllSpeculativePrefetches(true);
     stopDlnaServer();
+    getHomeShare().closeNow();
     closeWebShareViewerNow();
     stopStreamServer();
     closePlaybackProxy();
@@ -950,7 +953,7 @@ function createMainWindow(initialHtml?: string): BrowserWindow {
       return;
     }
 
-    if (closePromptOpen || hasBlockingInProcessTransfers() || (process.platform !== "darwin" && isWebShareViewerEnabled())) {
+    if (closePromptOpen || hasBlockingInProcessTransfers() || (process.platform !== "darwin" && isBrowserStreamingOn())) {
       event.preventDefault();
       void confirmCloseOrQuit(win);
       return;
@@ -1270,7 +1273,7 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv) || browserAccessArg(proce
         onToggleWindow: toggleMainWindow,
         onMenuAction: sendMenuAction,
         onQuit: requestQuit,
-        isBrowserShareEnabled: isWebShareViewerEnabled,
+        isBrowserShareEnabled: isBrowserSwitchOn,
         onToggleBrowserShare: () => {
           void toggleBrowserShareFromTray();
         },
@@ -1281,7 +1284,7 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv) || browserAccessArg(proce
             : {}),
       });
       if (process.platform === "darwin") startSharingPanelWatch(panelDependencies);
-      updateTrayBrowserShare(isWebShareViewerEnabled());
+      updateTrayBrowserShare(isBrowserSwitchOn());
       initAutoUpdater({
         getMainWindow: () => mainWindow,
         canInstall: async () => {
@@ -1317,6 +1320,7 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv) || browserAccessArg(proce
         });
       }
       if (startupSucceeded) {
+        void getHomeShare().startSaved().catch((err) => console.error("[home-share] Could not start:", err));
         if (START_IN_BROWSER_SHARE_MODE || pendingBrowserShareStart) {
           pendingBrowserShareStart = false;
           startBrowserShareInBackground("startup");
@@ -1350,13 +1354,13 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv) || browserAccessArg(proce
   });
 
   app.on("window-all-closed", () => {
-    if (process.platform !== "darwin" && !isWebShareViewerEnabled() && !hasBlockingInProcessTransfers()) {
+    if (process.platform !== "darwin" && !isBrowserStreamingOn() && !hasBlockingInProcessTransfers()) {
       app.quit();
     }
   });
 
   app.on("before-quit", (event) => {
-    if (!isQuitting && (closePromptOpen || hasBlockingInProcessTransfers() || isWebShareViewerEnabled())) {
+    if (!isQuitting && (closePromptOpen || hasBlockingInProcessTransfers() || isBrowserStreamingOn())) {
       event.preventDefault();
       void confirmCloseOrQuit();
       return;

@@ -37,6 +37,7 @@ What belongs here, and when to delete it: [AGENTS.md](../../AGENTS.md#windows-an
 
 ## Phones
 
+- [ ] **Browser streaming at home, from Windows and from macOS.** Turn it on under Sharing and allow the firewall question if one appears. On an iPhone and an Android phone on the same Wi-Fi, scan the QR code, then open the `lumex.local` address and type the code. Play a movie for longer than the screen timeout: the screen stays on. Remove the phone while it plays: it stops. Restart Lumex: a connected phone still gets in. Join another network, such as a phone hotspot: the page says Paused, and it comes back at home.
 - [ ] **iPhone Safari.** Resume a TrueHD or DTS-HD movie on Auto: it starts with AAC and no failed FLAC request. Switch audio track, seek, rotate, and check that fullscreen clears the notch. Repeat from the Home Screen app, then try AirPlay, Picture in Picture and **Open in iOS player**.
 
 ## Before a release

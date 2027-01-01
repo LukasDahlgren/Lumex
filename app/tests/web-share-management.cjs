@@ -998,3 +998,92 @@ test("renderer sharing-page renders browser dashboard stats, live streams, and s
   await nodes.get("webSharePublicCopyBtn").trigger("click");
   assert.equal(copiedUrl, "https://watch.example.com/");
 });
+
+test("the Sharing page turns on home streaming without a gateway and shows how to connect", async () => {
+  const fs = require("node:fs");
+  const vm = require("node:vm");
+  const html = fs.readFileSync(path.join(__dirname, "../src/renderer/index.html"), "utf8");
+  const makeNode = () => {
+    const listeners = {};
+    const attributes = {};
+    const node = {
+      children: [], dataset: {}, style: {}, attributes, hidden: false, disabled: false, textContent: "", value: "",
+      classList: { on: new Set(), toggle(name, on) { on ? this.on.add(name) : this.on.delete(name); }, contains(name) { return this.on.has(name); } },
+      setAttribute(name, value) { attributes[name] = value; }, getAttribute: (name) => attributes[name],
+      append(...items) { this.children.push(...items); }, appendChild(item) { this.children.push(item); return item; },
+      insertBefore(item) { this.children.push(item); }, replaceChildren(...items) { this.children = items; }, remove() {},
+      querySelector(selector) { return selector === "path" ? (this.path ??= Object.assign(makeNode(), { parentNode: makeNode() })) : null; },
+      addEventListener(type, fn) { listeners[type] = fn; },
+      click: () => listeners.click?.({ preventDefault() {} }),
+    };
+    return node;
+  };
+  const nodes = new Map();
+  const $ = (id) => {
+    if (!html.includes(`id="${id}"`) && id !== "sharingNavLive") return null;
+    if (!nodes.has(id)) nodes.set(id, makeNode());
+    return nodes.get(id);
+  };
+  const phone = { deviceId: "d1", name: "iPhone (Safari)", watching: true, lastSeenAt: Date.now() };
+  const on = {
+    status: "on", url: "http://lumex.local:47100", ipUrl: "http://192.168.1.20:47100",
+    code: "482913", codeExpiresInMs: 272_000, qr: { size: 41, path: "M4 4h7v1h-7z" }, devices: [phone],
+  };
+  let home = { status: "off", devices: [] };
+  const asked = [];
+  const sandbox = {
+    window: {}, navigator: {}, document: { hidden: false, createElement: makeNode, addEventListener() {} },
+    setInterval: () => 1, clearInterval() {},
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../src/renderer/sharing-page.js"), "utf8"), sandbox);
+  const page = sandbox.window.LumexSharingPage.init({
+    $, showToast() {}, getAllMovies: () => [], posterUrl: () => "", openSettingsToTab() {},
+    lumex: {
+      getSharingActivity: async () => ({ dlnaRunning: false, totals: {}, clients: [] }),
+      getDlnaState: async () => ({ status: "stopped" }), onDlnaState() {},
+      getWebShareManagementState: async () => ({
+        viewerEnabled: false, sessions: [], devices: [],
+        gateway: { reachable: false, passwordConfigured: false, error: "unavailable", message: "The gateway is not running." },
+      }),
+      getHomeShare: async (connecting) => { asked.push(connecting); return home; },
+      setHomeShareEnabled: async (enabled) => { home = enabled ? on : { status: "off", devices: [phone] }; return home; },
+      newHomeShareCode: async () => { home = on; return home; },
+      removeHomeShareDevice: async () => { home = { ...on, devices: [] }; return home; },
+    },
+  });
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  await settle();
+  assert.deepEqual(asked, [false], "no code is made while the page is closed");
+  page.show();
+  await settle();
+  assert.equal(asked.at(-1), true);
+  assert.equal($("homeShareToggleBtn").disabled, false);
+  assert.equal($("homeShareConnect").hidden, true);
+  assert.equal($("webShareMgmtError").textContent, "", "no gateway is normal");
+  assert.match($("awayShareHint").textContent, /^Needs your own domain/);
+  assert.equal($("webShareViewerToggleBtn").hidden, true);
+
+  await $("homeShareToggleBtn").click();
+  assert.equal($("homeSharePill").textContent, "On");
+  assert.equal($("homeShareConnect").hidden, false);
+  assert.equal($("homeShareUrl").textContent, on.url);
+  assert.equal($("homeShareIp").textContent, on.ipUrl);
+  assert.equal($("homeShareCode").textContent, "482 913");
+  assert.equal($("homeShareCodeHint").textContent, "Code for a new device · 4:32");
+  assert.equal($("homeShareQr").querySelector("path").attributes.d, on.qr.path);
+  assert.equal($("homeShareDevicesList").children.length, 1);
+  assert.equal($("sharingNavLive").hidden, false);
+
+  home = { ...on, code: undefined, qr: undefined, codeLocked: true };
+  page.hide(); page.show();
+  await settle();
+  assert.equal($("homeShareQr").hidden, true);
+  assert.equal($("homeShareNewCodeBtn").hidden, false);
+  await $("homeShareNewCodeBtn").click();
+  assert.equal($("homeShareCode").textContent, "482 913");
+
+  await $("homeShareToggleBtn").click();
+  assert.equal($("homeSharePill").textContent, "Off");
+  assert.equal($("homeShareConnect").hidden, true);
+  assert.equal($("homeShareDevicesBlock").hidden, false, "devices can be removed while it is off");
+});

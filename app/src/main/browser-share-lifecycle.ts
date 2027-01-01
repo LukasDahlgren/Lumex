@@ -60,8 +60,8 @@ export function buildQuitConfirmContent(req: QuitConfirmRequest): QuitConfirmCon
     return {
       title: "Lumex is active",
       message:
-        "Lumex has active transfers and browser access running. Quitting will cancel active transfers, stop browser access, and sign out active browser sessions.",
-      backgroundHint: "Run in background to hide the window and keep transfers and browser access running from the tray.",
+        "Lumex has active transfers, and browser streaming is on. Quitting cancels the transfers and stops anyone watching in a browser.",
+      backgroundHint: "Run in background to hide the window and keep transfers and browser streaming running from the tray.",
       quitLabel: "Quit and stop all",
       keepLabel,
       backgroundLabel,
@@ -70,11 +70,11 @@ export function buildQuitConfirmContent(req: QuitConfirmRequest): QuitConfirmCon
 
   if (req.hasBrowserShare) {
     return {
-      title: "Browser access is running",
+      title: "Browser streaming is on",
       message:
-        "Browser access is currently running. Quitting will stop browser access and sign out active browser sessions.",
-      backgroundHint: "Run in background to hide the window and keep browser access running from the tray.",
-      quitLabel: "Quit and stop browser access",
+        "Browser streaming is on. Quitting stops anyone watching in a browser.",
+      backgroundHint: "Run in background to hide the window and keep browser streaming running from the tray.",
+      quitLabel: "Quit and stop streaming",
       keepLabel,
       backgroundLabel,
     };

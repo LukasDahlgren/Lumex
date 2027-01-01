@@ -441,13 +441,13 @@
             <div class="sharing-section-text">
               <div class="sharing-section-title-row">
                 <h3 class="sharing-section-title" id="webShareMgmtTitle">Browser streaming</h3>
-                <span class="sharing-state" id="webShareViewerStatusPill" data-state="off">Off</span>
+                <span class="sharing-state" id="homeSharePill" data-state="off">Off</span>
                 <span class="sharing-state" id="browserElsewherePill" data-state="on" hidden></span>
               </div>
-              <p class="sharing-section-hint" id="webShareMgmtSummary">Watch in any browser through your domain.</p>
+              <p class="sharing-section-hint" id="webShareMgmtSummary">Watch on a phone, tablet or computer. Nothing to install.</p>
             </div>
             <div class="sharing-head-actions">
-              <button class="btn btn-primary" id="webShareViewerToggleBtn" type="button">Turn on</button>
+              <button class="btn btn-primary" id="homeShareToggleBtn" type="button">Turn on</button>
             </div>
           </header>
 
@@ -459,7 +459,54 @@
             </div>
           </div>
           <div class="settings-card sharing-card" id="webShareLocalBody">
-            <div class="sharing-connect" id="webShareConnect">
+            <p class="sharing-notice" id="homeShareError" role="status" hidden></p>
+            <div class="sharing-block home-share-connect" id="homeShareConnect" hidden>
+              <div class="home-share-qr" id="homeShareQr" role="img" aria-label="QR code that connects a phone" hidden><svg aria-hidden="true"><path fill="#0b0b0b"/></svg></div>
+              <div class="home-share-copy">
+                <p class="sharing-label" id="homeShareWhere">On your home Wi-Fi, scan this or open</p>
+                <p class="sharing-mono home-share-url" id="homeShareUrl"></p>
+                <p class="sharing-section-hint" id="homeShareIpRow" hidden>If that doesn't open: <span class="sharing-mono home-share-ip" id="homeShareIp"></span></p>
+                <p class="home-share-code-row">
+                  <strong class="home-share-code" id="homeShareCode"></strong>
+                  <span class="sharing-section-hint" id="homeShareCodeHint"></span>
+                  <button class="btn btn-ghost sharing-row-action" id="homeShareNewCodeBtn" type="button" hidden>New code</button>
+                </p>
+                <details class="home-share-help">
+                  <summary>Phone can't open it?</summary>
+                  <p>Use the same Wi-Fi as this computer, not a guest network, and keep this computer awake. If Windows or macOS asks whether Lumex may accept connections, allow it for private networks.</p>
+                  <p>At home the connection isn't encrypted, so turn this on only on a network you trust.</p>
+                </details>
+              </div>
+              <button class="btn" id="homeShareCopyBtn" type="button">Copy link</button>
+            </div>
+
+            <div class="sharing-block" id="webShareStreamsSection">
+              <div class="sharing-block-head">
+                <h4 class="sharing-label" id="webShareStreamsHeading">Playing now</h4>
+                <span class="sharing-mono sharing-block-meta" id="webShareStreamsMeta"></span>
+              </div>
+              <div class="sharing-rows" id="webShareStreamsList"></div>
+            </div>
+
+            <div class="sharing-block" id="homeShareDevicesBlock" hidden>
+              <h4 class="sharing-label">Devices that can watch at home</h4>
+              <div class="sharing-rows" id="homeShareDevicesList"></div>
+            </div>
+
+            <div class="sharing-block" id="awayShareBlock">
+              <div class="sharing-setting-row">
+                <div class="sharing-setting-text">
+                  <span class="sharing-section-title-row">
+                    <strong>Away from home</strong>
+                    <span class="sharing-state" id="webShareViewerStatusPill" data-state="off">Off</span>
+                  </span>
+                  <span id="awayShareHint">Uses your own domain.</span>
+                </div>
+                <button class="btn" id="awayShareSetupBtn" type="button" hidden>Set password</button>
+                <button class="btn" id="webShareViewerToggleBtn" type="button" hidden>Turn on</button>
+              </div>
+            </div>
+            <div class="sharing-connect" id="webShareConnect" hidden>
               <p class="sharing-connect-where" id="webShareConnectWhere">Open in a browser</p>
               <div class="sharing-connect-row">
                 <div class="sharing-connect-copy">
@@ -494,14 +541,6 @@
                 <option value="tailscale">Tailscale only</option>
                 <option value="public">Public with password</option>
               </select>
-            </div>
-
-            <div class="sharing-block" id="webShareStreamsSection">
-              <div class="sharing-block-head">
-                <h4 class="sharing-label" id="webShareStreamsHeading">Playing now</h4>
-                <span class="sharing-mono sharing-block-meta" id="webShareStreamsMeta"></span>
-              </div>
-              <div class="sharing-rows" id="webShareStreamsList"></div>
             </div>
 
             <div class="sharing-advanced" id="sharingAdvanced" hidden>

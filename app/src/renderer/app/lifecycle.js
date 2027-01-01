@@ -131,16 +131,16 @@ function showQuitConfirm({ canBackground, hasTransfers, hasBrowserShare }) {
   if (headingEl) headingEl.textContent = "Quit Lumex?";
   if (hintEl) {
     hintEl.textContent = both
-      ? "Lumex has active transfers and browser access running. Quitting will cancel active transfers, stop browser access, and sign out active browser sessions."
+      ? "Lumex has active transfers, and browser streaming is on. Quitting cancels the transfers and stops anyone watching in a browser."
       : browserOnly
-        ? "Browser access is currently running. Quitting will stop browser access and sign out active browser sessions."
+        ? "Browser streaming is on. Quitting stops anyone watching in a browser."
         : "Lumex has active downloads or uploads. Quitting will cancel active and queued transfers.";
   }
   if (bgHintEl) {
     bgHintEl.textContent = both
-      ? "Run in background to hide the window and keep transfers and browser access running from the tray."
+      ? "Run in background to hide the window and keep transfers and browser streaming running from the tray."
       : browserOnly
-        ? "Run in background to hide the window and keep browser access running from the tray."
+        ? "Run in background to hide the window and keep browser streaming running from the tray."
         : "Run in background to hide the window and keep transferring from the tray.";
     bgHintEl.hidden = !canBackground;
   }
@@ -148,7 +148,7 @@ function showQuitConfirm({ canBackground, hasTransfers, hasBrowserShare }) {
     quitBtn.textContent = both
       ? "Quit and stop all"
       : browserOnly
-        ? "Quit and stop browser access"
+        ? "Quit and stop streaming"
         : "Quit and cancel transfers";
   }
   if (bgBtn) bgBtn.hidden = !canBackground;

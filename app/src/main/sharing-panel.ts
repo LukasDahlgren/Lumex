@@ -28,7 +28,7 @@ import { resolveIconPath } from "./tray";
 import { createNativeMacMenu, type NativeMacMenuEvent, type NativeMacMenuHandle } from "./native-mac-menu";
 import { fetchUpNextPosterBase64 } from "./up-next";
 import { lanMacs, sendMagicPackets } from "./wake-on-lan";
-import { isWebShareViewerEnabled } from "./web-share-host";
+import { isBrowserSwitchOn } from "./home-share-service";
 
 const WIDTH = 340;
 const MIN_HEIGHT = 120;
@@ -111,7 +111,7 @@ export function getLocalSharing(controller: SharingController | null | undefined
   const sharing = buildSharingPanelState({
     activity: getSharingActivity(),
     dlna: getDlnaState(),
-    browserOn: isWebShareViewerEnabled(),
+    browserOn: isBrowserSwitchOn(),
     busy,
     movie: movieFor,
     limit: { maxBitrateMbps, maxResolution },
@@ -287,7 +287,7 @@ async function setSwitch(controller: SharingController, name: SharingPanelSwitch
   pushState();
   try {
     if (name === "browser") {
-      const result = await controller.setBrowserShareEnabled(on);
+      const result = await controller.setBrowserStreaming(on);
       return { ok: result.ok, ...(result.message ? { message: result.message } : {}) };
     }
     controller.setDlnaRunning(on);

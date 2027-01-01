@@ -6,6 +6,7 @@ import type { SharingActivity, SharingActivityClient } from "../shared/types";
 import { getDlnaState } from "./dlna";
 import { conversionSlots } from "./performance-limits";
 import { sharingActivity } from "./sharing-activity";
+import { getHomeShare } from "./home-share-service";
 import { getWebShareViewerActivity } from "./web-share-host";
 
 /** A DLNA renderer with no open stream still counts as connected this long after its last request. */
@@ -31,7 +32,14 @@ export function getSharingActivity(now = Date.now()): SharingActivity {
     totals.bytesSent += c.bytesSent;
     totals.clientsOnline += c.online ? 1 : 0;
   }
-  const browser = getWebShareViewerActivity();
+  const activity = getWebShareViewerActivity();
+  const browser = activity && {
+    ...activity,
+    streams: activity.streams.map((stream) => {
+      const deviceName = getHomeShare().deviceNameForSession(stream.sessionId);
+      return deviceName ? { ...stream, deviceName } : stream;
+    }),
+  };
   if (browser?.enabled) {
     totals.activeStreams += browser.totals.activeStreams;
     totals.bitsPerSecond += browser.totals.bitsPerSecond;

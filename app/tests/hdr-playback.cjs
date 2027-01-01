@@ -162,6 +162,7 @@ test("Drive playback checks HDR before opening a movie stream or player and resp
     "./playback-trace": { tracePlayback: () => {}, markPlaybackRequested: () => {} },
     "./drive-request-trace": { traceDrivePlayConfirmed: () => {} },
     "./cloud-sync": { getProgress: () => progress },
+    "./home-share-service": { getHomeShare: () => ({ isEnabled: () => false, isStreaming: () => false, getState: () => ({ status: "off", devices: [] }) }), setHomeShareListener: () => {} },
     "./remote-host": idle["./remote-host"],
     "./windows-hdr": idle["./windows-hdr"],
     "./mac-hdr": idle["./mac-hdr"],

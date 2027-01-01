@@ -37,11 +37,11 @@ test("hasShowWindowArg detects --show-window only when present", () => {
 
 test("buildQuitConfirmContent tailors copy for browser share, transfers, and both", () => {
   const browserWindow = buildQuitConfirmContent({ canBackground: true, hasTransfers: false, hasBrowserShare: true });
-  assert.equal(browserWindow.title, "Browser access is running");
-  assert.equal(browserWindow.quitLabel, "Quit and stop browser access");
+  assert.equal(browserWindow.title, "Browser streaming is on");
+  assert.equal(browserWindow.quitLabel, "Quit and stop streaming");
   assert.equal(browserWindow.keepLabel, "Keep open");
-  assert.match(browserWindow.message, /sign out active browser sessions/i);
-  assert.match(browserWindow.backgroundHint, /keep browser access running/i);
+  assert.match(browserWindow.message, /stops anyone watching/i);
+  assert.match(browserWindow.backgroundHint, /keep browser streaming running/i);
 
   const browserTray = buildQuitConfirmContent({ canBackground: false, hasTransfers: false, hasBrowserShare: true });
   assert.equal(browserTray.keepLabel, "Keep running");
@@ -53,7 +53,7 @@ test("buildQuitConfirmContent tailors copy for browser share, transfers, and bot
   const both = buildQuitConfirmContent({ canBackground: true, hasTransfers: true, hasBrowserShare: true });
   assert.equal(both.title, "Lumex is active");
   assert.equal(both.quitLabel, "Quit and stop all");
-  assert.match(both.message, /active transfers and browser access/i);
+  assert.match(both.message, /active transfers, and browser streaming/i);
 });
 
 test("enableBrowserShareWithRetry returns immediately if viewer is already enabled", async () => {

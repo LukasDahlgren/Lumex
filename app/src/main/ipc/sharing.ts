@@ -18,7 +18,9 @@ import {
   updateDlnaSettings,
 } from "../dlna";
 import { isLabEnabled, labDisabledError, type LabsFeatureKey } from "../labs";
-import { getCloudflareTokenFile, getConfiguredCustomDomain, isWebShareViewerEnabled, setWebShareViewerEnabled, stopWebShareViewerPlayback } from "../web-share-host";
+import { getCloudflareTokenFile, getConfiguredCustomDomain, isDomainSharingSetUp, isWebShareViewerEnabled, setWebShareViewerEnabled, stopWebShareViewerPlayback } from "../web-share-host";
+import { getHomeShare, setHomeShareListener } from "../home-share-service";
+import type { HomeShare } from "../home-share";
 import { getWebShareManagementClient, type WebShareManagementClient } from "../web-share-management";
 import { syncBrowserAccessAddress, type AddressSyncResult } from "../web-share-access";
 import { diagnosticLog } from "../diagnostic-log";
@@ -35,10 +37,18 @@ export interface SharingIpcDependencies {
   onBrowserShareChanged?: (enabled: boolean) => void;
   syncAddress?: (mode: BrowserAccessMode, host: string | undefined) => Promise<AddressSyncResult>;
   isLabEnabled?: (key: LabsFeatureKey) => boolean;
+  homeShare?: HomeShare;
+  isDomainSetUp?: () => boolean;
 }
 
 export interface SharingController {
+  /** Browser streaming through the owner's domain. */
   setBrowserShareEnabled: (enabled: boolean) => Promise<WebShareManagementActionResult>;
+  /**
+   * The single Browser streaming switch of the tray, the Mac panel and remote control. It changes only the
+   * owner's domain where that is set up, and the home network otherwise (isBrowserSwitchOn shows the same one).
+   */
+  setBrowserStreaming: (enabled: boolean) => Promise<{ ok: boolean; message?: string }>;
   setBrowserAccessMode: (mode: BrowserAccessMode) => Promise<WebShareManagementActionResult>;
   /** Last known gateway access mode ("tailscale" or "public"), or undefined when unreachable/unsupported. */
   getBrowserAccessMode?: () => BrowserAccessMode | undefined;
@@ -77,9 +87,12 @@ export function registerSharingIpcHandlers(
   const isViewerEnabled = deps.isViewerEnabled ?? isWebShareViewerEnabled;
   const setViewerEnabled = deps.setViewerEnabled ?? setWebShareViewerEnabled;
   const checkLab = deps.isLabEnabled ?? isLabEnabled;
+  const homeShare = deps.homeShare ?? getHomeShare();
+  const isDomainSetUp = deps.isDomainSetUp ?? isDomainSharingSetUp;
+  const isSwitchOn = () => (isDomainSetUp() ? isViewerEnabled() : homeShare.isEnabled());
   const notifyBrowserShareChanged = () => {
     const enabled = isViewerEnabled();
-    deps.onBrowserShareChanged?.(enabled);
+    deps.onBrowserShareChanged?.(isSwitchOn());
     const win = getMainWindow();
     if (win && !win.isDestroyed()) win.webContents.send("lumex:web-share-viewer-changed", enabled);
   };
@@ -248,6 +261,34 @@ export function registerSharingIpcHandlers(
     return { ok: true, state };
   };
 
+  let streamingOn: boolean | undefined;
+  setHomeShareListener(() => {
+    syncSharingPowerSaveBlocker();
+    const on = isViewerEnabled() || homeShare.isEnabled();
+    if (on !== streamingOn) notifyBrowserShareChanged();
+    streamingOn = on;
+  });
+  handleTrusted("lumex:getHomeShare", (_event, connecting: unknown) => homeShare.getState(connecting === true));
+  handleTrusted("lumex:setHomeShareEnabled", async (_event, enabled: unknown) => {
+    if (typeof enabled === "boolean") await homeShare.setEnabled(enabled);
+    return homeShare.getState(true);
+  });
+  handleTrusted("lumex:newHomeShareCode", () => {
+    homeShare.newCode();
+    return homeShare.getState(true);
+  });
+  handleTrusted("lumex:removeHomeShareDevice", (_event, deviceId: unknown) => {
+    if (typeof deviceId === "string") homeShare.removeDevice(deviceId);
+    return homeShare.getState(true);
+  });
+
+  const setBrowserStreaming = async (enabled: boolean): Promise<{ ok: boolean; message?: string }> => {
+    if (isDomainSetUp()) return setBrowserShareEnabled(enabled);
+    await homeShare.setEnabled(enabled);
+    const { error } = homeShare.getState();
+    return error ? { ok: false, message: error } : { ok: true };
+  };
+
   handleTrusted("lumex:getWebShareManagementState", async (): Promise<WebShareManagementState> => loadManagementState());
 
   handleTrusted(
@@ -375,6 +416,7 @@ export function registerSharingIpcHandlers(
 
   return {
     setBrowserShareEnabled,
+    setBrowserStreaming,
     setBrowserAccessMode,
     getBrowserAccessMode: () => lastAccessMode,
     refreshBrowserAccessMode,

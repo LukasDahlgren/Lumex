@@ -3,7 +3,7 @@
  * posters, TV Sharing share restrictions, header safety checks and progress.
  */
 import crypto from "node:crypto";
-import { listenViewer } from "./web-share-viewer-server";
+import { createViewer, type ViewerChannel } from "./web-share-viewer-server";
 import { createPlaybackLimiters, mbpsToBytesPerSecond, PLAYBACK_CHUNK_BYTES, throttlePlayback } from "./web-share-playback-bandwidth";
 import type { PerformanceLimits } from "../shared/performance-settings";
 import { hostCacheFillMbps, sourceMbpsFor } from "./performance-defaults";
@@ -974,23 +974,39 @@ export function createWebShareViewerCatalog(streaming: WebShareHls): WebShareVie
 }
 
 interface ActiveBrowserViewer {
+  openChannel(options: { key: string; port?: number }): Promise<ViewerChannel>;
   close(): void;
   getActivity(): BrowserViewerActivity;
   stopPlayback(playbackId: string): boolean;
 }
 
+/** Runs while either way in is open: the owner's domain (through the gateway) or the home network. */
 let viewer: ActiveBrowserViewer | undefined;
 let viewerChange = Promise.resolve();
-/** Bumped on every disable so an enable still in flight closes what it opened. */
-let viewerEpoch = 0;
+interface ViewerSlot {
+  open?: ViewerChannel;
+  /** Bumped on every close so an open still in flight closes what it opened. */
+  epoch: number;
+}
+const domainSlot: ViewerSlot = { epoch: 0 };
+const homeSlot: ViewerSlot = { epoch: 0 };
+/** An open in flight needs the viewer, although no slot is open yet. */
+let openingSlot = false;
 
 function viewerKeyFile(): string {
   return process.env.LUMEX_GATEWAY_SERVICE_KEY_FILE || (process.platform === "win32"
     ? path.join(process.env.ProgramData || "C:\\ProgramData", "Lumex", "web-share", "shared-auth", "backend-service-key.txt") : "");
 }
 
+/** The gateway's key is on this computer, so the owner has set up their own domain here. */
+export function isDomainSharingSetUp(): boolean {
+  const keyFile = viewerKeyFile();
+  return Boolean(keyFile) && fs.existsSync(keyFile);
+}
+
+/** True while browsers can watch through the owner's domain. The home network is separate (home-share.ts). */
 export function isWebShareViewerEnabled(): boolean {
-  return !!viewer;
+  return Boolean(domainSlot.open);
 }
 
 function configuredPublicViewerUrl(): string | undefined {
@@ -1033,161 +1049,207 @@ export function stopWebShareViewerPlayback(playbackId: string): boolean {
   return viewer ? viewer.stopPlayback(playbackId) : false;
 }
 
-/** Closes the browser viewer and its HLS workers immediately. Safe on synchronous quit paths. */
-export function closeWebShareViewerNow(): void {
-  viewerEpoch += 1;
-  const active = viewer;
+function closeSlot(slot: ViewerSlot): void {
+  slot.epoch += 1;
+  slot.open?.close();
+  slot.open = undefined;
+  closeIdleViewer();
+}
+
+function closeIdleViewer(): void {
+  if (openingSlot || domainSlot.open || homeSlot.open) return;
+  const idle = viewer;
   viewer = undefined;
-  active?.close();
+  idle?.close();
   endSharingWatch();
 }
 
-// Session-only opt-in. The gateway has its own lifecycle.
-export function setWebShareViewerEnabled(enabled: boolean): Promise<void> {
-  if (!enabled) {
-    closeWebShareViewerNow();
-    return viewerChange;
-  }
-  const epoch = viewerEpoch;
+/** Closes every way in, the viewer and its HLS workers immediately. Safe on synchronous quit paths. */
+export function closeWebShareViewerNow(): void {
+  closeSlot(homeSlot);
+  closeSlot(domainSlot);
+}
+
+function openSlot(slot: ViewerSlot, options: () => Promise<{ key: string; port?: number }>): Promise<void> {
+  const epoch = slot.epoch;
   const change = viewerChange.then(async () => {
-    if (viewer || epoch !== viewerEpoch) return;
-    const keyFile = viewerKeyFile();
-    if (!keyFile) throw new Error("Configure the local Web Share gateway service key first.");
-    const key = (await fs.promises.readFile(keyFile, "utf8")).replace(/^\uFEFF/, "").trim();
-    void detectConversionHardware();
-    const { sharingMbps, browserStreams } = currentPerformanceLimits();
-    const limiters = createPlaybackLimiters({ aggregateMbps: sharingMbps, sourceMbps: sourceMbpsFor(sharingMbps) });
-    // Only grows: with a lowered stream limit, streams that already play still need room to seek.
-    let workers = browserStreams + 2;
-    // Set once the listener exists: HLS input bytes count toward its Drive totals.
-    let recordSourceBytes = (_n: number) => {};
-    const hls = new WebShareHls({
-      // One worker per stream plus two spare, so a track or quality switch can keep its old worker
-      // while the new one starts. Everyone may watch the same movie, so the per-movie cap matches.
-      // Probes and init segments get their own pool so another viewer browsing never evicts a stream.
-      maxConcurrentWorkers: () => workers,
-      maxWorkersPerMovie: () => workers,
-      conversions: { slots: conversionSlots, countedBy: "admission" },
-      maxShortWorkers: 2, listSidecarSubtitles,
-      async openSource(id) {
-        // Viewer reads use the same RAM read-ahead as desktop and TV playback: Web Share is for the
-        // owner only, and a single sequential Drive read is too slow for high-bitrate 4K remuxes.
-        // Read-ahead bytes bypass the source limiter and meters, which count only this stream.
-        return openHlsSource(id, (stream, signal) => throttlePlayback(stream, {
-          limiters: { source: limiters.source },
-          signal,
-          onSourceBytes: (n) => { recordSourceBytes(n); profileSourceBytes(n); },
-        }));
-      },
-    });
+    if (slot.open || epoch !== slot.epoch) return;
+    const channelOptions = await options();
+    if (epoch !== slot.epoch) return;
+    openingSlot = true;
     try {
-      const listener = await listenViewer({
-        key, limiters, pagesDir: path.join(__dirname, "..", "web-share"),
-        maxStreams: browserStreams, conversions: conversionSlots,
-        onViewerPlayed(id) {
-          const entry = sharedEntry(id);
-          if (entry) noteMoviePlayed(entry.relPath);
-        },
-        onViewerProgress(id, token, position, duration, status, stop) {
-          const screenId = "browser-" + token;
-          onProgress(id, position, duration, { screenId, sessionSeq: 0, status, final: stop || status !== "playing" });
-        },
-        onViewerEnd(id, token) { progressSessions.delete(`browser-${token}:0:${id}`); },
-        catalog: createWebShareViewerCatalog(hls),
-        setFavorite,
-        setWatchlist,
-        readTrackMemory,
-        saveTrackMemory,
-        prefetchMovie: prefetchViewerMovie,
-        copyUrl: enqueueViewerCopyUrl,
-        cancelClient: id => hls.cancelClient(id),
-        handOffClient: (id, owner) => hls.handOffClient(id, owner),
-      });
-      recordSourceBytes = listener.recordSourceBytes;
-      const follow = (next: PerformanceLimits) => {
-        workers = Math.max(workers, next.browserStreams + 2);
-        listener.setMaxStreams(next.browserStreams);
-        limiters.egress?.setRate(mbpsToBytesPerSecond(next.sharingMbps));
-        limiters.source?.setRate(mbpsToBytesPerSecond(sourceMbpsFor(next.sharingMbps)));
-      };
-      const stopFollowing = onPerformanceLimitsChanged(follow);
-      follow(currentPerformanceLimits()); // A change made while the listener was starting.
-      const instance: ActiveBrowserViewer = {
-        close() { stopFollowing(); listener.close(); hls.close(); },
-        stopPlayback: (playbackId: string) => listener.stopPlayback(playbackId),
-        getActivity(): BrowserViewerActivity {
-          const snap = listener.snapshot();
-          const publicUrl = configuredPublicViewerUrl();
-          const streams: BrowserViewerStream[] = snap.playbacks.map((p) => {
-            const entry = sharedEntry(p.movieId);
-            const relPath = entry?.relPath ?? resolveWebShareMovieRelPath(p.movieId);
-            const meta = entry ? resolveMovieMetadata(entry) : undefined;
-            const cachedMedia = entry ? lookupMetaCached(`${entry.relPath}|${entry.size}|${entry.modTime ?? ""}`) : null;
-            const hlsTelemetry = hls.getClientTelemetry(p.playbackId);
-            const positionSec = p.positionSec ?? hlsTelemetry?.positionSec;
-            const durationSec = p.durationSec ?? hlsTelemetry?.durationSec ?? (cachedMedia?.duration && cachedMedia.duration > 0 ? cachedMedia.duration : undefined);
-            const videoCodec = p.videoCodec ?? (p.delivery !== "transcode" ? cachedMedia?.vcodec ?? undefined : undefined);
-            const resolution = p.quality === "720p" || p.quality === "1080p"
-              ? p.quality
-              : (cachedMedia?.resolution ?? undefined);
-            return {
-              playbackId: p.playbackId,
-              sessionId: p.sessionId,
-              movieId: p.movieId,
-              ...(relPath ? { relPath } : {}),
-              ...(meta?.title ? { title: meta.title } : {}),
-              ...(p.playerStarted ? {} : { preloading: true }),
-              delivery: p.delivery,
-              ...(p.quality ? { quality: p.quality } : {}),
-              ...(videoCodec ? { videoCodec } : {}),
-              ...(p.audioFormat ? { audioFormat: p.audioFormat } : {}),
-              ...(resolution ? { resolution } : {}),
-              startedAt: p.startedAt,
-              lastActivityAt: p.lastActivityAt,
-              openRanges: p.openRanges,
-              requests: p.requests,
-              bytesSent: p.deliveredBytes,
-              sourceBytes: p.sourceBytes,
-              bitsPerSecond: p.bitsPerSecond,
-              ...(positionSec !== undefined ? { positionSec } : {}),
-              ...(durationSec !== undefined ? { durationSec } : {}),
-              ...(p.status ? { status: p.status } : {}),
-              ...(hlsTelemetry ? { bufferedBytes: hlsTelemetry.bufferedBytes } : {}),
-            };
-          });
-          return {
-            enabled: true,
-            ...(publicUrl ? { publicUrl } : {}),
-            streams,
-            limits: snap.limits,
-            totals: {
-              activeStreams: snap.stats.streams,
-              activeTranscodes: snap.stats.transcodes,
-              openRanges: snap.stats.openRanges,
-              bitsPerSecond: snap.totals.bitsPerSecond,
-              sourceBitsPerSecond: snap.totals.sourceBitsPerSecond,
-              bytesSent: snap.totals.deliveredBytes,
-              sourceBytes: snap.totals.sourceBytes,
-              requests: snap.totals.requests,
-              rejectedBusy: snap.stats.rejectedBusy,
-            },
-          };
-        },
-      };
-      if (epoch !== viewerEpoch) {
-        instance.close();
-        return;
-      }
-      viewer = instance;
+      viewer ??= startViewer();
+      const channel = await viewer.openChannel(channelOptions);
+      if (epoch !== slot.epoch) return channel.close();
+      slot.open = channel;
       startHostCacheFilling();
       watchSharedLibrary();
-    } catch (error) {
-      hls.close();
-      throw error;
+    } finally {
+      openingSlot = false;
+      closeIdleViewer();
     }
   });
   viewerChange = change.catch(() => {});
   return change;
+}
+
+/** Session-only opt-in for the owner's domain. The gateway has its own lifecycle. */
+export function setWebShareViewerEnabled(enabled: boolean): Promise<void> {
+  if (!enabled) {
+    closeSlot(domainSlot);
+    return viewerChange;
+  }
+  return openSlot(domainSlot, async () => {
+    const keyFile = viewerKeyFile();
+    if (!keyFile) throw new Error("Configure the local Web Share gateway service key first.");
+    return { key: (await fs.promises.readFile(keyFile, "utf8")).replace(/^\uFEFF/, "").trim() };
+  });
+}
+
+export interface HomeViewerChannel extends ViewerChannel {
+  key: string;
+}
+
+/** The way in for the home network's own server: a free loopback port and a key that never leaves memory. */
+export async function openHomeViewerChannel(): Promise<HomeViewerChannel> {
+  closeSlot(homeSlot);
+  const key = crypto.randomBytes(32).toString("base64url");
+  await openSlot(homeSlot, async () => ({ key, port: 0 }));
+  const channel = homeSlot.open;
+  if (!channel) throw new Error("Browser streaming was turned off.");
+  return {
+    ...channel,
+    key,
+    close() { if (homeSlot.open === channel) closeSlot(homeSlot); },
+  };
+}
+
+function startViewer(): ActiveBrowserViewer {
+  void detectConversionHardware();
+  const { sharingMbps, browserStreams } = currentPerformanceLimits();
+  const limiters = createPlaybackLimiters({ aggregateMbps: sharingMbps, sourceMbps: sourceMbpsFor(sharingMbps) });
+  // Only grows: with a lowered stream limit, streams that already play still need room to seek.
+  let workers = browserStreams + 2;
+  // Set once the listener exists: HLS input bytes count toward its Drive totals.
+  let recordSourceBytes = (_n: number) => {};
+  const hls = new WebShareHls({
+    // One worker per stream plus two spare, so a track or quality switch can keep its old worker
+    // while the new one starts. Everyone may watch the same movie, so the per-movie cap matches.
+    // Probes and init segments get their own pool so another viewer browsing never evicts a stream.
+    maxConcurrentWorkers: () => workers,
+    maxWorkersPerMovie: () => workers,
+    conversions: { slots: conversionSlots, countedBy: "admission" },
+    maxShortWorkers: 2, listSidecarSubtitles,
+    async openSource(id) {
+      // Viewer reads use the same RAM read-ahead as desktop and TV playback: Web Share is for the
+      // owner only, and a single sequential Drive read is too slow for high-bitrate 4K remuxes.
+      // Read-ahead bytes bypass the source limiter and meters, which count only this stream.
+      return openHlsSource(id, (stream, signal) => throttlePlayback(stream, {
+        limiters: { source: limiters.source },
+        signal,
+        onSourceBytes: (n) => { recordSourceBytes(n); profileSourceBytes(n); },
+      }));
+    },
+  });
+  try {
+    const listener = createViewer({
+      limiters, pagesDir: path.join(__dirname, "..", "web-share"),
+      maxStreams: browserStreams, conversions: conversionSlots,
+      onViewerPlayed(id) {
+        const entry = sharedEntry(id);
+        if (entry) noteMoviePlayed(entry.relPath);
+      },
+      onViewerProgress(id, token, position, duration, status, stop) {
+        const screenId = "browser-" + token;
+        onProgress(id, position, duration, { screenId, sessionSeq: 0, status, final: stop || status !== "playing" });
+      },
+      onViewerEnd(id, token) { progressSessions.delete(`browser-${token}:0:${id}`); },
+      catalog: createWebShareViewerCatalog(hls),
+      setFavorite,
+      setWatchlist,
+      readTrackMemory,
+      saveTrackMemory,
+      prefetchMovie: prefetchViewerMovie,
+      copyUrl: enqueueViewerCopyUrl,
+      cancelClient: id => hls.cancelClient(id),
+      handOffClient: (id, owner) => hls.handOffClient(id, owner),
+    });
+    recordSourceBytes = listener.recordSourceBytes;
+    const follow = (next: PerformanceLimits) => {
+      workers = Math.max(workers, next.browserStreams + 2);
+      listener.setMaxStreams(next.browserStreams);
+      limiters.egress?.setRate(mbpsToBytesPerSecond(next.sharingMbps));
+      limiters.source?.setRate(mbpsToBytesPerSecond(sourceMbpsFor(next.sharingMbps)));
+    };
+    const stopFollowing = onPerformanceLimitsChanged(follow);
+    follow(currentPerformanceLimits()); // A change made while the listener was starting.
+    return {
+      openChannel: (options) => listener.openChannel(options),
+      close() { stopFollowing(); listener.close(); hls.close(); },
+      stopPlayback: (playbackId: string) => listener.stopPlayback(playbackId),
+      getActivity(): BrowserViewerActivity {
+        const snap = listener.snapshot();
+        const publicUrl = configuredPublicViewerUrl();
+        const streams: BrowserViewerStream[] = snap.playbacks.map((p) => {
+          const entry = sharedEntry(p.movieId);
+          const relPath = entry?.relPath ?? resolveWebShareMovieRelPath(p.movieId);
+          const meta = entry ? resolveMovieMetadata(entry) : undefined;
+          const cachedMedia = entry ? lookupMetaCached(`${entry.relPath}|${entry.size}|${entry.modTime ?? ""}`) : null;
+          const hlsTelemetry = hls.getClientTelemetry(p.playbackId);
+          const positionSec = p.positionSec ?? hlsTelemetry?.positionSec;
+          const durationSec = p.durationSec ?? hlsTelemetry?.durationSec ?? (cachedMedia?.duration && cachedMedia.duration > 0 ? cachedMedia.duration : undefined);
+          const videoCodec = p.videoCodec ?? (p.delivery !== "transcode" ? cachedMedia?.vcodec ?? undefined : undefined);
+          const resolution = p.quality === "720p" || p.quality === "1080p"
+            ? p.quality
+            : (cachedMedia?.resolution ?? undefined);
+          return {
+            playbackId: p.playbackId,
+            sessionId: p.sessionId,
+            movieId: p.movieId,
+            ...(relPath ? { relPath } : {}),
+            ...(meta?.title ? { title: meta.title } : {}),
+            ...(p.playerStarted ? {} : { preloading: true }),
+            delivery: p.delivery,
+            ...(p.quality ? { quality: p.quality } : {}),
+            ...(videoCodec ? { videoCodec } : {}),
+            ...(p.audioFormat ? { audioFormat: p.audioFormat } : {}),
+            ...(resolution ? { resolution } : {}),
+            startedAt: p.startedAt,
+            lastActivityAt: p.lastActivityAt,
+            openRanges: p.openRanges,
+            requests: p.requests,
+            bytesSent: p.deliveredBytes,
+            sourceBytes: p.sourceBytes,
+            bitsPerSecond: p.bitsPerSecond,
+            ...(positionSec !== undefined ? { positionSec } : {}),
+            ...(durationSec !== undefined ? { durationSec } : {}),
+            ...(p.status ? { status: p.status } : {}),
+            ...(hlsTelemetry ? { bufferedBytes: hlsTelemetry.bufferedBytes } : {}),
+          };
+        });
+        return {
+          enabled: true,
+          ...(publicUrl ? { publicUrl } : {}),
+          streams,
+          limits: snap.limits,
+          totals: {
+            activeStreams: snap.stats.streams,
+            activeTranscodes: snap.stats.transcodes,
+            openRanges: snap.stats.openRanges,
+            bitsPerSecond: snap.totals.bitsPerSecond,
+            sourceBitsPerSecond: snap.totals.sourceBitsPerSecond,
+            bytesSent: snap.totals.deliveredBytes,
+            sourceBytes: snap.totals.sourceBytes,
+            requests: snap.totals.requests,
+            rejectedBusy: snap.stats.rejectedBusy,
+          },
+        };
+      },
+    };
+  } catch (error) {
+    hls.close();
+    throw error;
+  }
 }
 
 // ---------- Progress ----------

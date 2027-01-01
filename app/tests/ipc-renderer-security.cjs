@@ -120,6 +120,16 @@ function createIpcFixture({ getMainWindow } = {}) {
     "./web-share-host": {
       isWebShareViewerEnabled: () => false,
     },
+    "./home-share-service": {
+      getHomeShare: () => ({
+        isEnabled: () => false, isStreaming: () => false,
+        getState: () => ({ status: "off", devices: [] }),
+        setEnabled: async (on) => { calls.push(["homeShare.setEnabled", on]); },
+        newCode: () => calls.push(["homeShare.newCode"]),
+        removeDevice: (id) => calls.push(["homeShare.removeDevice", id]),
+      }),
+      setHomeShareListener: () => {},
+    },
     "./drive-activity": {
       getDriveActivity: () => { calls.push(["getDriveActivity"]); return { readPerSecond: 0, uploadPerSecond: 0, read24h: 0, upload24h: 0 }; },
     },

@@ -154,7 +154,7 @@ function loadPanel(controller, remote = {}, dir = fs.mkdtempSync(path.join(os.tm
     },
     "./tray": { resolveIconPath: () => null },
     "./sharing-dashboard": { getSharingActivity: () => activity() },
-    "./web-share-host": { isWebShareViewerEnabled: () => false },
+    "./home-share-service": { isBrowserSwitchOn: () => false },
   };
   const file = path.join(distMain, "sharing-panel.js");
   const instance = new Module(file, module);
@@ -192,7 +192,7 @@ test("the panel opens under the icon, and the click that blurs it does not reope
 test("only the panel's own page may act, and a failure comes back as a message", async () => {
   const calls = [];
   const p = loadPanel({
-    setBrowserShareEnabled: async (on) => { calls.push(on); return { ok: false, message: "Set a password first." }; },
+    setBrowserStreaming: async (on) => { calls.push(on); return { ok: false, message: "Set a password first." }; },
     setDlnaRunning: () => { throw new Error("Bad name."); },
   });
   try {

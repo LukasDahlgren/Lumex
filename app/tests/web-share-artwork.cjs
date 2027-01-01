@@ -92,7 +92,7 @@ test("a finished transfer fetches artwork with only browser access running", asy
   let merged = {};
   let jobListener = null;
   const lookedUp = [];
-  t.mock.method(viewerServer, "listenViewer", async () => ({ close() {}, recordSourceBytes() {}, setMaxStreams() {}, stopPlayback: () => false }));
+  t.mock.method(viewerServer, "createViewer", () => ({ openChannel: async () => ({ port: 1, revokeSessions() {}, close() {} }), close() {}, recordSourceBytes() {}, setMaxStreams() {}, stopPlayback: () => false }));
   t.mock.method(store, "getLibrarySnapshot", () => ({ version: 1, files }));
   t.mock.method(store, "getLocalLibraryItemsWithStatus", () => []);
   t.mock.method(store, "getDlnaSettings", () => ({}));

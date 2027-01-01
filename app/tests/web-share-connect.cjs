@@ -1,4 +1,4 @@
-// One-scan pairing (headless): the QR encoder and the pairing module's screen invites.
+// One-scan pairing (headless): the QR encoder and the pairing module's QR invites.
 // Runs against compiled output: LUMEX_DIST_MAIN or ../dist/main.
 const assert = require("node:assert/strict");
 const path = require("node:path");
@@ -105,94 +105,56 @@ test("QR: SVG path draws runs of dark modules inside a 4-module quiet zone", () 
   assert.equal(dark, q.modules.flat().filter(Boolean).length);
 });
 
-// ---------- Screen invites: pairing manager ----------
+// ---------- QR invites: pairing manager ----------
 
-function pairedHost(clock = makeClock()) {
+test("QR invites: one use, expire, and pair the device as a player", () => {
+  const clock = makeClock();
   const pairing = new WebSharePairing({ now: clock.now, hostId: HOST_A, store: memoryStore(), ipMaxAttempts: 1000 });
-  const pair = (role, name, guest = false) => {
-    const { code } = pairing.issueCode();
-    const r = pairing.pair({ code, role, deviceName: name, guest }, `192.168.1.${role === "player" ? 30 : 40}`);
-    assert.equal(r.ok, true);
-    return r;
-  };
-  return { pairing, clock, pair };
-}
-
-test("screen invites: one use, expire, and pair the phone as a Remote", () => {
-  const { pairing, clock, pair } = pairedHost();
-  const tv = pair("player", "Living Room TV");
-  const invite = pairing.issueScreenInvite(tv.device.deviceId);
+  const invite = pairing.issueInvite();
   assert.match(invite.token, /^[A-Za-z0-9_-]{43}$/);
-
-  const r = pairing.redeemScreenInvite({ invite: invite.token, deviceName: "iPhone" }, "192.168.1.50", null, null);
+  const r = pairing.redeemInvite({ invite: invite.token, deviceName: "iPhone" }, "192.168.1.50");
   assert.equal(r.ok, true);
-  assert.equal(r.screenId, tv.device.deviceId);
-  assert.equal(r.device.role, "remote");
-  assert.equal(r.device.guest, false);
+  assert.equal(r.device.role, "player");
   assert.ok(pairing.authenticate(r.credential), "the new credential works");
-
-  // Consumed on use.
-  const again = pairing.redeemScreenInvite({ invite: invite.token, deviceName: "iPhone" }, "192.168.1.51", null, null);
-  assert.deepEqual(again, { ok: false, error: "invalid_code" });
-
-  // Expires with the pairing code TTL.
-  const late = pairing.issueScreenInvite(tv.device.deviceId);
-  clock.advance(5 * 60_000);
   assert.deepEqual(
-    pairing.redeemScreenInvite({ invite: late.token, deviceName: "Pixel" }, "192.168.1.52", null, null),
-    { ok: false, error: "expired" },
+    pairing.redeemInvite({ invite: invite.token, deviceName: "iPhone" }, "192.168.1.51"),
+    { ok: false, error: "invalid_code" },
   );
 
-  // A new invite replaces the screen's previous one; cancel drops it.
-  const first = pairing.issueScreenInvite(tv.device.deviceId);
-  const second = pairing.issueScreenInvite(tv.device.deviceId);
-  assert.equal(pairing.redeemScreenInvite({ invite: first.token, deviceName: "Pixel" }, "192.168.1.52", null, null).ok, false);
-  pairing.cancelScreenInvite(tv.device.deviceId);
-  assert.equal(pairing.redeemScreenInvite({ invite: second.token, deviceName: "Pixel" }, "192.168.1.52", null, null).ok, false);
+  const late = pairing.issueInvite();
+  clock.advance(5 * 60_000);
+  assert.deepEqual(pairing.redeemInvite({ invite: late.token, deviceName: "Pixel" }, "192.168.1.52"), { ok: false, error: "expired" });
+
+  const first = pairing.issueInvite();
+  const second = pairing.issueInvite();
+  assert.equal(pairing.redeemInvite({ invite: first.token, deviceName: "Pixel" }, "192.168.1.52").ok, false);
+  pairing.clearInvite();
+  assert.equal(pairing.redeemInvite({ invite: second.token, deviceName: "Pixel" }, "192.168.1.52").ok, false);
 });
 
-test("screen invites: only players issue them; guests invite guests; revoking the screen kills its invite", () => {
-  const { pairing, pair } = pairedHost();
-  const remote = pair("remote", "Phone");
-  assert.equal(pairing.issueScreenInvite(remote.device.deviceId), null);
-  assert.equal(pairing.issueScreenInvite("nonexistentdeviceid00"), null);
-
-  const guestTv = pair("player", "Guest TV", true);
-  const gi = pairing.issueScreenInvite(guestTv.device.deviceId);
-  const g = pairing.redeemScreenInvite({ invite: gi.token, deviceName: "Visitor phone" }, "192.168.1.60", null, null);
-  assert.equal(g.ok, true);
-  assert.equal(g.device.guest, true, "a guest screen cannot mint trusted remotes");
-  assert.equal(pairing.exportTrustData().devices.some((d) => d.name === "Visitor phone"), false, "guests are never saved");
-
-  const tv = pair("player", "Bedroom TV");
-  const ti = pairing.issueScreenInvite(tv.device.deviceId);
-  pairing.revoke(tv.device.deviceId);
-  assert.equal(pairing.redeemScreenInvite({ invite: ti.token, deviceName: "Phone 2" }, "192.168.1.61", null, null).ok, false);
-});
-
-test("screen invites: an already paired remote keeps its credential; a player is refused", () => {
-  const { pairing, pair } = pairedHost();
-  const tv = pair("player", "TV");
-  const phone = pair("remote", "Phone");
-  const before = pairing.listDevices().length;
-
-  const inv = pairing.issueScreenInvite(tv.device.deviceId);
-  const r = pairing.redeemScreenInvite({ invite: inv.token }, "192.168.1.40", phone.device, phone.credential);
-  assert.equal(r.ok, true);
-  assert.equal(r.credential, undefined, "no new credential");
-  assert.equal(r.device.deviceId, phone.device.deviceId);
-  assert.equal(pairing.listDevices().length, before);
-
-  const inv2 = pairing.issueScreenInvite(tv.device.deviceId);
-  const asPlayer = pairing.redeemScreenInvite({ invite: inv2.token, deviceName: "x" }, "192.168.1.30", tv.device, tv.credential);
-  assert.deepEqual(asPlayer, { ok: false, error: "bad_request" });
-});
-
-test("screen invites: malformed tokens and per-IP rate limits", () => {
-  const clock = makeClock();
-  const pairing = new WebSharePairing({ now: clock.now, hostId: HOST_A, ipMaxAttempts: 3 });
+test("QR invites: malformed tokens and per-IP rate limits", () => {
+  const pairing = new WebSharePairing({ now: makeClock().now, hostId: HOST_A, ipMaxAttempts: 3 });
   for (const invite of [undefined, "", "short", "!".repeat(43), 42]) {
-    assert.equal(pairing.redeemScreenInvite({ invite, deviceName: "x" }, "192.168.1.70", null, null).ok, false);
+    assert.equal(pairing.redeemInvite({ invite, deviceName: "x" }, "192.168.1.70").ok, false);
   }
-  assert.deepEqual(pairing.redeemScreenInvite({ invite: "A".repeat(43), deviceName: "x" }, "192.168.1.70", null, null), { ok: false, error: "rate_limited" });
+  assert.deepEqual(pairing.redeemInvite({ invite: "A".repeat(43), deviceName: "x" }, "192.168.1.70"), { ok: false, error: "rate_limited" });
+});
+
+test("one phone can stay paired at two addresses when same-name replacement is off", () => {
+  const pairing = new WebSharePairing({ hostId: HOST_A, replaceSameName: false });
+  const pair = () => pairing.redeemInvite({ invite: pairing.issueInvite().token, deviceName: "iPhone (Safari)" }, "192.168.1.50");
+  const [byIp, byName] = [pair(), pair()];
+  assert.ok(pairing.authenticate(byIp.credential));
+  assert.ok(pairing.authenticate(byName.credential));
+});
+
+test("five wrong guesses lock the code until a new one is issued", () => {
+  const pairing = new WebSharePairing({ hostId: HOST_A });
+  const { code } = pairing.issueCode();
+  const wrong = code === "000000" ? "000001" : "000000";
+  for (let i = 0; i < 5; i += 1) pairing.pair({ code: wrong, role: "player", deviceName: "x" }, "192.168.1.70");
+  assert.equal(pairing.isCodeLocked(), true);
+  assert.equal(pairing.pair({ code, role: "player", deviceName: "x" }, "192.168.1.71").ok, false);
+  pairing.issueCode();
+  assert.equal(pairing.isCodeLocked(), false);
 });

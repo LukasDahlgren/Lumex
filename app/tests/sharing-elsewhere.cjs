@@ -62,7 +62,7 @@ test("a service that only the other computer shares shows that computer instead 
   elsewhere.setLive(true);
   await env.tick();
   await new Promise(setImmediate);
-  assert.deepEqual(["webShareLocalBody", "webShareViewerStatusPill", "browserElsewhere", "browserElsewherePill"].map((id) => $(id).hidden), [true, true, false, false]);
+  assert.deepEqual(["webShareLocalBody", "homeSharePill", "browserElsewhere", "browserElsewherePill"].map((id) => $(id).hidden), [true, true, false, false]);
   assert.equal($("browserElsewherePill").textContent, "On at DESKTOP-PC");
   const shown = textOf($("browserElsewhereHosts"));
   for (const part of ["Streaming from DESKTOP-PC · 1", "Dune", "Transcode", "4K · HDR10 · sent as 1080p", "Browser · Playing · 60 / 120", "8 Mbps"]) {

@@ -75,6 +75,11 @@ export interface WebSharePairingOptions {
   onChange?: () => void;
   /** How long a rotated-out secret stays valid. */
   rotationGraceMs?: number;
+  /**
+   * Pairing again also replaces a device of the same name at the same address (default). Off at home, where
+   * one phone may pair twice: a cookie covers only the address it was set for (IP or `lumex.local`).
+   */
+  replaceSameName?: boolean;
 }
 
 export interface PairingCodeInfo {
@@ -93,16 +98,11 @@ export type PairAttemptResult =
   | { ok: true; device: AuthenticatedDevice; credential: string }
   | { ok: false; error: "invalid_code" | "expired" | "rate_limited" | "bad_request" };
 
-/** A one-use "Connect a phone" invitation shown as a QR code on a player screen. */
-export interface ScreenInviteInfo {
+/** A one-use invitation shown as a QR code in Lumex. Scanning it replaces typing the code. */
+export interface DeviceInviteInfo {
   token: string;
-  screenId: string;
   expiresAt: number;
 }
-
-export type InviteAttemptResult =
-  | { ok: true; screenId: string; device: AuthenticatedDevice; credential?: string }
-  | { ok: false; error: "invalid_code" | "expired" | "rate_limited" | "bad_request" };
 
 interface DeviceEntry {
   deviceId: string;
@@ -212,8 +212,9 @@ export class WebSharePairing {
   private readonly rotationGraceMs: number;
   /** Increments with every sharing session; trusted secrets issued in an older one rotate on first use. */
   private sessionEpoch = 0;
-  /** Screen invites by player device id; at most one live invite per screen. */
-  private readonly invites = new Map<string, ActiveInvite>();
+  private invite: ActiveInvite | null = null;
+  private codeLocked = false;
+  private readonly replaceSameName: boolean;
 
   constructor(opts: WebSharePairingOptions = {}) {
     this.store = opts.store;
@@ -223,6 +224,7 @@ export class WebSharePairing {
     this.ipWindowMs = opts.ipWindowMs ?? DEFAULT_IP_WINDOW_MS;
     this.ipMaxAttempts = opts.ipMaxAttempts ?? DEFAULT_IP_MAX_ATTEMPTS;
     this.rotationGraceMs = opts.rotationGraceMs ?? DEFAULT_ROTATION_GRACE_MS;
+    this.replaceSameName = opts.replaceSameName ?? true;
     if (opts.onChange) this.changeListeners.add(opts.onChange);
 
     let loaded: WebShareTrustData | null | undefined = null;
@@ -274,6 +276,7 @@ export class WebSharePairing {
   /** Issue a fresh code, replacing any previous one. */
   issueCode(): PairingCodeInfo {
     this.code = { code: generatePairingCode(), expiresAt: this.now() + this.codeTtlMs, failedAttempts: 0 };
+    this.codeLocked = false;
     this.changed();
     return { code: this.code.code, expiresAt: this.code.expiresAt };
   }
@@ -285,6 +288,11 @@ export class WebSharePairing {
       return null;
     }
     return { code: this.code.code, expiresAt: this.code.expiresAt };
+  }
+
+  /** True after too many wrong guesses, until a new code is issued. */
+  isCodeLocked(): boolean {
+    return this.codeLocked;
   }
 
   /** Milliseconds until the active code expires (in this manager's clock), or null. */
@@ -360,6 +368,7 @@ export class WebSharePairing {
       active.failedAttempts += 1;
       if (active.failedAttempts >= this.maxFailedAttempts) {
         this.code = null;
+        this.codeLocked = true;
         this.changed();
       }
       return { ok: false, error: "invalid_code" };
@@ -387,7 +396,6 @@ export class WebSharePairing {
     const replacedTrusted = replaced.filter((e) => !e.guest).length;
     for (const old of replaced) {
       this.devices.delete(old.deviceId);
-      this.invites.delete(old.deviceId);
     }
     const deviceId = randomId(18);
     const secret = randomId(32);
@@ -412,80 +420,43 @@ export class WebSharePairing {
     };
   }
 
-  // ---------- Screen invites ("Connect a phone" QR on a player) ----------
+  // ---------- QR invites ----------
 
-  /**
-   * Issue a one-use invite for a paired player screen, replacing that screen's previous invite.
-   * Scanning it pairs a phone as a Remote (a guest when the screen itself is a guest) and opens
-   * the remote for that screen. Returns null when the device is not a paired player.
-   */
-  issueScreenInvite(screenId: string): ScreenInviteInfo | null {
-    const screen = this.devices.get(screenId);
-    if (!screen || screen.role !== "player") return null;
+  /** Issue the one-use invite behind the QR code, replacing the previous one. It lives as long as a code. */
+  issueInvite(): DeviceInviteInfo {
     const token = randomId(32);
     const expiresAt = this.now() + this.codeTtlMs;
-    this.invites.set(screenId, { tokenHash: this.inviteHash(token), expiresAt });
-    this.pruneInvites();
-    return { token, screenId, expiresAt };
+    this.invite = { tokenHash: this.inviteHash(token), expiresAt };
+    return { token, expiresAt };
   }
 
-  /**
-   * Redeem a screen invite. Synchronous like pair(): the invite is consumed before anything yields.
-   * A browser that is already a paired Remote keeps its credential (nothing new is created); any
-   * other browser is paired as a new Remote, replacing its own earlier entry like pair() does.
-   */
-  redeemScreenInvite(
+  clearInvite(): void {
+    this.invite = null;
+  }
+
+  /** Pair with an invite. Synchronous like pair(): the invite is used up before anything yields. */
+  redeemInvite(
     req: { invite?: unknown; deviceName?: unknown },
     clientIp: string,
-    current: AuthenticatedDevice | null,
     previousCredential?: string | null,
-  ): InviteAttemptResult {
+  ): PairAttemptResult {
     if (this.isRateLimited(clientIp)) return { ok: false, error: "rate_limited" };
     this.recordAttempt(clientIp);
-    const token = typeof req.invite === "string" ? req.invite : "";
-    const name = current?.role === "remote" ? current.name : sanitizeDeviceName(req.deviceName);
-    if (!INVITE_RE.test(token) || !name) return { ok: false, error: "bad_request" };
-    if (current && current.role !== "remote") return { ok: false, error: "bad_request" };
-
-    const hash = this.inviteHash(token);
-    let screenId: string | null = null;
-    let found: ActiveInvite | null = null;
-    for (const [id, invite] of this.invites) {
-      if (timingSafeEqualString(hash, invite.tokenHash)) {
-        screenId = id;
-        found = invite;
-        break;
-      }
+    const name = sanitizeDeviceName(req.deviceName);
+    if (typeof req.invite !== "string" || !INVITE_RE.test(req.invite) || !name) return { ok: false, error: "bad_request" };
+    const active = this.invite;
+    if (!active || !timingSafeEqualString(this.inviteHash(req.invite), active.tokenHash)) {
+      return { ok: false, error: "invalid_code" };
     }
-    if (!screenId || !found) return { ok: false, error: "invalid_code" };
-    this.invites.delete(screenId);
-    if (this.now() >= found.expiresAt) return { ok: false, error: "expired" };
-    const screen = this.devices.get(screenId);
-    if (!screen || screen.role !== "player") return { ok: false, error: "expired" };
-
-    if (current) return { ok: true, screenId, device: current };
-    // A phone invited by a guest screen is a guest too; a trusted screen's invite makes a trusted remote.
-    const guest = screen.guest;
-    const replaced = this.findReplacedDevices(name, guest, clientIp, previousCredential);
-    const replacedTrusted = replaced.filter((e) => !e.guest).length;
-    if (!guest && this.trustedCount() - replacedTrusted >= MAX_DEVICES) return { ok: false, error: "bad_request" };
-    return { ok: true, screenId, ...this.createDevice(name, "remote", guest, clientIp, replaced) };
-  }
-
-  /** Drop a screen's live invite (the QR dialog closed). */
-  cancelScreenInvite(screenId: string): void {
-    this.invites.delete(screenId);
+    this.invite = null;
+    if (this.now() >= active.expiresAt) return { ok: false, error: "expired" };
+    const replaced = this.findReplacedDevices(name, false, clientIp, previousCredential);
+    if (this.trustedCount() - replaced.filter((e) => !e.guest).length >= MAX_DEVICES) return { ok: false, error: "bad_request" };
+    return { ok: true, ...this.createDevice(name, "player", false, clientIp, replaced) };
   }
 
   private inviteHash(token: string): string {
     return crypto.createHash("sha256").update(`${INVITE_DOMAIN}\0${this.hostId}\0${token}`, "utf8").digest("hex");
-  }
-
-  private pruneInvites(): void {
-    const now = this.now();
-    for (const [id, invite] of this.invites) {
-      if (now >= invite.expiresAt || !this.devices.has(id)) this.invites.delete(id);
-    }
   }
 
   private findReplacedDevices(
@@ -502,7 +473,7 @@ export class WebSharePairing {
     }
     const ip = cleanIp(clientIp);
     const key = name.toLocaleLowerCase();
-    if (ip) {
+    if (ip && this.replaceSameName) {
       for (const e of this.devices.values()) {
         if (e.guest === guest && e.lastIp === ip && e.name.toLocaleLowerCase() === key) out.set(e.deviceId, e);
       }
@@ -662,7 +633,6 @@ export class WebSharePairing {
     const entry = this.devices.get(deviceId);
     if (!entry) return false;
     this.devices.delete(deviceId);
-    this.invites.delete(deviceId);
     if (!entry.guest) this.persist();
     this.notifyRevoked([deviceId]);
     this.changed();
@@ -675,7 +645,6 @@ export class WebSharePairing {
     for (const [id, e] of this.devices) {
       if (e.guest) {
         this.devices.delete(id);
-        this.invites.delete(id);
         dropped.push(id);
       }
     }

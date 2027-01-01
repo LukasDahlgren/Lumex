@@ -101,7 +101,7 @@ function buildContextMenu(): Menu {
       ? [
           { type: "separator" as const },
           {
-            label: browserShareOn ? "Stop Browser Access" : "Start Browser Access",
+            label: browserShareOn ? "Stop Browser Streaming" : "Start Browser Streaming",
             click: () => {
               cbs.onToggleBrowserShare?.();
             },
@@ -167,7 +167,7 @@ function renderTrayTooltip(): void {
     parts.push(`${lastActiveJobCount} ${noun}`);
   }
   if (lastBrowserShareEnabled) {
-    parts.push("Browser access on");
+    parts.push("Browser streaming on");
   }
   const tooltip = parts.length ? `Lumex — ${parts.join(" · ")}` : "Lumex";
   if (trayCallbacks?.nativeOwned) {

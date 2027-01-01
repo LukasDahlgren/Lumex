@@ -1,5 +1,5 @@
 /**
- * Sharing page (main pane): browser access with its streams and sessions, the DLNA card with the TVs
+ * Sharing page (main pane): browser streaming at home and through the owner's domain, the DLNA card with the TVs
  * online now (and the movie poster for whatever each one is playing), and control from another
  * computer. The Start/Stop DLNA button is driven by tv-settings.js. app.js owns navigation.
  */
@@ -115,6 +115,15 @@ function initSharingPage(host) {
   if (!$("sharingPage") || typeof lumex.getSharingActivity !== "function") {
     return { show() {}, hide() {}, refreshNav() {} };
   }
+
+  const setText = (id, text) => {
+    const node = $(id);
+    if (node) node.textContent = text;
+  };
+  const setHidden = (id, hidden) => {
+    const node = $(id);
+    if (node) node.hidden = hidden;
+  };
 
   const clientsEl = $("sharingClients");
   const rows = new Map();
@@ -293,10 +302,10 @@ function initSharingPage(host) {
   const renderSummary = (activity) => {
     const summary = $("sharingSummary");
     if (!summary) return;
-    const viewer = Boolean(mgmtState?.viewerEnabled || activity?.browser?.enabled);
+    const viewer = Boolean(mgmtState?.viewerEnabled || activity?.browser?.enabled || isHomeOn());
     const tv = Boolean(activity?.dlnaRunning ?? (dlnaState?.status === "running"));
     const active = [];
-    if (viewer) active.push("Browser streaming");
+    if (viewer) active.push(homeState?.status === "waiting" && !mgmtState?.viewerEnabled ? "Browser streaming is paused" : "Browser streaming");
     if (tv) active.push("TVs (DLNA)");
     const elsewhere = sharingElsewhere?.summary();
     if (active.length === 0 && elsewhere) {
@@ -358,6 +367,7 @@ function initSharingPage(host) {
     if (polling) return;
     polling = true;
     try {
+      void refreshHome();
       renderActivity(await lumex.getSharingActivity());
     } catch {
       // A missed sample is fine; the next tick retries.
@@ -375,9 +385,147 @@ function initSharingPage(host) {
       clearInterval(timer);
       timer = null;
     }
+    if (live) void refreshHome();
     syncMgmtTimer();
     sharingElsewhere?.setLive(live);
   };
+
+  // ----- Browser streaming at home -----
+  const hasHomeApi = typeof lumex.getHomeShare === "function";
+  let homeState = null;
+  let homeBusy = false;
+  let homeDevicesSig = "";
+  const isHomeOn = () => Boolean(homeState) && homeState.status !== "off";
+
+  const homeDeviceRow = (device, now) => {
+    const row = el("div", "sharing-client is-compact");
+    const main = el("div", "sharing-client-main");
+    const head = el("div", "sharing-client-head");
+    head.append(el("strong", "sharing-client-name", device.name));
+    if (device.watching) {
+      const live = el("span", "sharing-state", "Watching now");
+      live.dataset.state = "on";
+      head.append(live);
+    }
+    main.append(head);
+    if (!device.watching && device.lastSeenAt) main.append(el("div", "sharing-client-status", `Last used ${formatAgo(now - device.lastSeenAt)}`));
+    const btn = el("button", "btn btn-ghost sharing-row-action is-danger", "Remove");
+    btn.type = "button";
+    btn.title = "It needs a new code to watch again";
+    btn.setAttribute("aria-label", `Remove ${device.name}`);
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      try {
+        renderHome(await lumex.removeHomeShareDevice(device.deviceId));
+        showToast(`Removed ${device.name}`, "ok");
+      } catch (err) {
+        btn.disabled = false;
+        showToast(err?.message || "Could not remove that device", "err");
+      }
+    });
+    row.append(main, btn);
+    return row;
+  };
+
+  const renderHome = (state) => {
+    homeState = state;
+    const on = isHomeOn();
+    const running = state.status === "on";
+    const pill = $("homeSharePill");
+    if (pill) {
+      pill.textContent = { on: "On", starting: "Starting…", waiting: "Paused" }[state.status] || "Off";
+      pill.dataset.state = running ? "on" : on ? "warn" : "off";
+    }
+    const toggle = $("homeShareToggleBtn");
+    if (toggle) {
+      toggle.textContent = on ? "Turn off" : "Turn on";
+      toggle.classList.toggle("btn-primary", !on && !sharingElsewhere?.isShown("browser"));
+      toggle.disabled = homeBusy;
+    }
+    setText("homeShareError", state.error || "");
+    setHidden("homeShareError", !state.error);
+
+    setHidden("homeShareConnect", !running);
+    if (running) {
+      setText("homeShareUrl", state.url);
+      setText("homeShareIp", state.ipUrl);
+      setHidden("homeShareIpRow", state.ipUrl === state.url);
+      setText("homeShareWhere", state.qr ? "On your home Wi-Fi, scan this or open" : "On your home Wi-Fi, open");
+      setText("homeShareCode", state.code ? `${state.code.slice(0, 3)} ${state.code.slice(3)}` : "");
+      setText("homeShareCodeHint", state.code
+        ? `Code for a new device · ${formatClock((state.codeExpiresInMs || 0) / 1000)}`
+        : state.codeLocked ? "Too many wrong codes were entered." : "");
+      setHidden("homeShareNewCodeBtn", !state.codeLocked);
+      setHidden("homeShareQr", !state.qr);
+      const qr = $("homeShareQr");
+      const qrPath = qr?.querySelector("path");
+      if (state.qr && qrPath && qrPath.getAttribute("d") !== state.qr.path) {
+        qrPath.parentNode.setAttribute("viewBox", `0 0 ${state.qr.size} ${state.qr.size}`);
+        qrPath.setAttribute("d", state.qr.path);
+      }
+    }
+
+    const list = $("homeShareDevicesList");
+    const now = Date.now();
+    const sig = JSON.stringify([Math.floor(now / 60000), state.devices]);
+    setHidden("homeShareDevicesBlock", state.devices.length === 0);
+    if (list && sig !== homeDevicesSig) {
+      homeDevicesSig = sig;
+      const ordered = state.devices.slice().sort((a, b) => Number(b.watching) - Number(a.watching) || (b.lastSeenAt || 0) - (a.lastSeenAt || 0));
+      list.replaceChildren(...ordered.map((device) => homeDeviceRow(device, now)));
+    }
+    syncStreamsVisibility();
+    syncNavIndicator();
+  };
+
+  const refreshHome = async () => {
+    if (!hasHomeApi || homeBusy) return;
+    try {
+      // A code for a new device exists only while this page is open.
+      const state = await lumex.getHomeShare(shown && !document.hidden);
+      if (!homeBusy) renderHome(state);
+    } catch {
+      // The next poll tries again.
+    }
+  };
+
+  /** Nobody can be watching while both ways in are off. */
+  const syncStreamsVisibility = () => setHidden("webShareStreamsSection", hasHomeApi && !isHomeOn() && !mgmtState?.viewerEnabled);
+
+  if (hasHomeApi) {
+    $("homeShareToggleBtn")?.addEventListener("click", async () => {
+      if (homeBusy || !homeState) return;
+      const enabled = !isHomeOn();
+      homeBusy = true;
+      $("homeShareToggleBtn").disabled = true;
+      let state = homeState;
+      try {
+        state = await lumex.setHomeShareEnabled(enabled);
+        if (!state.error) showToast(enabled ? "Browser streaming on" : "Browser streaming off", "ok");
+      } catch (err) {
+        showToast(err?.message || "Could not change browser streaming", "err");
+      } finally {
+        homeBusy = false;
+        renderHome(state);
+      }
+    });
+    $("homeShareNewCodeBtn")?.addEventListener("click", async () => {
+      try {
+        renderHome(await lumex.newHomeShareCode());
+      } catch (err) {
+        showToast(err?.message || "Could not make a new code", "err");
+      }
+    });
+    $("homeShareCopyBtn")?.addEventListener("click", async () => {
+      if (!homeState?.url) return;
+      try {
+        await navigator.clipboard.writeText(homeState.url);
+        showToast("Copied link", "ok");
+      } catch {
+        showToast("Could not copy the link", "err");
+      }
+    });
+  }
 
   // ----- Browser access management (gateway loopback management channel) -----
   const mgmtCard = $("webShareMgmtCard");
@@ -403,7 +551,7 @@ function initSharingPage(host) {
   };
 
   const browserStreamStatusLine = (s, now) => {
-    const parts = [`Session ${shortId(s.sessionId)}`];
+    const parts = [s.deviceName || `Session ${shortId(s.sessionId)}`];
     if (s.preloading) {
       parts.push(s.startedAt ? `Not playing yet · ${formatDuration(now - s.startedAt)}` : "Not playing yet");
       return parts.join(" · ");
@@ -742,18 +890,28 @@ function initSharingPage(host) {
     const toggleBtn = $("webShareViewerToggleBtn");
     if (toggleBtn) {
       toggleBtn.textContent = viewerOn ? "Turn off" : "Turn on";
-      toggleBtn.classList.toggle("btn-primary", !viewerOn && !sharingElsewhere?.isShown("browser"));
       toggleBtn.disabled = mgmtBusy || (!viewerOn && (!gw.reachable || !gw.passwordConfigured));
     }
 
+    // Most people have no domain and no gateway, so a missing gateway is an error only while it should be running.
+    const domainReady = viewerOn || (gw.reachable && gw.passwordConfigured);
     const errEl = $("webShareMgmtError");
-    if (errEl) {
-      errEl.textContent = gw.error && gw.message ? gw.message : mgmtActionError;
-    }
+    if (errEl) errEl.textContent = viewerOn && gw.error && gw.message ? gw.message : mgmtActionError;
+    setHidden("webShareViewerStatusPill", !domainReady);
+    setHidden("webShareViewerToggleBtn", !domainReady);
+    setHidden("webShareConnect", !viewerOn);
+    setText("awayShareHint", domainReady
+      ? "Watch through your own domain, with the viewer password."
+      : gw.reachable
+        ? "Almost set up. Choose a viewer password."
+        : "Needs your own domain and the Lumex login gateway on this computer. See deploy/windows/web-share/README.md.");
+    // Without the gateway there is nothing to set up in the app yet.
+    setHidden("awayShareSetupBtn", domainReady || !gw.reachable);
+    syncStreamsVisibility();
 
     const publicGatewayOn = isPublicGatewayEnabled();
     const accessBlock = $("webShareAccessBlock");
-    if (accessBlock) accessBlock.hidden = !publicGatewayOn;
+    if (accessBlock) accessBlock.hidden = !publicGatewayOn || !domainReady;
     const access = $("webShareAccessMode");
     if (access) {
       access.disabled = !publicGatewayOn || mgmtBusy || !gw.reachable || !gw.accessMode;
@@ -1215,14 +1373,6 @@ function initSharingPage(host) {
   }
 
   // ----- DLNA section -----
-  const setText = (id, text) => {
-    const node = $(id);
-    if (node) node.textContent = text;
-  };
-  const setHidden = (id, hidden) => {
-    const node = $(id);
-    if (node) node.hidden = hidden;
-  };
   const renderDlnaCard = () => {
     const state = dlnaState || { status: "stopped" };
     const running = state.status === "running";
@@ -1267,6 +1417,10 @@ function initSharingPage(host) {
   };
 
   $("sharingSettingsBtn")?.addEventListener("click", () => openSettingsToTab("web-share"));
+  $("awayShareSetupBtn")?.addEventListener("click", () => {
+    if ($("sharingAdvanced")?.hidden) $("sharingAdvancedToggle")?.click();
+    $("sharingAdvanced")?.scrollIntoView({ block: "nearest" });
+  });
   $("sharingAdvancedToggle")?.addEventListener("click", () => {
     const panel = $("sharingAdvanced");
     const toggle = $("sharingAdvancedToggle");
@@ -1312,7 +1466,7 @@ function initSharingPage(host) {
     ? window.LumexSharingElsewhere?.init({
       $, lumex, el, setArt, formatRate, formatClock,
       isOff: (service) => {
-        if (service === "browser") return Boolean(mgmtState) && !mgmtState.viewerEnabled && !mgmtActionError;
+        if (service === "browser") return Boolean(mgmtState) && !mgmtState.viewerEnabled && !mgmtActionError && !isHomeOn() && !homeState?.error;
         return dlnaState?.status === "stopped" && !dlnaState.error;
       },
       onChange: () => {
@@ -1326,7 +1480,7 @@ function initSharingPage(host) {
   const syncNavIndicator = () => {
     const viewerOn = Boolean(mgmtState?.viewerEnabled);
     const dlnaOn = dlnaState?.status === "running";
-    const anyOn = viewerOn || dlnaOn;
+    const anyOn = viewerOn || isHomeOn() || dlnaOn;
     const pending = dlnaOn && Array.isArray(dlnaState?.pendingDevices) ? dlnaState.pendingDevices.length : 0;
     const live = $("sharingNavLive");
     if (live) live.hidden = !anyOn || pending > 0;
@@ -1343,10 +1497,12 @@ function initSharingPage(host) {
     }
   };
 
+  void refreshHome();
   if (hasMgmtApi) {
     void refreshMgmt();
     lumex.onWebShareViewerChanged?.(() => {
       void refreshMgmt();
+      void refreshHome();
       if (shown) void poll();
     });
   }
@@ -1365,7 +1521,6 @@ function initSharingPage(host) {
   const syncLabsVisibility = () => {
     const publicGwOn = isPublicGatewayEnabled();
     const remoteOn = isRemoteHostEnabled();
-    setHidden("webShareAccessBlock", !publicGwOn);
     setHidden("remoteControlCard", !remoteOn);
     if (!publicGwOn) setHidden("webSharePublicUrlRow", true);
     if (mgmtState) renderMgmtState(mgmtState);

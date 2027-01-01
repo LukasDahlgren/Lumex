@@ -1168,6 +1168,8 @@ export interface SharingActivityClient {
 }
 
 export interface BrowserViewerStream {
+  /** Name of the device watching, when it is on the home network. */
+  deviceName?: string;
   playbackId: string;
   sessionId: string;
   movieId: string;
@@ -1280,6 +1282,23 @@ export interface WebShareGatewayDevice {
 }
 
 /** Who can reach Browser access: only devices on the owner's Tailscale network, or anyone with the password. */
+/** Browser streaming on the home network. It needs only Lumex: no domain, gateway or password. */
+export interface HomeShareState {
+  /** "waiting": on, but paused until this computer is back on its home network. */
+  status: "off" | "starting" | "on" | "waiting";
+  error?: string;
+  /** What to type on another device, such as "http://lumex.local:47100". */
+  url?: string;
+  /** The same with this computer's IP address, for devices that can't open `.local` names. */
+  ipUrl?: string;
+  code?: string;
+  codeExpiresInMs?: number;
+  /** Too many wrong guesses: a new code must be asked for. */
+  codeLocked?: boolean;
+  qr?: { size: number; path: string };
+  devices: { deviceId: string; name: string; watching: boolean; lastSeenAt?: number }[];
+}
+
 export type BrowserAccessMode = "tailscale" | "public";
 
 export interface WebShareManagementState {
@@ -1420,6 +1439,11 @@ export interface LumexBridge {
   getDlnaState: () => Promise<DlnaState>;
   setDlnaRunning: (running: boolean, options?: string | DlnaStartOptions) => Promise<void>;
   onDlnaState: (cb: (state: DlnaState) => void) => () => void;
+  /** `connecting`: the Sharing page is open and should show a code for a new device. */
+  getHomeShare: (connecting: boolean) => Promise<HomeShareState>;
+  setHomeShareEnabled: (enabled: boolean) => Promise<HomeShareState>;
+  newHomeShareCode: () => Promise<HomeShareState>;
+  removeHomeShareDevice: (deviceId: string) => Promise<HomeShareState>;
   getWebShareManagementState: () => Promise<WebShareManagementState>;
   setWebShareViewerEnabled: (enabled: boolean) => Promise<WebShareManagementActionResult>;
   onWebShareViewerChanged: (cb: (enabled: boolean) => void) => () => void;
