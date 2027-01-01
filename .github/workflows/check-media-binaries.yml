@@ -16,7 +16,7 @@ permissions:
 jobs:
   check-updates:
     name: Check upstream media binaries
-    runs-on: [self-hosted, linux]
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Checkout repository

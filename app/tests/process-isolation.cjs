@@ -934,7 +934,7 @@ test("A converted download needs a hardware encoder, and a failed one leaves not
         GpuEncodeError, gpuVideoGeometry: () => ({}), canEncodeRawNvenc: async () => hardware,
         encodeWithGpu: async () => { launches.push("nvenc"); throw new GpuEncodeError("worker failed"); },
       },
-      "./live-transcode": { detectLiveVideoEncoder: async () => hardware ? "hevc_videotoolbox" : "libx265" },
+      "./live-transcode": { detectHardwareEncoder: async () => hardware ? "hevc_videotoolbox" : "libx265" },
       "./remux-input": {
         ...require(path.join(dist, "main/remux-input.js")),
         probeRemuxStreams: async () => ({ duration: 2, video: [{ ordinal: 0, width: 1920, height: 1080, is10Bit: true }], audio: [], subtitles: [] }),

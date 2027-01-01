@@ -134,6 +134,8 @@ test("trailing index filler keeps the stall watchdog alive while the consumer is
 
 test("stalling while draining trailing index filler still trips the stall watchdog", testOptions, async () => {
   const { remuxToStream } = remuxWorker({ stallMs: 500, trailingChunks: 4 });
+  // The watchdog timer does not keep Node running, and by now nothing else might.
+  const awake = setInterval(() => {}, 1000);
   await assert.rejects(remuxToStream({ filename: "source.mkv", body: new Blob([header]).stream(), contentLength: header.length }, async (output, signal) => {
     const reader = output.getReader();
     await reader.read();
@@ -142,7 +144,7 @@ test("stalling while draining trailing index filler still trips the stall watchd
       signal.addEventListener("abort", resolve, { once: true });
     });
     while (!(await reader.read()).done) {}
-  }, options), /Remux output stalled for three minutes/);
+  }, options), /Remux output stalled for three minutes/).finally(() => clearInterval(awake));
 });
 
 test("dropping audio or bitmap subtitle tracks appends Cues instead of padding back Void zeroes", testOptions, async () => {
