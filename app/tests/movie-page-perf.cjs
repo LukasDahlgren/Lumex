@@ -479,4 +479,15 @@ test("movie-page.js loads only the active backdrop eagerly and patches async sec
   ui.renderMoviePage();
   assert.equal(innerHtmlWrites, 2, "a progress save must not rebuild the movie page");
   assert.ok(indicatorSyncs > syncsBefore, "the Play label is rewritten by updatePlaybackIndicators");
+  // Without a TMDB key, only a movie that lacks TMDB details says so.
+  assert.doesNotMatch(currentHtml, /add-tmdb-key/);
+  host.hasTmdbKey = false;
+  ui.renderMoviePage();
+  assert.doesNotMatch(currentHtml, /add-tmdb-key/, "details shared by another computer are enough");
+  host.moviePage.description = { ...host.moviePage.description, source: "IMDb" };
+  ui.renderMoviePage();
+  assert.match(currentHtml, /data-page-action="add-tmdb-key"/);
+  host.hasTmdbKey = true;
+  ui.renderMoviePage();
+  assert.doesNotMatch(currentHtml, /add-tmdb-key/);
 });

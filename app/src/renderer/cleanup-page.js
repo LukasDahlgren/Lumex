@@ -62,7 +62,7 @@ function formatSuggestionLabel(candidate, extra) {
   return `${candidate.title}${candidate.year ? ` (${candidate.year})` : ""}${episode}${extra?.edition ? ` · ${extra.edition}` : ""}`;
 }
 
-function init({ $, lumex, showToast, openPage, openSettingsToTab, onWaitingChange, onFolders }) {
+function init({ $, lumex, showToast, openPage, openSettingsToTab, hasTmdbKey, onWaitingChange, onFolders }) {
   const page = $("cleanupPage");
   if (!page || typeof lumex?.getTrackReview !== "function") return null;
   const dialog = $("settingsDialog");
@@ -676,7 +676,17 @@ function init({ $, lumex, showToast, openPage, openSettingsToTab, onWaitingChang
     $("mediaAiError").hidden = !text;
   };
 
+  /** Collections come from TMDB, so a missing key matters more there than Local AI. */
+  const needsTmdbKey = () => activeTab === "collections" && tabEnabled("collections") && hasTmdbKey?.() === false;
+
   function renderAiNotice() {
+    const noKey = needsTmdbKey();
+    setText($("cleanupAiBtn"), noKey ? "Add a free key" : "Local AI settings");
+    if (noKey) {
+      $("cleanupAiNotice").hidden = false;
+      setText($("cleanupAiText"), "Finding collections needs a TMDB key.");
+      return;
+    }
     const missing = labEnabled("localAi") && tabEnabled(activeTab) && ai
       && (activeTab === "tracks" ? !ai.online : !ai.online || !ai.llmReady);
     $("cleanupAiNotice").hidden = !missing;
@@ -879,7 +889,7 @@ function init({ $, lumex, showToast, openPage, openSettingsToTab, onWaitingChang
     void send(() => lumex.scanMessyTitles(paths));
   });
 
-  $("cleanupAiBtn").addEventListener("click", () => openSettingsToTab("local-ai"));
+  $("cleanupAiBtn").addEventListener("click", () => openSettingsToTab(needsTmdbKey() ? "tmdb" : "local-ai"));
   $("mediaAiRefreshBtn").addEventListener("click", () => void refreshAi());
   $("mediaAiSaveBtn").addEventListener("click", () => void saveAiAddress());
   $("mediaAiUrlInput").addEventListener("keydown", (event) => {
@@ -918,6 +928,7 @@ function init({ $, lumex, showToast, openPage, openSettingsToTab, onWaitingChang
   void refresh();
   return {
     refresh,
+    renderNotice: renderAiNotice,
     waiting: () => (tabEnabled("tracks") ? waiting.tracks : 0)
       + (tabEnabled("names") ? waiting.names : 0)
       + (tabEnabled("collections") ? waiting.collections : 0),

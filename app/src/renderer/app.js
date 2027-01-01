@@ -1245,6 +1245,8 @@ const moviePageUi = window.LumexMoviePage.init({
   get allMovies() { return allMovies; },
   get lastBack() { return lastBack; },
   get streamBase() { return streamBase; },
+  /** undefined until the app info has loaded. */
+  get hasTmdbKey() { return appInfo ? Boolean(appInfo.hasTmdbKey) : undefined; },
   // Initialized further down in app.js; read when the page needs them.
   get closeStoragePage() { return closeStoragePage; },
   get cancelHoverPrefetch() { return cancelHoverPrefetch; },
@@ -1418,7 +1420,7 @@ const movieActions = window.LumexMovieActions.init({
   escapeHtml, formatResumeClock, resumePosition,
   currentMovie, isContinueWatchingItem, isLocalMovie, isMovieMissing, isRemoteMovie, markImageLoaded, movieOptionGroups, navigateBack, openCleanConfirmModal, openFolderPicker,
   playEnter, pollMeta, removeFromCache, renderBadges, renderMovies, scrollRowStrip, searchLibraryFor,
-  showToast, showUndoToast, toggleArchiveMovie, validateLibrarySelection,
+  showToast, showUndoToast, toggleArchiveMovie, validateLibrarySelection, openSettingsToTab,
   get allMovies() { return allMovies; },
   get moviePage() { return moviePage; },
   set selectedIdx(value) { selectedIdx = value; },
@@ -3160,10 +3162,16 @@ window.LumexRemoteHostSettings?.init({ $, lumex, showToast, loadLibrary });
 window.LumexSettingsPanes?.init({ $, lumex, showToast });
 lumex.onTmdbKeyChanged?.((status) => {
   if (appInfo) appInfo = { ...appInfo, hasTmdbKey: Boolean(status?.configured) };
-  void window.LumexDiscoverWatchlist?.loadSettingsIntoForm?.();
+  window.LumexDiscoverWatchlist?.onTmdbKeyChanged?.();
+  cleanupCtl?.renderNotice();
+  if (moviePage) {
+    moviePage.metadataKey = ""; // Look its details up again.
+    renderMoviePage();
+  }
 });
 cleanupCtl = window.LumexCleanup?.init({
   $, lumex, showToast, openSettingsToTab,
+  hasTmdbKey: () => appInfo ? Boolean(appInfo.hasTmdbKey) : undefined,
   openPage: () => { $("settingsDialog").close(); openPanePage("cleanup"); },
   onWaitingChange: () => renderFolders(Date.now()),
   onFolders: (result) => { acceptFolderResult(result); renderFolders(Date.now()); },

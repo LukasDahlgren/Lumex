@@ -377,7 +377,7 @@ export async function getDiscoverSuggestions(opts?: { refresh?: boolean; limit?:
   }));
 
   const error = !hasTmdbKey && suggestions.length === 0
-    ? "No TMDB API key is configured. Set TMDB_API_KEY to fetch Discover recommendations."
+    ? "Discover needs a TMDB key."
     : undefined;
 
   return {

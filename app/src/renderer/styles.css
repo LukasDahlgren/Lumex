@@ -7317,6 +7317,7 @@ body.remote-host-down :is(.movie-card, .show-card, .episode-card) img[src^="http
 .setup-progress[hidden] { display: none; }
 .setup-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; gap: 14px; }
 .setup-body p { margin: 0; }
+.movie-page-key-hint { margin: 18px 0 0; color: var(--text-2); font-size: 12.5px; }
 .setup-foot { flex-wrap: wrap; }
 .setup-foot .setup-back { margin-right: auto; }
 .setup-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }

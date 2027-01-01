@@ -230,3 +230,121 @@ test("the wizard never creates, edits, or dumps rclone config", async (t) => {
     assert.ok(!call.args.includes("show") && !call.args.includes("dump"), call.args.join(" "));
   }
 });
+
+// ---------- the window (setup-wizard.js) ----------
+
+const KEY = "secret-value-0123456789";
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+/** Runs the real script against a small stand-in DOM. Buttons and fields exist once painted. */
+async function openWizard(bridge = {}) {
+  const nodes = new Map();
+  const painted = new Map();
+  const finished = [];
+  const actions = [];
+  const node = (over = {}) => ({
+    dataset: {}, listeners: {}, hidden: false, disabled: false, textContent: "", value: "", html: "", children: [],
+    set innerHTML(html) { this.html = html; painted.clear(); },
+    get innerHTML() { return this.html; },
+    addEventListener(type, run) { this.listeners[type] = run; },
+    focus() {}, ...over,
+  });
+  for (const id of ["setupBody", "setupFoot", "setupHeading", "setupStepLabel", "setupProgress", "setupSkipBtn", "settingsSetupBtn"]) nodes.set(id, node());
+  const dialog = node({ open: false, showModal() { this.open = true; }, close() { this.open = false; this.listeners.close?.(); } });
+  nodes.set("setupDialog", dialog);
+  const foot = nodes.get("setupFoot");
+  const body = nodes.get("setupBody");
+  const paintedNode = (key, present) => {
+    if (!present) return null;
+    if (!painted.has(key)) painted.set(key, node());
+    return painted.get(key);
+  };
+  const byId = (id) => nodes.get(id) ?? paintedNode(id, body.html.includes(`id="${id}"`));
+  body.querySelector = () => null;
+  foot.querySelector = (selector) => {
+    const name = selector.match(/data-setup="([^"]+)"/)?.[1];
+    return name ? paintedNode(name, foot.html.includes(`data-setup="${name}"`)) : null;
+  };
+  const window = {
+    LumexFormat: { escapeHtml: String }, dispatchEvent: ({ detail }) => actions.push(detail.action),
+    lumex: {
+      getSetupState: async () => ({ shouldShow: false, remoteName: "movies-crypt", platform: "win32" }),
+      getTmdbKeyStatus: async () => ({ configured: false }),
+      setupTestRemote: async () => ({ ok: true, message: "Connected", entries: 1, elapsedMs: 100 }),
+      setupDetectRclone: async () => ({ found: true, version: "v1.70.3", path: "rclone" }),
+      setupCheckRemote: async () => ({ exists: true, isCrypt: true, remotes: [] }),
+      setupFinish: async (outcome) => { finished.push(outcome); return { ok: true }; },
+      ...bridge,
+    },
+  };
+  const source = fs.readFileSync(path.resolve(__dirname, "../src/renderer/setup-wizard.js"), "utf8");
+  require("node:vm").runInNewContext(source, {
+    window, document: { getElementById: byId, querySelector: () => null },
+    CustomEvent: class { constructor(type, { detail }) { this.detail = detail; } }, setTimeout,
+  });
+  nodes.get("settingsSetupBtn").listeners.click();
+  await settle();
+  const press = async (action) => {
+    assert.ok((body.html + foot.html).includes(`data-setup="${action}"`), `no ${action} button`);
+    dialog.listeners.click({ target: { closest: (selector) => selector === "[data-setup]" ? { dataset: { setup: action }, disabled: false } : null } });
+    await settle();
+  };
+  return { byId, body, dialog, finished, actions, press, title: () => byId("setupHeading").textContent, step: () => byId("setupStepLabel").textContent };
+}
+
+test("local files: the TMDB step can be skipped and then opens Add", async () => {
+  const ui = await openWizard({ saveTmdbKey: () => assert.fail("nothing to check") });
+  await ui.press("choose-local");
+  assert.deepEqual([ui.title(), ui.step(), ui.finished.length], ["Movie details (optional)", "", 0]);
+  await ui.press("save-tmdb");
+  assert.match(ui.byId("setupTmdbError").textContent, /choose Skip/);
+  await ui.press("skip-tmdb");
+  assert.deepEqual([ui.finished, ui.actions, ui.dialog.open], [["local"], ["add-local"], false]);
+});
+
+test("the TMDB step is left out when this computer has a key", async () => {
+  const ui = await openWizard({ getTmdbKeyStatus: async () => ({ configured: true }) });
+  await ui.press("choose-local");
+  assert.deepEqual([ui.finished, ui.actions], [["local"], ["add-local"]]);
+});
+
+test("cloud storage: a refused key can be corrected, and a good one leads to the last step", async () => {
+  const sent = [];
+  const ui = await openWizard({ saveTmdbKey: async (key) => { sent.push(key); return key === KEY ? { ok: true } : { ok: false, error: "TMDB does not accept this key." }; } });
+  for (const action of ["choose-cloud", "to-remote", "to-test", "to-tmdb"]) await ui.press(action);
+  assert.equal(ui.step(), "Step 5 of 6");
+  ui.byId("setupTmdbKey").value = "wrong";
+  await ui.press("save-tmdb");
+  assert.equal(ui.byId("setupTmdbError").textContent, "TMDB does not accept this key.");
+  ui.byId("setupTmdbKey").value = ` ${KEY} `;
+  ui.dialog.listeners.keydown({ key: "Enter", target: { id: "setupTmdbKey" }, preventDefault() {} });
+  await settle();
+  assert.deepEqual(sent, ["wrong", KEY]);
+  assert.match(ui.body.html, /accepted the key/);
+  assert.ok(!ui.body.html.includes(KEY));
+  await ui.press("after-tmdb");
+  assert.deepEqual([ui.title(), ui.finished], ["You're set up", []]);
+});
+
+test("closing during the key check forgets what was typed, and setup stays done", async () => {
+  let answer;
+  const ui = await openWizard({ saveTmdbKey: () => new Promise((resolve) => { answer = resolve; }) });
+  await ui.press("choose-local");
+  const input = ui.byId("setupTmdbKey");
+  input.value = KEY;
+  await ui.press("save-tmdb");
+  ui.byId("setupSkipBtn").listeners.click();
+  await settle();
+  answer({ ok: true });
+  await settle();
+  assert.deepEqual([ui.finished, ui.actions, ui.dialog.open, input.value], [["local"], [], false, ""]);
+  assert.doesNotMatch(ui.body.html, /accepted the key/);
+});
+
+test("nothing in the window tells people to set an environment variable for TMDB, and each reminder opens its Settings tab", () => {
+  const read = (name) => fs.readFileSync(path.resolve(__dirname, "../src/renderer", name), "utf8");
+  for (const name of ["discover-watchlist.js", "cleanup-page.js", "app/movie-page.js"]) assert.doesNotMatch(read(name), /TMDB_API_KEY/, name);
+  assert.match(read("discover-watchlist.js"), /\[data-open-tmdb\]"\)\) host\?\.openSettingsToTab\?\.\("tmdb"\)/);
+  assert.match(read("app/movie-actions.js"), /"add-tmdb-key"\) \{\s+host\.openSettingsToTab\("tmdb"\)/);
+  assert.match(read("index.html"), /data-settings-tab="tmdb"/);
+});

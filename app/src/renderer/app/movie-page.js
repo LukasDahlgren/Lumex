@@ -286,13 +286,14 @@ function renderMovieAboutParts(description, imdbRating, { studiosExpanded = fals
   };
 }
 
-function renderMovieAbout(description, imdbRating, reveal = "", { castExpanded = false, studiosExpanded = false, aboutShow = false } = {}, { includeLoadedClass = true } = {}) {
+function renderMovieAbout(description, imdbRating, reveal = "", { castExpanded = false, studiosExpanded = false, aboutShow = false, needsTmdbKey = false } = {}, { includeLoadedClass = true } = {}) {
   const { castRoles, factsHtml, attributionHtml } = renderMovieAboutParts(description, imdbRating, { studiosExpanded });
-  if (!castRoles.length && !factsHtml) return "";
+  if (!castRoles.length && !factsHtml && !needsTmdbKey) return "";
   return `<section class="movie-page-about movie-page-detail-section${reveal}" aria-labelledby="moviePageAboutTitle">
     <div class="movie-page-detail-heading"><h2 id="moviePageAboutTitle">About the ${aboutShow ? "show" : "movie"}</h2></div>
     ${castRoles.length ? renderMovieCast(castRoles, castExpanded, { includeLoadedClass }) : ""}
     ${factsHtml}
+    ${needsTmdbKey ? `<p class="movie-page-key-hint">A free TMDB key adds the cast and more details. <button class="cleanup-link" type="button" data-page-action="add-tmdb-key">Add a key</button></p>` : ""}
     ${attributionHtml}
   </section>`;
 }
@@ -631,6 +632,9 @@ function renderMoviePage() {
   }
   page.aboutShow = Boolean(heading);
   const description = page.description;
+  // A remote host looks its movies up itself, and another computer may have shared TMDB details.
+  page.needsTmdbKey = host.hasTmdbKey === false && !page.descriptionPending && description?.source !== "TMDB"
+    && !isRemoteMovie(movie) && !movie.transfer;
   const backdrops = page.backdrops;
   // Fade the description in on the one render where it arrives; later renders show it at rest.
   const reveal = page.revealDescription ? " content-reveal" : "";

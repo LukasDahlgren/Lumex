@@ -122,6 +122,10 @@ $("moviePageContent").addEventListener("click", (event) => {
       if (button.dataset.show) LumexShows.openShow(button.dataset.show);
       return;
     }
+    if (action === "add-tmdb-key") {
+      host.openSettingsToTab("tmdb");
+      return;
+    }
     if (action === "search-person") {
       searchLibraryFor(button.dataset.person || "");
       return;

@@ -236,6 +236,9 @@
     });
   }
 
+  /** Opens the key field in Settings. Shown only where a missing key leaves something out. */
+  const TMDB_LINK = `<button class="cleanup-link" type="button" data-open-tmdb>Add a free key</button>`;
+
   function renderDiscoverPage() {
     const page = el("discoverPage");
     if (!page) return;
@@ -258,7 +261,7 @@
             <li>${SVG.check}<span>Your taste profile, convergence scores, and suggestions are computed and stored locally on this device.</span></li>
             <li>${SVG.check}<span>Recommendations are cached on disk for days so Discover stays fast and keeps working offline.</span></li>
           </ul>
-          ${!hasKey ? `<div class="dw-notice" data-tone="warn"><span>No TMDB API key is configured. Set <code>TMDB_API_KEY</code> to fetch suggestions from TMDB.</span></div>` : ""}
+          ${!hasKey ? `<div class="dw-notice" data-tone="warn"><span>Discover needs a TMDB key.</span>${TMDB_LINK}</div>` : ""}
           <div class="dw-panel-actions">
             <button class="btn btn-primary" type="button" data-dw-action="enable-discover"${!hasKey ? " disabled" : ""}>Enable Discover</button>
             <button class="btn" type="button" data-dw-action="open-discover-settings">Discover Settings</button>
@@ -288,9 +291,9 @@
         ? "Finding movies…"
         : discoverData?.error
           || (!hasKey
-            ? "No TMDB API key is configured."
+            ? "Discover needs a TMDB key."
             : "Favorite or finish a few movies in your library to get suggestions.");
-      bodyHtml = `<p class="dw-empty">${escapeHtml(message)}</p>`;
+      bodyHtml = `<p class="dw-empty">${escapeHtml(message)}${!hasKey && !discoverLoading ? ` ${TMDB_LINK}` : ""}</p>`;
     }
 
     page.innerHTML = `
@@ -321,7 +324,7 @@
     if (!hasKey) {
       return `
         <div class="watchlist-add-box">
-          <p class="folder-hint" style="margin:0;">TMDB search requires <code>TMDB_API_KEY</code>. You can still add movies from your library via any movie's context menu or detail page.</p>
+          <p class="folder-hint" style="margin:0;">Searching for movies you don't have needs a TMDB key. ${TMDB_LINK}</p>
         </div>`;
     }
     const existingIds = new Set((watchlistData.items || []).map((i) => i.tmdbId).filter(Boolean));
@@ -564,6 +567,11 @@
   }
 
   function bindEvents() {
+    for (const id of ["discoverPage", "watchlistPage"]) {
+      el(id)?.addEventListener("click", (event) => {
+        if (event.target.closest("[data-open-tmdb]")) host?.openSettingsToTab?.("tmdb");
+      });
+    }
     const discoverPage = el("discoverPage");
     discoverPage?.addEventListener("click", async (event) => {
       const btn = event.target.closest("[data-dw-action]");
@@ -922,6 +930,13 @@
         host?.onDiscoverSettingsChanged?.();
         if (activeView === "discover") void refreshDiscover(false);
       }
+    },
+    /** A key was added or removed: suggestions and searches from before no longer fit. */
+    onTmdbKeyChanged() {
+      discoverData = null;
+      void api.loadSettingsIntoForm();
+      void refreshWatchlist(true);
+      if (activeView === "discover") void refreshDiscover(false);
     },
     onLibraryOrCloudChanged({ reload = false, watchlistChanged = false } = {}) {
       if (reload || watchlistChanged) {

@@ -426,7 +426,7 @@ export class FranchiseDetector {
 
     try {
       if (!this.deps.tmdb.hasKey()) {
-        throw new Error("A TMDB API key is required to detect franchises.");
+        throw new Error("Finding collections needs a TMDB key. Add one under Settings → TMDB.");
       }
 
       const sem = new AsyncSemaphore(SCAN_CONCURRENCY);

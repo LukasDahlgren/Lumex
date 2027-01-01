@@ -39,10 +39,7 @@ Converting on the CPU can be slow, especially for 4K, and may not keep up with p
 
 A free [TMDB](https://www.themoviedb.org/) API key adds descriptions, cast, backdrops, TV show artwork, Discover suggestions, TMDB search and franchise detection. Without one, playback, your library, cloud storage and sharing work as usual, and movies still get posters and basic details from IMDb and iTunes.
 
-Create a key in your [TMDB account settings](https://www.themoviedb.org/settings/api), then set it as the `TMDB_API_KEY` environment variable and restart Lumex:
-
-- **Windows:** search for **Edit environment variables for your account** in the Start menu and add `TMDB_API_KEY` as a new user variable.
-- **Mac:** run `launchctl setenv TMDB_API_KEY <your-key>` in Terminal. Repeat it after restarting the Mac.
+Create a key in your [TMDB account settings](https://www.themoviedb.org/settings/api), then paste it in the setup assistant or under **Settings → TMDB**. Lumex checks it and keeps it encrypted on your computer. A `TMDB_API_KEY` environment variable also works, and wins over a saved key.
 
 ---
 

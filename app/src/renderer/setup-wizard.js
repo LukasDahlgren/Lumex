@@ -9,12 +9,14 @@
 
   const DOCS_URL = "https://github.com/LukasDahlgren/Lumex/blob/main/docs/setup/rclone-setup.md";
   const RCLONE_INSTALL_URL = "https://rclone.org/install/";
-  const STEPS = ["welcome", "rclone", "remote", "test", "done"];
+  const TMDB_KEY_URL = "https://www.themoviedb.org/settings/api";
+  const STEPS = ["welcome", "rclone", "remote", "test", "tmdb", "done"];
   const STEP_TITLES = {
     welcome: "Welcome to Lumex",
     rclone: "Find rclone",
     remote: "Encrypted cloud remote",
     test: "Test the connection",
+    tmdb: "Movie details (optional)",
     done: "You're set up",
   };
 
@@ -36,6 +38,8 @@
 
   let state = { remoteName: "movies-crypt", platform: "darwin" };
   let step = "welcome";
+  /** What the user chose to start with. Local files skip the cloud steps. */
+  let local = false;
   // Bumped on every render so a slow rclone call can't paint over a step the user left.
   let renderToken = 0;
 
@@ -75,8 +79,9 @@
   function setChrome() {
     const index = STEPS.indexOf(step);
     heading.textContent = STEP_TITLES[step];
-    stepLabel.textContent = step === "welcome" ? "" : `Step ${index + 1} of ${STEPS.length}`;
-    progress.hidden = step === "welcome";
+    const numbered = step !== "welcome" && !local;
+    stepLabel.textContent = !numbered ? "" : `Step ${index + 1} of ${STEPS.length}`;
+    progress.hidden = !numbered;
     [...progress.children].forEach((li, i) => li.classList.toggle("is-done", i <= index));
     document.getElementById("setupSkipBtn").textContent = step === "done" ? "Close" : "Skip setup";
   }
@@ -89,7 +94,7 @@
   }
 
   function focusFirst() {
-    const target = body.querySelector(".setup-choice") || foot.querySelector(".btn-primary:not([disabled])")
+    const target = body.querySelector(".setup-choice, input") || foot.querySelector(".btn-primary:not([disabled])")
       || foot.querySelector(".btn:not([disabled])") || document.getElementById("setupSkipBtn");
     target?.focus({ preventScroll: true });
   }
@@ -101,7 +106,7 @@
 
   function render() {
     const token = ++renderToken;
-    ({ welcome: renderWelcome, rclone: renderRclone, remote: renderRemote, test: renderTest, done: renderDone })[step](token);
+    ({ welcome: renderWelcome, rclone: renderRclone, remote: renderRemote, test: renderTest, tmdb: renderTmdb, done: renderDone })[step](token);
     focusFirst();
   }
 
@@ -209,7 +214,7 @@
     if (result.ok) {
       const seconds = Math.max(0.1, (result.elapsedMs || 0) / 1000).toFixed(1);
       const found = result.entries ? `Found ${result.entries} item${result.entries === 1 ? "" : "s"} at the top level` : "The library folder is empty, ready for your first upload";
-      paint(status("ok", escapeHtml(result.message), `${found} (${seconds}s).`), back + btn("to-done", "Continue", { primary: true }));
+      paint(status("ok", escapeHtml(result.message), `${found} (${seconds}s).`), back + btn("to-tmdb", "Continue", { primary: true }));
       focusFirst();
       return;
     }
@@ -219,6 +224,64 @@
       ${result.detail ? `<details class="setup-details"><summary>rclone output</summary><pre>${escapeHtml(result.detail)}</pre></details>` : ""}
       ${docsLink("Troubleshooting in the setup guide")}`,
       back + btn("retest", "Test again", { primary: true }));
+    focusFirst();
+  }
+
+  /** After the TMDB step: local files are ready to add, cloud storage has one more choice. */
+  function afterTmdb() {
+    if (local) finish("local", "add-local");
+    else go("done");
+  }
+
+  /** Skips the step when this computer already has a key. */
+  async function toTmdb() {
+    const token = ++renderToken;
+    let configured = false;
+    try { configured = Boolean((await bridge.getTmdbKeyStatus())?.configured); } catch { /* Offer the step. */ }
+    if (token !== renderToken) return;
+    if (configured) afterTmdb();
+    else go("tmdb");
+  }
+
+  const tmdbBack = () => btn(local ? "back-welcome" : "back-test", "Back", { back: true });
+
+  function renderTmdb() {
+    paint(`
+      <p class="folder-hint">A free TMDB key adds descriptions, cast, backdrops, TV show artwork and movie suggestions.
+        Everything else works without one.</p>
+      <label class="field"><span>API key</span>
+        <input id="setupTmdbKey" type="password" maxlength="2048" autocomplete="off" spellcheck="false" aria-describedby="setupTmdbError setupTmdbHint" />
+      </label>
+      <p class="folder-error" id="setupTmdbError" role="alert"></p>
+      <p class="folder-hint" id="setupTmdbHint">Paste your API key or API read access token. It is kept encrypted on this computer.
+        You can also add it later under <strong>Settings → TMDB</strong>.</p>
+      <a href="${TMDB_KEY_URL}" target="_blank" rel="noopener noreferrer">Get a free key from TMDB</a>`,
+      tmdbBack() + btn("skip-tmdb", "Skip") + btn("save-tmdb", "Check and save", { primary: true }));
+  }
+
+  async function saveTmdb() {
+    const input = document.getElementById("setupTmdbKey");
+    const error = document.getElementById("setupTmdbError");
+    const button = foot.querySelector('[data-setup="save-tmdb"]');
+    if (!input || !button || button.disabled) return;
+    const key = input.value.trim();
+    error.textContent = key ? "" : "Paste your key first, or choose Skip.";
+    if (!key) { input.focus(); return; }
+    const token = renderToken;
+    input.readOnly = button.disabled = true;
+    button.textContent = "Checking…";
+    let result;
+    try { result = await bridge.saveTmdbKey(key); } catch { result = { ok: false, error: "Could not save the key. Try again." }; }
+    if (token !== renderToken) return;
+    if (!result.ok) {
+      input.readOnly = button.disabled = false;
+      button.textContent = "Check and save";
+      error.textContent = result.error;
+      input.focus();
+      return;
+    }
+    renderToken += 1;
+    paint(status("ok", "TMDB accepted the key", "It is saved on this computer."), btn("after-tmdb", "Continue", { primary: true }));
     focusFirst();
   }
 
@@ -257,31 +320,47 @@
     const target = event.target.closest("[data-setup]");
     if (!target || target.disabled) return;
     switch (target.dataset.setup) {
-      case "choose-local": finish("local", "add-local"); break;
-      case "choose-cloud": go("rclone"); break;
+      case "choose-local": local = true; void toTmdb(); break;
+      case "choose-cloud": local = false; go("rclone"); break;
       case "back-welcome": go("welcome"); break;
       case "back-rclone": go("rclone"); break;
       case "back-remote": go("remote"); break;
       case "to-remote": go("remote"); break;
       case "to-test": go("test"); break;
-      case "to-done": go("done"); break;
+      case "back-test": go("test"); break;
+      case "to-tmdb": void toTmdb(); break;
+      case "save-tmdb": void saveTmdb(); break;
+      case "skip-tmdb": case "after-tmdb": afterTmdb(); break;
       case "recheck": case "retest": render(); break;
       case "finish-sync": finish("cloud", "sync"); break;
       case "finish-local": finish("cloud", "add-local"); break;
       default: break;
     }
   });
-  document.getElementById("setupSkipBtn").addEventListener("click", () => finish(step === "done" ? "cloud" : "skipped"));
+  dialog.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.target.id !== "setupTmdbKey") return;
+    event.preventDefault();
+    void saveTmdb();
+  });
+  // Past the cloud test, or after choosing local files, setup itself is done.
+  const outcome = () => step === "done" || step === "tmdb" ? (local ? "local" : "cloud") : "skipped";
+  document.getElementById("setupSkipBtn").addEventListener("click", () => finish(outcome()));
   // Esc skips, like the Skip button, so a dismissed wizard doesn't return on every launch.
   dialog.addEventListener("cancel", (event) => {
     event.preventDefault();
-    finish(step === "done" ? "cloud" : "skipped");
+    finish(outcome());
   });
-  dialog.addEventListener("close", () => { renderToken += 1; });
+  dialog.addEventListener("close", () => {
+    renderToken += 1;
+    // A typed key does not outlive the window.
+    const key = document.getElementById("setupTmdbKey");
+    if (key) key.value = "";
+  });
 
   async function open(startStep = "welcome") {
     try { state = { ...state, ...(await bridge.getSetupState()) }; } catch { /* Keep defaults. */ }
     step = startStep;
+    local = false;
     if (!dialog.open) dialog.showModal();
     render();
   }
