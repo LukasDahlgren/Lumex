@@ -994,6 +994,17 @@ describe("FFmpeg build identity for stored results", () => {
 });
 
 describe("FFmpeg integration", { skip: canIntegrate ? false : "ffmpeg/ffprobe or fixture missing" }, () => {
+  // Without NVIDIA or Apple hardware only Processor only converts.
+  async function allowConversion(t) {
+    const encoder = await require(path.join(distMain, "live-transcode.js")).detectHardwareEncoder(ffmpeg);
+    if (["hevc_nvenc", "hevc_videotoolbox"].includes(encoder)) return;
+    const performance = require(path.join(distMain, "performance-settings.js"));
+    const { getPerformanceSettings, isCpuOnlyConversion } = performance;
+    t.after(() => Object.assign(performance, { getPerformanceSettings, isCpuOnlyConversion }));
+    performance.getPerformanceSettings = () => ({ ...getPerformanceSettings(), conversionMode: "cpu" });
+    performance.isCpuOnlyConversion = () => true;
+  }
+
   test("H.264 + AAC MKV (copy) round-trips into contiguous fMP4 HLS", async (t) => {
     const mkv = path.join(tmpRoot, "fixture.mkv");
     const r = spawnSync(ffmpeg, ["-v", "error", "-y", "-i", fixture, "-c", "copy", mkv]);
@@ -1411,6 +1422,7 @@ describe("FFmpeg integration", { skip: canIntegrate ? false : "ffmpeg/ffprobe or
   });
 
   test("a 720p quality choice converts to HEVC HLS and keeps the audio", async (t) => {
+    await allowConversion(t);
     const args = ffmpegArgs.buildSegmentArgs({
       videoCodec: "hevc",
       audio: { ordinal: 0, mode: "copy", aacChannels: 2 },
@@ -1468,6 +1480,7 @@ describe("FFmpeg integration", { skip: canIntegrate ? false : "ffmpeg/ffprobe or
   });
 
   test("?video=h264: HEVC 10-bit HDR10 becomes 8-bit SDR H.264 (tone-mapped, capped at 1080p)", async (t) => {
+    await allowConversion(t);
     const mkv = path.join(tmpRoot, "h264-fallback-hdr.mkv");
     const r = spawnSync(ffmpeg, ["-v", "error", "-y", "-i", fixture, "-t", "7", "-vf", "scale=2560:1440", "-c:v", "libx265", "-preset", "ultrafast",
       "-x265-params", "keyint=48:min-keyint=48:log-level=error:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc",
@@ -1705,6 +1718,7 @@ describe("FFmpeg integration", { skip: canIntegrate ? false : "ffmpeg/ffprobe or
   });
 
   test("?quality=: auto, original and below-cap choices copy video, 720p transcodes; sidecars listed", async (t) => {
+    await allowConversion(t);
     const mkv = path.join(tmpRoot, "quality-1080p.mkv");
     const r = spawnSync(ffmpeg, [
       "-v", "error", "-y", "-i", fixture, "-t", "10",
@@ -1921,7 +1935,8 @@ describe("FFmpeg integration", { skip: canIntegrate ? false : "ffmpeg/ffprobe or
     }
   });
 
-  test("HLS prewarm: skips copy movies, claims on match, discards on mismatch/cancel/TTL", async () => {
+  test("HLS prewarm: skips copy movies, claims on match, discards on mismatch/cancel/TTL", async (t) => {
+    await allowConversion(t);
     const mkv = path.join(tmpRoot, "hls-prewarm.mkv");
     const r = spawnSync(ffmpeg, ["-v", "error", "-y", "-i", fixture, "-c", "copy", mkv]);
     assert.equal(r.status, 0, String(r.stderr));

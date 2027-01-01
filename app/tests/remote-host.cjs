@@ -1218,7 +1218,9 @@ test("checkQuality waits for the previous movie's stop and reports a busy or fai
   assert.equal(await second.checkQuality("720p", 10, AbortSignal.abort()), false);
 });
 
-test("works against the real gateway: sign-in, POSTs, restart, host off, revoke and logout", async (t) => {
+test("works against the real gateway: sign-in, POSTs, restart, host off, revoke and logout", {
+  skip: typeof crypto.argon2 !== "function" && "the gateway needs a Node.js with crypto.argon2",
+}, async (t) => {
   const harness = await import("../../gateway/test/helpers.mjs");
   const h = await harness.startHarness();
   // Stands in for Caddy: adds the edge headers and the public host name.

@@ -174,11 +174,13 @@ test("stopBrowserShareForQuit closes viewer immediately and bounds gateway revoc
 
   let closedSlow = false;
   const started = Date.now();
+  // The timeout does not keep Node running, and here nothing else does.
+  const awake = setInterval(() => {}, 1000);
   const timedOut = await stopBrowserShareForQuit({
     closeViewerNow: () => { closedSlow = true; },
     endAllSessions: () => new Promise(() => {}),
     timeoutMs: 120,
-  });
+  }).finally(() => clearInterval(awake));
   assert.equal(closedSlow, true);
   assert.equal(timedOut, false);
   assert.ok(Date.now() - started < 1000, "should not wait past timeout");
