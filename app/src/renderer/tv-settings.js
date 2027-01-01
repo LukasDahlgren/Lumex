@@ -86,6 +86,8 @@ function renderTrackLanguages(onRemove) {
 const sharingDlnaToggleBtn = $("sharingDlnaToggleBtn");
 const dlnaApprovalBanner = $("dlnaApprovalBanner");
 const dlnaPendingList = $("dlnaPendingList");
+const dlnaPendingSection = $("dlnaPendingSection");
+const dlnaPendingSettingsList = $("dlnaPendingSettingsList");
 const settingsDialog = $("settingsDialog");
 const dlnaNameInput = $("dlnaNameInput");
 const dlnaRequireApprovalCheck = $("dlnaRequireApprovalCheck");
@@ -259,14 +261,19 @@ async function loadDlnaSettings() {
   return dlnaSettings;
 }
 
+/** TVs waiting for approval, on the main page and in Settings (which covers the main page). */
 function renderDlnaPendingBanner(state) {
-  if (!dlnaApprovalBanner || !dlnaPendingList) return;
   const pending = state.status === "running" && Array.isArray(state.pendingDevices)
     ? state.pendingDevices
     : [];
-  dlnaPendingList.replaceChildren();
-  dlnaApprovalBanner.hidden = pending.length === 0;
-  if (pending.length === 0) return;
+  renderDlnaPendingList(dlnaApprovalBanner, dlnaPendingList, pending);
+  renderDlnaPendingList(dlnaPendingSection, dlnaPendingSettingsList, pending);
+}
+
+function renderDlnaPendingList(section, list, pending) {
+  if (!section || !list) return;
+  list.replaceChildren();
+  section.hidden = pending.length === 0;
 
   for (const dev of pending) {
     const row = document.createElement("div");
@@ -333,7 +340,7 @@ function renderDlnaPendingBanner(state) {
 
     row.appendChild(info);
     row.appendChild(actions);
-    dlnaPendingList.appendChild(row);
+    list.appendChild(row);
   }
 }
 

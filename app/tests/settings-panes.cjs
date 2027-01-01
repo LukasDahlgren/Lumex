@@ -380,3 +380,35 @@ test("a result that arrives after leaving the pane becomes a toast", async () =>
   await settle();
   assert.deepEqual(ui.toasts, [["err", "Lumex could not reach TMDB."]]);
 });
+
+test("TVs waiting for approval are listed in Settings as well as on the main page", async () => {
+  const code = fs.readFileSync(path.join(renderer, "tv-settings.js"), "utf8").replace(/\r\n/g, "\n");
+  const body = code.slice(code.indexOf("function renderDlnaPendingBanner("), code.indexOf("function renderDlnaDeviceLists("));
+  const node = () => ({
+    children: [], hidden: true, textContent: "",
+    appendChild(child) { this.children.push(child); },
+    replaceChildren() { this.children = []; },
+    addEventListener(type, run) { this[type] = run; },
+  });
+  const answers = [];
+  const context = vm.createContext({
+    document: { createElement: node }, showToast() {}, renderDlnaState() {},
+    lumex: { respondDlnaDevice: async (...args) => { answers.push(args); return {}; } },
+    dlnaApprovalBanner: node(), dlnaPendingList: node(), dlnaPendingSection: node(), dlnaPendingSettingsList: node(),
+  });
+  vm.runInContext(body, context);
+  const pendingDevices = [{ ip: "192.168.1.9" }, { ip: "192.168.1.10" }];
+  context.renderDlnaPendingBanner({ status: "running", pendingDevices });
+  for (const [section, list] of [["dlnaApprovalBanner", "dlnaPendingList"], ["dlnaPendingSection", "dlnaPendingSettingsList"]]) {
+    assert.equal(context[section].hidden, false);
+    assert.deepEqual(context[list].children.map((row) => row.children[0].children[0].textContent), ["192.168.1.9", "192.168.1.10"]);
+  }
+  const buttons = context.dlnaPendingSettingsList.children[1].children[1].children;
+  await buttons[1].click();
+  assert.deepEqual(answers, [["192.168.1.10", "remember"]]);
+  for (const state of [{ status: "running", pendingDevices: [] }, { status: "stopped", pendingDevices }]) {
+    context.renderDlnaPendingBanner(state);
+    assert.equal(context.dlnaPendingSection.hidden, true);
+    assert.equal(context.dlnaPendingSettingsList.children.length, 0);
+  }
+});

@@ -2062,8 +2062,9 @@ body.keyboard-nav .settings-nav-item:focus-visible {
 }
 
 /* A pane that opens with a titled group gets its line from the group. */
-.settings-pane-head:has(+ .settings-group) { padding-bottom: 8px; border-bottom: none; }
+.settings-pane-head:has(+ .settings-group:not([hidden])) { padding-bottom: 8px; border-bottom: none; }
 .settings-pane-head + .settings-group { margin-top: 14px; }
+#dlnaPendingSection { margin-bottom: 12px; }
 
 .settings-pane-head h4 {
   margin: 0;
