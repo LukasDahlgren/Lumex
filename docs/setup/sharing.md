@@ -55,7 +55,7 @@ DLNA only works on your home network and is not encrypted. It stops when your ne
 
 ## Good to know
 
-- Some movies are converted while you watch. What your computer can keep up with depends on its [hardware](../../README.md#supported-hardware).
+- Some movies are converted while you watch. What your computer can keep up with depends on its [hardware](../reference/hardware-support.md).
 - Everyone who watches in a browser shares the same Favorites, Watchlist and progress. They can't upload, rename or delete anything.
 - To see or control sharing from another computer, see [Control sharing on another computer](cloud-sync.md#control-sharing-on-another-computer).
 - How Lumex limits what other devices can reach: [media safety](../reference/media-safety.md#browser-streaming).

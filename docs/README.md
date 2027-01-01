@@ -13,6 +13,7 @@
 
 - [Media safety and sandboxing](reference/media-safety.md)
 - [Local AI service (`media-ai`)](reference/media-ai.md)
+- [Hardware support](reference/hardware-support.md)
 
 ## Development
 

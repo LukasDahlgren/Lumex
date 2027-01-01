@@ -50,6 +50,8 @@ What belongs here, and when to delete it: [AGENTS.md](../../AGENTS.md#windows-an
 - [ ] **Fuses, both.** `npx @electron/fuses read` shows RunAsNode, NodeOptions and Inspect disabled, with asar integrity and OnlyLoadAppFromAsar enabled. A modified `app.asar` refuses to start.
 - [ ] **First run, both.** Without `rclone` or a cloud remote, the setup wizard opens. On Windows, **Check again** finds `rclone` after installing it with WinGet. On macOS the wizard reports the bundled copy. Skip stays skipped.
 
+The full map of what each computer can do is in [hardware support](../reference/hardware-support.md).
+
 ## Needs hardware we do not have
 
 - [ ] **11th-gen+ Intel or Zen 3+ CPU.** `npm run test:win-sandbox` confirms `EnableUserShadowStack=1` and `EnableUserShadowStackStrictMode=1`, and `npm run test:win-nvdec` passes.

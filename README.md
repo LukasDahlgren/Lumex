@@ -35,6 +35,8 @@ Playing original files does not convert the video, so it does not need any of th
 
 Converting on the CPU can be slow, especially for 4K, and may not keep up with playback. Some videos fall back to the CPU even on supported hardware. AMD and Intel graphics are not used for conversion on Windows.
 
+Playback, Local AI, picture-subtitle OCR, viewer devices, and the other hardware-dependent features are listed in [Hardware support](docs/reference/hardware-support.md).
+
 ### Movie details from TMDB (optional)
 
 A free [TMDB](https://www.themoviedb.org/) API key adds descriptions, cast, backdrops, TV show artwork, Discover suggestions, TMDB search and franchise detection. Without one, playback, your library, cloud storage and sharing work as usual, and movies still get posters and basic details from IMDb and iTunes.

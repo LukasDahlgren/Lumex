@@ -32,7 +32,6 @@ Limits were set for the developer's own machines. Each one should get a safe aut
 
 - [ ] Memory for playback and preloading already follows installed RAM (`playback-memory.ts`). Check it on an 8 GB computer.
 - [ ] Media worker CPU and memory caps (50% and 2 GiB for conversions, in `mac-worker-limits.ts` and `media-sandbox.cpp`). The caps are part of the sandbox, but 50% CPU may make conversion on a computer without a supported GPU too slow.
-- [ ] Host cache fill speed: fixed at 100 and 300 Mbps (`web-share-host-cache-fill.ts`). Derive it from the bandwidth setting.
 - [ ] Transfers with media workers: fixed at 2 (`MAX_TRANSFER_WORKERS`). Decide whether slower computers need 1.
 
 **Hardware support**
