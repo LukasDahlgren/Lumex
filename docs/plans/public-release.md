@@ -6,6 +6,9 @@ Everything to settle before Lumex is announced. This repository is public, so ke
 
 Drop new ideas here, one line each. Move them to a section below once decided.
 
+- Keep a movie's original picture subtitles when cleaning it, and convert them to text only when asked. Today they are removed and converted automatically, which is slow and needs the local AI service.
+- While subtitles are converted, show the current step and progress, and skip near-identical tracks.
+
 ## Decided
 
 - **Two ways to share: browser streaming and TVs (DLNA).** Browser streaming is the main one and must be as easy as possible to start. It belongs in the basic app, not in Labs.
@@ -17,8 +20,7 @@ Drop new ideas here, one line each. Move them to a section below once decided.
 
 ### Sharing
 
-- [ ] Browser streaming on the home network without Caddy, a domain or a separate gateway: turn it on, scan a QR code or type a short code, watch. Built (`home-share*.ts`), still to be tried on real phones.
-  - Plain HTTP has no Screen Wake Lock. Check that the screen stays on during a movie.
+- [ ] Browser streaming on the home network without Caddy, a domain or a separate gateway: turn it on, scan a QR code or type a short code, watch. Built (`home-share*.ts`). Scanning the code, playback and the screen staying on work on a phone with a Windows host. Still to try: a Mac as the host, and typing the `lumex.local` address and code.
   - A device is remembered per address, so it needs a new code when it switches between `lumex.local` and the IP address, or when the computer gets another IP address.
 - [ ] Offer the same thing away from home through Tailscale, without a domain.
 - [ ] Finish the Sharing page. The first version of the new design is in, and still needs work and a look in the running app.
@@ -43,8 +45,10 @@ Limits were set for the developer's own machines. Each one should get a safe aut
 **Hardware support**
 
 - [ ] Show it in the app too: when no supported GPU is found, say that conversion runs on the CPU and may be slow.
-- [ ] Find out why several NVIDIA conversions at once can hang the graphics card. On an RTX 3070 with driver 621.47, 4K HDR test runs in parallel stopped making progress at 100% GPU load, with driver errors in the Windows event log (2027-01-01). Test one, two and three at once with nothing else running, then set the automatic limit from the result. A stuck conversion must also end by itself.
-- [ ] **Browser streaming, 4K HDR on NVIDIA:** the GPU test in `app/tests/gpu-sharing.cjs` ("Web Sharing HLS transcodes 4K HDR10") times out waiting for a segment, with NVIDIA driver errors in the event log. It fails with nothing else running, and also on the code before the release cleanup (`dfc32553`). The matching DLNA test passes. Find out whether the code, the test or the driver is at fault before the release.
+- [ ] **4K HDR on NVIDIA can freeze (paused).** On an RTX 3070 with driver 621.47, the browser test in `app/tests/gpu-sharing.cjs` ("Web Sharing HLS transcodes 4K HDR10") times out, also on the code before the release cleanup (`dfc32553`). The DLNA test passes alone. Main suspect, not proven: two conversions on the card at once, which skipping in a movie can also cause.
+  - Recovery from a frozen conversion is written but not merged: local branch `t3/browser-4k-hdr-conversion-hang`. It has only been tested with simulated freezes.
+  - Short GPU test, about 25 minutes, with nobody using or streaming from the computer: one conversion, then two at once with FFmpeg alone; the recovery on a real freeze; then the two tests in `gpu-sharing.cjs`, one at a time.
+  - If two at once is the cause, run one GPU conversion at a time and wait for the old one to stop before starting the next. Otherwise set the automatic limits from the results.
 - [ ] Test conversion with no supported GPU. When a computer can't keep up, prefer the original file or a lower resolution, and tell the viewer why.
 
 ### Repository
