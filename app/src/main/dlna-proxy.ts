@@ -14,6 +14,7 @@ import {
   canDecodeLiveWithVideoToolbox,
   chooseLiveBurnInSubtitle,
   conversionHardwareOf,
+  detectHardwareEncoder,
   detectLiveVideoEncoder,
   liveBurnInCodecs,
   probeLiveMedia,
@@ -207,6 +208,8 @@ export class DlnaProxy {
 
   private readonly deviceIcon?: Buffer;
   private conversionHardware: "nvidia" | "apple" | "none" = "none";
+  /** Settles once the encoder has been tried. Until then no movie can be judged. */
+  private hardwareReady: Promise<void> = Promise.resolve();
 
   constructor(opts: DlnaProxyOptions) {
     this.deviceIcon = opts.deviceIcon;
@@ -233,7 +236,11 @@ export class DlnaProxy {
     this.shouldBurnImageSubtitles = opts.shouldBurnImageSubtitles ?? (() => true);
     // Which image subtitle codecs this FFmpeg build can burn in (decoders + overlay), known before Browse.
     if (this.ffmpegBin) void liveBurnInCodecs(this.ffmpegBin).then((codecs) => { this.burnCodecs = codecs; });
-    if (this.ffmpegBin) void detectLiveVideoEncoder(this.ffmpegBin).then((encoder) => { this.conversionHardware = conversionHardwareOf(encoder); });
+    // What the computer has, whatever the setting says: the setting can change while sharing runs.
+    if (this.ffmpegBin) {
+      this.hardwareReady = detectHardwareEncoder(this.ffmpegBin)
+        .then((encoder) => { this.conversionHardware = conversionHardwareOf(encoder); }, () => {});
+    }
   }
 
   private getEffectiveStartSeconds(relPath: string): number {
@@ -629,6 +636,7 @@ export class DlnaProxy {
           needsProbe
             ? await this.getOrProbeMedia(rawUrl, classified.relPath)
             : null;
+        await this.hardwareReady;
         // Whether the TV gets a text subtitle decides if an image subtitle must be burned in.
         if (probe && this.imageBurnCandidate(classified.relPath, probe)) await this.captionUrlFor(classified.relPath);
         const burnOnly = probe !== null && !this.probeExceedsLimits(probe) && Boolean(this.burnInFor(classified.relPath, probe));
@@ -1312,8 +1320,7 @@ export class DlnaProxy {
       }
     }
     if (mode.kind === "transcode") {
-      const detected = await detectLiveVideoEncoder(ffmpeg);
-      this.conversionHardware = conversionHardwareOf(detected);
+      await this.hardwareReady;
       const need = burn ? "burn-in" as const : "tv-limit" as const;
       const policy = decideConversion({
         mode: getPerformanceSettings().conversionMode,
@@ -1634,8 +1641,9 @@ export class DlnaProxy {
               chunks.push(chunk);
             }
           });
-          upstreamRes.on("end", () => {
+          upstreamRes.on("end", async () => {
             const rawBody = Buffer.concat(chunks).toString("utf8");
+            if (rawBody.includes("&lt;DIDL-Lite")) await this.hardwareReady;
             let rewritten = rawBody
               .replaceAll(`${this.upstreamHost}:${this.upstreamPort}`, `${this.bindHost}:${this.boundPort}`)
               .replaceAll(`127.0.0.1:${this.upstreamPort}`, `${this.bindHost}:${this.boundPort}`)

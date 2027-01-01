@@ -1076,7 +1076,7 @@ test("sandboxed DLNA FFmpeg resumes and transcodes an actual MKV through the bro
   }
   const { DEV_VIDEO_FIXTURE } = require("./ffmpeg-fixtures.cjs");
   const mkv = spawnSync(ffmpeg, [
-    "-v", "error", "-i", DEV_VIDEO_FIXTURE, "-t", "4", "-vf", "fps=10,scale=960:768", "-an",
+    "-v", "error", "-i", DEV_VIDEO_FIXTURE, "-t", "4", "-vf", "fps=10,scale=1536:864", "-an",
     "-c:v", "libx264", "-preset", "ultrafast", "-g", "10", "-bf", "0", "-f", "matroska", "pipe:1",
   ], { timeout: 15_000, maxBuffer: 20 * 1024 * 1024 });
   assert.equal(mkv.status, 0, mkv.stderr?.toString());
@@ -1108,6 +1108,14 @@ test("sandboxed DLNA FFmpeg resumes and transcodes an actual MKV through the bro
   }
   assert.equal(upstream.requests.filter((req) => !req.range).length, 2);
 
+  // Without NVIDIA or Apple hardware only Processor only converts.
+  if (!["hevc_nvenc", "hevc_videotoolbox"].includes(await require(path.join(dist, "main/live-transcode.js")).detectHardwareEncoder(ffmpeg))) {
+    const performance = require(path.join(dist, "main/performance-settings.js"));
+    const { getPerformanceSettings, isCpuOnlyConversion } = performance;
+    t.after(() => Object.assign(performance, { getPerformanceSettings, isCpuOnlyConversion }));
+    performance.getPerformanceSettings = () => ({ ...getPerformanceSettings(), conversionMode: "cpu" });
+    performance.isCpuOnlyConversion = () => true;
+  }
   const transcode = new DlnaProxy({ ...options, ffprobeBin: ffprobe, maxResolution: 720 });
   const transcodePort = await transcode.start();
   t.after(() => transcode.stop());
@@ -1431,11 +1439,11 @@ test("DLNA Browse advertises predicted transcodes as live MPEG-TS with the movie
   assert.ok(live.includes("video/mpeg:DLNA.ORG_OP=10;DLNA.ORG_CI=1;"));
   assert.ok(!live.includes("size="));
 
-  const make = (maxBitrateMbps, maxResolution) => new DlnaProxy({
+  const make = (maxBitrateMbps, maxResolution, conversionHardware = "nvidia") => Object.assign(new DlnaProxy({
     bindHost: "127.0.0.1", preferredPort: 0, upstreamPort: 1, disableSsdp: true, maxBitrateMbps, maxResolution,
     policy: { isRequireApproval: () => false, isAllowedIp: () => true, isBlockedIp: () => false, onPendingDevice() {} },
     resolveMediaDisplay: () => ({ title: "A New Hope", durationSec: 7270, height: 2160, width: 3840 }),
-  });
+  }), { conversionHardware });
   const capped = make(20, 0);
   // 57.2 GB over 7270 s is ~63 Mbps, above the 20 Mbps cap.
   assert.deepEqual(capped.liveStreamFor("new hope.mkv", 57_200_000_000), { durationSec: 7270 });
@@ -1446,6 +1454,7 @@ test("DLNA Browse advertises predicted transcodes as live MPEG-TS with the movie
   assert.ok(!capped.advertisedLive.has("small.mkv"));
   assert.ok(make(0, 1080).liveStreamFor("new hope.mkv", 1), "4K over a 1080p cap is scaled");
   assert.equal(make(0, 0).liveStreamFor("new hope.mkv", 57_200_000_000), false, "no caps, no transcode");
+  assert.equal(make(20, 1080, "none").liveStreamFor("new hope.mkv", 57_200_000_000), false, "no conversion hardware: the original");
 });
 
 test("DLNA bitrate estimate falls back to a 4-hour lower bound without a duration", () => {
@@ -1459,7 +1468,34 @@ test("DLNA bitrate estimate falls back to a 4-hour lower bound without a duratio
     policy: { isRequireApproval: () => false, isAllowedIp: () => true, isBlockedIp: () => false, onPendingDevice() {} },
     resolveMediaDisplay: () => ({ title: "Dune", durationSec: null }),
   });
+  proxy.conversionHardware = "nvidia";
   assert.ok(proxy.liveStreamFor("Dune.Part.One.7.1.UHD.mkv", 74_047_924_748));
+});
+
+test("DLNA waits for the encoder check, and converts after Processor only is switched off", async (t) => {
+  const live = require(path.join(dist, "main/live-transcode.js"));
+  const performance = require(path.join(dist, "main/performance-settings.js"));
+  const original = { detect: live.detectHardwareEncoder, get: performance.getPerformanceSettings };
+  t.after(() => { live.detectHardwareEncoder = original.detect; performance.getPerformanceSettings = original.get; });
+  let conversionMode = "cpu";
+  performance.getPerformanceSettings = () => ({ ...original.get(), conversionMode });
+  live.detectHardwareEncoder = () => new Promise((resolve) => setTimeout(resolve, 100, "hevc_nvenc"));
+  const upstream = await createMockUpstream({ "r/Movies/Heat.mkv": Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0, 0, 0, 0]) });
+  t.after(() => upstream.server.close());
+  const proxy = new DlnaProxy({
+    bindHost: "127.0.0.1", preferredPort: 0, upstreamPort: upstream.port, disableSsdp: true, maxBitrateMbps: 20,
+    policy: { isRequireApproval: () => false, isAllowedIp: () => true, isBlockedIp: () => false, onPendingDevice() {} },
+    ffmpegBin: "/stub/ffmpeg", ffprobeBin: "/stub/ffprobe",
+  });
+  const served = [];
+  proxy.verifyMediaHeaderPreflight = async () => true;
+  proxy.getOrProbeMedia = async () => ({ durationSec: 60, bitrateMbps: 60, width: 3840, height: 2160, videoCodec: "hevc", audioCodec: "ac3" });
+  proxy.serveFfmpegMedia = async (_req, res, _raw, _path, mode) => { served.push(mode.kind); res.end("x"); };
+  const port = await proxy.start();
+  t.after(() => proxy.stop());
+  conversionMode = "auto";
+  await sendHttp({ port, reqPath: "/r/Movies/Heat.mkv" });
+  assert.deepEqual(served, ["transcode"]);
 });
 
 test("DLNA converts DTS audio to 5.1 AC3 for MPEG-TS TV compatibility", () => {

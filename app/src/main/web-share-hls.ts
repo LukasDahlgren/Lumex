@@ -531,8 +531,8 @@ export class WebShareHls implements WebShareViewerStreaming {
       playback: playbackInfoFor(plan, undefined, { flac }),
     };
     if (delivery === "hls") {
-      const { mode, hardware } = await this.conversionContext();
-      info.conversion = sharingConversionOffer(mode, hardware);
+      const { hardware } = await this.conversionContext();
+      info.conversion = sharingConversionOffer(getPerformanceSettings().conversionMode, hardware);
     }
     if (plan.video && delivery === "hls") {
       const v = plan.video;

@@ -157,12 +157,12 @@ test("a finished subtitle job says what it did, or why there was nothing to do",
 
 test("Download dialog updates size, synchronizes precise input and slider, and resets to original", () => {
   const controls = {};
-  const $ = id => controls[id] ??= { classList: { remove() {}, toggle() {} }, setAttribute() {}, dataset: {}, contains: () => false,
+  const $ = id => controls[id] ??= { classList: { remove() {}, toggle() {} }, setAttribute() {}, dataset: {}, options: [], contains: () => false,
     get valueAsNumber() { return Number(this.value); }, get validity() { return { valid: this.valueAsNumber >= 0.5 && this.valueAsNumber <= 200 }; },
     showModal() {}, close() {} };
   const sent = [];
   const host = { appInfo: { platform: "darwin" }, driveThroughput: null };
-  const context = { $, host, humanSize: String, movieAverageBitrate: () => 80e6,
+  const context = { $, host, lumex: {}, humanSize: String, movieAverageBitrate: () => 80e6,
     getMetaVideoCodec: meta => meta.vcodec, refreshDriveThroughput() {}, startMovieDownload: (p, q) => sent.push([p, q]) };
   const js = moduleSource("download-dialog.js");
   const open = vm.runInNewContext(js.slice(js.indexOf("function downloadTimeEstimate("), js.indexOf("async function startMovieDownload(")) + "\ndownloadMovie",

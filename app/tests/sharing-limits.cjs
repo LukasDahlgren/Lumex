@@ -673,6 +673,24 @@ describe("browser conversions", () => {
       },
     });
   }
+  test("browsers are offered lower qualities with conversion hardware or Processor only", {
+    skip: (!ffmpeg || !ffprobe || process.platform === "darwin") && "needs FFmpeg outside the macOS sandbox", timeout: 60_000,
+  }, async () => {
+    try {
+      for (const [conversionMode, encoder, qualities] of [["auto", "hevc_nvenc", true], ["auto", "libx265", false], ["cpu", "libx265", true]]) {
+        detected = encoder;
+        settings.savePerformanceSettings({ conversionMode });
+        const host = converter(new ConversionSlots(() => 1), "playback");
+        try {
+          assert.deepEqual((await host.movieInfo("m")).conversion, { qualities, originalOnly: !qualities }, `${conversionMode}, ${encoder}`);
+        } finally { host.close(); }
+      }
+    } finally {
+      detected = "hevc_nvenc";
+      settings.savePerformanceSettings({ conversionMode: "auto" });
+    }
+  });
+
   test("without an admission each client takes one slot and keeps it through a seek", {
     skip: (!ffmpeg || !ffprobe || process.platform === "darwin") && "needs FFmpeg outside the macOS sandbox", timeout: 60_000,
   }, async () => {
