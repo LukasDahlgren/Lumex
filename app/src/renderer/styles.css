@@ -2170,6 +2170,11 @@ body.keyboard-nav .settings-nav-item:focus-visible {
 
 .settings-shell .settings-pane > .folder-hint { margin-top: 12px; }
 .settings-shell .folder-hint:empty { display: none; }
+.settings-shell .settings-pane > .folder-error { margin-top: 12px; }
+.settings-shell a[href] { color: var(--accent-text); }
+.settings-shell a[href]:focus-visible { outline: none; }
+.settings-shell a[href]:hover,
+body.keyboard-nav .settings-shell a[href]:focus-visible { color: var(--text); }
 
 .settings-shell .settings-select {
   width: auto;

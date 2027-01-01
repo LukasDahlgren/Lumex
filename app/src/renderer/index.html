@@ -23,6 +23,7 @@
   <script src="./cloud-import.js" defer></script>
   <script src="./tv-settings.js" defer></script>
   <script src="./cleanup-page.js" defer></script>
+  <script src="./settings-panes.js" defer></script>
   <script src="./app/remote-host-status.js" defer></script>
   <script src="./remote-host-settings.js" defer></script>
   <script src="./app/sharing-elsewhere.js" defer></script>
@@ -670,11 +671,14 @@
           <button class="settings-nav-item" id="settingsTabTransfers" type="button" role="tab" aria-selected="false" aria-controls="settingsPaneTransfers" data-settings-tab="transfers" tabindex="-1">Transfers</button>
           <div class="settings-nav-group" role="presentation">Connections</div>
           <button class="settings-nav-item" id="settingsTabCloud" type="button" role="tab" aria-selected="false" aria-controls="settingsPaneCloud" data-settings-tab="cloud" tabindex="-1">Cloud storage</button>
+          <button class="settings-nav-item" id="settingsTabCloudSync" type="button" role="tab" aria-selected="false" aria-controls="settingsPaneCloudSync" data-settings-tab="cloud-sync" data-lab="cloudSync" tabindex="-1">Cloud Sync</button>
+          <button class="settings-nav-item" id="settingsTabTmdb" type="button" role="tab" aria-selected="false" aria-controls="settingsPaneTmdb" data-settings-tab="tmdb" tabindex="-1">TMDB</button>
           <button class="settings-nav-item" id="settingsTabRemoteHost" type="button" role="tab" aria-selected="false" aria-controls="settingsPaneRemoteHost" data-settings-tab="remote-host" data-lab="remoteHost" tabindex="-1">Remote host</button>
           <button class="settings-nav-item" id="settingsTabLocalAi" type="button" role="tab" aria-selected="false" aria-controls="settingsPaneLocalAi" data-settings-tab="local-ai" data-lab="localAi" tabindex="-1">Local AI</button>
           <div class="settings-nav-group" role="presentation">Sharing</div>
           <button class="settings-nav-item" id="settingsTabWebShare" type="button" role="tab" aria-selected="false" aria-controls="settingsPaneWebShare" data-settings-tab="web-share" tabindex="-1">Quality &amp; filters</button>
           <button class="settings-nav-item" id="settingsTabTv" type="button" role="tab" aria-selected="false" aria-controls="settingsPaneTv" data-settings-tab="tv" tabindex="-1">TV (DLNA)</button>
+          <button class="settings-nav-item" id="settingsTabPerformance" type="button" role="tab" aria-selected="false" aria-controls="settingsPanePerformance" data-settings-tab="performance" tabindex="-1">Performance</button>
           <div class="settings-nav-group" role="presentation">Advanced</div>
           <button class="settings-nav-item" id="settingsTabLabs" type="button" role="tab" aria-selected="false" aria-controls="settingsPaneLabs" data-settings-tab="labs" tabindex="-1">Labs</button>
         </div>
@@ -866,6 +870,24 @@
           </div>
             <div class="settings-card-row">
               <div class="settings-action-row">
+                <span class="settings-check-text" role="status">
+                  <strong id="cloudRemoteLabel">Encrypted remote</strong>
+                  <span class="folder-hint" id="cloudRemoteHint">Checking rclone…</span>
+                </span>
+                <div class="remote-host-actions" id="cloudRemotePick" hidden>
+                  <select id="cloudRemoteSelect" class="settings-select" aria-labelledby="cloudRemoteLabel" aria-describedby="cloudRemoteHint cloudRemoteError"></select>
+                  <button class="btn" id="cloudRemoteUseBtn" type="button" aria-label="Use the chosen remote" disabled>Use</button>
+                </div>
+                <div class="remote-host-actions" id="cloudRemoteRetry" hidden>
+                  <button class="btn" id="cloudRemoteRetryBtn" type="button" aria-label="Look for encrypted remotes again">Check again</button>
+                </div>
+              </div>
+              <p class="folder-error" id="cloudRemoteError" role="alert" hidden></p>
+              <p class="folder-hint" id="cloudRemoteUnsupported"></p>
+              <details class="settings-more"><summary>More</summary><p>Lumex lists the encrypted (crypt) remotes you made with rclone. Switching moves no files, and each remote keeps its own library. <a href="https://github.com/LukasDahlgren/Lumex/blob/main/docs/setup/rclone-setup.md" target="_blank" rel="noopener noreferrer">Read the cloud storage setup guide</a></p></details>
+            </div>
+            <div class="settings-card-row">
+              <div class="settings-action-row">
                 <span class="settings-check-text">
                   <strong>Setup assistant</strong>
                   <span class="folder-hint">Check rclone and your encrypted cloud remote, or start with local files.</span>
@@ -873,6 +895,78 @@
                 <button class="btn" id="settingsSetupBtn" type="button">Open setup</button>
               </div>
             </div>
+        </section>
+
+        <section class="settings-pane" id="settingsPaneCloudSync" role="tabpanel" aria-labelledby="settingsTabCloudSync" data-settings-pane="cloud-sync" hidden>
+          <div class="settings-pane-head">
+            <h4>Cloud Sync</h4>
+            <p>Keeps watch progress, folders and movie details the same on your devices.</p>
+          </div>
+          <div class="settings-card-row">
+            <div class="settings-action-row">
+              <div class="remote-host-status">
+                <span class="remote-host-dot" id="syncConnectionDot" aria-hidden="true"></span>
+                <span class="settings-check-text" role="status">
+                  <strong id="syncConnectionTitle">Checking…</strong>
+                  <span class="folder-hint" id="syncConnectionMeta"></span>
+                </span>
+              </div>
+              <div class="remote-host-actions">
+                <button class="btn btn-danger-ghost" id="syncConnectionRemoveBtn" type="button" aria-label="Remove the saved sync server" hidden>Remove</button>
+              </div>
+            </div>
+          </div>
+          <div class="settings-card-row">
+            <label class="field">
+              <span>Server address</span>
+              <input id="syncUrlInput" type="url" maxlength="2048" placeholder="https://sync.example.com" autocomplete="off" spellcheck="false" aria-describedby="syncConnectionError syncConnectionHint" />
+            </label>
+            <label class="field">
+              <span>Sync token</span>
+              <input id="syncTokenInput" type="password" maxlength="4096" autocomplete="off" spellcheck="false" aria-describedby="syncConnectionError syncConnectionHint" />
+            </label>
+            <p class="folder-error" id="syncConnectionError" role="alert" hidden></p>
+            <div class="remote-host-connect-row">
+              <button class="btn btn-primary" id="syncSaveBtn" type="button">Save</button>
+              <button class="btn" id="syncTestBtn" type="button">Test</button>
+              <span class="folder-hint" id="syncConnectionMessage" role="status"></span>
+            </div>
+            <p class="folder-hint" id="syncConnectionHint">Lumex tests the connection before saving it.</p>
+            <details class="settings-more"><summary>More</summary><p>The address must use HTTPS. The token is the LUMEX_SYNC_TOKEN set on your server. It is kept encrypted on this computer and never shown again.</p></details>
+          </div>
+        </section>
+
+        <section class="settings-pane" id="settingsPaneTmdb" role="tabpanel" aria-labelledby="settingsTabTmdb" data-settings-pane="tmdb" hidden>
+          <div class="settings-pane-head">
+            <h4>TMDB</h4>
+            <p>Adds cast, descriptions, backdrops and movie suggestions.</p>
+          </div>
+          <div class="settings-card-row">
+            <div class="settings-action-row">
+              <div class="remote-host-status">
+                <span class="remote-host-dot" id="tmdbKeyDot" aria-hidden="true"></span>
+                <span class="settings-check-text" role="status">
+                  <strong id="tmdbKeyTitle">Checking…</strong>
+                  <span class="folder-hint" id="tmdbKeyMeta"></span>
+                </span>
+              </div>
+              <div class="remote-host-actions">
+                <button class="btn btn-danger-ghost" id="tmdbKeyRemoveBtn" type="button" aria-label="Remove the saved TMDB key" hidden>Remove</button>
+              </div>
+            </div>
+          </div>
+          <div class="settings-card-row">
+            <div class="settings-save-row">
+              <label class="field">
+                <span>API key</span>
+                <input id="tmdbKeyInput" type="password" maxlength="2048" autocomplete="off" spellcheck="false" aria-describedby="tmdbKeyError tmdbKeyHint" />
+              </label>
+              <button class="btn" id="tmdbKeySaveBtn" type="button">Check and save</button>
+            </div>
+            <p class="folder-error" id="tmdbKeyError" role="alert" hidden></p>
+            <p class="folder-hint" id="tmdbKeyHint">Paste your API key or API read access token. It is kept encrypted on this computer and never shown again.</p>
+            <p class="folder-hint"><a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener noreferrer">Get a free key from TMDB</a></p>
+          </div>
         </section>
 
         <section class="settings-pane" id="settingsPaneRemoteHost" role="tabpanel" aria-labelledby="settingsTabRemoteHost" data-settings-pane="remote-host" hidden>
@@ -1134,6 +1228,53 @@
               <p class="folder-hint" id="dlnaStartTimeHint">Used instead of saved progress. Leave it empty for the beginning.</p>
             </div>
           </div>
+        </section>
+
+        <section class="settings-pane" id="settingsPanePerformance" role="tabpanel" aria-labelledby="settingsTabPerformance" data-settings-pane="performance" hidden>
+          <div class="settings-pane-head">
+            <h4>Performance</h4>
+            <p>How much this computer does at once while sharing.</p>
+          </div>
+            <div class="settings-card-row">
+              <label class="settings-action-row">
+                <span class="settings-check-text">
+                  <strong>Browser streams at once</strong>
+                  <span class="folder-hint" id="perfStreamsHint">Applies to new streams.</span>
+                </span>
+                <select id="perfStreams" class="settings-select" aria-label="Browser streams at once" aria-describedby="perfStreamsHint" disabled></select>
+              </label>
+            </div>
+            <div class="settings-card-row">
+              <label class="settings-action-row">
+                <span class="settings-check-text">
+                  <strong>Video conversions at once</strong>
+                  <span class="folder-hint" id="perfConversionsHint">For browsers and TVs together. Applies to new streams.</span>
+                </span>
+                <select id="perfConversions" class="settings-select" aria-label="Video conversions at once" aria-describedby="perfConversionsHint" disabled></select>
+              </label>
+              <details class="settings-more"><summary>More</summary><p>Lumex converts a movie when a browser or TV can't play the original. On Automatic, browsers use one conversion at a time and TVs up to two. A higher number can make playback stutter.</p></details>
+            </div>
+            <div class="settings-card-row">
+              <label class="settings-action-row">
+                <span class="settings-check-text">
+                  <strong>Upload limit</strong>
+                  <span class="folder-hint" id="perfUploadHint">The most that all browser streams send together. Applies right away.</span>
+                </span>
+                <select id="perfUpload" class="settings-select" aria-label="Upload limit" aria-describedby="perfUploadHint" disabled></select>
+              </label>
+            </div>
+            <div class="settings-card-row">
+              <label class="settings-action-row">
+                <span class="settings-check-text">
+                  <strong>Video conversion hardware</strong>
+                  <span class="folder-hint" id="perfHardwareHint">Checking this computer…</span>
+                </span>
+                <select id="perfHardware" class="settings-select" aria-label="Video conversion hardware" aria-describedby="perfHardwareHint" disabled></select>
+              </label>
+              <details class="settings-more"><summary>More</summary><p>Fast conversion works with NVIDIA graphics cards on Windows and with Apple silicon Macs. Otherwise the processor converts. Applies to new streams.</p></details>
+            </div>
+          <p class="folder-error" id="perfError" role="alert" hidden></p>
+          <p class="folder-hint" id="perfMessage" role="status"></p>
         </section>
 
         <section class="settings-pane" id="settingsPaneLabs" role="tabpanel" aria-labelledby="settingsTabLabs" data-settings-pane="labs" hidden>

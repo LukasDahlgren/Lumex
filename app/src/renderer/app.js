@@ -3157,6 +3157,11 @@ sharingCtl = window.LumexSharingPage?.init({
 }) || null;
 sharingCtl?.refreshNav();
 window.LumexRemoteHostSettings?.init({ $, lumex, showToast, loadLibrary });
+window.LumexSettingsPanes?.init({ $, lumex, showToast });
+lumex.onTmdbKeyChanged?.((status) => {
+  if (appInfo) appInfo = { ...appInfo, hasTmdbKey: Boolean(status?.configured) };
+  void window.LumexDiscoverWatchlist?.loadSettingsIntoForm?.();
+});
 cleanupCtl = window.LumexCleanup?.init({
   $, lumex, showToast, openSettingsToTab,
   openPage: () => { $("settingsDialog").close(); openPanePage("cleanup"); },

@@ -922,16 +922,18 @@ if (settingsDialog) {
     tab.addEventListener("click", () => showSettingsPane(tab.dataset.settingsTab));
   }
   $("settingsNav")?.addEventListener("keydown", (event) => {
-    const index = settingsTabs.indexOf(document.activeElement);
+    // Tabs of Labs that are off stay out of reach.
+    const shownTabs = settingsTabs.filter((tab) => !tab.hidden);
+    const index = shownTabs.indexOf(document.activeElement);
     if (index < 0) return;
     let next = -1;
-    if (event.key === "ArrowDown" || event.key === "ArrowRight") next = (index + 1) % settingsTabs.length;
-    else if (event.key === "ArrowUp" || event.key === "ArrowLeft") next = (index - 1 + settingsTabs.length) % settingsTabs.length;
+    if (event.key === "ArrowDown" || event.key === "ArrowRight") next = (index + 1) % shownTabs.length;
+    else if (event.key === "ArrowUp" || event.key === "ArrowLeft") next = (index - 1 + shownTabs.length) % shownTabs.length;
     else if (event.key === "Home") next = 0;
-    else if (event.key === "End") next = settingsTabs.length - 1;
+    else if (event.key === "End") next = shownTabs.length - 1;
     if (next < 0) return;
     event.preventDefault();
-    showSettingsPane(settingsTabs[next].dataset.settingsTab, { focusTab: true });
+    showSettingsPane(shownTabs[next].dataset.settingsTab, { focusTab: true });
   });
   // Clicking the backdrop closes Settings. The press must also start on the
   // backdrop, so dragging a slider or selecting text and releasing outside doesn't close it.
@@ -1207,9 +1209,9 @@ if (lumex.getDlnaState) {
       showToast(`Select ${state.name} on your TV`, "ok");
     } else if (state.status === "stopped" && (wasStatus !== "stopped" || state.stopReason !== wasStopReason)) {
       if (state.stopReason === "idle") {
-        showToast("TV Sharing stopped automatically after being idle.", "ok");
+        showToast("TVs (DLNA) turned off after being idle.", "ok");
       } else if (state.stopReason === "network-changed") {
-        showToast("TV Sharing stopped because your network changed.", "ok");
+        showToast("TVs (DLNA) turned off because your network changed.", "ok");
       }
     }
   });
@@ -1234,7 +1236,7 @@ if (lumex.getDlnaState) {
     } catch (err) {
       dlnaTransition = null;
       renderDlnaState();
-      showToast(err?.message || "Could not change TV (DLNA) state", "err");
+      showToast(err?.message || "Could not change TVs (DLNA)", "err");
     }
   });
 }

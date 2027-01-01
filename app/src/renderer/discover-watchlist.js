@@ -902,7 +902,7 @@
         const hasKey = Boolean(host?.hasTmdbKey?.());
         statusText.textContent = hasKey
           ? "TMDB API key is configured."
-          : "No TMDB API key configured (TMDB_API_KEY). Discover recommendations and TMDB search are unavailable until configured; Watchlist still works for library movies.";
+          : "No TMDB key yet. Discover needs one; add it under TMDB. Your Watchlist still works for library movies.";
       }
     },
     async saveSettingsFromForm() {
