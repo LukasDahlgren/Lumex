@@ -113,9 +113,9 @@ if ! "${SRC_DIR}/configure" \
   --enable-demuxer=matroska,mov,avi,asf,mpegts,rawvideo \
   --enable-muxer=matroska,mp4,mpegts,rawvideo,null,srt,pcm_s16le \
   --enable-decoder=h264,hevc,libdav1d,vp9,vp8,mpeg2video,mpeg4,vc1,rawvideo,aac,ac3,eac3,dca,truehd,mlp,flac,opus,vorbis,mp3,mp2,alac,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_s32be,pcm_f32le,pcm_u8,subrip,srt,ass,ssa,webvtt,movtext,pgssub,dvdsub,dvbsub \
-  --enable-encoder=hevc_nvenc,h264_nvenc,libx264,libx265,rawvideo,aac,ac3,flac,pcm_s16le,subrip,srt,movtext \
+  --enable-encoder=hevc_nvenc,h264_nvenc,libx264,libx265,rawvideo,aac,ac3,flac,pcm_s16le,subrip,srt \
   --enable-parser=h264,hevc,av1,vp9,vp8,mpegvideo,mpeg4video,vc1,aac,aac_latm,ac3,dca,mlp,flac,opus,vorbis,mpegaudio \
-  --enable-bsf=aac_adtstoasc,av1_metadata,extract_extradata,h264_mp4toannexb,hevc_mp4toannexb,vp9_superframe,vp9_superframe_split,null \
+  --enable-bsf=aac_adtstoasc,av1_metadata,extract_extradata,filter_units,h264_metadata,h264_mp4toannexb,hevc_metadata,hevc_mp4toannexb,vp9_superframe,vp9_superframe_split,null \
   --enable-filter=pad,fps,setparams,scale,scale_cuda,overlay,hwdownload,format,lutrgb,colorchannelmixer,aformat,aresample,null,anull,buffersink,abuffersink,buffer,abuffer,fifo,afifo,copy,acopy; then
   echo "FFmpeg configure failed; tail of ffbuild/config.log:" >&2
   tail -n 60 ffbuild/config.log >&2 || true
@@ -153,9 +153,12 @@ done
 ./ffmpeg.exe -hide_banner -h muxer=s16le 2>&1 | grep '^Muxer s16le' >/dev/null &&
   ./ffmpeg.exe -hide_banner -encoders 2>&1 | grep -E '^ *A\S* +pcm_s16le ' >/dev/null ||
   { echo "ERROR: raw PCM output (pcm_s16le, s16le) is missing" >&2; exit 1; }
-# Subtitles in the smaller MP4 copies for phones (src/main/movie-copies.ts).
-./ffmpeg.exe -hide_banner -encoders 2>&1 | grep -E '^ *S\S* +mov_text ' >/dev/null ||
-  { echo "ERROR: mov_text encoder is missing" >&2; exit 1; }
+# Removes NAL units from copied video; the app does not use it yet. filter_units handles H.264 and
+# HEVC only when h264_metadata and hevc_metadata are enabled too, so check the codecs, not just the name.
+for codec in h264 hevc; do
+  ./ffmpeg.exe -hide_banner -h bsf=filter_units 2>&1 | grep -E "Supported codecs:.* ${codec}( |$)" >/dev/null ||
+    { echo "ERROR: filter_units for ${codec} is missing" >&2; exit 1; }
+done
 
 # Verify zero GUI, network, or external MinGW runtime DLL imports, and confirm
 # CFG (GUARD_CF) + CET shadow-stack compatibility (CET_COMPAT) PE metadata.

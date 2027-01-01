@@ -652,7 +652,7 @@ int wmain(int argc, wchar_t** argv) {
         PROCESS_CREATION_MITIGATION_POLICY_CONTROL_FLOW_GUARD_ALWAYS_ON,
         0,
     };
-    // Strict non-GUI workers (ffprobe, remux, strict Deep Clean decoder/muxer) use our
+    // Strict non-GUI workers (ffprobe, remux, strict GPU pipeline decoder/muxer) use our
     // minimal static CLANG64 FFmpeg build (CFG + CETCOMPAT, without USER32/GDI32/shell32),
     // so enforce ACG, win32k syscall lockdown, strict CFG, and strict CET shadow stacks
     // (blocking non-CET binaries).
