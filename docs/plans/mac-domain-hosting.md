@@ -17,7 +17,7 @@ Goal: any Mac that runs Lumex (Apple silicon, laptop or headless) can do what th
 1. Shared key paths for Windows and macOS in the app.
 2. `gateway/mac-host`: Caddyfile, sandbox profile, service definitions, installer with uninstall.
 3. Setup, repair, update and remove in the app, with the address record created only when none exists.
-4. Sharing page: one form, then Repair, Remove and **Share when I sign in** under Advanced.
+4. Sharing page: a page of its own with the setup steps, then Repair, Remove and **Share when I sign in**.
 5. Tests, the [sharing guide](../setup/sharing.md) and the checks that need a real Mac in [platform verification](../development/platform-verification.md).
 
 ## Left for later

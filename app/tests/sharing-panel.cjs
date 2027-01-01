@@ -367,10 +367,12 @@ test("active local and synced transfers appear in panel state and update when jo
   const built = buildPanelTransfers({
     done: { id: "done", url: "", filename: "Old.mkv", status: "done", log: "" },
     q: { id: "q", url: "", filename: "Queued.mkv", kind: "upload", status: "queued", startedAt: 10, log: "" },
+    u: { id: "u", url: "https://cdn.example.com/file", filename: "", kind: "copyurl", status: "running", startedAt: 1, log: "Connecting..." },
     p: { id: "p", url: "", filename: "Paused.mkv", kind: "download", status: "paused", startedAt: 5, stats: { bytes: 50, totalBytes: 100, percentage: 50, speed: 999, eta: 10, name: null }, log: "" },
     r: { id: "r", url: "", filename: "Movies/Dune.2021.mkv", kind: "copyurl", status: "running", startedAt: 20, remote: true, deviceName: "Windows PC", stats: { bytes: 200, totalBytes: 1000, percentage: 20, speed: 12_500_000, eta: 185, name: null }, log: "" },
   });
   assert.deepEqual(built, [
+    { id: "u", title: "Fetching name…", kind: "URL download", status: "running" },
     { id: "r", title: "Dune.2021", kind: "URL download", status: "running", percent: 20, bytesPerSecond: 12_500_000, etaSec: 185, deviceName: "Windows PC" },
     { id: "p", title: "Paused", kind: "Download", status: "paused", percent: 50 },
     { id: "q", title: "Queued", kind: "Upload", status: "queued" },

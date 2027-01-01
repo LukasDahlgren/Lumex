@@ -322,9 +322,15 @@ export function registerSharingIpcHandlers(
   handleTrusted("lumex:getDomainSetup", () => domainSetup().getState());
   handleTrusted("lumex:setUpDomain", async (_event, input: unknown): Promise<DomainSetupResult> => {
     if (!checkLab("publicGateway")) return { ok: false, message: labDisabledError("publicGateway"), state: domainSetup().getState() };
-    const { domain, token, password } = (input && typeof input === "object" ? input : {}) as DomainSetupInput;
+    const { domain, token, password, accessMode } = (input && typeof input === "object" ? input : {}) as DomainSetupInput;
     const text = (value: unknown) => (typeof value === "string" ? value : undefined);
-    return domainSetup().setUp({ domain: text(domain), token: text(token), password: text(password) });
+    const result = await domainSetup().setUp({ domain: text(domain), token: text(token), password: text(password) });
+    if (!result.ok || accessMode !== "public") return result;
+    // Only the gateway's choice. The web address moves when sharing is turned on, as another computer may use it now.
+    const access = await managementClient()?.setAccessMode("public");
+    if (access?.ok) return result;
+    const problem = `It is set to Tailscale only, because Public could not be turned on: ${access?.message ?? "the sign-in service didn't answer."}`;
+    return { ...result, message: [result.message, problem].filter(Boolean).join(" ") };
   });
   handleTrusted("lumex:removeDomain", async (): Promise<DomainSetupResult> => {
     return domainSetup().remove(async () => {

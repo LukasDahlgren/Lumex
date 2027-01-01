@@ -425,7 +425,87 @@
       </div>
     </main>
     <main id="sharingPage" class="sharing-page" aria-labelledby="sharingPageTitle" hidden>
-      <div class="storage-inner sharing-inner">
+      <div class="storage-inner sharing-inner" id="domainPage" hidden>
+        <div class="storage-head">
+          <div class="storage-head-text">
+            <button class="sharing-text-btn domain-back" id="domainBackBtn" type="button">Back to Sharing</button>
+            <h2 id="domainPageTitle" tabindex="-1">Your own domain</h2>
+            <p>People open your web address and sign in with a password. You don't need this if everyone who watches can use Tailscale.</p>
+          </div>
+        </div>
+
+        <div class="settings-card sharing-card" id="domainNeeds">
+          <div class="sharing-block domain-needs">
+            <strong>Before you start</strong>
+            <ul>
+              <li>A domain that uses Cloudflare</li>
+              <li>To make it public: access to your router's settings</li>
+            </ul>
+          </div>
+          <div class="sharing-block" id="domainGuideBlock" hidden>
+            <p class="sharing-section-hint">This computer can't be set up from here. On Windows, follow the <a class="sharing-text-btn" href="https://github.com/LukasDahlgren/Lumex/blob/main/deploy/windows/web-share/README.md" target="_blank" rel="noopener noreferrer">setup guide</a>.</p>
+          </div>
+        </div>
+
+        <div class="settings-card sharing-card" id="domainManageBlock" hidden>
+          <div class="sharing-block">
+            <div class="sharing-setting-row">
+              <div class="sharing-setting-text">
+                <strong id="domainManageAddress">Your domain on this computer</strong>
+                <span id="domainManageStatus" role="status"></span>
+              </div>
+              <div class="sharing-head-actions">
+                <button class="btn" id="domainRepairBtn" type="button">Repair</button>
+                <button class="btn btn-ghost sharing-row-action is-danger" id="domainRemoveBtn" type="button">Remove</button>
+              </div>
+            </div>
+          </div>
+          <div class="sharing-block">
+            <div class="sharing-setting-row">
+              <div class="sharing-setting-text"><strong id="domainLoginLabel">Share when I sign in to this computer</strong></div>
+              <button class="sharing-switch" id="domainLoginToggleBtn" type="button" role="switch" aria-checked="false" aria-labelledby="domainLoginLabel"></button>
+            </div>
+          </div>
+        </div>
+
+        <form class="domain-setup" id="domainSetupForm" hidden novalidate autocomplete="off">
+          <ol class="settings-card sharing-card domain-steps">
+            <li class="sharing-block">
+              <label for="domainSetupAddress">Web address</label>
+              <input class="web-share-password-input" id="domainSetupAddress" type="text" inputmode="url" autocapitalize="off" spellcheck="false" maxlength="253" placeholder="watch.example.com" aria-describedby="domainSetupAddressHint" />
+              <p id="domainSetupAddressHint">Use a name in front of your domain, such as watch.</p>
+            </li>
+            <li class="sharing-block">
+              <label for="domainSetupToken">Cloudflare API token</label>
+              <p id="domainSetupTokenHint"><a class="sharing-text-btn" href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener noreferrer">Create a token</a> with the template <strong>Edit zone DNS</strong>, for this domain only.</p>
+              <input class="web-share-password-input" id="domainSetupToken" type="password" autocomplete="off" spellcheck="false" maxlength="300" placeholder="Paste the token" aria-describedby="domainSetupTokenHint" />
+            </li>
+            <li class="sharing-block">
+              <label for="domainSetupPassword">Viewer password</label>
+              <input class="web-share-password-input" id="domainSetupPassword" type="password" autocomplete="new-password" spellcheck="false" maxlength="1024" placeholder="At least 12 characters" aria-describedby="domainSetupPasswordHint" />
+              <p id="domainSetupPasswordHint">Everyone who watches signs in with this.</p>
+            </li>
+            <li class="sharing-block" id="domainSetupAccess" role="radiogroup" aria-labelledby="domainSetupAccessLabel">
+              <strong id="domainSetupAccessLabel">Who can open it</strong>
+              <label class="dlna-share-radio-card">
+                <input type="radio" name="domainSetupAccess" id="domainSetupTailscale" value="tailscale" checked />
+                <span class="dlna-share-radio-text"><strong>Tailscale only</strong><span>Devices need Tailscale connected. No router changes.</span></span>
+              </label>
+              <label class="dlna-share-radio-card">
+                <input type="radio" name="domainSetupAccess" id="domainSetupPublic" value="public" />
+                <span class="dlna-share-radio-text"><strong>Public</strong><span>Anyone can reach the sign-in page. On your router, forward port 443 to this computer.</span></span>
+              </label>
+            </li>
+          </ol>
+          <div class="domain-submit">
+            <button class="btn btn-primary" id="domainSetupSubmitBtn" type="submit">Set up</button>
+            <span>Your Mac asks for an administrator password once.</span>
+          </div>
+        </form>
+        <p class="sharing-section-hint" id="domainSetupStep" role="status" hidden></p>
+        <p class="folder-error web-share-error" id="domainSetupError" role="alert" hidden></p>
+      </div>
+      <div class="storage-inner sharing-inner" id="sharingMain">
         <div class="storage-head">
           <div class="storage-head-text">
             <h2 id="sharingPageTitle" tabindex="-1">Sharing</h2>
@@ -480,31 +560,17 @@
             <div class="sharing-way-body" id="awayShareBlock" hidden>
               <p id="awayShareHint"></p>
               <p id="awayShareAccessNote" hidden></p>
-              <p id="domainSetupOffer" hidden>Public needs your own domain. <button class="sharing-text-btn" id="domainSetupOpenBtn" type="button">Set up</button></p>
-              <form class="domain-setup" id="domainSetupForm" hidden novalidate autocomplete="off">
-                <strong>Your own domain <span class="sharing-info"><button type="button" aria-label="What you need" aria-describedby="domainSetupInfo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 7.8v.1"/></svg></button><span class="sharing-info-text" id="domainSetupInfo" role="tooltip"><span>Your domain must be at Cloudflare.</span><span>Public also needs port 443 forwarded to this computer on your router.</span></span></span></strong>
-                <input class="web-share-password-input" id="domainSetupAddress" type="text" inputmode="url" autocapitalize="off" spellcheck="false" maxlength="253" placeholder="watch.example.com" aria-label="Web address" />
-                <input class="web-share-password-input" id="domainSetupToken" type="password" autocomplete="off" spellcheck="false" maxlength="300" placeholder="Cloudflare API token" aria-label="Cloudflare API token" aria-describedby="domainSetupTokenHint" />
-                <p class="domain-setup-hint" id="domainSetupTokenHint">Use the template <strong>Edit zone DNS</strong>, for this domain only. <a class="sharing-text-btn" href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener noreferrer">Create token</a> <span class="sharing-info"><button type="button" aria-label="What the token can do" aria-describedby="domainSetupTokenInfo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 7.8v.1"/></svg></button><span class="sharing-info-text" id="domainSetupTokenInfo" role="tooltip"><span><b>It can:</b> read and change every DNS record of this domain. Lumex only changes your web address and the records that prove the domain is yours.</span><span><b>It can't:</b> reach your other domains, payments or Cloudflare login.</span><span>It is stored only on this computer. You can delete it at Cloudflare at any time, but your web address then stops working after a while.</span></span></span></p>
-                <input class="web-share-password-input" id="domainSetupPassword" type="password" autocomplete="new-password" spellcheck="false" maxlength="1024" placeholder="New viewer password (12+ characters)" aria-label="New viewer password" />
-                <div class="web-share-password-actions">
-                  <button class="btn btn-primary" id="domainSetupSubmitBtn" type="submit">Set up</button>
-                  <button class="btn btn-ghost" id="domainSetupCancelBtn" type="button">Cancel</button>
-                </div>
-              </form>
-              <p id="domainSetupStep" role="status" hidden></p>
-              <p class="folder-error web-share-error" id="domainSetupError" role="alert" hidden></p>
+              <p id="domainSetupOffer" hidden><span id="domainSetupOfferText"></span> <button class="sharing-text-btn" id="domainSetupOpenBtn" type="button">Use your own domain</button></p>
               <p id="awayShareSetup" hidden>Your domain is almost set up. <button class="sharing-text-btn" id="awayShareSetupBtn" type="button">Choose a viewer password</button></p>
               <div class="sharing-domain" id="webShareConnect" hidden>
                 <p id="webSharePublicUrlRow" hidden><strong class="sharing-mono home-share-url" id="webSharePublicUrl"></strong> <button class="sharing-text-btn" id="webSharePublicCopyBtn" type="button" hidden>Copy</button></p>
                 <p id="webShareConnectFallback" hidden>Can't see your web address right now.</p>
                 <div class="sharing-access" id="webShareAccessBlock" hidden>
-                  <div class="sharing-pill" id="webShareAccessPill" role="group" aria-label="Who can open it">
+                  <div class="sharing-pill" id="webShareAccessPill" role="group" aria-label="Who can open it" aria-describedby="webShareAccessHint">
                     <button id="webShareAccessTailscale" type="button" aria-pressed="false"><span class="sharing-ts-mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>Tailscale only</button>
                     <button id="webShareAccessPublic" type="button" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18z"/></svg>Public</button>
                   </div>
-                  <span class="sharing-info"><button type="button" aria-label="Who can open it" aria-describedby="webShareAccessInfo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 7.8v.1"/></svg></button><span class="sharing-info-text" id="webShareAccessInfo" role="tooltip"><span>Everyone signs in with the viewer password.</span><span><b>Tailscale only:</b> the phone needs Tailscale connected.</span><span><b>Public:</b> the sign-in page is open to the internet.</span></span></span>
-                  <p id="webShareAccessHint" role="status" hidden></p>
+                  <p id="webShareAccessHint" role="status"></p>
                 </div>
               </div>
               <p id="awayShareBackup" hidden>Plain Tailscale address is also on <button class="sharing-text-btn" id="awayShareBackupBtn" type="button">Show</button></p>
@@ -524,7 +590,7 @@
               <button class="sharing-switch" id="sharingDlnaToggleBtn" type="button" role="switch" aria-checked="false" aria-label="TVs"></button>
             </div>
             <div class="sharing-way-body" id="sharingDlnaPanel" hidden>
-              <p>Pick <strong id="sharingDlnaOffName">Lumex</strong> in your TV’s media player. <span class="sharing-info"><button type="button" aria-label="Help connecting a TV" aria-describedby="sharingDlnaInfo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 7.8v.1"/></svg></button><span class="sharing-info-text" id="sharingDlnaInfo" role="tooltip"><span>On the TV, open the media player or source list. Lumex asks you to approve each new TV.</span></span></span></p>
+              <p>Pick <strong id="sharingDlnaOffName">Lumex</strong> in your TV’s media player or source list. Lumex asks you to approve each new TV.</p>
               <p id="sharingDlnaFacts" hidden></p>
               <div class="sharing-tv-quality" id="sharingDlnaQuality">
                 <p>TVs can't change quality. Set it here.</p>
@@ -587,23 +653,6 @@
 
           <div class="sharing-block" id="webShareGatewayHelpBlock" hidden>
             <p class="sharing-section-hint" id="webShareGatewayHelp" role="status"></p>
-          </div>
-
-          <div class="sharing-block" id="domainManageBlock" hidden>
-            <div class="sharing-setting-row">
-              <div class="sharing-setting-text">
-                <strong>Your domain on this computer</strong>
-                <span id="domainManageStatus" role="status"></span>
-              </div>
-              <div class="sharing-head-actions">
-                <button class="btn" id="domainRepairBtn" type="button">Repair</button>
-                <button class="btn btn-ghost sharing-row-action is-danger" id="domainRemoveBtn" type="button">Remove</button>
-              </div>
-            </div>
-            <div class="sharing-setting-row">
-              <div class="sharing-setting-text"><strong id="domainLoginLabel">Share when I sign in to this computer</strong></div>
-              <button class="sharing-switch" id="domainLoginToggleBtn" type="button" role="switch" aria-checked="false" aria-labelledby="domainLoginLabel"></button>
-            </div>
           </div>
 
           <div class="sharing-stats" id="webShareDashboardStats" aria-label="Browser streaming overview">

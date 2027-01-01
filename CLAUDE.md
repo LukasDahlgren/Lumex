@@ -18,7 +18,8 @@ Lumex is an Electron desktop media player/library (Windows and macOS) that strea
 - `npm run test:sharing` – every headless Web Share and gateway suite (about 40 s). Run it after sharing changes.
 - `npm run test:all` – typecheck, one build, then every headless suite, the gateway and the server once (under a minute). The final check for a large change; `ship` runs it too. For a small change run only the suite that covers it.
 - `npm run test:server` – sync server tests on a throwaway PostgreSQL (needs `uv`).
-- `npm run setup:worktree` – run first in a new git worktree: installs packages and copies the built media tools, without which many tests skip.
+- `npm run setup:worktree` – run first in a new git worktree on Windows/macOS (in WSL `pc-wsl`, run `ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci` in `app/` instead; `lumex-win` keeps Windows binaries in its runner).
+- `lumex-win <script>` (on `pc-wsl`) – syncs the current WSL checkout/worktree to the Windows NTFS runner and runs Windows-native scripts (`test:win-sandbox`, `test:win-nvdec`, `build:win-sandbox`, `test:all` with Windows FFmpeg/sandbox, `update:win`, `dev`).
 - Headless suites: `test:local`, `test:sync`, `test:updater`, `test:player`, `test:safety`. Window-launching (user-run only): `test:folders-ui`, `test:window-controls`, `test:mac-player`.
 - `npm run fixture:video` – generate a small local media fixture for routine player/UI smoke tests.
 

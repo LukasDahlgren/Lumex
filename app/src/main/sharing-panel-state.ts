@@ -324,7 +324,9 @@ export function buildPanelTransfers(jobs: Record<string, TransferJob>): SharingP
       startedAt: typeof job.startedAt === "number" && Number.isFinite(job.startedAt) ? job.startedAt : Number.MAX_SAFE_INTEGER,
       item: {
         id: job.id || id,
-        title: transferTitle(job.filename || job.stats?.name || undefined),
+        title: job.filename || job.stats?.name
+          ? transferTitle(job.filename || job.stats?.name || undefined)
+          : job.kind === "copyurl" ? "Fetching name…" : transferTitle(undefined),
         kind: (job.kind && TRANSFER_KIND_LABEL[job.kind]) || "Transfer",
         status: job.status,
         ...(percent !== undefined ? { percent } : {}),

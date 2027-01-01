@@ -24,7 +24,7 @@ Caddy runs as `_lumexcaddy` and the gateway as `_lumexgateway`. They cannot sign
 
 ## Removing it
 
-**Remove** under **Sharing → Advanced** deletes everything in the table and both accounts. The address and the token at Cloudflare stay, so delete them there if no other computer uses them.
+**Remove** under **Sharing → Away from home → Manage your domain** deletes everything in the table and both accounts. The address and the token at Cloudflare stay, so delete them there if no other computer uses them.
 
 ## Differences from Windows
 
@@ -52,4 +52,4 @@ Check these when Caddy, Go or Node.js publish a security release. `pins.json` ho
 CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 GOTOOLCHAIN=local go build -mod=readonly -trimpath -buildvcs=false -ldflags "-s -w -buildid=" -o caddy .
 ```
 
-The build gives the same file everywhere. A new Go version also changes it. Installed Macs then show **Update** under **Sharing → Advanced**.
+The build gives the same file everywhere. A new Go version also changes it. Installed Macs then show **Update** under **Sharing → Away from home → Manage your domain**.

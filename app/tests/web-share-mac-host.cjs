@@ -360,10 +360,38 @@ test("the setup needs the lab, and removing it turns sharing off too", async () 
   assert.deepEqual(calls, [{ domain: details.domain, token: undefined, password: PASSWORD }, "sharing false", "removed"]);
 });
 
-test("the token field says which token to make and what it can do", () => {
+test("choosing Public during setup tells only the gateway, and a refusal is said", async () => {
+  const handlers = new Map();
+  const modes = [];
+  let access = { ok: true };
+  let addressMoves = 0;
+  const state = { supported: true, installed: true, outdated: false, startsAtLogin: false };
+  registerSharingIpcHandlers({
+    handleTrusted: (name, fn) => handlers.set(name, fn), getMainWindow: () => null, syncSharingPowerSaveBlocker() {}, choosePlaybackStart: async () => 0,
+  }, {
+    isLabEnabled: () => true, isViewerEnabled: () => false, setViewerEnabled: async () => {}, isDomainSetUp: () => true,
+    homeShare: { isEnabled: () => false, getState: () => ({}) },
+    syncAddress: async () => { addressMoves++; return { status: "unchanged", address: "" }; },
+    management: { setAccessMode: async (mode) => { modes.push(mode); return access; } },
+    domainSetup: { getState: () => state, setUp: async () => ({ ok: true, state }) },
+  });
+  const setUp = (input) => handlers.get("lumex:setUpDomain")({}, { ...details, ...input });
+  assert.equal((await setUp({})).message, undefined);
+  assert.equal((await setUp({ accessMode: "nonsense" })).message, undefined);
+  assert.deepEqual(modes, [], "Tailscale only is where it starts");
+  assert.equal((await setUp({ accessMode: "public" })).message, undefined);
+  access = { ok: false, message: "No password." };
+  assert.match((await setUp({ accessMode: "public" })).message, /Tailscale only.*No password/);
+  assert.deepEqual([modes, addressMoves], [["public", "public"], 0], "another computer may be using the address");
+});
+
+test("the domain page says what each step needs without hiding any of it", () => {
   const html = fs.readFileSync(path.join(__dirname, "..", "src", "renderer", "index.html"), "utf8");
   const form = html.slice(html.indexOf('id="domainSetupForm"'), html.indexOf('id="domainSetupStep"'));
   assert.match(form, /Edit zone DNS<\/strong>, for this domain only/);
   assert.match(form, /href="https:\/\/dash\.cloudflare\.com\/profile\/api-tokens" target="_blank"/);
-  assert.match(form, /It can:[\s\S]*It can't:/);
+  assert.match(form, /forward port 443/);
+  const page = html.slice(html.indexOf('id="domainPage"'), html.indexOf('id="sharingMain"'));
+  assert.match(page, /A domain that uses Cloudflare/);
+  assert.doesNotMatch(page, /sharing-info/);
 });

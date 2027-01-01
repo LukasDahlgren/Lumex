@@ -41,10 +41,10 @@ For advanced users. With your own domain, people sign in at your web address wit
 **On a Mac:**
 
 1. At Cloudflare, open **API Tokens** and create a token with the template **Edit zone DNS**, for your domain only. It can change every DNS record of that domain, but can't reach your other domains, payments or Cloudflare login.
-2. In Lumex, open **Sharing → Away from home** and choose **Set up**.
-3. Enter the web address (such as `watch.example.com`), the token and a viewer password. macOS asks for an administrator password once.
+2. In Lumex, open **Sharing → Away from home** and choose **Use your own domain**.
+3. Enter the web address (such as `watch.example.com`), the token and a viewer password, and choose who can open it. macOS asks for an administrator password once.
 
-Lumex downloads and checks what it needs, which takes a few minutes the first time. **Repair**, **Update** and **Remove** are under **Advanced**. To keep sharing after a restart, turn on **Share when I sign in to this computer** there. Details: [Mac hosting](../../gateway/mac-host/README.md).
+Lumex downloads and checks what it needs, which takes a few minutes the first time. Then turn on **Away from home**. **Repair**, **Update** and **Remove** are under **Manage your domain** there. To keep sharing after a restart, turn on **Share when I sign in to this computer** on the same page. Details: [Mac hosting](../../gateway/mac-host/README.md).
 
 **On Windows,** follow [Windows hosting](../../deploy/windows/web-share/README.md).
 

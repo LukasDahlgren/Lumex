@@ -1695,13 +1695,14 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" | "download
     const finalName = path.parse(input.filename).name + ".mkv";
     const prefix = dest ? dest + "/" : "";
     const target = prefix + finalName;
+    job.filename = finalName;
+    notifyJobsChanged();
     const language = findOriginalLanguage(target);
     await cleanRecovery;
     signal.throwIfAborted();
     if (pendingCleanPaths.has(target) || ingestPaths.has(target)) throw new Error("Another upload is already using this movie name.");
     ingestPaths.add(target);
     ownedPath = target;
-    job.filename = finalName;
     const existing = await verifyRemoteFile(target);
     if (existing.status === "ok") throw new Error("A movie with this name already exists in cloud storage.");
     if (existing.status !== "missing") throw new Error(existing.error || "Could not check the upload destination.");

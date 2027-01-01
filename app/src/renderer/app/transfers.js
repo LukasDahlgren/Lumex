@@ -154,10 +154,19 @@ function patchMoviePageTransfer() {
   patchHtml(section.querySelector(".movie-page-transfer-rest"), parts.rest);
   patchHtml(section.querySelector(".movie-page-transfer-actions"), moviePageTransferActions(entry));
 }
+function transferNamePending(job) {
+  return job.kind === "copyurl" && !transferFileName(job)
+    && (job.status === "queued" || job.status === "running" || job.status === "paused");
+}
+
 function transferTitle(job) {
   const movie = transferMovie(job);
-  const raw = job.filename || (job.localPath ? basenameFromPath(job.localPath) : "") || (job.url ? summarizeUrl(job.url)?.label : "") || job.id;
-  return movie?._parsed?.title || parseTitle(raw).title || raw;
+  if (movie?._parsed?.title) return movie._parsed.title;
+  const name = transferFileName(job);
+  if (name) return parseTitle(name).title || name;
+  if (transferNamePending(job)) return "Fetching name…";
+  const raw = (job.url ? summarizeUrl(job.url)?.label : "") || job.id;
+  return parseTitle(raw).title || raw;
 }
 
 const transferPosterCache = new Map();
@@ -193,8 +202,9 @@ function describeSourceTransfer(source) {
 function openStopConfirm(job) {
   if (!job) return;
   pendingStopJob = job;
-  const info = !job.filename && job.url ? summarizeUrl(job.url) : null;
-  const label = job.filename || (job.localPath ? basenameFromPath(job.localPath) : "") || (info ? info.label : job.url) || job.id;
+  const name = transferFileName(job);
+  const info = !name && job.url ? summarizeUrl(job.url) : null;
+  const label = name || (transferNamePending(job) ? "Fetching name…" : "") || (info ? info.label : job.url) || job.id;
   const isQueued = job.status === "queued";
 
   const metaParts = [];

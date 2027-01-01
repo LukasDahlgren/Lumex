@@ -1078,8 +1078,8 @@ test("the Sharing page turns on home streaming without a gateway and shows how t
   assert.equal($("homeShareConnect").hidden, true);
   assert.equal($("webShareMgmtError").textContent, "", "no gateway is normal");
   assert.equal($("awayShareToggleBtn").disabled, false, "no domain needed");
-  assert.equal($("awayShareAccessNote").hidden, false, "says why Public can't be chosen");
-  assert.match($("awayShareAccessNote").textContent, /Public needs your own domain/);
+  assert.equal($("domainSetupOffer").hidden, false, "offers a domain");
+  assert.match($("domainSetupOfferText").textContent, /without Tailscale/);
   assert.equal($("tailscaleBackupBlock").hidden, true);
   assert.equal($("sharingDevicesSection").hidden, true);
 
@@ -1140,7 +1140,8 @@ test("the domain shows the gateway's own address and who can open it changes wit
   await env.settle();
   assert.equal($("awayShareBlock").hidden, false, "the one that is on opens first");
   assert.equal($("awayShareDesc").textContent, "Your domain · Tailscale only");
-  assert.deepEqual([$("awayShareAccessNote").hidden, $("webShareAccessHint").hidden], [true, true], "the choice needs no reason");
+  assert.equal($("awayShareAccessNote").hidden, true);
+  assert.match($("webShareAccessHint").textContent, /need Tailscale connected/);
   assert.equal($("webSharePublicUrl").textContent, "watch.example.com");
   assert.equal($("webShareConnectFallback").hidden, true);
   await $("webSharePublicCopyBtn").click();
@@ -1153,6 +1154,7 @@ test("the domain shows the gateway's own address and who can open it changes wit
   assert.deepEqual(modes, ["public"]);
   assert.equal($("webShareAccessPublic").attributes["aria-pressed"], "true");
   assert.equal($("awayShareDesc").textContent, "Your domain · Public");
+  assert.match($("webShareAccessHint").textContent, /forward port 443/, "the router step shows where Public is chosen");
   assert.match(env.toasts.at(-1), /couple of minutes/);
   await $("webShareAccessTailscale").click();
   assert.deepEqual(modes, ["public", "tailscale"]);
@@ -1177,7 +1179,7 @@ test("Advanced says whether a missing gateway is normal, and how to fix one that
   await env.settle();
   assert.deepEqual([$("webShareGatewayStatusPill").textContent, $("webShareGatewayStatusPill").dataset.state], ["No domain on this computer", "off"]);
   assert.match($("webShareGatewayHelp").textContent, /^Nothing is wrong/);
-  assert.match($("awayShareAccessNote").textContent, /Public needs your own domain/);
+  assert.deepEqual([$("awayShareAccessNote").hidden, $("domainSetupOffer").hidden], [true, false]);
   assert.deepEqual([$("webShareSessionsGrid").hidden, $("webSharePasswordBlock").hidden], [true, true], "nothing that can't be used");
 
   const show = async (next) => {
@@ -1226,8 +1228,13 @@ test("a Mac sets up, repairs and removes its domain from the Sharing page", asyn
   const refresh = async () => { env.page.hide(); env.page.show(); await env.settle(); await env.settle(); };
   await refresh();
   assert.deepEqual([$("domainSetupOffer").hidden, $("awayShareAccessNote").hidden, $("domainManageBlock").hidden], [false, true, true]);
+  const pages = () => [$("sharingMain").hidden, $("domainPage").hidden];
   await $("domainSetupOpenBtn").click();
-  assert.deepEqual([$("domainSetupOffer").hidden, $("domainSetupForm").hidden], [true, false]);
+  assert.deepEqual(pages(), [true, false]);
+  assert.deepEqual(["domainNeeds", "domainSetupForm", "domainSetupAccess", "domainGuideBlock"].map((id) => $(id).hidden), [false, false, false, true]);
+  assert.equal(env.page.back(), true, "Back leaves this page first");
+  assert.deepEqual([...pages(), env.page.back()], [false, true, false]);
+  await $("domainSetupOpenBtn").click();
 
   const fill = (password) => {
     $("domainSetupAddress").value = " watch.example.com ";
@@ -1243,10 +1250,14 @@ test("a Mac sets up, repairs and removes its domain from the Sharing page", asyn
   await $("domainSetupForm").submit();
   assert.deepEqual([$("domainSetupError").textContent, $("domainSetupForm").hidden], [answer.message, false], "what was typed stays");
   answer = null;
+  $("domainSetupPublic").checked = true;
   const working = $("domainSetupForm").submit();
   assert.deepEqual([$("domainSetupForm").hidden, $("domainSetupStep").hidden], [true, false]);
+  assert.deepEqual([$("domainSetupOfferText").textContent, $("domainSetupOpenBtn").textContent], ["Checking your domain…", "Show"], "the Sharing page follows along");
   await working;
-  assert.deepEqual(asked.at(-1), { domain: "watch.example.com", token: "token", password: "fake Test passw0rd" });
+  assert.deepEqual(asked.at(-1), { domain: "watch.example.com", token: "token", password: "fake Test passw0rd", accessMode: "public" });
+  assert.deepEqual(pages(), [false, true], "back to where it is turned on");
+  assert.equal($("domainSetupOpenBtn").textContent, "Manage your domain");
   assert.deepEqual([$("domainSetupToken").value, $("domainSetupPassword").value], ["", ""]);
   assert.deepEqual([$("domainSetupForm").hidden, $("domainSetupStep").hidden, $("domainManageBlock").hidden], [true, true, false]);
   assert.equal($("awayShareDesc").textContent, "Your domain · Tailscale only");
@@ -1254,12 +1265,18 @@ test("a Mac sets up, repairs and removes its domain from the Sharing page", asyn
   gateway = { ...ready, reachable: false, error: "gateway_unreachable", message: "Not reachable." };
   setup = { ...setup, outdated: true };
   await refresh();
-  assert.equal($("webShareGatewayHelp").textContent, "Your web address isn't working. Press Update.");
-  assert.deepEqual([$("domainRepairBtn").textContent, $("domainManageStatus").textContent], ["Update", "An update is ready"]);
+  assert.equal($("webShareGatewayHelp").textContent, "Your web address isn't working. Open Manage your domain under Away from home and press Update.");
+  await $("domainSetupOpenBtn").click();
+  assert.deepEqual([$("domainRepairBtn").textContent, $("domainManageStatus").textContent], ["Update", "Your web address isn't working. Press Update."]);
+  assert.deepEqual([$("domainNeeds").hidden, $("domainSetupForm").hidden], [true, true]);
   setup = { ...setup, outdated: false };
   await $("domainRepairBtn").click();
   assert.deepEqual(asked.at(-1), {}, "asks for nothing again");
   assert.equal($("domainRepairBtn").textContent, "Repair");
+  answer = { ok: false, needsDetails: true, message: "Enter your web address and Cloudflare token." };
+  await $("domainRepairBtn").click();
+  assert.deepEqual([$("domainSetupForm").hidden, $("domainSetupAccess").hidden, $("domainSetupSubmitBtn").textContent], [false, true, "Repair"]);
+  answer = null;
   await $("domainLoginToggleBtn").click();
   assert.equal($("domainLoginToggleBtn").attributes["aria-checked"], "true");
 
@@ -1267,14 +1284,19 @@ test("a Mac sets up, repairs and removes its domain from the Sharing page", asyn
   assert.deepEqual([$("domainRemoveBtn").textContent, setup.installed], ["Remove for good?", true], "asks first");
   await $("domainRemoveBtn").click();
   assert.deepEqual([$("domainManageBlock").hidden, $("awayShareDesc").textContent, $("domainSetupOffer").hidden], [true, "Tailscale", false]);
+  assert.deepEqual(pages(), [false, true]);
 
-  // Without the lab, and on computers that can't do it, nothing about it shows.
-  for (const other of [sharingPage(lumex, false), sharingPage({ ...lumex, getDomainSetup: async () => ({ supported: false, installed: false, outdated: false, startsAtLogin: false }) })]) {
+  // Without the lab nothing about it shows. Computers that can't do it from here get the guide.
+  const unsupported = { ...lumex, getDomainSetup: async () => ({ supported: false, installed: false, outdated: false, startsAtLogin: false }) };
+  for (const [other, offered] of [[sharingPage(lumex, false), false], [sharingPage(unsupported), true]]) {
     await other.settle();
     other.page.show();
     await other.settle();
     await other.settle();
-    assert.deepEqual([other.$("domainSetupOffer").hidden, other.$("domainManageBlock").hidden], [true, true]);
+    assert.deepEqual([other.$("domainSetupOffer").hidden, other.$("domainManageBlock").hidden], [!offered, true]);
+    if (!offered) continue;
+    await other.$("domainSetupOpenBtn").click();
+    assert.deepEqual(["domainPage", "domainGuideBlock", "domainSetupForm"].map((id) => other.$(id).hidden), [false, false, true]);
   }
 });
 

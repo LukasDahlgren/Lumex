@@ -258,7 +258,7 @@ test("transfers.js renders remote device badges and hides pause/stop buttons for
     humanSize: (n) => `${n} B`,
     parseTitle: (name) => ({ title: String(name || "").replace(/\.[^.]+$/, ""), year: "" }),
     safeImageUrl: () => "",
-    summarizeUrl: () => null,
+    summarizeUrl: (url) => ({ label: String(url || "") }),
     showToast() {},
     loadLibrary: async () => {},
     openMoviePage() {},
@@ -300,4 +300,81 @@ test("transfers.js renders remote device badges and hides pause/stop buttons for
   const row = api.renderSidebarJobRow(list[0]);
   assert.ok(row.includes("Mac Studio"));
   assert.ok(row.includes("50%"));
+});
+
+test("transfers.js shows Fetching name until a URL job has a filename", () => {
+  const source = fs.readFileSync(path.resolve(__dirname, "../src/renderer/app/transfers.js"), "utf8");
+  const noopEl = () => ({
+    addEventListener() {},
+    classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+    setAttribute() {},
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    style: {},
+    dataset: {},
+    children: [],
+  });
+  const elements = new Map();
+  const $ = (id) => {
+    if (!elements.has(id)) elements.set(id, noopEl());
+    return elements.get(id);
+  };
+  const sandbox = {
+    window: {},
+    document: { visibilityState: "visible" },
+    setTimeout,
+    clearTimeout,
+    Date,
+    Number,
+    Math,
+    Set,
+    Map,
+    Array,
+    Object,
+    String,
+    Boolean,
+    JSON,
+  };
+  vm.runInNewContext(source, sandbox);
+  const api = sandbox.window.LumexTransfers.init({
+    $,
+    lumex: {},
+    ICONS: { film: "<svg/>" },
+    SIDEBAR_JOB_ICONS: {
+      cli: "<i/>", clean: "<i/>", upload: "<i/>", download: "<i/>",
+      pause: "<i/>", resume: "<i/>", stop: "<i/>", remove: "<i/>", play: "<i/>", up: "<i/>", down: "<i/>", retry: "<i/>",
+    },
+    allMovies: [],
+    basenameFromPath: (p) => String(p || "").split(/[\\/]/).pop() || "",
+    escapeHtml: (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])),
+    formatSpeed: (n) => `${n} B/s`,
+    formatTimeShort: (s) => `${s}s`,
+    humanSize: (n) => `${n} B`,
+    parseTitle: (name) => ({ title: String(name || "").replace(/\.[^.]+$/, ""), year: "" }),
+    safeImageUrl: () => "",
+    summarizeUrl: (url) => ({ label: String(url || "") }),
+    showToast() {},
+    loadLibrary: async () => {},
+    openMoviePage() {},
+    playMovie() {},
+    refreshCloudState: async () => {},
+    renderMoviePage() {},
+  });
+
+  const pending = {
+    id: "url1",
+    url: "https://cdn.example.com/download?token=secret",
+    filename: "",
+    kind: "copyurl",
+    status: "running",
+    log: "Connecting...",
+  };
+  const named = { ...pending, filename: "Arrival (2016).mkv" };
+  const failed = { ...pending, status: "error" };
+
+  assert.equal(api.buildSidebarJobs([pending])[0].title, "Fetching name…");
+  assert.equal(api.buildSidebarJobs([named])[0].title, "Arrival (2016)");
+  assert.notEqual(api.buildSidebarJobs([failed])[0].title, "Fetching name…");
+  assert.match(api.buildSidebarJobs([failed])[0].title, /cdn\.example/);
+  assert.match(api.renderSidebarJobCard(api.buildSidebarJobs([pending])[0]).head, /sidebar-job-marquee-text">Fetching name…</);
 });

@@ -1292,7 +1292,7 @@ function navigateBack(source = "ui") {
   if (lastBack.source !== source && now - lastBack.at < 150) return;
   if (moviePage) moviePageBack();
   else if (storage.page) storageNavigateBack();
-  else if (panePage) closePanePage();
+  else if (panePage) { if (!panePageCtl(panePage.name)?.back?.()) closePanePage(); }
   else if ($("searchInput").value) leaveSearch();
   else navigateViewBack();
   // Stamp after the step: returning to a page counts as forward navigation and would clear it.
@@ -3016,7 +3016,7 @@ document.addEventListener("keydown", (e) => {
     } else if (storage.page) {
       storageNavigateBack();
     } else if (panePage) {
-      closePanePage();
+      if (!panePageCtl(panePage.name)?.back?.()) closePanePage();
     } else if ($("searchInput").value) {
       // Like Back: a search started from a movie page (a cast name, say) returns to that page.
       leaveSearch();

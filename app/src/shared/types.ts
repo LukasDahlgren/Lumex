@@ -1336,6 +1336,8 @@ export interface DomainSetupInput {
   token?: string;
   /** Viewer password. Left out to keep the current one. */
   password?: string;
+  /** Who can open it. Left out to keep the current choice; a new domain starts with Tailscale only. */
+  accessMode?: BrowserAccessMode;
 }
 
 export interface DomainSetupResult {

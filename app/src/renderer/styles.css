@@ -7770,11 +7770,20 @@ body.keyboard-nav .sharing-switch:focus-visible { filter: brightness(1.25); }
 .sharing-way-body p > .sharing-text-btn { margin-left: 6px; }
 .sharing-way-body p > .sharing-text-btn:first-child { margin-left: 0; }
 .sharing-way-body strong { color: var(--text); font-weight: 600; }
-.domain-setup { display: flex; flex-direction: column; gap: 8px; max-width: 360px; }
-.domain-setup[hidden] { display: none; }
-.domain-setup .web-share-password-input { flex: none; }
-.domain-setup-hint { margin-bottom: 4px; }
-.domain-setup-hint > .sharing-info { margin-left: 4px; }
+/* Your own domain: numbered steps, with what each one needs in plain sight. */
+.domain-back { margin-bottom: 10px; }
+.domain-needs { font-size: 12px; color: var(--text-2); }
+.domain-needs strong { font-size: 13px; font-weight: 600; color: var(--text); }
+.domain-needs ul { margin: 0; padding-left: 18px; }
+.domain-setup { display: flex; flex-direction: column; gap: 14px; }
+.domain-steps { margin: 0; padding: 0; list-style: none; counter-reset: step; }
+.domain-steps > li { position: relative; gap: 8px; padding: 14px 14px 16px 42px; counter-increment: step; font-size: 12px; color: var(--muted); }
+.domain-steps > li::before { content: counter(step); position: absolute; top: 14px; left: 18px; font: 12px/18px var(--font-mono); }
+.domain-steps > li > :is(label, strong):first-child { font-size: 13px; font-weight: 600; line-height: 18px; color: var(--text); }
+.domain-steps p { margin: 0; }
+.domain-steps p strong { color: var(--text); font-weight: 600; }
+.domain-steps .web-share-password-input { flex: none; width: 100%; max-width: 360px; }
+.domain-submit { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; font-size: 12px; color: var(--muted); }
 .sharing-tv-quality { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
 .sharing-tv-quality p { color: var(--text-2); }
 .sharing-tv-quality .folder-hint { color: var(--muted); }
@@ -7810,7 +7819,7 @@ body.keyboard-nav .sharing-text-btn:focus-visible { color: var(--text); text-dec
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 3px;
-  width: min(100% - 28px, 300px);
+  width: min(100%, 300px);
   padding: 3px;
   border: 1px solid var(--border);
   border-radius: 999px;
@@ -7870,8 +7879,6 @@ body.keyboard-nav .sharing-info button:focus-visible { color: var(--text); }
 }
 .sharing-info:hover .sharing-info-text,
 .sharing-info:focus-within .sharing-info-text { display: grid; gap: 6px; }
-/* The pill reaches the right edge in a narrow window, so its text opens to the left. */
-.sharing-info #webShareAccessInfo { right: -12px; left: auto; }
 /* Keeps it open on the way from the icon to the text. */
 .sharing-info-text::before { content: ""; position: absolute; inset: -8px 0 auto; height: 8px; }
 .sharing-info-text span { font-size: inherit; color: inherit; }
