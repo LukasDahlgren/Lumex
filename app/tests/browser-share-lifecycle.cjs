@@ -205,6 +205,7 @@ test("registerSharingIpcHandlers returns controller that notifies browser share 
       choosePlaybackStart: async () => 0,
     },
     {
+      isDomainSetUp: () => true,
       isViewerEnabled: () => viewerEnabled,
       setViewerEnabled: async (next) => { viewerEnabled = next; },
       onBrowserShareChanged: (enabled) => notifications.push(enabled),
