@@ -1,5 +1,5 @@
 /**
- * Points Browser access's web address where the access mode needs it: this computer's Tailscale address, or
+ * Points browser streaming's web address where the access mode needs it: this computer's Tailscale address, or
  * the home's public one. The gateway decides who gets in; this only makes the address reachable.
  * Runs only when web-share-settings.json names a Cloudflare API token file. The one existing A record is
  * updated, never created or deleted.

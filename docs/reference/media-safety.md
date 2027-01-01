@@ -106,7 +106,7 @@ Lumex cannot sandbox the viewer's browser; it controls what the browser receives
 - **Page policy**: the CSP allows no inline or third-party script and no workers, and requires Trusted Types, with one policy that can load only the vendored `hls.js`. `Permissions-Policy` turns off device access and screen capture.
 - **What remains**: compressed video is copied unchanged, so a crafted bitstream still reaches the browser's decoder. The browser's own sandbox and its updates are the protection there.
 
-## Hardened TV Sharing (DLNA)
+## Hardened TVs (DLNA)
 
 - TV Sharing runs `rclone serve dlna` bound strictly to loopback (`127.0.0.1`) behind a hardened Node HTTP reverse proxy and SSDP responder.
 - **Default-deny LAN approval**: Unknown RFC 1918 LAN clients receive `403 Forbidden` until approved in Lumex (`allow-once`, `remember`, or `block`). Non-private IPs are rejected. Approvals and blocks record the client's MAC from the host's ARP cache (`ARP.EXE -a` on Windows, `/usr/sbin/arp -n` on macOS, absolute paths, no shell) alongside the IP. An approved IP seen with a different MAC is asked again, a blocked MAC stays blocked on any IP, and approvals saved before MAC binding learn the MAC on the next connect. When the MAC is unknown (no ARP entry, routed client), the IP alone decides. MACs can be spoofed on the LAN, so this raises the bar for IP takeover rather than authenticating the device.

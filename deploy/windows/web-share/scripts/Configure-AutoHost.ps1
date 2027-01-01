@@ -5,7 +5,7 @@
       1. Sets LumexWebShareCaddy and LumexWebShareGateway services to Automatic startup.
       2. Registers an AtLogOn Scheduled Task for the desktop owner that immediately locks the
          workstation (optional, enabled by default) and starts Lumex.exe --browser-share --show-window
-         (or headless in the tray with -ShowWindow $false) with Browser access enabled.
+         (or headless in the tray with -ShowWindow $false) with browser streaming on.
       3. Reports current service startup types, Scheduled Task state, Windows sleep timeouts,
          and AutoAdminLogon status.
 
@@ -208,7 +208,7 @@ switch ($Action) {
             -MultipleInstances IgnoreNew `
             -StartWhenAvailable
 
-        $windowDesc = if ($ShowWindow) { 'opens Lumex with Browser access enabled' } else { 'starts Lumex silently in the tray with Browser access enabled' }
+        $windowDesc = if ($ShowWindow) { 'opens Lumex with browser streaming on' } else { 'starts Lumex silently in the tray with browser streaming on' }
         $desc = if ($LockOnLogon) {
             "Locks the desktop on logon and $windowDesc."
         } else {

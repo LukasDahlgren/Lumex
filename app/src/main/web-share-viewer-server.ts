@@ -28,7 +28,7 @@ const isProgressStatus = (status: unknown): status is ViewerProgressStatus =>
 export interface ViewerOptions extends WebShareViewerServiceOptions {
   pagesDir: string;
   limiters: PlaybackLimiters;
-  /** Browser playbacks at once, and the conversion slots shared with TV sharing. */
+  /** Browser playbacks at once, and the conversion slots shared with DLNA. */
   maxStreams?: number;
   conversions?: ConversionSlots;
   cancelClient(id: string): void;
@@ -441,7 +441,7 @@ export function createViewer(opts: ViewerOptions) {
 
   return {
     async openChannel({ key, port = 47102 }: { key: string; port?: number }): Promise<ViewerChannel> {
-      if (!/^[!-~]{32,}$/.test(key)) throw new Error("Missing Web Share service key");
+      if (!/^[!-~]{32,}$/.test(key)) throw new Error("Missing login gateway service key");
       const channel: ChannelState = { key, closed: false, cutoff: 0, active: new Map() };
       const server = http.createServer({ maxHeaderSize: 16384, requestTimeout: 15000 }, (req, res) => {
         void handle(req, res, channel).catch(err => {

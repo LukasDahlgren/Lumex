@@ -360,7 +360,7 @@ export type LibrarySource = "drive" | "local" | "remote";
  * - "connected": the last request reached the host and was authorized
  * - "reconnecting": the connection dropped; Lumex is retrying on its own
  * - "unreachable": still retrying in the background, but the host has not answered for a while
- * - "host-off": the host answers, but Lumex or Browser Access is not running there (also retried)
+ * - "host-off": the host answers, but Lumex or browser streaming is not running there (also retried)
  * - "signed-out": the host no longer accepts this device; a password is needed
  */
 export type RemoteHostStatus = "off" | "connecting" | "connected" | "reconnecting" | "unreachable" | "host-off" | "signed-out";
@@ -1308,7 +1308,7 @@ export interface HomeShareState {
   };
 }
 
-/** Who can reach Browser access: only devices on the owner's Tailscale network, or anyone with the password. */
+/** Who can reach browser streaming: only devices on the owner's Tailscale network, or anyone with the password. */
 export type BrowserAccessMode = "tailscale" | "public";
 
 export interface WebShareManagementState {

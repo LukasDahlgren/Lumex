@@ -370,7 +370,7 @@ export function startDlnaServer(
       publishState({
         status: "stopped",
         name,
-        error: "Invalid movie path selected for single-movie TV Sharing.",
+        error: "Invalid path for the movie to share to TVs.",
         stopReason: "error",
       }, onState);
       return;
@@ -398,7 +398,7 @@ export function startDlnaServer(
         status: "stopped",
         name,
         mode,
-        error: "No movies are picked for TV Sharing yet. Right-click a movie or pick movies in Settings.",
+        error: "No movies are picked for TVs yet. Right-click a movie or pick movies in Settings.",
         stopReason: "error",
       }, onState);
       return;
@@ -421,7 +421,7 @@ export function startDlnaServer(
         error: mode === "single-movie"
           ? "This movie must be cleaned before sharing it with 'Cleaned movies only' enabled."
           : mode === "selected"
-            ? "None of the movies picked for TV Sharing are marked as cleaned."
+            ? "None of the movies picked for TVs are marked as cleaned."
             : "No movies are marked as cleaned yet. Clean a movie first or disable 'Cleaned movies only'.",
         stopReason: "error",
       }, onState);
@@ -441,7 +441,7 @@ export function startDlnaServer(
       status: "stopped",
       name,
       mode,
-      error: "rclone was not found. Install rclone to start TV Sharing.",
+      error: "rclone was not found. Install rclone to turn on TVs (DLNA).",
       stopReason: "error",
     }, onState);
     return;
@@ -453,7 +453,7 @@ export function startDlnaServer(
       status: "stopped",
       name,
       mode,
-      error: "No private LAN network interface found for TV Sharing.",
+      error: "No private LAN network interface found for TVs (DLNA).",
       stopReason: "error",
     }, onState);
     return;
@@ -488,14 +488,14 @@ export function startDlnaServer(
   void (async () => {
     try {
       const internalPort = await findFreePort();
-      // Loopback rc with per-process credentials so the 24h Drive meter counts TV Sharing reads.
+      // Loopback rc with per-process credentials so the 24h Drive meter counts DLNA reads.
       const rcAddr = `127.0.0.1:${await findFreePort()}`;
       if (generation !== startGeneration || state.status !== "starting") return;
       if (filesFromList) {
         filesFromTempPath = writeFilesFromTemp(filesFromList);
       }
 
-      // TV Sharing streams from memory only. Remove the disk cache older builds left behind.
+      // DLNA streams from memory only. Remove the disk cache older builds left behind.
       fs.rm(getDlnaCacheDir(), { recursive: true, force: true, maxRetries: 2 }, () => {});
 
       const ssdpInterface = selectLoopbackInterfaceName();
@@ -518,7 +518,7 @@ export function startDlnaServer(
       let rcloneError = "";
       const startup = setTimeout(() => {
         if (state.status !== "starting") return;
-        rcloneError ||= "TV Sharing did not start within 15 seconds.";
+        rcloneError ||= "TVs (DLNA) did not start within 15 seconds.";
         child.kill();
       }, 15_000);
 
@@ -671,7 +671,7 @@ export function startDlnaServer(
         const failure =
           reason === "user" || reason === "idle" || reason === "network-changed"
             ? undefined
-            : rcloneError || `TV Sharing stopped unexpectedly (code ${code ?? "unknown"}).`;
+            : rcloneError || `TVs (DLNA) stopped unexpectedly (code ${code ?? "unknown"}).`;
         publishState({
           status: "stopped",
           error: failure,
@@ -687,7 +687,7 @@ export function startDlnaServer(
       sessionAllowedIps.clear();
       publishState({
         status: "stopped",
-        error: (err as Error).message || "Failed to start TV Sharing.",
+        error: (err as Error).message || "Failed to start TVs (DLNA).",
         targetIp: undefined,
         stopReason: "error",
       }, onState);

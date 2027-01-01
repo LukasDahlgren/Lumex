@@ -890,7 +890,7 @@ test("live offline loopback stack enforces TLS SNI, header stripping, X-Lumex-Ed
   });
   assert.equal(offlinePage.status, 503);
   assert.match(offlinePage.headers["content-type"], /^text\/html/);
-  assert.match(offlinePage.text, /Browser access is unavailable/);
+  assert.match(offlinePage.text, /Browser streaming is unavailable/);
   backend.setOffline(false);
 
   // 11b. Logout clears session cookie and invalidates session; the management port's revoke-all ends new sessions.
@@ -946,7 +946,7 @@ test("live offline loopback stack enforces TLS SNI, header stripping, X-Lumex-Ed
     assert.equal(page.status, 503);
     assert.match(page.headers["content-type"], /^text\/html/);
     assert.equal(page.headers["cache-control"], "no-store");
-    assert.match(page.text, /Browser access is unavailable/);
+    assert.match(page.text, /Browser streaming is unavailable/);
     assert.doesNotMatch(page.text, /<form/);
   }
 

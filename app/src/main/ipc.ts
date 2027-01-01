@@ -38,7 +38,7 @@ let sharingPowerSaveBlockerId: number | null = null;
 
 /**
  * Keep the host awake (macOS `PreventUserIdleSystemSleep` / Windows `ES_SYSTEM_REQUIRED`)
- * while either browser access or TV Sharing (DLNA) is active, letting the display sleep normally.
+ * while either browser streaming or TVs (DLNA) is active, letting the display sleep normally.
  */
 export function syncSharingPowerSaveBlocker(active?: boolean): void {
   const shouldHold = active ?? (

@@ -73,7 +73,7 @@ export function episodeForPath(relPath: string, localPath?: string): EpisodeInfo
   return info && withKnownTitle(info);
 }
 
-/** "Show – S01E02 – Episode Title", used for player windows, history and TV sharing. */
+/** "Show – S01E02 – Episode Title", used for player windows, history and DLNA. */
 export function episodeDisplayTitle(info: EpisodeInfo): string {
   return [info.show, formatEpisodeCode(info), info.episodeTitle].filter(Boolean).join(" – ");
 }

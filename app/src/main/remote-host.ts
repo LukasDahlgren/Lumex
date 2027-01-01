@@ -279,7 +279,7 @@ function defaultDeviceName(): string {
   try { return os.hostname().split(".", 1)[0]; } catch { return ""; }
 }
 
-/** The gateway's own "Browser Access is off" answer, as opposed to a 503 from a proxy in front of it. */
+/** The gateway's own "browser streaming is off" answer, as opposed to a 503 from a proxy in front of it. */
 function isLumexUnavailable(res: UpstreamResponse): boolean {
   return res.status === 503 && jsonErrorCode(res) === "unavailable";
 }
@@ -790,7 +790,7 @@ export class RemoteHostManager {
   private problemText(outcome?: HostOutcome): string {
     if (this.isCookieLocked()) return `Lumex can't read the saved sign-in for ${this.hostLabel} on this computer. Sign in again.`;
     if (outcome === "signed-out" || this.needsAuth) return `Sign in again to ${this.hostLabel} in Settings > Remote host.`;
-    if ((outcome ?? this.link) === "host-off") return `Lumex isn't running on ${this.hostLabel}, or Browser Access is off.`;
+    if ((outcome ?? this.link) === "host-off") return `Lumex isn't running on ${this.hostLabel}, or browser streaming is off.`;
     return `Can't reach ${this.hostLabel}. Lumex keeps trying.`;
   }
 
@@ -919,7 +919,7 @@ export class RemoteHostManager {
       const session = await this.ensureSession();
       if (session !== "ok") return session;
       try {
-        // The gateway answers /api/session by itself. It answers /login with 503 when Browser Access is off,
+        // The gateway answers /api/session by itself. It answers /login with 503 when browser streaming is off,
         // and unlike /api/library neither request counts as activity.
         const res = await this.requestBuffered("GET", "/login", {
           headers: { Accept: "text/html" },
@@ -1329,7 +1329,7 @@ export class RemoteHostManager {
       return { ok: false, state: this.getState(), error: normalized.error };
     }
     if (typeof password !== "string" || !password || password.length > 1024) {
-      return { ok: false, state: this.getState(), error: "Enter the host's Browser Access password." };
+      return { ok: false, state: this.getState(), error: "Enter the host's viewer password." };
     }
 
     const { origin, hostLabel } = normalized;
@@ -1346,7 +1346,7 @@ export class RemoteHostManager {
           ok: false,
           state: this.getState(),
           error: pageRes.status === 503
-            ? "The host is reachable, but Browser Access is currently turned off."
+            ? "The host is reachable, but browser streaming is currently turned off."
             : `Host login page returned HTTP ${pageRes.status}.`,
         };
       }
@@ -1358,7 +1358,7 @@ export class RemoteHostManager {
       }
       preloginCsrf = extractLoginCsrfToken(pageRes.body.toString("utf8")) || "";
       if (!preloginCookie || !preloginCsrf) {
-        return { ok: false, state: this.getState(), error: "That address did not return a Lumex Web Share login page." };
+        return { ok: false, state: this.getState(), error: "That address did not return a Lumex login page." };
       }
     } catch (err) {
       return {
@@ -1408,7 +1408,7 @@ export class RemoteHostManager {
           ok: false,
           state: this.getState(),
           error: code === "unavailable"
-            ? "Browser Access is currently turned off on the host."
+            ? "Browser streaming is currently turned off on the host."
             : `Sign-in failed (HTTP ${loginRes.status}).`,
         };
       }

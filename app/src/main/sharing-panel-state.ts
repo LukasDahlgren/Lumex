@@ -21,7 +21,7 @@ export interface SharingPanelInput {
   busy: ReadonlySet<SharingPanelSwitch>;
   movie: (relPath: string) => PanelMovie | null;
   limit: SharingLimit;
-  /** Who can reach browser access on this computer ("tailscale" or "public"), when known. */
+  /** Who can reach browser streaming on this computer ("tailscale" or "public"), when known. */
   accessMode?: BrowserAccessMode;
   /** What this computer is reading from the cloud drive right now. */
   driveBitsPerSecond: number;
@@ -154,7 +154,7 @@ function httpsUrl(raw: unknown): string | undefined {
   }
 }
 
-/** The same values the TV Sharing settings accept. */
+/** The same values the TVs (DLNA) settings accept. */
 export function parseSharingLimit(raw: unknown): SharingLimit | null {
   const { maxBitrateMbps: mbps, maxResolution } = record(raw);
   if (typeof mbps !== "number" || !Number.isInteger(mbps) || (mbps !== 0 && (mbps < 8 || mbps > 200))) return null;

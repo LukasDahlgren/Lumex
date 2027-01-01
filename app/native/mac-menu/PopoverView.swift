@@ -450,7 +450,7 @@ struct SharingPopoverView: View {
         return VStack(alignment: .leading, spacing: 2) {
             Separator()
                 .padding(.bottom, 4)
-            switchRow(.browser, title: "Browser access", hint: hint)
+            switchRow(.browser, title: "Browser streaming", hint: hint)
             if let mode {
                 accessModeControl(mode: mode)
             }
@@ -468,7 +468,7 @@ struct SharingPopoverView: View {
         .padding(.bottom, 4)
     }
 
-    /// What is active inside the folded TV section.
+    /// What is active inside the folded TVs section.
     private var tvSummary: String {
         var parts = [store.isSwitchOn(.dlna) ? "DLNA on" : "Off"]
         if let limit = store.effectiveLimit {
@@ -482,7 +482,7 @@ struct SharingPopoverView: View {
     private var tvSection: some View {
         VStack(alignment: .leading, spacing: 0) {
             Separator()
-            DisclosureRow(title: "TV", summary: tvSummary, expanded: store.tvSettingsExpanded) {
+            DisclosureRow(title: "TVs", summary: tvSummary, expanded: store.tvSettingsExpanded) {
                 withAnimation(.tabSwitch(reduceMotion: reduceMotion)) {
                     store.tvSettingsExpanded.toggle()
                 }
@@ -490,7 +490,7 @@ struct SharingPopoverView: View {
 
             if store.tvSettingsExpanded {
                 VStack(alignment: .leading, spacing: 2) {
-                    switchRow(.dlna, title: "TV (DLNA)", hint: "For your TV's media player")
+                    switchRow(.dlna, title: "TVs (DLNA)", hint: "For your TV's media player")
 
                     if store.isSwitchOn(.dlna), let limit = store.effectiveLimit {
                         limitControls(limit: limit, local: isLocal)

@@ -43,9 +43,9 @@ export interface HostSharing {
   /** Absent when the host runs an older Lumex, like the fields below. */
   limit?: SharingLimit;
   health?: { driveBitsPerSecond: number; conversions: number; maxConversions: number };
-  /** Who can reach browser access ("tailscale" or "public"), when the host's gateway reports it. */
+  /** Who can reach browser streaming ("tailscale" or "public"), when the host's gateway reports it. */
   accessMode?: BrowserAccessMode;
-  /** The https address of browser access, while it is on. */
+  /** The https address of browser streaming, while it is on. */
   publicUrl?: string;
   /** Network hardware addresses, so another computer at home can wake this one. */
   macs?: string[];

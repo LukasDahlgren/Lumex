@@ -81,7 +81,7 @@ export function isDevPlayback(): boolean {
   return process.argv.includes("--dev-playback");
 }
 
-/** rclone VFS flags for streaming. Playback and TV Sharing buffer in memory only; no disk cache. */
+/** rclone VFS flags for streaming. Playback and DLNA buffer in memory only; no disk cache. */
 export function buildVfsPlaybackArgs(): string[] {
   return [
     "--buffer-size", "16M",

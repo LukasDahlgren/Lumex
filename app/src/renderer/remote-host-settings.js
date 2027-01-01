@@ -1,5 +1,5 @@
 /**
- * Settings -> Remote host: connect this desktop app to another machine's HTTPS Web Share Gateway
+ * Settings -> Remote host: connect this desktop app to another machine's HTTPS login gateway
  * so every movie on that host (Drive + host-local files) appears and streams natively here.
  */
 (() => {
@@ -187,7 +187,7 @@ function initRemoteHostSettings(host) {
     const title = view?.settings.title || "Not connected";
     const meta = view?.settings.meta || (state?.savedHosts?.length
       ? "Connect to a saved host, or sign in to another computer below."
-      : "Connect to another computer running Lumex Browser Access over HTTPS.");
+      : "Connect to another computer with Lumex browser streaming over HTTPS.");
     if (statusTitle && statusTitle.textContent !== title) statusTitle.textContent = title;
     if (statusMeta && statusMeta.textContent !== meta) statusMeta.textContent = meta;
     if (statusActions) statusActions.hidden = !view;
@@ -239,7 +239,7 @@ function initRemoteHostSettings(host) {
       return;
     }
     if (!password) {
-      setError("Enter the host's Browser Access password.");
+      setError("Enter the host's viewer password.");
       passwordInput?.focus();
       return;
     }

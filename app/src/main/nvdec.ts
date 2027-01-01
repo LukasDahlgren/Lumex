@@ -4,7 +4,7 @@ import { canDecodeDownloadInHardware } from "./download-quality";
 import { launchNvdecTool, launchRemuxTool, REMUX_ALLOCATION_ARGS } from "./remux-input";
 
 /**
- * NVDEC hardware decoding for live transcodes (TV Sharing, Web Sharing HLS) that encode with
+ * NVDEC hardware decoding for live transcodes (DLNA, Web Sharing HLS) that encode with
  * `hevc_nvenc`.
  *
  * Sandbox: the strict capability-free `--remux` worker cannot load nvcuda.dll, so NVDEC decodes in

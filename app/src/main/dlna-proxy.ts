@@ -135,9 +135,9 @@ export interface DlnaProxyOptions {
   ffprobeBin?: string | null;
   resolveMediaDisplay?: (relPath: string) => DlnaMediaDisplay | null;
   resolveMediaStartSeconds?: (relPath: string) => number;
-  /** TV Sharing setting (on by default): transcode just to burn in a PGS/VobSub/DVB subtitle. */
+  /** TVs (DLNA) setting (on by default): transcode just to burn in a PGS/VobSub/DVB subtitle. */
   shouldBurnImageSubtitles?: () => boolean;
-  /** Video conversions at once. Default: the limit shared with browser sharing. */
+  /** Video conversions at once. Default: the limit shared with browser streaming. */
   conversions?: ConversionSlots;
 }
 
@@ -1348,7 +1348,7 @@ export class DlnaProxy {
         res.destroy();
       } else {
         res.writeHead(502, { "Content-Type": "text/plain" });
-        res.end("TV Sharing media conversion failed");
+        res.end("DLNA media conversion failed");
       }
     };
     const proc = (() => {

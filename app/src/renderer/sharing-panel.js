@@ -366,7 +366,7 @@ function healthText({ health, streams }) {
   return `Reading from Drive ${formatRate(health.driveBitsPerSecond)}${conversions}`;
 }
 
-/** What is active inside the folded TV section. */
+/** What is active inside the folded TVs section. */
 function tvSummary(state, shown) {
   const { maxBitrateMbps, maxResolution } = pendingAction("set-limit") ?? state.limit ?? {};
   return [
@@ -376,7 +376,7 @@ function tvSummary(state, shown) {
   ].filter(Boolean).join(" · ");
 }
 
-/** Browser access is always in view. The TV controls fold away at the end of the panel. */
+/** Browser streaming is always in view. The TV controls fold away at the end of the panel. */
 function renderSettings(state) {
   const local = !state.host;
   $("browserSection").hidden = $("settings").hidden = !local && !state.host.online;

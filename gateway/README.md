@@ -168,7 +168,7 @@ This is a separate loopback listener for the desktop app. Caddy must never route
 | `GET /sessions` | Sessions (`sessionId`, `deviceId`, timestamps) and remembered devices (`deviceId`, `kind` of `browser` or `app`, `name`, timestamps; `expiresAtMs` is null for apps). No secrets. |
 | `POST /sessions/revoke {sessionId}` | End the session and its streams. Revoke its remembered device and sibling sessions if present. |
 | `POST /devices/revoke {deviceId}` | Forget a device and end its sessions. |
-| `POST /sessions/end-all` | End every session and its streams but keep remembered devices. Lumex calls it when browser access is disabled or Lumex quits. |
+| `POST /sessions/end-all` | End every session and its streams but keep remembered devices. Lumex calls it when browser streaming is turned off or Lumex quits. |
 | `POST /revoke-all` | Sign out everywhere, forgetting every remembered device. |
 | `POST /access {mode}` | `tailscale` or `public`. Switching to `tailscale` ends every session and its streams but keeps remembered devices. `public` returns 409 `password_required` without a password. |
 | `POST /password {password}` | Apply the policy, hash, replace atomically, then end every session and device. Returns 400 `weak_password` with a reason. |

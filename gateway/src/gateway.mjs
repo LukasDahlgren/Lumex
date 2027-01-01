@@ -645,7 +645,7 @@ export function createGateway({ config, now = () => Date.now(), logger = () => {
       log({ event: "edge_rejected", reason: ctx.why });
       return rejectEdge(res, ctx.status);
     }
-    // Same answer as when Browser access is off: strangers learn nothing, and apps keep their sign-in.
+    // Same answer as when browser streaming is off: strangers learn nothing, and apps keep their sign-in.
     if (!access.allows(ctx.ip)) {
       log({ event: "access_refused" });
       return sendJson(res, 503, { ok: false, error: "unavailable" });
@@ -671,7 +671,7 @@ export function createGateway({ config, now = () => Date.now(), logger = () => {
     if (!cookies) return sendJson(res, 400, { ok: false, error: "bad_request" });
     if (cookies.has(COOKIES.legacy)) res.appendHeader("Set-Cookie", `${COOKIES.legacy}=; Path=/; HttpOnly; SameSite=Strict; Secure; Max-Age=0`);
 
-    // Browser access owns the loopback viewer listener. Check it before issuing
+    // Browser streaming owns the loopback viewer listener. Check it before issuing
     // a login challenge or redirecting a page request to sign in.
     if ((kind === "page" || kind === "login-page") && !(await viewerIsListening())) {
       return sendJson(res, 503, { ok: false, error: "unavailable" });

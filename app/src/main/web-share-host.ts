@@ -1,6 +1,6 @@
 /**
  * Connects the browser viewer server (web-share-viewer-server.ts) to the real library, Drive streams,
- * posters, TV Sharing share restrictions, header safety checks and progress.
+ * posters, TVs (DLNA) share restrictions, header safety checks and progress.
  */
 import crypto from "node:crypto";
 import { createViewer, type ViewerChannel } from "./web-share-viewer-server";
@@ -152,7 +152,7 @@ function parseReleaseYear(raw: string | number | null | undefined): number | und
 }
 
 /**
- * Apply TV Sharing's share restrictions (`selectedOnly` + `selectedPaths`, `cleanedOnly`)
+ * Apply the TVs (DLNA) share restrictions (`selectedOnly` + `selectedPaths`, `cleanedOnly`)
  * so Web Sharing exposes the exact same allowed movie set.
  */
 export function applyShareRestrictions(
@@ -1014,7 +1014,7 @@ function configuredPublicViewerUrl(): string | undefined {
   return domain ? `https://${domain}/` : undefined;
 }
 
-/** Read-only snapshot of live Browser access streams, throughput, and slot usage for the Sharing dashboard. */
+/** Read-only snapshot of live browser streams, throughput, and slot usage for the Sharing dashboard. */
 export function getWebShareViewerActivity(): BrowserViewerActivity {
   const publicUrl = configuredPublicViewerUrl();
   if (!viewer) {
@@ -1101,7 +1101,7 @@ export function setWebShareViewerEnabled(enabled: boolean): Promise<void> {
   }
   return openSlot(domainSlot, async () => {
     const keyFile = viewerKeyFile();
-    if (!keyFile) throw new Error("Configure the local Web Share gateway service key first.");
+    if (!keyFile) throw new Error("Configure the login gateway's service key first.");
     return { key: (await fs.promises.readFile(keyFile, "utf8")).replace(/^\uFEFF/, "").trim() };
   });
 }
@@ -1310,7 +1310,7 @@ function saveTrackMemory(movieId: string, patch: { audio?: TrackChoice; subtitle
 let unsubJobsChanged: (() => void) | null = null;
 const seenJobStatuses = new Map<string, TransferJob["status"]>();
 
-/** True while browser access runs. */
+/** True while browser streaming through the owner's domain runs. */
 function isSharingActive(): boolean {
   return Boolean(viewer);
 }
@@ -1382,7 +1382,7 @@ export function resolveWebShareMovieRelPath(movieId: string): string | undefined
 
 /** Also holds `hostCacheGb` (web-share-host-cache-service.ts). */
 interface WebShareHostSettings {
-  /** Browser access hostname, only for showing its public link. */
+  /** Browser streaming hostname, only for showing its public link. */
   customDomain?: string;
   /** Cloudflare API token file (Zone DNS edit). When set, Lumex moves the web address with the access mode. */
   cloudflareTokenFile?: string;

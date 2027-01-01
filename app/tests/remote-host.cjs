@@ -922,7 +922,7 @@ test("Browser Access off maps to host-off and recovers", async (t) => {
   const { manager, statuses, gw } = await connected(t, { timings: { idleCheckMs: 30 } });
   gw.setOff(true); // only the idle check can notice this
   await until(() => manager.getState().status === "host-off", "host-off");
-  assert.match(manager.getState().error, /Browser Access is off/);
+  assert.match(manager.getState().error, /browser streaming is off/);
   assert.equal(manager.getState().movieCount, 2);
   gw.setOff(false);
   await until(() => manager.getState().status === "connected", "recovery");

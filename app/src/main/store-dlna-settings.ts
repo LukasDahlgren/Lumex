@@ -1,4 +1,4 @@
-// TV Sharing (DLNA) settings: sanitizing, persistence and updates.
+// TVs (DLNA) settings: sanitizing, persistence and updates.
 import * as fs from "fs";
 import { normalizeMac } from "./lan-mac";
 import { isRfc1918Ipv4, parseIpv4Octets } from "./lan-network";

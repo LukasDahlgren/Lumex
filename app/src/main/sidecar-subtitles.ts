@@ -135,7 +135,7 @@ export function findSidecarSubtitles(videoRelPath: string, files: readonly Libra
 }
 
 /**
- * `.srt` sidecars of each movie, for TV Sharing: rclone lists a subtitle next to a movie only when
+ * `.srt` sidecars of each movie, for DLNA: rclone lists a subtitle next to a movie only when
  * it is in `--files-from`, and TVs take SRT (CaptionInfo.sec and DIDL-Lite subtitle resources).
  */
 export function sidecarSrtPaths(moviePaths: readonly string[], files: readonly LibraryFileLike[]): string[] {

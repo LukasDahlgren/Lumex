@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    One-time setup so Browser access can switch between Tailscale only and public.
+    One-time setup so browser streaming can switch between Tailscale only and public.
 
 .DESCRIPTION
     1. Tells Lumex which Cloudflare token to use, so it can move the web address when the mode changes.

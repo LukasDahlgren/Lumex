@@ -29,7 +29,7 @@ test("a connected host shows only the chip", () => {
 test("each lost state has its own banner and action", () => {
   assert.equal(withMovies("reconnecting").banner, "Lost connection to lumex.example.com. Reconnecting…");
   assert.equal(withMovies("unreachable").banner, "Can't reach lumex.example.com. Lumex keeps trying.");
-  assert.equal(withMovies("host-off").banner, "Lumex isn't running on lumex.example.com, or Browser Access is off.");
+  assert.equal(withMovies("host-off").banner, "Lumex isn't running on lumex.example.com, or browser streaming is off.");
   assert.equal(withMovies("signed-out").banner, "lumex.example.com no longer accepts this device. Sign in again.");
   assert.match(withMovies("signed-out", { signInLocked: true }).banner, /can't read the saved sign-in/);
   assert.deepEqual(["reconnecting", "unreachable", "host-off", "signed-out"].map((s) => withMovies(s).action), ["retry", "retry", "retry", "sign-in"]);

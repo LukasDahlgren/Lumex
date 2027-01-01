@@ -82,7 +82,7 @@ function describeRemoteHost(state, { hasMovies = false } = {}) {
       break;
     case "host-off":
       chip = { text: "Host unavailable", tone: "warn" };
-      view.problem = `Lumex isn't running on ${host}, or Browser Access is off.`;
+      view.problem = `Lumex isn't running on ${host}, or browser streaming is off.`;
       settings = { title: `${host} is not sharing`, meta: `${view.problem} Lumex keeps trying.` };
       break;
     case "signed-out":

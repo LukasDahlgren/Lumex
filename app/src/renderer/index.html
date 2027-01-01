@@ -200,13 +200,13 @@
     </div>
   </section>
 
-  <section class="dlna-approval-banner" id="dlnaApprovalBanner" role="region" aria-label="TV Sharing device approval" hidden>
+  <section class="dlna-approval-banner" id="dlnaApprovalBanner" role="region" aria-label="TV approval" hidden>
     <div class="dlna-approval-head">
       <div class="dlna-approval-icon" aria-hidden="true">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="15" rx="2" ry="2"/><polyline points="17 2 12 7 7 2"/></svg>
       </div>
       <div class="dlna-approval-title">
-        <strong>TV Sharing device approval required</strong>
+        <strong>A TV needs your approval</strong>
         <span>Approve a device on your Wi-Fi to let it browse your shared movies.</span>
       </div>
     </div>
@@ -677,7 +677,7 @@
           <button class="settings-nav-item" id="settingsTabLocalAi" type="button" role="tab" aria-selected="false" aria-controls="settingsPaneLocalAi" data-settings-tab="local-ai" data-lab="localAi" tabindex="-1">Local AI</button>
           <div class="settings-nav-group" role="presentation">Sharing</div>
           <button class="settings-nav-item" id="settingsTabWebShare" type="button" role="tab" aria-selected="false" aria-controls="settingsPaneWebShare" data-settings-tab="web-share" tabindex="-1">Quality &amp; filters</button>
-          <button class="settings-nav-item" id="settingsTabTv" type="button" role="tab" aria-selected="false" aria-controls="settingsPaneTv" data-settings-tab="tv" tabindex="-1">TV (DLNA)</button>
+          <button class="settings-nav-item" id="settingsTabTv" type="button" role="tab" aria-selected="false" aria-controls="settingsPaneTv" data-settings-tab="tv" tabindex="-1">TVs (DLNA)</button>
           <button class="settings-nav-item" id="settingsTabPerformance" type="button" role="tab" aria-selected="false" aria-controls="settingsPanePerformance" data-settings-tab="performance" tabindex="-1">Performance</button>
           <div class="settings-nav-group" role="presentation">Advanced</div>
           <button class="settings-nav-item" id="settingsTabLabs" type="button" role="tab" aria-selected="false" aria-controls="settingsPaneLabs" data-settings-tab="labs" tabindex="-1">Labs</button>
@@ -980,7 +980,7 @@
                 <span class="remote-host-dot" id="remoteHostStatusDot" aria-hidden="true"></span>
                 <span class="settings-check-text" role="status" aria-live="polite">
                   <strong id="remoteHostStatusTitle">Not connected</strong>
-                  <span class="folder-hint" id="remoteHostStatusMeta">Connect to another computer running Lumex Browser Access over HTTPS.</span>
+                  <span class="folder-hint" id="remoteHostStatusMeta">Connect to another computer with Lumex browser streaming over HTTPS.</span>
                 </span>
               </div>
               <div class="remote-host-actions" id="remoteHostStatusActions" hidden>
@@ -1022,7 +1022,7 @@
                   <input id="remoteHostUrlInput" type="url" maxlength="512" placeholder="https://lumex.example.com" autocomplete="off" spellcheck="false" />
                 </label>
                 <label class="field">
-                  <span>Browser Access password</span>
+                  <span>Viewer password</span>
                   <input id="remoteHostPasswordInput" type="password" maxlength="1024" placeholder="Enter password" autocomplete="current-password" spellcheck="false" />
                 </label>
                 <p class="folder-error" id="remoteHostError" role="alert" hidden></p>
@@ -1030,7 +1030,7 @@
                   <button class="btn btn-primary" id="remoteHostConnectBtn" type="button">Connect</button>
                 </div>
                 <p class="folder-hint">Your password is used once to sign in and is never saved.</p>
-                <details class="settings-more"><summary>More</summary><p>Uses the host's HTTPS Web Share Gateway and streams original files straight to this app's player. The host remembers this computer until you revoke it there or forget the host here. The sign-in is kept encrypted by your operating system.</p></details>
+                <details class="settings-more"><summary>More</summary><p>Uses the host's HTTPS login gateway and streams original files straight to this app's player. The host remembers this computer until you revoke it there or forget the host here. The sign-in is kept encrypted by your operating system.</p></details>
               </div>
             </div>
           </div>
@@ -1097,7 +1097,7 @@
                   <span>Original</span>
                 </div>
               </div>
-              <p class="folder-hint" id="dlnaMaxBitrateHint">TV (DLNA) streams the original file.</p>
+              <p class="folder-hint" id="dlnaMaxBitrateHint">TVs (DLNA) get the original file.</p>
             </div>
             <div class="settings-card-row">
               <label class="settings-action-row">
@@ -1121,7 +1121,7 @@
                 </span>
                 <input id="dlnaBurnSubtitlesCheck" type="checkbox" />
               </label>
-              <details class="settings-more"><summary>More</summary><p>When a movie's forced or default subtitle is PGS or VobSub and there is no text subtitle, TV Sharing re-encodes the video with the subtitle drawn in, on the GPU when available.</p></details>
+              <details class="settings-more"><summary>More</summary><p>When a movie's forced or default subtitle is PGS or VobSub and there is no text subtitle, Lumex re-encodes the video with the subtitle drawn in, on the GPU when available.</p></details>
             </div>
           </div>
           <div class="settings-group">
@@ -1156,7 +1156,7 @@
 
         <section class="settings-pane" id="settingsPaneTv" role="tabpanel" aria-labelledby="settingsTabTv" data-settings-pane="tv" hidden>
           <div class="settings-pane-head">
-            <h4>TV (DLNA)</h4>
+            <h4>TVs (DLNA)</h4>
             <p>Lets smart TVs on your network browse your movies.</p>
           </div>
             <div class="settings-card-row">
@@ -1521,7 +1521,7 @@
 
       <div class="settings-section">
         <div class="settings-section-head">
-          <h4>4. TV Sharing Settings</h4>
+          <h4>4. TV settings</h4>
         </div>
         <label class="field">
           <span>Name shown on your TV</span>
@@ -1540,8 +1540,8 @@
         <label class="settings-check-row">
           <input id="dlnaShareSaveDefaultsCheck" type="checkbox" />
           <span class="settings-check-text">
-            <strong>Save these as my default TV Sharing settings</strong>
-            <span class="folder-hint">Updates your global TV Sharing preferences for future shares.</span>
+            <strong>Save these as my default TV settings</strong>
+            <span class="folder-hint">Updates your TV settings for future shares.</span>
           </span>
         </label>
       </div>

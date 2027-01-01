@@ -134,7 +134,7 @@ export function hlsMasterQuery({
 }
 
 /**
- * What a Browser access preload (movie page or Continue Watching) should request so Play continues
+ * What a browser streaming preload (movie page or Continue Watching) should request so Play continues
  * the same host pipeline: the master query player.js would send for a fresh start of `info` at
  * `startSec`, mirroring its startMovie choices. Null when Play won't use HLS (original file or
  * direct delivery), or when the browser can play neither hls.js nor native HLS.

@@ -60,7 +60,7 @@ let probeVideo = null;
 /**
  * A/B switch for the Continue Watching preload and the Safari (native HLS) host warm-up. On by
  * default; open the site as /#preload=off (or /#preload=on) to change it for this browser. A
- * fragment, not a query: Browser access rejects unknown query keys on "/", and fragments never
+ * fragment, not a query: browser streaming rejects unknown query keys on "/", and fragments never
  * reach the server. routeFromHash ignores a fragment with "=" in it.
  */
 const PRELOAD_EXPERIMENT_KEY = "lumex_preload_experiment";
@@ -113,7 +113,7 @@ async function detailPreloadPlanFor(item) {
 const CONTINUE_WARM_REARM_MS = 75_000;
 
 /**
- * Browser access: warm the first Continue Watching movie at its resume point while Home is on
+ * Browser streaming: warm the first Continue Watching movie at its resume point while Home is on
  * screen, the same way its movie page would (RAM preload with hls.js, host warm-up on Safari), so a
  * Continue Watching tap starts warm. One movie at a time; opening another movie's page replaces it.
  */

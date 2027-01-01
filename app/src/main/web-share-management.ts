@@ -296,7 +296,7 @@ export function createWebShareManagementClient(options: ManagementClientOptions 
               return;
             }
             if (body.error === "password_required") {
-              finish({ ok: false, error: "bad_request", message: "Set a viewer password before opening browser access to the internet." });
+              finish({ ok: false, error: "bad_request", message: "Set a viewer password before opening browser streaming to the internet." });
               return;
             }
             if (status === 409 || body.error === "busy") {
@@ -332,7 +332,7 @@ export function createWebShareManagementClient(options: ManagementClientOptions 
             finish({
               ok: false,
               error: "gateway_unreachable",
-              message: `Web Share gateway is not reachable on ${WEB_SHARE_MANAGEMENT_HOST}:${port}.`,
+              message: `The login gateway is not reachable on ${WEB_SHARE_MANAGEMENT_HOST}:${port}.`,
             });
           });
         },
@@ -346,7 +346,7 @@ export function createWebShareManagementClient(options: ManagementClientOptions 
         finish({
           ok: false,
           error: "gateway_unreachable",
-          message: `Web Share gateway is not reachable on ${WEB_SHARE_MANAGEMENT_HOST}:${port}.`,
+          message: `The login gateway is not reachable on ${WEB_SHARE_MANAGEMENT_HOST}:${port}.`,
         });
       });
 
@@ -453,7 +453,7 @@ export function createWebShareManagementClient(options: ManagementClientOptions 
       return {
         ok: false,
         error: res.error,
-        message: res.error === "not_found" ? "Update the Web Share gateway to choose who can connect." : res.message,
+        message: res.error === "not_found" ? "Update the login gateway to choose who can connect." : res.message,
       };
     },
 

@@ -1,7 +1,7 @@
 /**
  * Hardware (MAC) address of a LAN client, read from the OS ARP cache.
  *
- * TV Sharing records the MAC next to each approved IP and asks again when it changes, so a device
+ * DLNA records the MAC next to each approved IP and asks again when it changes, so a device
  * that takes over an approved TV's IP is not let in. The ARP command and its output differ by OS:
  *
  * - Windows: `%SystemRoot%\System32\ARP.EXE -a <ip>` prints `  192.168.1.20   3c-22-fb-01-0a-ff   dynamic`
@@ -147,7 +147,7 @@ export function createMacResolver(opts: MacResolverOptions = {}): MacResolver {
   return resolve;
 }
 
-// ---------- Approval matching (TV Sharing) ----------
+// ---------- Approval matching (TVs (DLNA)) ----------
 
 export interface MacBoundEntry {
   ip: string;

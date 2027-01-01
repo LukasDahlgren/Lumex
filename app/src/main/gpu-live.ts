@@ -19,7 +19,7 @@ import { isCpuOnlyConversion } from "./performance-settings";
 import { REMUX_ALLOCATION_ARGS, REMUX_FORMATS } from "./remux-input";
 
 /**
- * Live TV Sharing (DLNA MPEG-TS) and Web Sharing (HLS fMP4) transcodes on Windows NVIDIA GPUs.
+ * Live DLNA (MPEG-TS) and Web Sharing (HLS fMP4) transcodes on Windows NVIDIA GPUs.
  *
  * They use the same split as GPU downloads (startGpuPipeline): the strict capability-free source
  * worker parses the movie container and audio, the `--nvdec` worker (NVDEC) only ever sees a
@@ -294,7 +294,7 @@ export class LiveGpuTranscode extends EventEmitter {
 }
 
 /**
- * Windows TV Sharing transcode: live MPEG-TS with the same rate control, scaling, audio handling
+ * Windows DLNA transcode: live MPEG-TS with the same rate control, scaling, audio handling
  * and HDR10 signalling as buildLiveTranscodeArgs, but split across the GPU worker set.
  */
 export function startDlnaGpuTranscode(o: {

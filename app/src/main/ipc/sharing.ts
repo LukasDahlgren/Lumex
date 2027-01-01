@@ -55,11 +55,11 @@ export interface SharingController {
   /** Non-blocking background refresh of the cached gateway access mode. */
   refreshBrowserAccessMode?: () => void;
   endAllBrowserSessions: () => Promise<boolean>;
-  /** Starts with the saved TV Sharing settings. */
+  /** Starts with the saved TVs (DLNA) settings. */
   setDlnaRunning: (running: boolean) => void;
   respondDlnaDevice: (ip: string, decision: DlnaDeviceDecision) => void;
   stopBrowserStream: (playbackId: string) => boolean;
-  /** Saves the limit on converted streams, the same one as in TV Sharing settings. */
+  /** Saves the limit on converted streams, the same one as in the TVs (DLNA) settings. */
   setStreamLimit: (limit: SharingLimit) => void;
 }
 
@@ -102,7 +102,7 @@ export function registerSharingIpcHandlers(
     return getWebShareManagementClient();
   };
 
-  // Stopping browser access ends live sessions but keeps remembered devices: only an explicit revoke forgets them.
+  // Stopping browser streaming ends live sessions but keeps remembered devices: only an explicit revoke forgets them.
   // Disabling while the gateway is offline still owes that; deliver it on the next reachable poll.
   let pendingEndAll = false;
   const flushPendingEnd = async (client: WebShareManagementClient | null): Promise<boolean> => {
@@ -141,7 +141,7 @@ export function registerSharingIpcHandlers(
   const loadManagementState = async (): Promise<WebShareManagementState> => {
     const enabled = isViewerEnabled();
     const client = managementClient();
-    if (!client) return rememberAccessMode(unavailableState(enabled, "Web Share management client is unavailable."));
+    if (!client) return rememberAccessMode(unavailableState(enabled, "The login gateway client is unavailable."));
     const state = await client.getManagementState(enabled);
     if (!pendingEndAll || !state.gateway.reachable) return rememberAccessMode(state);
     return rememberAccessMode(await flushPendingEnd(client) ? await client.getManagementState(enabled) : state);
@@ -180,7 +180,7 @@ export function registerSharingIpcHandlers(
       return { ok: false, error: msg as WebShareManagementErrorCode, message: msg };
     }
     const client = managementClient();
-    if (!client) return { ok: false, error: "unavailable", message: "Web Share management client is unavailable." };
+    if (!client) return { ok: false, error: "unavailable", message: "The login gateway client is unavailable." };
     const result = await client.setAccessMode(mode);
     if (!result.ok) {
       diagnosticLog("app", `[BrowserShare] Could not change access to ${mode}: ${result.message}`);
@@ -227,7 +227,7 @@ export function registerSharingIpcHandlers(
       if (enabled) {
         const { gateway } = await loadManagementState();
         if (!gateway.reachable || !gateway.passwordConfigured) {
-          throw new Error("Connect the gateway and set a password before enabling browser access.");
+          throw new Error("Connect the gateway and set a password before turning on browser streaming.");
         }
         if (!await flushPendingEnd(managementClient())) {
           throw new Error("Could not sign out earlier browser sessions. Try again when the gateway responds.");
@@ -242,7 +242,7 @@ export function registerSharingIpcHandlers(
           return {
             ok: false,
             error: "unavailable",
-            message: "Browser access stopped. Browser sessions will be signed out when the gateway reconnects.",
+            message: "Browser streaming stopped. Browser sessions will be signed out when the gateway reconnects.",
             state: await loadManagementState(),
           };
         }
@@ -251,7 +251,7 @@ export function registerSharingIpcHandlers(
       return {
         ok: false,
         error: "unavailable",
-        message: errorMessage(err) || "Could not update browser access.",
+        message: errorMessage(err) || "Could not update browser streaming.",
         state: await loadManagementState(),
       };
     }
@@ -299,7 +299,7 @@ export function registerSharingIpcHandlers(
     "lumex:setWebShareViewerEnabled",
     async (_event, enabled: unknown): Promise<WebShareManagementActionResult> => {
       if (typeof enabled !== "boolean") {
-        return { ok: false, error: "bad_request", message: "Invalid browser access value." };
+        return { ok: false, error: "bad_request", message: "Invalid browser streaming value." };
       }
       return setBrowserShareEnabled(enabled);
     },
@@ -323,7 +323,7 @@ export function registerSharingIpcHandlers(
       }
       const client = managementClient();
       if (!client) {
-        return { ok: false, error: "unavailable", message: "Web Share management client is unavailable." };
+        return { ok: false, error: "unavailable", message: "The login gateway client is unavailable." };
       }
       const result = await client.setPassword(password);
       if (!result.ok) return result;
@@ -339,7 +339,7 @@ export function registerSharingIpcHandlers(
       }
       const client = managementClient();
       if (!client) {
-        return { ok: false, error: "unavailable", message: "Web Share management client is unavailable." };
+        return { ok: false, error: "unavailable", message: "The login gateway client is unavailable." };
       }
       const result = await client.revokeSession(sessionId);
       if (!result.ok) return result;
@@ -355,7 +355,7 @@ export function registerSharingIpcHandlers(
       }
       const client = managementClient();
       if (!client) {
-        return { ok: false, error: "unavailable", message: "Web Share management client is unavailable." };
+        return { ok: false, error: "unavailable", message: "The login gateway client is unavailable." };
       }
       const result = await client.revokeDevice(deviceId);
       if (!result.ok) return result;
@@ -368,7 +368,7 @@ export function registerSharingIpcHandlers(
     async (): Promise<WebShareManagementActionResult> => {
       const client = managementClient();
       if (!client) {
-        return { ok: false, error: "unavailable", message: "Web Share management client is unavailable." };
+        return { ok: false, error: "unavailable", message: "The login gateway client is unavailable." };
       }
       const result = await client.revokeAll();
       if (!result.ok) return result;

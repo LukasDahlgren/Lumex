@@ -289,7 +289,7 @@ function initSharingPage(host) {
     p.sent.title = "Sent to this device this session";
 
     p.action.textContent = "Block";
-    p.action.title = "Block this TV from Lumex TV sharing";
+    p.action.title = "Block this TV from Lumex";
     p.action.setAttribute("aria-label", `${p.action.textContent} ${name}`);
   };
 
@@ -636,13 +636,13 @@ function initSharingPage(host) {
     $("homeShareCopyBtn")?.addEventListener("click", () => copyLink(way === "away" ? homeState?.tailscale?.url : homeState?.url));
   }
 
-  // ----- Browser access management (gateway loopback management channel) -----
+  // ----- Browser streaming through the owner's domain (gateway loopback management channel) -----
   const mgmtCard = $("webShareMgmtCard");
   const hasMgmtApi = Boolean(mgmtCard && typeof lumex.getWebShareManagementState === "function");
   let mgmtBusy = false;
   /** The access mode being switched to, shown at once. */
   let nextAccessMode = "";
-  /** Last failed Browser access toggle; kept until the next action or refresh. */
+  /** Last failed browser streaming toggle; kept until the next action or refresh. */
   let mgmtActionError = "";
   let mgmtTimer = null;
   let mgmtLoading = false;
@@ -1054,7 +1054,7 @@ function initSharingPage(host) {
       if (nextSig !== sessionsSig) {
         sessionsSig = nextSig;
         if (!gw.reachable) {
-          sessionsList.replaceChildren(el("p", "sharing-empty", "Connect the Web Share gateway to list browser sessions."));
+          sessionsList.replaceChildren(el("p", "sharing-empty", "Connect the login gateway to list browser sessions."));
         } else if (sessions.length === 0) {
           sessionsList.replaceChildren(el("p", "sharing-empty", "No active browser sessions."));
         } else {
@@ -1118,7 +1118,7 @@ function initSharingPage(host) {
       if (nextSig !== devicesSig) {
         devicesSig = nextSig;
         if (!gw.reachable) {
-          devicesList.replaceChildren(el("p", "sharing-empty", "Connect the Web Share gateway to list remembered devices."));
+          devicesList.replaceChildren(el("p", "sharing-empty", "Connect the login gateway to list remembered devices."));
         } else if (devices.length === 0) {
           devicesList.replaceChildren(el("p", "sharing-empty", "No remembered devices."));
         } else {
@@ -1184,7 +1184,7 @@ function initSharingPage(host) {
       renderMgmtState(await lumex.getWebShareManagementState());
     } catch (err) {
       const errEl = $("webShareMgmtError");
-      if (errEl) errEl.textContent = err?.message || "Could not load browser access status.";
+      if (errEl) errEl.textContent = err?.message || "Could not load browser streaming status.";
     } finally {
       mgmtLoading = false;
     }
@@ -1294,14 +1294,14 @@ function initSharingPage(host) {
         const res = await lumex.setWebShareViewerEnabled(nextEnabled);
         if (res?.state) mgmtState = res.state;
         if (!res?.ok) {
-          mgmtActionError = res?.message || "Could not change browser access.";
-          showToast(res?.message || "Could not change browser access", "err");
+          mgmtActionError = res?.message || "Could not change browser streaming.";
+          showToast(res?.message || "Could not change browser streaming", "err");
         } else {
           followSwitch("away", nextEnabled);
         }
       } catch (err) {
-        mgmtActionError = err?.message || "Could not change browser access.";
-        showToast(err?.message || "Could not change browser access", "err");
+        mgmtActionError = err?.message || "Could not change browser streaming.";
+        showToast(err?.message || "Could not change browser streaming", "err");
       } finally {
         mgmtBusy = false;
         renderMgmtState(mgmtState);

@@ -143,7 +143,7 @@ function init({ $, lumex, el, setArt, formatRate, formatClock, isOff, onChange }
 
   return {
     render,
-    /** "DESKTOP-PC is sharing Browser access and DLNA." for each computer that shares something. */
+    /** "DESKTOP-PC is sharing Browser streaming and TVs (DLNA)." for each computer that shares something. */
     summary: () => freshHosts().flatMap((host) => {
       const on = services.filter((s) => host.switches[s.name].on).map((s) => s.title);
       if (!on.length) return [];

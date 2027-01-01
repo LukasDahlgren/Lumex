@@ -51,7 +51,7 @@ export async function callStreamRc(command: string, params: object, timeoutMs = 
   }
 }
 
-/** Other long-lived rclone servers that read from Drive (TV Sharing), sampled with the stream server. */
+/** Other long-lived rclone servers that read from Drive (DLNA), sampled with the stream server. */
 const readSources = new Map<ChildProcess, { rcAddr: string; authorization: string }>();
 
 export function trackRcDriveReads(proc: ChildProcess, rcAddr: string, authorization: string): void {

@@ -1,5 +1,5 @@
 /**
- * TV Sharing (DLNA) and the Settings dialog. Extracted from app.js; app.js calls
+ * TVs (DLNA) and the Settings dialog. Extracted from app.js; app.js calls
  * `window.LumexTvSettings.init(host)` at the point where this code used to run, so listeners are
  * registered in the same order. Returns the actions the library card menu needs.
  */
@@ -202,10 +202,10 @@ function renderDlnaMaxBitrateReadout(mbps, valueEl = dlnaMaxBitrateValue, hintEl
     const isMainSettings = hintEl === dlnaMaxBitrateHint;
     hintEl.textContent = mbps <= 0
       ? isMainSettings
-        ? "TV (DLNA) streams the original file."
+        ? "TVs (DLNA) get the original file."
         : "Streams the original file without bitrate-based transcoding."
       : isMainSettings
-        ? `Maximum bitrate ceiling (${mbps} Mbps). TV (DLNA) transcodes above it.`
+        ? `Maximum bitrate ceiling (${mbps} Mbps). Lumex converts movies above it for TVs (DLNA).`
         : `Transcodes videos above ${mbps} Mbps to fit TV bandwidth.`;
   }
 }
@@ -435,7 +435,7 @@ function renderDlnaDeviceLists(settings = dlnaSettings) {
   }
 }
 
-/** Start TV (DLNA) sharing with the saved settings (Sharing page DLNA toggle). */
+/** Start TVs (DLNA) with the saved settings (Sharing page DLNA toggle). */
 async function startDlnaWithSettings() {
   await loadDlnaSettings();
   return lumex.setDlnaRunning(true, {
@@ -479,7 +479,7 @@ function renderDlnaState(state = dlnaState) {
       }
       sharingDlnaToggleBtn.title = parts.join(" · ");
     } else {
-      sharingDlnaToggleBtn.title = "Turn on TV (DLNA) sharing";
+      sharingDlnaToggleBtn.title = "Turn on TVs (DLNA)";
     }
   }
 
@@ -757,7 +757,7 @@ async function shareMovieToTv(movie, btn = null) {
     syncDlnaShareCustomPanels();
     dlnaShareDialog.showModal();
   } catch (err) {
-    showToast(err?.message || "Could not open TV Sharing options", "err");
+    showToast(err?.message || "Could not open the TV options", "err");
   } finally {
     if (btn) btn.disabled = false;
   }

@@ -61,7 +61,7 @@ export async function canDecodeFlac(channels, env) {
 /**
  * @param {object|undefined} track WebShareAudioTrack
  * @param {string} quality WebShareQuality chosen in the player
- * @param {{ capped?: boolean }} host capped: the host applies a TV Sharing bitrate/resolution cap
+ * @param {{ capped?: boolean }} host capped: the host applies a TVs (DLNA) bitrate/resolution cap
  * @param {object} env { nativeHls, canPlayType, MediaSource, mediaCapabilities }
  * @returns {Promise<"auto" | "flac">}
  */

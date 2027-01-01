@@ -11,7 +11,7 @@ export interface PerformanceSettings {
   browserStreams: AutoNumber;
   /** Video conversions at once, for browsers and TVs together. On auto browsers get 1 of them and DLNA 2; with a number, each up to all. */
   conversions: AutoNumber;
-  /** Cap on what browser sharing sends, in Mbps. */
+  /** Cap on what browser streaming sends, in Mbps. */
   sharingMbps: AutoNumber;
   conversionMode: ConversionMode;
 }

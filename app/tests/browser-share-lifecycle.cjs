@@ -118,7 +118,7 @@ test("enableBrowserShareWithRetry fails fast when gateway is reachable without a
         return {
           ok: false,
           error: "unavailable",
-          message: "Connect the gateway and set a password before enabling browser access.",
+          message: "Connect the gateway and set a password before turning on browser streaming.",
           state: {
             viewerEnabled: false,
             gateway: { reachable: true, passwordConfigured: false, sessionCount: 0, deviceCount: 0 },

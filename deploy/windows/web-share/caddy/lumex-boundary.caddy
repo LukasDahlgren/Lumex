@@ -48,7 +48,7 @@
 	  <meta charset="utf-8">
 	  <meta name="viewport" content="width=device-width, initial-scale=1">
 	  <meta name="color-scheme" content="dark">
-	  <title>Lumex · Browser access unavailable</title>
+	  <title>Lumex · Browser streaming unavailable</title>
 	  <style>
 	    * { box-sizing: border-box; }
 	    body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px; background: #101010; color: #f0f0f0; font: 15px/1.6 system-ui, sans-serif; }
@@ -63,8 +63,8 @@
 	<body>
 	  <main>
 	    <p class="brand">Lumex</p>
-	    <h1>Browser access is unavailable</h1>
-	    <p class="detail">Enable Browser access in the Lumex desktop app and connect this device to Tailscale, then try again.</p>
+	    <h1>Browser streaming is unavailable</h1>
+	    <p class="detail">Turn on browser streaming in the Lumex desktop app and connect this device to Tailscale, then try again.</p>
 	    <a href="/">Try again</a>
 	  </main>
 	</body>

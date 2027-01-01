@@ -27,7 +27,7 @@ export function hasQuitArg(argv: readonly string[] | null | undefined): boolean 
 const ACCESS_ARG_PREFIX = "--browser-access=";
 
 /**
- * `Lumex.exe --browser-access=tailscale|public` changes who can reach Browser access in the running Lumex
+ * `Lumex.exe --browser-access=tailscale|public` changes who can reach browser streaming in the running Lumex
  * (used by Fleet). Like `--quit`, it does nothing when Lumex isn't running. Null when the value is unknown.
  */
 export function browserAccessArg(argv: readonly string[] | null | undefined): BrowserAccessMode | null | undefined {
@@ -119,7 +119,7 @@ const defaultSleep = (ms: number): Promise<void> =>
   });
 
 /**
- * Enable Browser access on startup, retrying while the local gateway service finishes booting.
+ * Enable browser streaming on startup, retrying while the local gateway service finishes booting.
  * Stops early if the gateway is reachable but has no password configured yet.
  */
 export async function enableBrowserShareWithRetry(
@@ -136,7 +136,7 @@ export async function enableBrowserShareWithRetry(
   const sleep = options.sleep ?? defaultSleep;
   const deadline = now() + maxWaitMs;
   let attempts = 0;
-  let lastMessage = "Could not start browser access.";
+  let lastMessage = "Could not start browser streaming.";
 
   while (!deps.isStopped?.()) {
     if (deps.isViewerEnabled()) {

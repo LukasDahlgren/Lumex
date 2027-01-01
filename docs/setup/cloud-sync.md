@@ -43,7 +43,7 @@ If sync pauses although the storage is the right one, choose **Sync Library from
 
 ## Control sharing on another computer
 
-On the computer that shares, open **Sharing → Advanced** and choose **Allow control** next to **Control from your Mac**. The Lumex menu bar panel on your Mac then lists that computer while Lumex runs there. From the panel you can turn its browser streaming (**Browser access** in the panel) and DLNA on or off, see or stop its streams, approve or block waiting TVs, and, while DLNA is on, set the highest bitrate it sends to TVs.
+On the computer that shares, open **Sharing → Advanced** and choose **Allow control** next to **Control from your Mac**. The Lumex menu bar panel on your Mac then lists that computer while Lumex runs there. From the panel you can turn **Browser streaming** and **TVs (DLNA)** on or off, see or stop its streams, approve or block waiting TVs, and, while DLNA is on, set the highest bitrate it sends to TVs.
 
 The Sharing page on your other computers uses the same setting. When a service is off on the computer you are using but on at the other one, the page shows that computer's name and streams instead of an empty dashboard. Choose **Show this computer** to get its own settings back.
 

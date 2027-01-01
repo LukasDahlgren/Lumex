@@ -1061,7 +1061,7 @@ if (!gotSingleInstanceLock || hasQuitArg(process.argv) || browserAccessArg(proce
   let pendingAccessMode: BrowserAccessMode | null = null;
   app.on("second-instance", (_event, commandLine) => {
     if (hasQuitArg(commandLine)) {
-      // Like Windows logoff: no prompt, players save their position. Browser access sessions are
+      // Like Windows logoff: no prompt, players save their position. Browser sessions are
       // kept so an update can turn it back on (update:win relaunches with --browser-share).
       diagnosticLog("app", "Quitting on request (--quit)");
       isQuitting = true;

@@ -7670,7 +7670,7 @@ body.keyboard-nav .sharing-row-action.is-danger:focus-visible:not(:disabled) {
 }
 
 
-/* Browser access: viewer password */
+/* Browser streaming: viewer password */
 .sharing-setting-row {
   display: flex;
   align-items: center;
