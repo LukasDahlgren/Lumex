@@ -18,7 +18,7 @@ None of these need a sync server or an account with Lumex.
 1. Turn on **At home**. If your firewall asks, allow Lumex.
 2. Scan the QR code with a phone on the same Wi-Fi. On a computer, open the address shown and type the code.
 
-Each device connects once and stays allowed until you choose **Remove** under **Devices**. It may need a new code if the address it uses changes.
+Each device connects once and stays allowed until you choose **Remove** under **Devices**. It may need a new code if the address it uses changes. Quality is chosen in the player while you watch.
 
 - **It doesn't open:** try the backup address behind the ⓘ next to the QR code. Guest networks often keep devices apart, so use the same Wi-Fi as the computer.
 - **It says Paused:** the computer is on another network than the one you turned this on for. It comes back at home.
@@ -65,7 +65,9 @@ Both ask for the viewer password. Switching can take a couple of minutes to reac
 2. On the TV, open the media player or source list and pick Lumex.
 3. Approve the TV in Lumex the first time.
 
-DLNA only works on your home network and is not encrypted. It stops when your network changes and, by default, after 30 idle minutes. Separate SRT subtitles work, and picture subtitles are drawn into the video. **TV settings** lets you choose which movies TVs can see.
+DLNA only works on your home network and is not encrypted. It stops when your network changes and, by default, after 30 idle minutes. Separate SRT subtitles work, and picture subtitles are drawn into the video. A TV can't change bitrate or quality, so set those under **TVs** on the Sharing page. **TV settings** has the same limits, plus which movies TVs can see.
+
+Browsers choose quality in the player, at home and away from home.
 
 ## Good to know
 

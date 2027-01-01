@@ -432,7 +432,7 @@
             <p id="sharingSummary" class="sharing-summary"></p>
           </div>
           <div class="sharing-head-actions">
-            <button class="btn btn-ghost" id="sharingSettingsBtn" type="button" title="Stream quality and shared library filters">Settings</button>
+            <button class="btn btn-ghost" id="sharingSettingsBtn" type="button" title="Which movies are shared">Settings</button>
           </div>
         </div>
 
@@ -526,6 +526,31 @@
             <div class="sharing-way-body" id="sharingDlnaPanel" hidden>
               <p>Pick <strong id="sharingDlnaOffName">Lumex</strong> in your TV’s media player. <span class="sharing-info"><button type="button" aria-label="Help connecting a TV" aria-describedby="sharingDlnaInfo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 7.8v.1"/></svg></button><span class="sharing-info-text" id="sharingDlnaInfo" role="tooltip"><span>On the TV, open the media player or source list. Lumex asks you to approve each new TV.</span></span></span></p>
               <p id="sharingDlnaFacts" hidden></p>
+              <div class="sharing-tv-quality" id="sharingDlnaQuality">
+                <p>TVs can't change quality. Set it here.</p>
+                <div class="settings-range-field">
+                  <div class="settings-range-head">
+                    <label for="sharingDlnaBitrateSlider"><strong>Highest bitrate</strong></label>
+                    <span id="sharingDlnaBitrateValue" class="settings-range-value">Original (Direct Play)</span>
+                  </div>
+                  <input id="sharingDlnaBitrateSlider" class="settings-range" type="range" min="8" max="201" step="1" value="201" aria-describedby="sharingDlnaBitrateHint" />
+                  <div class="settings-range-scale" aria-hidden="true">
+                    <span>8 Mbps</span>
+                    <span>50 Mbps</span>
+                    <span>100 Mbps</span>
+                    <span>Original</span>
+                  </div>
+                </div>
+                <label class="sharing-tv-quality-res">
+                  <span>Highest resolution</span>
+                  <select id="sharingDlnaResolutionSelect" class="settings-select">
+                    <option value="0">Original</option>
+                    <option value="1080">1080p</option>
+                    <option value="720">720p</option>
+                  </select>
+                </label>
+                <p class="folder-hint" id="sharingDlnaBitrateHint">TVs get the original file.</p>
+              </div>
               <p><button class="sharing-text-btn" type="button" data-open-tv-settings>TV settings</button></p>
             </div>
             <div class="sharing-dlna-pending" id="sharingDlnaPending" hidden>
@@ -712,7 +737,7 @@
           <button class="settings-nav-item" id="settingsTabRemoteHost" type="button" role="tab" aria-selected="false" aria-controls="settingsPaneRemoteHost" data-settings-tab="remote-host" data-lab="remoteHost" tabindex="-1">Remote host</button>
           <button class="settings-nav-item" id="settingsTabLocalAi" type="button" role="tab" aria-selected="false" aria-controls="settingsPaneLocalAi" data-settings-tab="local-ai" data-lab="localAi" tabindex="-1">Local AI</button>
           <div class="settings-nav-group" role="presentation">Sharing</div>
-          <button class="settings-nav-item" id="settingsTabWebShare" type="button" role="tab" aria-selected="false" aria-controls="settingsPaneWebShare" data-settings-tab="web-share" tabindex="-1">Quality &amp; filters</button>
+          <button class="settings-nav-item" id="settingsTabWebShare" type="button" role="tab" aria-selected="false" aria-controls="settingsPaneWebShare" data-settings-tab="web-share" tabindex="-1">Shared movies</button>
           <button class="settings-nav-item" id="settingsTabTv" type="button" role="tab" aria-selected="false" aria-controls="settingsPaneTv" data-settings-tab="tv" tabindex="-1">TVs (DLNA)</button>
           <button class="settings-nav-item" id="settingsTabPerformance" type="button" role="tab" aria-selected="false" aria-controls="settingsPanePerformance" data-settings-tab="performance" tabindex="-1">Performance</button>
           <div class="settings-nav-group" role="presentation">Advanced</div>
@@ -1105,8 +1130,8 @@
 
         <section class="settings-pane" id="settingsPaneWebShare" role="tabpanel" aria-labelledby="settingsTabWebShare" data-settings-pane="web-share" hidden>
           <div class="settings-pane-head">
-            <h4>Quality &amp; filters</h4>
-            <p>What browsers and TVs can stream, and how.</p>
+            <h4>Shared movies</h4>
+            <p>Which movies browsers and TVs can see. Browsers choose quality while watching. TV quality is under TVs (DLNA).</p>
           </div>
             <div class="settings-card-row">
               <div class="settings-action-row">
@@ -1118,50 +1143,7 @@
               </div>
             </div>
           <div class="settings-group">
-            <h5 class="settings-card-title"><span>Stream quality</span></h5>
-            <div class="settings-card-row">
-              <div class="settings-range-field">
-                <div class="settings-range-head">
-                  <label for="dlnaMaxBitrateSlider"><strong>Highest bitrate</strong></label>
-                  <span id="dlnaMaxBitrateValue" class="settings-range-value">Original (Direct Play)</span>
-                </div>
-                <input id="dlnaMaxBitrateSlider" class="settings-range" type="range" min="8" max="201" step="1" value="201" aria-describedby="dlnaMaxBitrateHint" />
-                <div class="settings-range-scale" aria-hidden="true">
-                  <span>8 Mbps</span>
-                  <span>50 Mbps</span>
-                  <span>100 Mbps</span>
-                  <span>Original</span>
-                </div>
-              </div>
-              <p class="folder-hint" id="dlnaMaxBitrateHint">TVs (DLNA) get the original file.</p>
-            </div>
-            <div class="settings-card-row">
-              <label class="settings-action-row">
-                <span class="settings-check-text">
-                  <strong>Highest resolution</strong>
-                  <span class="folder-hint" id="dlnaMaxResolutionHint">Larger video is scaled down to fit.</span>
-                </span>
-                <select id="dlnaMaxResolutionSelect" class="settings-select" aria-describedby="dlnaMaxResolutionHint">
-                  <option value="0">Original</option>
-                  <option value="1080">1080p</option>
-                  <option value="720">720p</option>
-                </select>
-              </label>
-              <details class="settings-more"><summary>More</summary><p>Limits need NVIDIA or Apple video hardware. Dolby Vision profile 5 is sent as the original, to keep its colours.</p></details>
-            </div>
-            <div class="settings-card-row">
-              <label class="settings-check-row">
-                <span class="settings-check-text">
-                  <strong>Burn in Blu-ray and DVD subtitles on TVs</strong>
-                  <span class="folder-hint">TVs can't show picture subtitles on their own.</span>
-                </span>
-                <input id="dlnaBurnSubtitlesCheck" type="checkbox" />
-              </label>
-              <details class="settings-more"><summary>More</summary><p>When a movie's forced or default subtitle is PGS or VobSub and there is no text subtitle, Lumex re-encodes the video with the subtitle drawn in, on the GPU when available.</p></details>
-            </div>
-          </div>
-          <div class="settings-group">
-            <h5 class="settings-card-title"><span>Shared movies</span><span class="settings-group-note" id="sharingFiltersSummary"></span></h5>
+            <h5 class="settings-card-title"><span>Filters</span><span class="settings-group-note" id="sharingFiltersSummary"></span></h5>
             <div class="settings-card-row">
               <label class="settings-check-row">
                 <span class="settings-check-text">
@@ -1193,11 +1175,54 @@
         <section class="settings-pane" id="settingsPaneTv" role="tabpanel" aria-labelledby="settingsTabTv" data-settings-pane="tv" hidden>
           <div class="settings-pane-head">
             <h4>TVs (DLNA)</h4>
-            <p>Lets smart TVs on your network browse your movies.</p>
+            <p>Lets smart TVs on your network browse your movies. They play at the quality set here, because a TV can't change it.</p>
           </div>
           <div class="settings-group" id="dlnaPendingSection" hidden>
             <h5 class="settings-card-title"><span>Waiting for approval</span></h5>
             <div class="dlna-device-list" id="dlnaPendingSettingsList"></div>
+          </div>
+          <div class="settings-group">
+            <h5 class="settings-card-title"><span>Stream quality</span></h5>
+            <div class="settings-card-row">
+              <div class="settings-range-field">
+                <div class="settings-range-head">
+                  <label for="dlnaMaxBitrateSlider"><strong>Highest bitrate</strong></label>
+                  <span id="dlnaMaxBitrateValue" class="settings-range-value">Original (Direct Play)</span>
+                </div>
+                <input id="dlnaMaxBitrateSlider" class="settings-range" type="range" min="8" max="201" step="1" value="201" aria-describedby="dlnaMaxBitrateHint" />
+                <div class="settings-range-scale" aria-hidden="true">
+                  <span>8 Mbps</span>
+                  <span>50 Mbps</span>
+                  <span>100 Mbps</span>
+                  <span>Original</span>
+                </div>
+              </div>
+              <p class="folder-hint" id="dlnaMaxBitrateHint">TVs get the original file.</p>
+            </div>
+            <div class="settings-card-row">
+              <label class="settings-action-row">
+                <span class="settings-check-text">
+                  <strong>Highest resolution</strong>
+                  <span class="folder-hint" id="dlnaMaxResolutionHint">Larger video is scaled down to fit.</span>
+                </span>
+                <select id="dlnaMaxResolutionSelect" class="settings-select" aria-describedby="dlnaMaxResolutionHint">
+                  <option value="0">Original</option>
+                  <option value="1080">1080p</option>
+                  <option value="720">720p</option>
+                </select>
+              </label>
+              <details class="settings-more"><summary>More</summary><p>Limits need NVIDIA or Apple video hardware. Dolby Vision profile 5 is sent as the original, to keep its colours.</p></details>
+            </div>
+            <div class="settings-card-row">
+              <label class="settings-check-row">
+                <span class="settings-check-text">
+                  <strong>Burn in Blu-ray and DVD subtitles on TVs</strong>
+                  <span class="folder-hint">TVs can't show picture subtitles on their own.</span>
+                </span>
+                <input id="dlnaBurnSubtitlesCheck" type="checkbox" />
+              </label>
+              <details class="settings-more"><summary>More</summary><p>When a movie's forced or default subtitle is PGS or VobSub and there is no text subtitle, Lumex re-encodes the video with the subtitle drawn in, on the GPU when available.</p></details>
+            </div>
           </div>
             <div class="settings-card-row">
               <div class="settings-save-row">

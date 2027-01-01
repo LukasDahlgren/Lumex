@@ -381,6 +381,27 @@ test("a result that arrives after leaving the pane becomes a toast", async () =>
   assert.deepEqual(ui.toasts, [["err", "Lumex could not reach TMDB."]]);
 });
 
+test("TV quality is set in the app, and browsers have no host quality limit", () => {
+  const home = html.slice(html.indexOf('id="homeSharePanel"'), html.indexOf('id="shareWayAway"'));
+  const away = html.slice(html.indexOf('id="awayShareBlock"'), html.indexOf('id="shareWayTv"'));
+  const tvs = html.slice(html.indexOf('id="sharingDlnaPanel"'), html.indexOf('id="sharingDlnaPending"'));
+  const shared = paneHtml("settingsPaneWebShare");
+  const tvSettings = paneHtml("settingsPaneTv");
+  assert.doesNotMatch(home, /Quality is chosen/);
+  assert.doesNotMatch(away, /Quality is chosen/);
+  assert.doesNotMatch(home, /BitrateSlider|ResolutionSelect/);
+  assert.doesNotMatch(away, /BitrateSlider|ResolutionSelect/);
+  assert.match(tvs, /TVs can't change quality\. Set it here/);
+  assert.match(tvs, /id="sharingDlnaBitrateSlider"/);
+  assert.match(tvs, /id="sharingDlnaResolutionSelect"/);
+  assert.match(html, />Shared movies</);
+  assert.doesNotMatch(html, /Quality &amp; filters/);
+  assert.doesNotMatch(shared, /dlnaMaxBitrateSlider|dlnaMaxResolutionSelect|dlnaBurnSubtitlesCheck/);
+  assert.match(tvSettings, /id="dlnaMaxBitrateSlider"/);
+  assert.match(tvSettings, /id="dlnaMaxResolutionSelect"/);
+  assert.match(tvSettings, /They play at the quality set here, because a TV can't change it/);
+});
+
 test("TVs waiting for approval are listed in Settings as well as on the main page", async () => {
   const code = fs.readFileSync(path.join(renderer, "tv-settings.js"), "utf8").replace(/\r\n/g, "\n");
   const body = code.slice(code.indexOf("function renderDlnaPendingBanner("), code.indexOf("function renderDlnaDeviceLists("));

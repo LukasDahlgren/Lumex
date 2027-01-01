@@ -103,6 +103,11 @@ const dlnaMaxResolutionSelect = $("dlnaMaxResolutionSelect");
 const dlnaMaxBitrateSlider = $("dlnaMaxBitrateSlider");
 const dlnaMaxBitrateValue = $("dlnaMaxBitrateValue");
 const dlnaMaxBitrateHint = $("dlnaMaxBitrateHint");
+const sharingDlnaBitrateSlider = $("sharingDlnaBitrateSlider");
+const sharingDlnaBitrateValue = $("sharingDlnaBitrateValue");
+const sharingDlnaBitrateHint = $("sharingDlnaBitrateHint");
+const sharingDlnaResolutionSelect = $("sharingDlnaResolutionSelect");
+let dlnaOriginalOnly = false;
 const DLNA_BITRATE_MIN_MBPS = 8;
 const DLNA_BITRATE_MAX_MBPS = 200;
 const DLNA_BITRATE_ORIGINAL_SLIDER_VALUE = 201;
@@ -201,13 +206,13 @@ function renderDlnaMaxBitrateReadout(mbps, valueEl = dlnaMaxBitrateValue, hintEl
     valueEl.textContent = mbps <= 0 ? "Original (Direct Play)" : `${mbps} Mbps`;
   }
   if (hintEl) {
-    const isMainSettings = hintEl === dlnaMaxBitrateHint;
+    const isAppLimit = hintEl === dlnaMaxBitrateHint || hintEl === sharingDlnaBitrateHint;
     hintEl.textContent = mbps <= 0
-      ? isMainSettings
-        ? "TVs (DLNA) get the original file."
+      ? isAppLimit
+        ? "TVs get the original file."
         : "Streams the original file without bitrate-based transcoding."
-      : isMainSettings
-        ? `Maximum bitrate ceiling (${mbps} Mbps). Lumex converts movies above it for TVs (DLNA).`
+      : isAppLimit
+        ? `Lumex converts movies above ${mbps} Mbps for TVs.`
         : `Transcodes videos above ${mbps} Mbps to fit TV bandwidth.`;
   }
 }
@@ -224,6 +229,31 @@ function setDlnaMaxBitrateSlider(
     sliderEl.value = String(mbps <= 0 ? DLNA_BITRATE_ORIGINAL_SLIDER_VALUE : mbps);
   }
   renderDlnaMaxBitrateReadout(mbps, valueEl, hintEl);
+}
+
+function applyDlnaQualityControls(settings = dlnaSettings) {
+  const mbps = settings.maxBitrateMbps ?? 0;
+  const resolution = String(settings.maxResolution ?? 0);
+  if (dlnaMaxResolutionSelect) dlnaMaxResolutionSelect.value = resolution;
+  setDlnaMaxBitrateSlider(mbps);
+  if (sharingDlnaResolutionSelect) sharingDlnaResolutionSelect.value = resolution;
+  setDlnaMaxBitrateSlider(mbps, sharingDlnaBitrateSlider, sharingDlnaBitrateValue, sharingDlnaBitrateHint);
+  const locked = dlnaOriginalOnly;
+  for (const control of [dlnaMaxResolutionSelect, dlnaMaxBitrateSlider, sharingDlnaResolutionSelect, sharingDlnaBitrateSlider]) {
+    if (control) control.disabled = locked;
+  }
+  if (locked) {
+    const note = "TV limits need NVIDIA or Apple video hardware. TVs get the original file.";
+    if (dlnaMaxBitrateHint) dlnaMaxBitrateHint.textContent = note;
+    if (sharingDlnaBitrateHint) sharingDlnaBitrateHint.textContent = note;
+  }
+}
+
+async function refreshDlnaOriginalOnly() {
+  try {
+    const perf = await lumex.getPerformanceSettings?.();
+    dlnaOriginalOnly = Boolean(perf?.conversion && perf.conversion.downloads === false && perf.settings?.conversionMode !== "cpu");
+  } catch { /* Keep the controls usable if the status cannot be read. */ }
 }
 
 function normalizeDlnaSettings(raw) {
@@ -971,15 +1001,8 @@ if (settingsDialog) {
       const val = String(settings.idleTimeoutMinutes);
       dlnaIdleTimeoutSelect.value = ["0", "15", "30", "60", "120"].includes(val) ? val : "30";
     }
-    dlnaMaxResolutionSelect.value = String(settings.maxResolution ?? 0);
-    setDlnaMaxBitrateSlider(settings.maxBitrateMbps ?? 0);
-    try {
-      const perf = await lumex.getPerformanceSettings?.();
-      const originalOnly = perf?.conversion && perf.conversion.downloads === false && perf.settings?.conversionMode !== "cpu";
-      if (dlnaMaxResolutionSelect) dlnaMaxResolutionSelect.disabled = Boolean(originalOnly);
-      if (dlnaMaxBitrateSlider) dlnaMaxBitrateSlider.disabled = Boolean(originalOnly);
-      if (originalOnly && dlnaMaxBitrateHint) dlnaMaxBitrateHint.textContent = "TV limits need NVIDIA or Apple video hardware. TVs get the original file.";
-    } catch { /* Keep the controls usable if the status cannot be read. */ }
+    await refreshDlnaOriginalOnly();
+    applyDlnaQualityControls(settings);
     if (dlnaStartTimeInput) {
       dlnaStartTimeInput.value = formatDlnaStartTimeInput(settings.startAtSeconds);
       dlnaStartTimeInput.setCustomValidity("");
@@ -1021,6 +1044,15 @@ if (settingsDialog) {
   if (dlnaMaxBitrateSlider) {
     dlnaMaxBitrateSlider.addEventListener("input", () => {
       renderDlnaMaxBitrateReadout(dlnaBitrateSliderToMbps(dlnaMaxBitrateSlider.value));
+    });
+  }
+  if (sharingDlnaBitrateSlider) {
+    sharingDlnaBitrateSlider.addEventListener("input", () => {
+      renderDlnaMaxBitrateReadout(
+        dlnaBitrateSliderToMbps(sharingDlnaBitrateSlider.value),
+        sharingDlnaBitrateValue,
+        sharingDlnaBitrateHint,
+      );
     });
   }
   dlnaCleanedOnlyCheck?.addEventListener("change", updateSharingFiltersSummary);
@@ -1092,8 +1124,14 @@ if (settingsDialog) {
   dlnaSwitch(dlnaBurnSubtitlesCheck, "burnImageSubtitles");
   saveOnChange(dlnaIdleTimeoutSelect, (select) => updateDlna({ idleTimeoutMinutes: Number(select.value) }));
   // One limit at a time: the menu bar panel can change the other while Settings is open.
-  saveOnChange(dlnaMaxResolutionSelect, (select) => updateDlna({ maxResolution: Number(select.value) }));
-  saveOnChange(dlnaMaxBitrateSlider, (slider) => updateDlna({ maxBitrateMbps: dlnaBitrateSliderToMbps(slider.value) }));
+  const saveDlnaQuality = async (patch) => {
+    await updateDlna(patch);
+    applyDlnaQualityControls();
+  };
+  saveOnChange(dlnaMaxResolutionSelect, (select) => saveDlnaQuality({ maxResolution: Number(select.value) }));
+  saveOnChange(dlnaMaxBitrateSlider, (slider) => saveDlnaQuality({ maxBitrateMbps: dlnaBitrateSliderToMbps(slider.value) }));
+  saveOnChange(sharingDlnaResolutionSelect, (select) => saveDlnaQuality({ maxResolution: Number(select.value) }));
+  saveOnChange(sharingDlnaBitrateSlider, (slider) => saveDlnaQuality({ maxBitrateMbps: dlnaBitrateSliderToMbps(slider.value) }));
   // Arrow keys and typing change a closed menu at once on Windows, so adding takes its own button.
   for (const { type, select, add } of languageControls) {
     select?.addEventListener("change", () => { add.disabled = !select.value; });
@@ -1184,6 +1222,7 @@ if (settingsDialog) {
   async function updateDlna(patch) {
     dlnaSettings = typeof lumex.updateDlnaSettings === "function"
       ? normalizeDlnaSettings(await lumex.updateDlnaSettings(patch)) : { ...dlnaSettings, ...patch };
+    applyDlnaQualityControls();
   }
 
   // One at a time and in order, so two quick changes cannot overtake each other.
@@ -1206,7 +1245,10 @@ if (settingsDialog) {
 }
 
 if (lumex.getDlnaState) {
-  loadDlnaSettings().catch(() => {});
+  loadDlnaSettings().then(async () => {
+    await refreshDlnaOriginalOnly();
+    applyDlnaQualityControls();
+  }).catch(() => {});
   lumex.onDlnaState((state) => {
     const wasStatus = prevDlnaStatus;
     const wasStopReason = prevDlnaStopReason;

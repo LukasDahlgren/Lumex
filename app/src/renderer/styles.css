@@ -7775,6 +7775,17 @@ body.keyboard-nav .sharing-switch:focus-visible { filter: brightness(1.25); }
 .domain-setup .web-share-password-input { flex: none; }
 .domain-setup-hint { margin-bottom: 4px; }
 .domain-setup-hint > .sharing-info { margin-left: 4px; }
+.sharing-tv-quality { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+.sharing-tv-quality p { color: var(--text-2); }
+.sharing-tv-quality .folder-hint { color: var(--muted); }
+.sharing-tv-quality-res {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--text-2);
+}
+.sharing-tv-quality-res .settings-select { width: auto; min-width: 120px; }
 .sharing-way-error { margin: 0; padding: 0 16px 14px 66px; }
 .sharing-way-error:empty { display: none; }
 .sharing-text-btn {
