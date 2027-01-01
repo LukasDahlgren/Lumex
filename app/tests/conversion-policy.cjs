@@ -28,8 +28,11 @@ test("a browser that cannot play the original may use the CPU only for small SDR
 test("supported hardware converts, and Graphics hardware never uses the CPU", () => {
   assert.equal(decideConversion({ mode: "auto", hardware: "nvidia", need: "quality", source: uhd }).path, "hardware");
   assert.equal(decideConversion({ mode: "auto", hardware: "apple", need: "h264", source: uhd }).path, "cpu");
+  assert.equal(decideConversion({ mode: "hardware", hardware: "apple", need: "h264", source: uhd }).path, "refuse");
   assert.equal(decideConversion({ mode: "hardware", hardware: "none", need: "h264", source: hd }).path, "refuse");
   assert.equal(decideConversion({ mode: "hardware", hardware: "nvidia", need: "quality", source: uhd }).path, "hardware");
+  assert.equal(decideConversion({ mode: "auto", hardware: "nvidia", need: "h264", source: uhd }).path, "hardware");
+  assert.equal(decideConversion({ mode: "hardware", hardware: "nvidia", need: "h264", source: uhd }).path, "hardware");
   assert.deepEqual(sharingConversionOffer("auto", "nvidia"), { qualities: true, originalOnly: false });
 });
 

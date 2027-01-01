@@ -1475,10 +1475,13 @@ export class WebShareHls implements WebShareViewerStreaming {
     };
   }
 
-  private async conversionContext(cpuOnly = false) {
+  private async conversionContext(cpuOnly?: boolean) {
     const saved = getPerformanceSettings().conversionMode;
     // A pinned non-CPU stream keeps hardware/auto even if the setting later becomes Processor only.
-    const mode = cpuOnly ? "cpu" as const : saved === "cpu" ? "auto" as const : saved;
+    // An omitted pin follows the saved setting, so Processor only still offers and converts.
+    const mode = cpuOnly === true ? "cpu" as const
+      : cpuOnly === false && saved === "cpu" ? "auto" as const
+      : saved;
     const ffmpegBin = this.ffmpeg();
     const detect = this.opts.detectEncoder ?? detectHardwareEncoder;
     const encoder = mode === "cpu" || !ffmpegBin ? "libx265" as const : await detect(ffmpegBin);
@@ -1545,7 +1548,7 @@ export class WebShareHls implements WebShareViewerStreaming {
     entry: MovieEntry,
     plan: MoviePlan,
     decision: { maxBitrateMbps: number; maxResolution: number } | null,
-    cpuOnly = false,
+    cpuOnly?: boolean,
   ): Promise<{ options: SegmentTranscodeOptions; capKey: string }> {
     const { mode, hardware } = await this.conversionContext(cpuOnly);
     const policy = decideConversion({ mode, hardware, need: "h264", source: this.sourceOf(plan) });

@@ -69,8 +69,13 @@ export function decideConversion(input: {
   }
 
   if (liveHardware) {
+    // Automatic may still encode H.264 on the CPU: the bundled Mac FFmpeg has no
+    // h264_videotoolbox encoder. Graphics hardware never uses the CPU, so that
+    // fallback is refused when the owner required hardware.
     if (input.need === "h264" && hardware === "apple") {
-      return { path: "cpu", reason: "This Mac converts H.264 on the processor." };
+      return input.mode === "auto"
+        ? { path: "cpu", reason: "This Mac converts H.264 on the processor." }
+        : { path: "refuse", reason: "This computer can't convert the movie, and this browser can't play the original." };
     }
     return { path: "hardware", reason: "Supported video hardware." };
   }

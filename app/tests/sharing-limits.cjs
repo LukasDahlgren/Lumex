@@ -656,6 +656,28 @@ describe("browser conversions", () => {
     }
   });
 
+  test("Processor only converts a requested lower quality even when the call has no CPU pin", async () => {
+    settings.savePerformanceSettings({ conversionMode: "cpu" });
+    const host = new WebShareHls({
+      openSource: async () => null, ffmpegPath: "/fake/ffmpeg",
+      detectEncoder: async () => "libx265", detectToneMap: async () => true,
+    });
+    try {
+      const resolve = (choice) => host.resolveTranscode({}, plan, { video: "auto", ...choice });
+      for (const quality of ["1080p", "720p", "8mbps"]) {
+        const converted = await resolve({ quality });
+        assert.equal(converted?.options.encoder, "libx265", `${quality} converts on the processor`);
+      }
+      const avc = await resolve({ quality: "auto", video: "h264" });
+      assert.equal(avc.options.encoder, "libx264", "a browser that cannot play the original still converts");
+      settings.savePerformanceSettings({ conversionMode: "auto" });
+      assert.equal(await resolve({ quality: "1080p" }), null, "Automatic without conversion hardware shares the original");
+    } finally {
+      host.close();
+      settings.savePerformanceSettings({ conversionMode: "auto" });
+    }
+  });
+
   const ffprobe = config.findFfprobe();
   function converter(slots, countedBy, onEncoder) {
     const { DEV_VIDEO_FIXTURE } = require("./ffmpeg-fixtures.cjs");
