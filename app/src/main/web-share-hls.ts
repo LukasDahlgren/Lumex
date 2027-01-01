@@ -28,8 +28,9 @@ import type { WebShareMovieInfo, WebShareQuality } from "../shared/web-share-pro
 import { findFfmpeg, findFfprobe } from "./config";
 import type { ConversionLease, ConversionSlots } from "./conversion-slots";
 import { diagnosticLog } from "./diagnostic-log";
-import { isCpuOnlyConversion } from "./performance-settings";
-import { detectHardwareEncoder, type LiveVideoEncoder } from "./live-transcode";
+import { getPerformanceSettings, isCpuOnlyConversion } from "./performance-settings";
+import { conversionHardwareOf, detectHardwareEncoder, type LiveVideoEncoder } from "./live-transcode";
+import { ConversionRefusedError, decideConversion, sharingConversionOffer } from "./conversion-policy";
 import { HEADER_BYTES, assertVideoHeader } from "./media-safety";
 import {
   isNvdecStartupError,
@@ -529,6 +530,10 @@ export class WebShareHls implements WebShareViewerStreaming {
       ],
       playback: playbackInfoFor(plan, undefined, { flac }),
     };
+    if (delivery === "hls") {
+      const { mode, hardware } = await this.conversionContext();
+      info.conversion = sharingConversionOffer(mode, hardware);
+    }
     if (plan.video && delivery === "hls") {
       const v = plan.video;
       info.sourceVideo = {
@@ -1462,6 +1467,24 @@ export class WebShareHls implements WebShareViewerStreaming {
     return { maxBitrateMbps, maxResolution, scale, capKey: `tc-${maxBitrateMbps}-${scale ? maxResolution : 0}` };
   }
 
+  private sourceOf(plan: MoviePlan) {
+    return {
+      width: plan.video?.width,
+      height: plan.video?.height,
+      hdr: plan.video?.is10Bit === true || plan.video?.videoRange === "PQ" || plan.video?.videoRange === "HLG",
+    };
+  }
+
+  private async conversionContext(cpuOnly = false) {
+    const saved = getPerformanceSettings().conversionMode;
+    // A pinned non-CPU stream keeps hardware/auto even if the setting later becomes Processor only.
+    const mode = cpuOnly ? "cpu" as const : saved === "cpu" ? "auto" as const : saved;
+    const ffmpegBin = this.ffmpeg();
+    const detect = this.opts.detectEncoder ?? detectHardwareEncoder;
+    const encoder = mode === "cpu" || !ffmpegBin ? "libx265" as const : await detect(ffmpegBin);
+    return { mode, hardware: conversionHardwareOf(encoder), encoder };
+  }
+
   private async resolveTranscode(
     entry: MovieEntry,
     plan: MoviePlan,
@@ -1470,18 +1493,24 @@ export class WebShareHls implements WebShareViewerStreaming {
     const decision = this.activeCapDecision(plan, choice.quality);
     if (choice.video === "h264") return this.resolveH264(entry, plan, decision, choice.cpuOnly);
     if (!decision) return null;
+    const { mode, hardware, encoder: detected } = await this.conversionContext(choice.cpuOnly);
+    const policy = decideConversion({ mode, hardware, need: "quality", source: this.sourceOf(plan) });
+    if (policy.path === "copy" || policy.path === "refuse") return null;
+    if (policy.maxHeight && decision.maxResolution <= 0) decision.maxResolution = policy.maxHeight;
+    else if (policy.maxHeight) decision.maxResolution = Math.min(decision.maxResolution, policy.maxHeight);
+    decision.scale = decision.maxResolution > 0 && typeof plan.video?.height === "number" && plan.video.height > decision.maxResolution;
     const ffmpegBin = this.ffmpeg();
-    const detect = this.opts.detectEncoder ?? detectHardwareEncoder;
-    let encoder = choice.cpuOnly ? "libx265" : await detect(ffmpegBin);
+    let encoder = policy.path === "cpu" ? "libx265" : detected;
     // Without a bitrate cap only encoders with a constant-quality mode here stay in hardware.
     if (decision.maxBitrateMbps <= 0 && encoder !== "hevc_videotoolbox" && encoder !== "hevc_nvenc") {
+      if (policy.path !== "cpu") return null;
       encoder = "libx265";
     }
     let gpu: LiveGpuVideoPlan | undefined;
     if (encoder === "hevc_nvenc" && this.gpuWorkers()) {
-      // NVENC runs only on validated raw frames; unsupported geometry uses the software encoder.
+      // NVENC runs only on validated raw frames; unsupported geometry shares the original.
       gpu = (plan.video && liveGpuVideoPlan(liveVideoFromPlan(plan.video), decision.scale ? decision.maxResolution : 0, "fast_bilinear")) || undefined;
-      if (!gpu) encoder = "libx265";
+      if (!gpu) return null;
     }
     const hardwareDecode = encoder === "hevc_videotoolbox" && !entry.softwareDecode && canDecodeWithVideoToolbox(plan.video);
     const nvdecSource = encoder === "hevc_nvenc" && !entry.softwareDecode ? nvdecSourceFor(plan) : undefined;
@@ -1518,14 +1547,20 @@ export class WebShareHls implements WebShareViewerStreaming {
     decision: { maxBitrateMbps: number; maxResolution: number } | null,
     cpuOnly = false,
   ): Promise<{ options: SegmentTranscodeOptions; capKey: string }> {
-    const maxResolution = decision && decision.maxResolution > 0 ? Math.min(decision.maxResolution, H264_MAX_RESOLUTION) : H264_MAX_RESOLUTION;
+    const { mode, hardware } = await this.conversionContext(cpuOnly);
+    const policy = decideConversion({ mode, hardware, need: "h264", source: this.sourceOf(plan) });
+    if (policy.path === "refuse" || policy.path === "copy") throw new ConversionRefusedError(policy.reason);
+    const capped = policy.maxHeight && typeof plan.video?.height === "number"
+      ? Math.min(decision?.maxResolution || policy.maxHeight, policy.maxHeight)
+      : (decision && decision.maxResolution > 0 ? Math.min(decision.maxResolution, H264_MAX_RESOLUTION) : H264_MAX_RESOLUTION);
+    const maxResolution = capped;
     const maxBitrateMbps = decision && decision.maxBitrateMbps > 0 ? Math.min(decision.maxBitrateMbps, H264_MAX_BITRATE_MBPS) : H264_MAX_BITRATE_MBPS;
     const scale = typeof plan.video?.height === "number" && plan.video.height > maxResolution;
     const transfer = hdrTransferOf(plan.video);
     const detect = this.opts.detectToneMap ?? detectToneMapSupport;
     const toneMap = transfer && await detect(this.ffmpeg()) ? transfer : undefined;
     // Scale and tone-map in the strict decoder before sending raw NV12 to NVENC.
-    const gpu = !cpuOnly && !entry.softwareAvc && this.gpuWorkers() && plan.video
+    const gpu = policy.path === "hardware" && !cpuOnly && !entry.softwareAvc && this.gpuWorkers() && plan.video
       && await canEncodeRawNvenc(this.ffmpeg(), false, "h264_nvenc")
       ? liveGpuVideoPlan({ ...liveVideoFromPlan(plan.video), is10Bit: false }, maxResolution, "fast_bilinear")
       : null;
@@ -1617,7 +1652,8 @@ export class WebShareHls implements WebShareViewerStreaming {
     }
     // All rungs address the same cached Matroska segment plan. Only advertise a lower rung
     // when Auto copies the source, so no extra encoder is probed.
-    if (!tc && choice.quality === "auto" && (plan.bitrateKbps ?? 0) > 25_000) {
+    const offer = sharingConversionOffer(getPerformanceSettings().conversionMode, (await this.conversionContext(choice.cpuOnly)).hardware);
+    if (!tc && offer.qualities && choice.quality === "auto" && (plan.bitrateKbps ?? 0) > 25_000) {
       const avc = video.startsWith("avc1");
       const lower: StreamChoice = { ...choice, quality: "1080p", video: avc ? "h264" : "auto" };
       const height = outHeight && Math.min(1080, outHeight);

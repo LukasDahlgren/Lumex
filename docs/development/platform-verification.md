@@ -55,4 +55,4 @@ The full map of what each computer can do is in [hardware support](../reference/
 ## Needs hardware we do not have
 
 - [ ] **11th-gen+ Intel or Zen 3+ CPU.** `npm run test:win-sandbox` confirms `EnableUserShadowStack=1` and `EnableUserShadowStackStrictMode=1`, and `npm run test:win-nvdec` passes.
-- [ ] **PC without NVIDIA.** A custom download stops with a clear error that suggests the original file. Picture-based subtitles keep real-time speed when sharing.
+- [ ] **PC without NVIDIA.** Sharing stays on original quality. A custom download is unavailable up front. A browser that cannot play the original is told the computer can't convert it.

@@ -20,6 +20,7 @@ import type { PlaybackLimiters } from "./web-share-playback-bandwidth";
 import { isWebShareProfiling, profileEvent } from "./web-share-profile";
 import { parseCustomBitrateMbps } from "./web-share-hls-playlist";
 import { holdDownloadsForPlayback } from "./playback-bandwidth";
+import { ConversionRefusedError } from "./conversion-policy";
 
 type ViewerProgressStatus = "playing" | "paused" | "ended";
 const isProgressStatus = (status: unknown): status is ViewerProgressStatus =>
@@ -415,13 +416,19 @@ export function createViewer(opts: ViewerOptions) {
         requestedAt = performance.now();
         const call = { signal: range!.signal, client: token, owner: sid };
         const subPage = r.kind === "subs" ? r.query.get("page") : null;
-        const result = r.kind === "hls"
+        let result;
+        try {
+          result = r.kind === "hls"
           ? await catalog.streaming.hls(id, r.hlsPath!, new URLSearchParams([...r.query].filter(([key]) => key !== "preload")), call)
           : await catalog.streaming.subtitle(id, r.trackId!, {
             ...call,
             subtitleFormat: r.subtitleFormat ?? "vtt",
             ...(subPage !== null ? { subtitlePage: Number(subPage) } : {}),
           });
+        } catch (error) {
+          if (error instanceof ConversionRefusedError) return fail(409, "cannot_convert");
+          throw error;
+        }
         if (!result) return missing();
         if (call.signal.aborted || !catalog.isShared(id)) {
           if (!Buffer.isBuffer(result.body)) result.body.destroy();

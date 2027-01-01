@@ -11,10 +11,10 @@ const UPLOAD_MBPS = [5, 10, 15, 20, 30, 40, 50, 75, 100, 150, 200, 300, 500, 100
 /** The line under Video conversion hardware. */
 function describeHardware({ conversion }) {
   const downloads = conversion.downloads ? "" : " Converted downloads are not available.";
-  if (conversion.uses !== "cpu") return `Uses the ${HARDWARE[conversion.uses]}.${downloads}`;
+  if (conversion.uses !== "cpu" && conversion.uses !== "none") return `Uses the ${HARDWARE[conversion.uses]}.${downloads}`;
   return conversion.cpuReason === "chosen"
     ? `Uses the processor, which can be slow.${downloads}`
-    : `No supported graphics hardware was found, so the processor converts. This can be slow.${downloads}`;
+    : `No supported graphics hardware was found. Movies are shared in original quality. Lower qualities, TV limits and converted downloads are off.${downloads}`;
 }
 
 function describeTmdb({ source, saved, unreadable }) {

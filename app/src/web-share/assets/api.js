@@ -103,6 +103,14 @@ export function classifyPlaybackError(err, fallbackTitle = "Playback error", fal
       retryAfterSec,
     };
   }
+  if (code === "cannot_convert" || status === 409) {
+    return {
+      kind: "cannot_convert",
+      title: "This browser can't play this movie",
+      message: "The computer sharing it can't convert it. Try Safari, a device that plays HEVC, or the Lumex app.",
+      retryAfterSec: 0,
+    };
+  }
   if (code === "unavailable" || status === 503) {
     return {
       kind: "unavailable",

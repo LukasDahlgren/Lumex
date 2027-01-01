@@ -169,6 +169,8 @@ export interface WebShareMovieInfo {
   playback: WebSharePlaybackInfo;
   /** Present for HLS delivery: lets the player request `?video=h264` before it hits a decode error. */
   sourceVideo?: WebShareSourceVideo;
+  /** Missing on older hosts: lower qualities stay available. */
+  conversion?: { qualities: boolean; originalOnly: boolean };
   /**
    * The audio and subtitle tracks last chosen for this movie, on any Lumex player (desktop included).
    * subtitleTrackId null = subtitles were turned off. Absent = nothing remembered.

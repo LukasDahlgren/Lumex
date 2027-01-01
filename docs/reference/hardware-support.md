@@ -18,9 +18,9 @@ The short user table is in the [README](../../README.md#supported-hardware). Thi
 
 **Supported computers today:** Windows x64, and Macs with Apple silicon. Intel Macs and Windows ARM have no build.
 
-**Conversion hardware today:** an NVIDIA card with HEVC encoding on Windows, or VideoToolbox on Apple silicon. AMD and Intel graphics on Windows are not used. The app already has AMF and Quick Sync paths, but the bundled FFmpeg only ships NVIDIA encode and decode.
+**Conversion hardware today:** an NVIDIA card with HEVC encoding on Windows, or VideoToolbox on Apple silicon. Other computers play and share the original. **Processor only** is the opt-in for slow conversion.
 
-Some movies still fall back to the CPU on supported hardware: AV1, odd sizes, full-range colour, picture-subtitle burn-in, and frames the Windows GPU path refuses.
+On supported hardware, CPU decode in front of a hardware encoder is fine. If the GPU path cannot take the movie, Lumex shares the original. DVD-size video can still burn in picture subtitles.
 
 ## Computers Lumex runs on
 
@@ -61,24 +61,24 @@ Browser streaming and TVs convert when the viewer asks for a lower quality, the 
 
 | | Apple silicon Mac | NVIDIA Windows | AMD / Intel Windows | Windows, no supported encoder |
 | --- | --- | --- | --- | --- |
-| Fast HEVC encode | VideoToolbox | NVENC, including Main10 for HDR | CPU (`libx265`) | CPU (`libx265`) |
-| Browser streaming, HEVC | Hardware | Hardware | CPU | CPU |
-| Browser streaming, H.264 fallback | CPU (`libx264`) | NVENC (`h264_nvenc`), else CPU | CPU | CPU |
-| TVs (DLNA) conversion | Hardware for HEVC | Hardware | CPU | CPU |
-| Hardware decode while converting | VideoToolbox when eligible | NVDEC when eligible, else CPU | CPU | CPU |
+| Fast HEVC encode | VideoToolbox | NVENC, including Main10 for HDR | Original only | Original only |
+| Browser streaming, HEVC | Hardware | Hardware | Original only | Original only |
+| Browser streaming, H.264 fallback | CPU (`libx264`) | NVENC (`h264_nvenc`), else CPU | CPU only from SDR up to 1080p | Same |
+| TVs (DLNA) conversion | Hardware for HEVC | Hardware | Original only | Original only |
+| Hardware decode while converting | VideoToolbox when eligible | NVDEC when eligible, else CPU | No conversion | No conversion |
 | Zero-copy decode and encode | VideoToolbox surfaces | NVDEC + NVENC when no CPU filter is needed | No | No |
-| GPU resize | `scale_vt` on eligible VideoToolbox paths, including live sharing and 1080p downloads | `scale_cuda` when the JIT cache is warm | CPU scale | CPU scale |
-| HDR to SDR for H.264 browser streams | CPU filters | CPU filters, then NVENC or CPU encode | CPU | CPU |
+| GPU resize | `scale_vt` on eligible VideoToolbox paths, including live sharing and 1080p downloads | `scale_cuda` when the JIT cache is warm | No | No |
+| HDR to SDR for H.264 browser streams | CPU filters | CPU filters, then NVENC or CPU encode | Refused for HDR sources | Refused for HDR sources |
 | Custom bitrate downloads | Hardware required | Hardware required | No | No |
 | Custom download decode | VideoToolbox on eligible 1080p downscales, else CPU | NVDEC on eligible cloud H.264/HEVC; local files decode on the CPU | No | No |
-| Convert without a bitrate cap | Hardware (constant quality) | Hardware (constant quality) | CPU | CPU |
-| HDR Main10 encode | Hardware | Hardware, if the card can encode Main10 | CPU | CPU |
+| Convert without a bitrate cap | Hardware (constant quality) | Hardware (constant quality) | Original only | Original only |
+| HDR Main10 encode | Hardware | Hardware, if the card can encode Main10 | Original only | Original only |
 | Dolby Vision profile 5 conversion | No, colours would be ruined | No | No | No |
-| Conversion mode: CPU only | Sharing uses CPU; custom downloads refused | Same | Same | Same |
+| Conversion mode: CPU only | Sharing uses CPU, at most 1080p; custom downloads refused | Same | Same | Same |
 
-Windows GPU conversion also refuses non-square pixels, frames over 4096, and rates over 60 fps. Those streams use the CPU encoder.
+Windows GPU conversion also refuses non-square pixels, frames over 4096, and rates over 60 fps. Those streams are shared as the original.
 
-AMD and Intel cards stay in the CPU column until the bundled FFmpeg and sandbox grow AMF / Quick Sync support.
+AMD and Intel cards stay unused until the bundled FFmpeg and sandbox grow AMF / Quick Sync support.
 
 ## Sharing extras that depend on the CPU or the viewer
 
@@ -163,7 +163,7 @@ A browser or TV with its own HEVC and HDR support lets a weak host copy the orig
 
 | Gap | Who hits it | What happens now |
 | --- | --- | --- |
-| AMD / Intel GPU conversion on Windows | Most Windows PCs without NVIDIA | Sharing converts on the CPU. Custom downloads are unavailable. |
+| AMD / Intel GPU conversion on Windows | Most Windows PCs without NVIDIA | Sharing stays on original quality. Custom downloads are unavailable. |
 | NVIDIA card without HEVC encode | Older NVIDIA cards | Same as no supported encoder. |
 | Custom downloads without conversion hardware | AMD, Intel, CPU-only Windows | Download stops and suggests the original file. |
 | Fast H.264 encode on Mac | Apple silicon, when a browser needs H.264 | CPU `libx264`. HEVC sharing still uses VideoToolbox. |

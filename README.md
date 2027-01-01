@@ -28,12 +28,12 @@ On first launch, the setup assistant lets you start with local files right away 
 
 Playing original files does not convert the video, so it does not need any of the hardware below.
 
-| Converting video for | NVIDIA graphics card with HEVC encoding (Windows) | Apple silicon Mac | Other Windows computers |
+| Converting video for | NVIDIA graphics card with HEVC encoding (Windows) | Apple silicon Mac | Other computers |
 | --- | --- | --- | --- |
-| Browser streaming and TVs (DLNA) | Graphics card | Mac's video hardware for HEVC, CPU for H.264 | CPU |
+| Browser streaming and TVs (DLNA) | Graphics card | Mac's video hardware for HEVC, CPU for H.264 | Original quality only |
 | Smaller downloads (**Custom bitrate**) | Graphics card | Mac's video hardware | Not available |
 
-Converting on the CPU can be slow, especially for 4K, and may not keep up with playback. Some videos fall back to the CPU even on supported hardware. AMD and Intel graphics are not used for conversion on Windows.
+Conversion is for NVIDIA and Apple silicon. Other computers play and share the original. **Processor only** is the opt-in for slow conversion. AMD and Intel graphics are not used for conversion on Windows.
 
 Playback, Local AI, picture-subtitle OCR, viewer devices, and the other hardware-dependent features are listed in [Hardware support](docs/reference/hardware-support.md).
 

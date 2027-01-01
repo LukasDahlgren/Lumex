@@ -198,7 +198,7 @@ test("a slow answer cannot undo a later choice, and a failed save shows what is 
 test("a computer that converts on the processor says so", () => {
   const { describeHardware } = setup().api;
   const hint = (conversion) => describeHardware({ conversion });
-  assert.match(hint({ uses: "cpu", cpuReason: "no-hardware", downloads: false }), /^No supported graphics hardware was found.*slow\. Converted downloads are not available\.$/);
+  assert.match(hint({ uses: "none", cpuReason: "no-hardware", downloads: false }), /^No supported graphics hardware was found.*original quality.*Converted downloads are not available\.$/);
   assert.match(hint({ uses: "cpu", cpuReason: "chosen", downloads: false }), /^Uses the processor/);
   assert.equal(hint({ uses: "apple", downloads: true }), "Uses the Mac video hardware.");
 });

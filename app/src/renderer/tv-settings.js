@@ -966,6 +966,13 @@ if (settingsDialog) {
     }
     dlnaMaxResolutionSelect.value = String(settings.maxResolution ?? 0);
     setDlnaMaxBitrateSlider(settings.maxBitrateMbps ?? 0);
+    try {
+      const perf = await lumex.getPerformanceSettings?.();
+      const originalOnly = perf?.conversion && perf.conversion.downloads === false && perf.settings?.conversionMode !== "cpu";
+      if (dlnaMaxResolutionSelect) dlnaMaxResolutionSelect.disabled = Boolean(originalOnly);
+      if (dlnaMaxBitrateSlider) dlnaMaxBitrateSlider.disabled = Boolean(originalOnly);
+      if (originalOnly && dlnaMaxBitrateHint) dlnaMaxBitrateHint.textContent = "TV limits need NVIDIA or Apple video hardware. TVs get the original file.";
+    } catch { /* Keep the controls usable if the status cannot be read. */ }
     if (dlnaStartTimeInput) {
       dlnaStartTimeInput.value = formatDlnaStartTimeInput(settings.startAtSeconds);
       dlnaStartTimeInput.setCustomValidity("");

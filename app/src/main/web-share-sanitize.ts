@@ -193,5 +193,8 @@ export function sanitizeMovieInfo(info: WebShareMovieInfo, movieId: string): Web
       ...(t.forced === true ? { forced: true } : {}),
     })),
     playback,
+    ...(info.conversion && typeof info.conversion === "object"
+      ? { conversion: { qualities: info.conversion.qualities === true, originalOnly: info.conversion.originalOnly === true } }
+      : {}),
   };
 }

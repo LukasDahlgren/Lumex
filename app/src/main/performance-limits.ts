@@ -35,11 +35,13 @@ export function currentPerformanceLimits(): PerformanceLimits {
   const { browserStreams, conversions, sharingMbps } = getPerformanceSettings();
   const auto = automatic();
   const streams = browserStreams === "auto" ? auto.browserStreams : browserStreams;
+  const chosen = conversions === "auto" ? auto.conversions : conversions;
+  const total = isCpuOnlyConversion() ? 1 : chosen;
   return {
     browserStreams: streams,
-    conversions: conversions === "auto" ? auto.conversions : conversions,
-    browserConversions: Math.min(streams, conversions === "auto" ? auto.browserConversions : conversions),
-    dlnaConversions: conversions === "auto" ? auto.dlnaConversions : conversions,
+    conversions: total,
+    browserConversions: Math.min(streams, conversions === "auto" ? auto.browserConversions : total),
+    dlnaConversions: conversions === "auto" ? auto.dlnaConversions : total,
     sharingMbps: sharingMbps === "auto" ? auto.sharingMbps : sharingMbps,
   };
 }
@@ -76,8 +78,10 @@ export function detectConversionHardware(): Promise<ConversionHardware> {
 
 export async function getPerformanceStatus(): Promise<PerformanceStatus> {
   const found = await detectConversionHardware();
-  const cpuOnly = isCpuOnlyConversion();
-  const uses = cpuOnly || found === "none" ? "cpu" : found;
+  const mode = getPerformanceSettings().conversionMode;
+  const cpuOnly = mode === "cpu";
+  const hardware = found === "nvidia" || found === "apple" ? found : "none";
+  const uses = cpuOnly ? "cpu" : hardware !== "none" ? hardware : "none";
   return {
     settings: { ...getPerformanceSettings() },
     automatic: automatic(),
@@ -87,8 +91,8 @@ export async function getPerformanceStatus(): Promise<PerformanceStatus> {
     computer: { hardware: found, cpuCount: os.cpus().length, memoryBytes: os.totalmem() },
     conversion: {
       uses,
-      ...(uses === "cpu" ? { cpuReason: cpuOnly ? "chosen" as const : "no-hardware" as const } : {}),
-      downloads: uses === "nvidia" || uses === "apple",
+      ...(cpuOnly ? { cpuReason: "chosen" as const } : uses === "none" ? { cpuReason: "no-hardware" as const } : {}),
+      downloads: !cpuOnly && hardware !== "none",
       active: conversionSlots.active,
     },
   };

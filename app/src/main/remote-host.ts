@@ -2020,7 +2020,7 @@ export class RemoteHostManager {
       received: [],
     };
     this.activeLeases.add(lease);
-    const canSelectQuality = (info?.delivery ?? movie.delivery) === "hls";
+    const canSelectQuality = (info?.delivery ?? movie.delivery) === "hls" && info?.conversion?.originalOnly !== true;
     const startQuality = canSelectQuality && isValidRemoteStreamQuality(quality) ? quality : "original";
     // A lower quality is for slow connections: don't spend them on original bytes that won't be played.
     if (startQuality === "original") this.startLeaseWarmup(lease);

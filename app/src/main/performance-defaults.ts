@@ -20,10 +20,8 @@ export function automaticLimits(computer: ComputerProfile): PerformanceLimits {
   return {
     browserStreams: automaticStreams(computer),
     conversions,
-    // As before the limits were shared. Two scaled GPU workers started side by side have hung for
-    // 15–40 s on an RTX 3070, so more is the owner's choice.
     browserConversions: 1,
-    dlnaConversions: Math.min(2, conversions),
+    dlnaConversions: Math.min(1, conversions),
     sharingMbps: AUTO_SHARING_MBPS,
   };
 }
@@ -47,8 +45,10 @@ function automaticConversions(computer: ComputerProfile): number {
   const { encoder, cpuCount, memoryBytes } = computer;
   if (encoder === "none") return 1;
   if (encoder === "apple" && isAppleSilicon(computer)) return 3;
+  // One NVIDIA conversion at a time: two scaled GPU workers have hung for 15–40 s.
+  if (encoder === "nvidia") return 1;
   if (cpuCount < 6 || memoryBytes < 7 * GiB) return 1;
-  return encoder === "nvidia" && cpuCount >= 8 && memoryBytes >= 14 * GiB ? 3 : 2;
+  return 2;
 }
 
 /**

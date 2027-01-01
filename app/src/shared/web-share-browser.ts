@@ -66,7 +66,7 @@ export interface BrowserLibrary {
 }
 
 export type BrowserMovieInfo = Pick<WebShareMovieInfo,
-  "movieId" | "delivery" | "audioTracks" | "subtitleTracks" | "playback" | "sourceVideo" | "remembered"
+  "movieId" | "delivery" | "audioTracks" | "subtitleTracks" | "playback" | "sourceVideo" | "remembered" | "conversion"
 >;
 
 /** POST /api/tracks: the track the viewer just picked (one field per post). subtitleTrackId null = off. */

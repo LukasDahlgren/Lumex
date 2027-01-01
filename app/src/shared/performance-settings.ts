@@ -1,7 +1,7 @@
 // Limits that depend on the computer: what can be set, and the values a UI may offer. Per computer, never synced.
 
 export type AutoNumber = number | "auto";
-/** "hardware" also falls back to the CPU when no supported GPU works; the status then says so. */
+/** "hardware" never encodes on the CPU. "cpu" is the owner's opt-in to slow live conversion. */
 export type ConversionMode = "auto" | "hardware" | "cpu";
 /** What converts video on this computer. "other" is an encoder only a custom FFmpeg build has. */
 export type ConversionHardware = "nvidia" | "apple" | "other" | "none";
@@ -61,9 +61,9 @@ export interface PerformanceStatus {
     memoryBytes: number;
   };
   conversion: {
-    /** What new conversions use: the hardware above, or the CPU. */
-    uses: Exclude<ConversionHardware, "none"> | "cpu";
-    /** Why the CPU converts: it was chosen, or no supported GPU works. Absent when hardware converts. */
+    /** What new conversions use: the hardware above, the CPU, or nothing (original quality only). */
+    uses: Exclude<ConversionHardware, "none"> | "cpu" | "none";
+    /** Why the CPU converts: it was chosen. Absent when hardware converts or sharing stays original. */
     cpuReason?: "chosen" | "no-hardware";
     /** Converted downloads need hardware; without it only the original file can be downloaded. */
     downloads: boolean;

@@ -67,6 +67,14 @@ function downloadMovie(movie) {
   $("downloadTitle").textContent = movie._parsed?.title || movie.title || movie.name;
   $("downloadSource").textContent = [meta.resolution, sourceMbps > 0 && `${sourceMbps.toFixed(1)} Mbps`, sourceSize].filter(Boolean).join(" · ");
   mode.value = "original";
+  const converted = [...mode.options].filter((option) => option.value !== "original");
+  for (const option of converted) option.disabled = false;
+  void lumex.getPerformanceSettings?.().then((status) => {
+    if (status?.conversion?.downloads) return;
+    for (const option of converted) option.disabled = true;
+    mode.value = "original";
+    $("downloadHint").textContent = "Converted downloads need NVIDIA or Apple video hardware. The original file is available.";
+  }).catch(() => {});
   let edited = false;
 
   function updateTime() {

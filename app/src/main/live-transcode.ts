@@ -353,6 +353,12 @@ export async function detectLiveVideoEncoder(ffmpegBin: string): Promise<LiveVid
   return isCpuOnlyConversion() ? "libx265" : detectHardwareEncoder(ffmpegBin);
 }
 
+export function conversionHardwareOf(encoder: LiveVideoEncoder): "nvidia" | "apple" | "none" {
+  if (encoder === "hevc_nvenc") return "nvidia";
+  if (encoder === "hevc_videotoolbox") return "apple";
+  return "none";
+}
+
 /**
  * Detect the fastest working HEVC encoder on this host (preferring NVENC/QSV/AMF/VideoToolbox),
  * whatever the conversion setting says.

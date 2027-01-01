@@ -3029,14 +3029,17 @@ function renderTrackMenus() {
   if (canPickQuality) {
     const activeCustomMbps = parseCustomBitrateMbps(state.quality);
     if (activeCustomMbps !== null) state.customBitrateMbps = activeCustomMbps;
+    const originalOnly = state.info?.conversion?.originalOnly === true;
     for (const option of QUALITY_OPTIONS) {
+      if (originalOnly && option.value !== "auto" && option.value !== "original") continue;
       appendOption(qualityList, {
         label: option.label,
-        note: option.note,
+        note: originalOnly && option.value === "original" ? "This computer shares the original quality only." : option.note,
         checked: option.value === state.quality,
         onSelect: () => switchQuality(option.value),
       });
     }
+    if (!originalOnly) {
     const customBtn = appendOption(qualityList, {
       label: "Custom",
       note: activeCustomMbps !== null ? `${activeCustomMbps} Mbps` : "",
@@ -3048,6 +3051,7 @@ function renderTrackMenus() {
     });
     customBtn.id = "qualityCustomBtn";
     syncQualityBitrateSlider();
+    }
   }
 
   const subs = subtitleTracks();

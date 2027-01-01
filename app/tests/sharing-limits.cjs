@@ -56,9 +56,9 @@ describe("automatic limits", () => {
     return [browserStreams, conversions, sharingMbps];
   };
   test("follow the encoder, processor and memory", () => {
-    assert.deepEqual(auto("nvidia", 12, 31.9), [4, 3, 500], "NVIDIA PC with 32 GB");
-    assert.deepEqual(auto("nvidia", 12, 15.8), [4, 3, 500]);
-    assert.deepEqual(auto("nvidia", 12, 7.9), [3, 2, 500]);
+    assert.deepEqual(auto("nvidia", 12, 31.9), [4, 1, 500], "NVIDIA PC with 32 GB");
+    assert.deepEqual(auto("nvidia", 12, 15.8), [4, 1, 500]);
+    assert.deepEqual(auto("nvidia", 12, 7.9), [3, 1, 500]);
     assert.deepEqual(auto("nvidia", 4, 15.8), [4, 1, 500]);
     assert.deepEqual(auto("none", 24, 63.8), [4, 1, 500], "CPU only, however fast");
     assert.deepEqual(auto("none", 4, 3.9), [2, 1, 500]);
@@ -117,7 +117,7 @@ describe("saved settings", () => {
     assert.equal(seen[0].sharingMbps, 40);
     stop();
   });
-  test("on auto browsers get one conversion and DLNA two, and both up to the chosen number otherwise", async () => {
+  test("on auto browsers and DLNA get one conversion, and both up to the chosen number otherwise", async () => {
     const now = async (patch) => {
       const { limits: { conversions, browserConversions, dlnaConversions } } = await limits.setPerformanceSettings(patch);
       const slots = limits.conversionSlots;
@@ -127,10 +127,10 @@ describe("saved settings", () => {
       return [browserConversions, dlnaConversions];
     };
     const auto = (computer) => automaticLimits({ platform: "win32", arch: "x64", cpuCount: 12, memoryBytes: 32 * GiB, ...computer });
-    assert.deepEqual([auto({ encoder: "nvidia" }).conversions, auto({ encoder: "nvidia" }).dlnaConversions], [3, 2]);
+    assert.deepEqual([auto({ encoder: "nvidia" }).conversions, auto({ encoder: "nvidia" }).dlnaConversions], [1, 1]);
     assert.equal(auto({ encoder: "none" }).dlnaConversions, 1, "never more than the total");
     const status = await limits.setPerformanceSettings({ conversions: "auto" });
-    assert.deepEqual(await now({ conversions: "auto" }), [1, Math.min(2, status.automatic.conversions)]);
+    assert.deepEqual(await now({ conversions: "auto" }), [1, Math.min(1, status.automatic.conversions)]);
     assert.deepEqual(await now({ conversions: 3 }), [3, 3]);
     assert.deepEqual(await now({ browserStreams: 2 }), [2, 3], "never more browsers than there are streams");
     assert.deepEqual(await now({ browserStreams: "auto", conversions: 1 }), [1, 1]);
@@ -159,7 +159,7 @@ test("the status says what converts and why", async () => {
     assert.deepEqual([status.computer.hardware, status.limits.conversions], ["nvidia", 1], "CPU only gets the CPU's limit");
     api = fresh("libx265");
     status = await api.setPerformanceSettings({ conversionMode: "hardware" });
-    assert.deepEqual(status.conversion, { uses: "cpu", cpuReason: "no-hardware", downloads: false, active: 0 });
+    assert.deepEqual(status.conversion, { uses: "none", cpuReason: "no-hardware", downloads: false, active: 0 });
     assert.deepEqual([status.computer.hardware, status.settings.conversionMode], ["none", "hardware"]);
     assert.doesNotThrow(() => structuredClone(status));
   } finally {

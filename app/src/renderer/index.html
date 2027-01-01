@@ -1111,7 +1111,7 @@
                   <option value="720">720p</option>
                 </select>
               </label>
-              <details class="settings-more"><summary>More</summary><p>Both limits are skipped for Dolby Vision and HDR10+ movies, to keep the original HDR.</p></details>
+              <details class="settings-more"><summary>More</summary><p>Limits need NVIDIA or Apple video hardware. Dolby Vision profile 5 is sent as the original, to keep its colours.</p></details>
             </div>
             <div class="settings-card-row">
               <label class="settings-check-row">
@@ -1271,7 +1271,7 @@
                 </span>
                 <select id="perfHardware" class="settings-select" aria-label="Video conversion hardware" aria-describedby="perfHardwareHint" disabled></select>
               </label>
-              <details class="settings-more"><summary>More</summary><p>Fast conversion works with NVIDIA graphics cards on Windows and with Apple silicon Macs. Otherwise the processor converts. Applies to new streams.</p></details>
+              <details class="settings-more"><summary>More</summary><p>Fast conversion works with NVIDIA graphics cards on Windows and with Apple silicon Macs. Otherwise movies are shared in original quality. Processor only is the opt-in for slow conversion. Applies to new streams.</p></details>
             </div>
           <p class="folder-error" id="perfError" role="alert" hidden></p>
           <p class="folder-hint" id="perfMessage" role="status"></p>
