@@ -336,8 +336,12 @@ bool cudaDriverInstalled() {
 // at run time: strict workers run this program too and cannot load them.
 bool userDesktopIsolated() {
     const HMODULE user32 = LoadLibraryExW(L"user32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    const DWORD userError = user32 ? ERROR_SUCCESS : GetLastError();
     const HMODULE gdi32 = LoadLibraryExW(L"gdi32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-    if (!user32 || !gdi32) return false;
+    if (!user32 || !gdi32) {
+        fprintf(stderr, "Desktop isolation: cannot load user32 (%lu) or gdi32 (%lu)\n", userError, gdi32 ? ERROR_SUCCESS : GetLastError());
+        return false;
+    }
     const auto resolve = [](HMODULE library, auto& fn, const char* name) {
         const auto address = GetProcAddress(library, name);
         if (address) std::memcpy(&fn, &address, sizeof(fn));

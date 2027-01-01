@@ -126,6 +126,14 @@ test("persistent local signing keeps Designated Requirement stable across rebuil
   assert.ok(fs.existsSync(firstId.keychain));
   assert.ok(fs.existsSync(firstId.certPath));
 
+  // codesign on GitHub's Macs only finds certificates in keychains on the search list.
+  if (process.env.CI === "true") {
+    const list = (...args) => execFileSync("/usr/bin/security", ["list-keychains", "-d", "user", ...args], { encoding: "utf8" });
+    const before = [...list().matchAll(/"([^"]+)"/g)].map((match) => match[1]);
+    list("-s", firstId.keychain, ...before);
+    t.after(() => list("-s", ...before));
+  }
+
   const secondId = ensureLocalSigningIdentity({ dir: signDir });
   assert.equal(secondId.created, false);
   assert.equal(secondId.identity, firstId.identity);
