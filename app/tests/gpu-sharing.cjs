@@ -41,6 +41,17 @@ function frameCount(ffprobe, file) {
   return Number(probeJson(ffprobe, file, ["-count_frames", "-select_streams", "v:0", "-show_entries", "stream=nb_read_frames"]).streams[0].nb_read_frames);
 }
 
+/** Processor only, so a forced libx265 path still converts instead of sharing the original. */
+function forceCpuConversion(t) {
+  const performance = require(path.join(dist, "main/performance-settings.js"));
+  const { getPerformanceSettings, isCpuOnlyConversion } = performance;
+  performance.getPerformanceSettings = () => ({ ...getPerformanceSettings(), conversionMode: "cpu" });
+  performance.isCpuOnlyConversion = () => true;
+  const restore = () => Object.assign(performance, { getPerformanceSettings, isCpuOnlyConversion });
+  t.after(restore);
+  return restore;
+}
+
 function assertHdr10(output, width, height) {
   const { video, audio, side } = output;
   assert.deepEqual(
@@ -213,6 +224,7 @@ test("Windows TV Sharing transcodes 4K HDR10 with NVDEC + NVENC in GPU workers, 
     const ttfb = {};
     const scaledFrom = calls.length;
     for (const name of ["libx265", "GPU"]) {
+      const restoreCpu = name === "libx265" ? forceCpuConversion(t) : undefined;
       const proxy = new DlnaProxy(options(20, 1080));
       t.after(() => proxy.stop());
       const forced = name === "libx265" ? t.mock.method(liveTranscode, "selectLiveTranscodeEncoder", async () => "libx265") : undefined;
@@ -228,6 +240,7 @@ test("Windows TV Sharing transcodes 4K HDR10 with NVDEC + NVENC in GPU workers, 
       ttfb[name] = { start: start.ttfb, seek: seeked.ttfb, speed: SECONDS / (start.total / 1000),
         frames: frameCount(ffprobe, seekOut), video: Number(video.start_time), audio: Number(audio.start_time) };
       forced?.mock.restore();
+      restoreCpu?.();
     }
     // Same seek semantics as the single-process path: same first frame, audio offset and frame count.
     assert.ok(Math.abs(ttfb.GPU.video - ttfb.libx265.video) < 0.01 && Math.abs(ttfb.GPU.audio - ttfb.libx265.audio) < 0.01,
@@ -368,6 +381,7 @@ test("Windows Web Sharing HLS transcodes 4K HDR10 with NVDEC + NVENC in GPU work
     const ttfb = {};
     const hd = new URLSearchParams("quality=1080p");
     for (const [name, extra] of [["libx265", { detectEncoder: async () => "libx265" }], ["GPU", {}]]) {
+      const restoreCpu = name === "libx265" ? forceCpuConversion(t) : undefined;
       const h = open(extra);
       const v = (await variantOf(h, hd)).variant;
       const hinit = (await h.hls("m", `${v}/init.mp4`, hd)).body;
@@ -377,6 +391,7 @@ test("Windows Web Sharing HLS transcodes 4K HDR10 with NVDEC + NVENC in GPU work
       fs.writeFileSync(out, Buffer.concat([hinit, s2.body]));
       const { video, audio } = describeOutput(ffprobe, out);
       ttfb[name] = { start: s0.ttfb, seek: s2.ttfb, complete: s0.total, video: Number(video.start_time), audio: Number(audio.start_time) };
+      restoreCpu?.();
     }
     // Same timeline as the single-process segment worker after a restart.
     assert.ok(Math.abs(ttfb.GPU.video - ttfb.libx265.video) < 0.01 && Math.abs(ttfb.GPU.audio - ttfb.libx265.audio) < 0.01,

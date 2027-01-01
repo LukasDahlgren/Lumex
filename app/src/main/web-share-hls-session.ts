@@ -115,6 +115,8 @@ interface ContinuousSessionDeps {
   cpuOnly?: boolean;
   acquireSlots: (movieId: string, signal: AbortSignal) => Promise<() => void>;
   onDispose: (session: ContinuousHlsSession, reason?: string) => void;
+  /** A GPU worker stopped responding. `exited` settles when its processes are gone. */
+  onStalled?: (exited: Promise<unknown>) => void;
   startupRetryMs?: number;
   /**
    * Speculative page-open session: buffer at most this many segments past the start until claimed
@@ -483,6 +485,12 @@ export class ContinuousHlsSession {
       }
     });
     feedWorker(worker, this.deps.layout.headerFeed, body, slicer);
+
+    void worker.stalled?.then((err) => {
+      if (this.closed || this.failed) return;
+      this.deps.onStalled?.(worker.exited);
+      this.fail(err);
+    });
 
     // Fail promptly if the worker dies unexpectedly even while stdout is backpressured.
     void worker.exited.then((code) => {

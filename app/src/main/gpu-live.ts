@@ -7,6 +7,7 @@ import {
   gpuGeometryFor,
   rawDecodeArgs,
   startGpuPipeline,
+  type GpuStallError,
   videoDemuxArgs,
   type GpuDecoder,
   type GpuGeometry,
@@ -26,8 +27,8 @@ import { REMUX_ALLOCATION_ARGS, REMUX_FORMATS } from "./remux-input";
  * one-stream video Matroska written by that strict worker, the `--encode-raw` NVENC worker only sees
  * raw frames the parent validated, and a strict worker muxes the output. In zero-copy mode one
  * `--nvdec` worker both decodes and encodes, and `--encode-raw` is not used. Unlike downloads, live
- * transcodes do not queue behind other GPU jobs and have no stall watchdog (a paused TV or browser
- * backpressures the whole chain); the caller stops them.
+ * transcodes do not queue behind other GPU jobs. A GPU worker that stops responding ends the transcode
+ * with "stalled"; a paused TV or browser, which backpressures the whole chain, does not.
  *
  * Timeline: raw frames carry no timestamps. The decoder's fps filter starts the frame grid at
  * `startSec` on the source worker's timeline, the NVENC worker numbers frames from zero, and the
@@ -207,7 +208,8 @@ export interface LiveGpuTranscodeOptions {
 /**
  * A running live GPU transcode with the parts of the ChildProcess interface the sharing servers use:
  * write the movie to `stdin`, read the output from `stdout`, `kill()` to stop, and "close" with the
- * exit code (0 on success, 1 on failure, null after kill).
+ * exit code (0 on success, 1 on failure, null after kill). "stalled" comes as soon as a GPU worker is
+ * found stuck, before "close": a process stuck in the driver can take a while to go away.
  */
 export class LiveGpuTranscode extends EventEmitter {
   readonly stdin: Writable;
@@ -221,6 +223,8 @@ export class LiveGpuTranscode extends EventEmitter {
   private readonly stop = new AbortController();
   private readonly pipe: GpuPipeline;
   private done = false;
+  /** Set when a GPU worker stopped responding. */
+  stall: GpuStallError | undefined;
 
   constructor(o: LiveGpuTranscodeOptions) {
     super();
@@ -250,6 +254,10 @@ export class LiveGpuTranscode extends EventEmitter {
       maxFrames: Math.ceil(((o.durationSec && o.durationSec > 0 ? o.durationSec : 48 * 3600) + 60) * geometry.fps),
       // Keep latency low: the muxer reads encoded video as soon as it is produced.
       encodedBufferBytes: 4 * 1024 * 1024,
+      onStall: (error) => {
+        this.stall = error;
+        this.emit("stalled", error);
+      },
     });
     this.stdin = this.pipe.input!;
     this.stdout = this.pipe.output;

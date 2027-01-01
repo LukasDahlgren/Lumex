@@ -11,6 +11,7 @@ import {
 import { launchNvdecWorker } from "./nvdec";
 import { launchRemuxTool } from "./remux-input";
 import { LiveGpuTranscode } from "./gpu-live";
+import { type GpuStallError } from "./gpu-encode";
 import { type WebShareSource } from "./web-share-hls";
 import { BlockSlicer } from "./web-share-hls-matroska";
 
@@ -148,6 +149,8 @@ export interface Worker {
   proc: ChildProcess;
   stderr(): string;
   exited: Promise<number | null>;
+  /** GPU workers: resolves if one stops responding. The set is then already being killed. */
+  stalled?: Promise<GpuStallError>;
   kill(): void;
 }
 
@@ -217,6 +220,7 @@ export function gpuWorker(transcode: LiveGpuTranscode): Worker {
     proc: transcode as unknown as ChildProcess,
     stderr: () => transcode.diagnostics(),
     exited,
+    stalled: new Promise<GpuStallError>((resolve) => transcode.once("stalled", resolve)),
     kill: () => { transcode.kill(); },
   };
 }

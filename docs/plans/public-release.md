@@ -37,10 +37,7 @@ Limits were set for the developer's own machines. Each one should get a safe aut
 **Hardware support**
 
 - [ ] Show it in the app too: when no supported GPU is found, say that movies are shared in original quality.
-- [ ] **4K HDR on NVIDIA can freeze (paused).** On an RTX 3070 with driver 621.47, the browser test in `app/tests/gpu-sharing.cjs` ("Web Sharing HLS transcodes 4K HDR10") times out, also on the code before the release cleanup (`dfc32553`). The DLNA test passes alone. Main suspect, not proven: two conversions on the card at once, which skipping in a movie can also cause.
-  - Recovery from a frozen conversion is written but not merged: local branch `t3/browser-4k-hdr-conversion-hang`. It has only been tested with simulated freezes.
-  - Short GPU test, about 25 minutes, with nobody using or streaming from the computer: one conversion, then two at once with FFmpeg alone; the recovery on a real freeze; then the two tests in `gpu-sharing.cjs`, one at a time.
-  - If two at once is the cause, run one GPU conversion at a time and wait for the old one to stop before starting the next. Otherwise set the automatic limits from the results.
+- [ ] **4K HDR on NVIDIA can freeze (paused).** On 1 Jan 2027 the old browser timeout did not return on this RTX 3070: DLNA and browser 4K HDR10 tests passed, including a later-segment restart, and two FFmpeg NVENC jobs ran together. A second DLNA request on a reused connection could fail immediately; that keep-alive reset is fixed. Recovery from a frozen conversion is now on `main`, and still only tested with simulated freezes.
 - [ ] On a computer without NVIDIA or Apple silicon, confirm sharing stays on original quality, converted downloads stay off, and a browser that cannot play the original is told why.
 
 ### Repository
