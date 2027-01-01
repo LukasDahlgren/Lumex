@@ -345,7 +345,7 @@ export function validateRemuxStreams(rawStreams: unknown): ValidatedRemuxStreams
       }
     } else if (item.codec_type === "subtitle") {
       const ordinal = subtitleOrdinal++;
-      // Only text is remuxed. Every track is listed, so the limit applies after languages are chosen.
+      // Text and PGS are remuxed, ASS is not. Every track is listed, so the limit applies after languages are chosen.
       const track = { ordinal, ...trackDescription(item) };
       if (TEXT_CODECS.has(codec)) subtitles.push({ language: undefined, ...track });
       else if (codec === "hdmv_pgs_subtitle") pgsSubtitles.push({ ...track, codec });

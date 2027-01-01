@@ -24,6 +24,7 @@ function handlers({ isLabEnabled = () => true } = {}) {
     "../track-languages": { getTrackLanguagesState: () => ({ audio: ["en"], subtitles: [], available: [] }),
       setTrackLanguages(patch) { if (!Array.isArray(patch?.audio)) throw new Error("Choose languages from the list."); return { before: "old", after: "new" }; } },
     "../track-service": { getTrackReviews: () => ({ snippet: note("snippet", Buffer.from("RIFF")), decide: note("decide", true), dismiss: note("dismiss", true) }) },
+    "../jobs": { convertPictureSubtitles: async (...args) => { calls.push(["convertPictures", ...args]); return "job"; } },
     "../title-fixer": { getTitleFixer: () => ({ scan: async (...args) => { calls.push(["titleScan", ...args]); },
       cancel: note("titleCancel"), apply: note("titleApply"), applyAllVerified: note("titleApplyAll", { applied: 3, failed: 0, errors: [] }), dismiss: note("titleDismiss", true), state: () => ({ scan: { running: false, done: 0, total: 0 }, apply: { running: false, done: 0, total: 0 }, review: [] }) }) },
     "../folders": { getFolders: () => ({}) },
@@ -50,6 +51,7 @@ test("track requests from the window are validated before anything runs", async 
   for (const raw of ["../x.mkv", "@local/1/x.mkv", 7, {}]) {
     assert.equal((await ipc.scanTracks(raw)).ok, false);
     assert.equal(ipc.cleanReadyTracks(raw).ok, false);
+    assert.equal((await ipc.convertPictureSubtitles(raw)).ok, false);
   }
   for (const raw of [undefined, "x", 3]) assert.deepEqual([ipc.applyTrackReview(raw).ok, ipc.dismissTrackReview(raw).ok], [false, false]);
   for (const raw of ["../x.mkv", 7, {}, [], ["../x.mkv"]]) assert.equal((await ipc.scanMessyTitles(raw)).ok, false);
@@ -65,7 +67,20 @@ test("track requests from the window are validated before anything runs", async 
   assert.deepEqual(ipc.decideSubtitle(ID, "da"), { ok: true });
   assert.deepEqual([await ipc.scanMessyTitles(), await ipc.scanMessyTitles("@local/1/clip.mkv"), await ipc.scanMessyTitles(["a.mkv", "b.mkv"]), await ipc.applyTitleReview(ID, 603), await ipc.applyAllVerifiedTitles(), ipc.dismissTitleReview(ID)],
     [{ ok: true }, { ok: true }, { ok: true }, { ok: true }, { ok: true, applied: 3 }, { ok: true }]);
-  assert.equal(calls.length, 13);
+  assert.equal((await ipc.convertPictureSubtitles()).ok, false, "never the whole library");
+  assert.deepEqual(await ipc.convertPictureSubtitles("A.mkv"), { ok: true });
+  assert.deepEqual(calls.at(-1), ["convertPictures", "A.mkv"]);
+  assert.equal(calls.length, 14);
+});
+
+test("picture subtitles can be converted on a cleaned cloud movie, but not on a local or missing one", () => {
+  const source = fs.readFileSync(path.join(renderer, "app/edit-modal.js"), "utf8");
+  const check = source.match(/function canConvertSubtitles\(movie\) \{[\s\S]*?\n\}/)[0];
+  const allowed = (movie, lab = true) => vm.runInNewContext(`${check}; canConvertSubtitles(movie)`, {
+    movie, isLocalMovie: ({ source: from }) => from === "local", isMovieMissing: ({ missing }) => Boolean(missing), window: { LumexLabs: { isEnabled: () => lab } },
+  });
+  const cleaned = { isVideo: true, meta: { sanitized: { cleanedAt: "x" } } };
+  assert.deepEqual([allowed(cleaned), allowed(cleaned, false), allowed({ ...cleaned, source: "local" }), allowed({ ...cleaned, missing: true })], [true, false, false, false]);
 });
 
 test("the languages to keep can be changed without any Lab, and a bad list changes nothing", () => {

@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const Module = require("node:module");
 const os = require("node:os");
 const path = require("node:path");
-const { PassThrough, Writable } = require("node:stream");
+const { PassThrough, Readable, Writable } = require("node:stream");
 const { test } = require("node:test");
 const { trackServiceMock } = require("./helpers/track-service.cjs");
 
@@ -46,7 +46,7 @@ let nextId = 1; // Shared so objects from a "previous launch" never collide with
 function createWorld(t, { cloud = new Map(), dataDir } = {}) {
   dataDir ||= tempDir(t);
   const stamp = (size) => ({ ID: `id-${nextId++}`, Size: size, ModTime: "2026-01-01T00:00:00Z", MimeType: "video/x-matroska" });
-  const log = { remux: [], meta: [], deleted: [], moved: [], notifications: [], reads: [], languages: [], overrides: [], opened: 0, files: new Map() };
+  const log = { remux: [], meta: [], deleted: [], moved: [], notifications: [], reads: [], languages: [], overrides: [], opened: 0, files: new Map(), ranges: 0 };
   const behaviors = { clean: [] };
   const strip = (remote) => remote.replace(REMOTE, "");
 
@@ -152,6 +152,15 @@ function createWorld(t, { cloud = new Map(), dataDir } = {}) {
         log.opened++;
         return behaviors.refuse?.(log.opened) ? null : { filename, contentLength: 200, body: bytesBody(download) };
       },
+    },
+    // Reads go straight to the fake cloud; nothing here starts ffprobe.
+    "./track-source": {
+      ...require(path.join(dist, "main/track-source.js")),
+      probeTrackSource: async () => behaviors.probe,
+      cloudTrackSource: (rel, size) => ({ size, name: rel, local: false, async createStream(start, end) {
+        await behaviors.read?.(++log.ranges);
+        return Readable.from([log.files.get(rel).subarray(start, end + 1)]);
+      } }),
     },
     "./diagnostic-log": { diagnosticLog() {} },
     "./transfer-process": { setTransferProcessPaused: async () => {} },
@@ -359,8 +368,21 @@ test("a download that was closed for a track check is opened again, even when it
 const { buildSubtitleMkv, supCues } = require("./ffmpeg-fixtures.cjs");
 const SUP = fs.readFileSync(path.resolve(__dirname, "../fixtures/subtitles-en.sup"));
 const pgs = (ordinal, language, extra) => ({ ordinal, codec: "hdmv_pgs_subtitle", ...(language ? { language } : {}), ...extra });
+const ass = (ordinal, language) => ({ ordinal, codec: "ass", ...(language ? { language } : {}) });
 const srtOf = (text) => `1\n00:00:02,000 --> 00:00:04,500\n${text}\n`;
 const guessed = (lang, confident, extra) => ({ lang, confident, confidence: 1, topCandidates: [{ lang, prob: 0.64 }, { lang: "nb", prob: 0.31 }], forced: false, sdh: false, ...extra });
+
+const { buildMkv } = require("./helpers/mkv-subtitles.cjs");
+/** A cleaned cloud movie that holds these picture subtitles. */
+const withPictures = (world, tracks) => {
+  const bytes = buildMkv({
+    tracks: tracks.map((_track, i) => ({ number: i + 2, codec: "S_HDMV/PGS" })),
+    lines: tracks.flatMap((_track, i) => supCues(SUP).map(({ startMs, data }) => ({ track: i + 2, time: Math.round(startMs), payload: data }))),
+  });
+  world.cloud.set("Movie.mkv", world.stamp(bytes.length));
+  world.log.files.set("Movie.mkv", bytes);
+  world.behaviors.probe = { video: [], audio: [], subtitles: [], pgsSubtitles: tracks, duration: 60 };
+};
 
 /** The remux writes these tracks to the capture pipe, as the sandboxed worker does. */
 const capturing = (world, tracks, { complete = true } = {}) => {
@@ -390,48 +412,100 @@ const libraryFor = (world) => {
   return new TrackLibrary({ reviews: world.reviews, cleaning: () => new Set(), convertSubtitles: world.jobs.convertSavedSubtitles, subtitleProgress: world.jobs.subtitleProgress });
 };
 
-test("saved subtitles become text files after an upload: tagged ones at once, unknown ones after a short sample", async (t) => {
+test("picture subtitles become text files when asked: tagged ones at once, unknown ones after a short sample", async (t) => {
   const world = createWorld(t);
-  world.cloud.set("Movie.en.srt", world.stamp(9));
-  capturing(world, [pgs(1, "eng"), pgs(2, "eng", { forced: true }), pgs(3), pgs(4), { ordinal: 5, codec: "ass", language: "dan" }]);
+  withPictures(world, [pgs(0, "eng"), pgs(1, "eng", { forced: true }), pgs(2), pgs(3)]);
   const asked = [];
   // Track 3 turns out Swedish SDH, track 4 French.
-  world.behaviors.ocr = { ocrPgs: async ({ sup, ...request }) => {
+  world.behaviors.ocr = { ocrPgs: async ({ sup, durationSec, ...request }) => {
+    assert.equal(durationSec, 60);
     assert.deepEqual(sup, SUP, "the service reads the same pictures the movie had");
     asked.push(request);
     const samples = asked.filter(({ maxCues }) => maxCues).length;
     const lang = request.maxCues ? (samples === 1 ? "sv" : "fr") : request.langHint;
     return { srt: srtOf(`Text in ${lang}`), lines: ["x"], cueCount: 900, detected: guessed(lang, true, { sdh: lang === "sv" }) };
   } };
-  const job = await upload(world);
-  assert.equal(job.status, "done", job.log);
-  assert.match(job.log, /5 subtitle tracks are converted to text next/);
+  await world.jobs.convertPictureSubtitles("Movie.mkv");
+  await assert.rejects(world.jobs.convertPictureSubtitles("Movie.mkv"), /already being converted/);
+  await until(() => sidecars(world).length === 3, "text files");
   await converted(world);
   assert.deepEqual(asked, [{ langHint: "en" }, { langHint: "en" }, { maxCues: 15 }, { langHint: "sv" }, { maxCues: 15 }], "French was dropped without reading all of it");
-  assert.deepEqual(sidecars(world), ["Movie.da.srt", "Movie.en.2.srt", "Movie.en.forced.srt", "Movie.en.srt", "Movie.sv.sdh.srt"]);
-  assert.equal(world.cloud.get("Movie.en.srt").Size, 9, "the user's own file is not replaced");
+  assert.deepEqual(sidecars(world), ["Movie.en.forced.srt", "Movie.en.srt", "Movie.sv.sdh.srt"]);
   assert.equal(world.log.files.get("Movie.sv.sdh.srt").toString(), srtOf("Text in sv"));
-  assert.equal(world.log.files.get("Movie.da.srt").toString(), "1\n00:00:01,000 --> 00:00:03,000\nHej\nmed dig\n");
   assert.deepEqual([savedFiles(world), world.stages(), reviewStore(world).subtitles], [[], [], []]);
-  assert.equal(world.log.remux.length, 1, "the movie was read once");
+  assert.equal(world.log.remux.length, 0, "the movie is not cleaned again");
+
+  // Now that English has text, only what is missing would be read.
+  withPictures(world, [pgs(0, "eng")]);
+  await world.jobs.convertPictureSubtitles("Movie.mkv");
+  await until(async () => (await subtitleJobs(world)).some(({ log }) => /Nothing to convert/.test(log)), "an answer");
+  await assert.rejects(world.jobs.convertPictureSubtitles("Gone.mkv"), /not in cloud/);
+  world.behaviors.ocr = undefined;
+  await assert.rejects(world.jobs.convertPictureSubtitles("Movie.mkv"), /offline/);
+});
+
+test("an upload never reads picture subtitles, and turns styled ones into text beside the user's own file", async (t) => {
+  const world = createWorld(t);
+  world.cloud.set("Movie.da.srt", world.stamp(9));
+  world.behaviors.ocr = { ocrPgs: () => assert.fail("nobody asked for OCR") };
+  capturing(world, [{ ordinal: 5, codec: "ass", language: "dan" }]);
+  world.behaviors.kept.pgsSubtitles = [pgs(1, "eng"), pgs(2)];
+  const job = await upload(world);
+  assert.match(job.log, /One subtitle track is converted to text next/);
+  await until(() => sidecars(world).length === 2, "text file");
+  await converted(world);
+  assert.deepEqual([sidecars(world), world.cloud.get("Movie.da.srt").Size], [["Movie.da.2.srt", "Movie.da.srt"], 9]);
+  assert.equal(world.log.files.get("Movie.da.2.srt").toString(), "1\n00:00:01,000 --> 00:00:03,000\nHej\nmed dig\n");
+  assert.deepEqual([savedFiles(world), world.log.remux.length], [[], 1], "the movie was read once");
+});
+
+test("cancelling while pictures are read saves nothing and starts no OCR", async (t) => {
+  const world = createWorld(t);
+  world.behaviors.ocr = { ocrPgs: () => assert.fail("a cancelled conversion reads nothing") };
+  withPictures(world, [pgs(0, "eng"), pgs(1, "swe")]);
+  let release;
+  // The first track is already on disk when the second one is being read.
+  world.behaviors.read = () => savedFiles(world).length ? new Promise((resolve) => { release = resolve; }) : undefined;
+  const jobId = await world.jobs.convertPictureSubtitles("Movie.mkv");
+  await until(() => release, "the second track");
+  await world.jobs.cancelJob(jobId);
+  release();
+  await until(() => savedFiles(world).length === 0, "the files to go");
+  await tick(50);
+  assert.deepEqual([world.reviews().subtitles, sidecars(world), (await subtitleJobs(world)).map(({ status }) => status)], [[], [], ["cancelled"]]);
+});
+
+test("pictures that cannot be read completely leave nothing behind", async (t) => {
+  const world = createWorld(t);
+  world.behaviors.ocr = { ocrPgs: () => assert.fail("there is nothing to read") };
+  withPictures(world, [pgs(0, "eng")]);
+  const bytes = world.log.files.get("Movie.mkv");
+  const at = bytes.indexOf(supCues(SUP)[2].data) - 12;
+  bytes.fill(0, at, at + 12);
+  await world.jobs.convertPictureSubtitles("Movie.mkv");
+  await converted(world);
+  const [job] = await subtitleJobs(world);
+  assert.deepEqual([job.status, savedFiles(world), sidecars(world)], ["error", [], []], job.log);
 });
 
 test("an unclear track waits for the user, whose answer converts it without a new clean", async (t) => {
   const world = createWorld(t);
-  capturing(world, [pgs(1), pgs(2)]);
+  withPictures(world, [pgs(0), pgs(1)]);
   const asked = [];
-  world.behaviors.ocr = { ocrPgs: async ({ sup: _sup, ...request }) => {
+  world.behaviors.ocr = { ocrPgs: async ({ sup: _sup, durationSec: _length, ...request }) => {
     asked.push(request);
     return { srt: srtOf("Hej"), lines: ["Hej", "Hvad laver du?"], cueCount: 900, detected: guessed("da", false) };
   } };
-  await upload(world);
+  await world.jobs.convertPictureSubtitles("Movie.mkv");
+  await until(() => world.reviews().subtitles.filter(({ state }) => state === "review").length === 2, "questions");
   await converted(world);
+  await assert.rejects(world.jobs.convertPictureSubtitles("Movie.mkv"), /waiting for your answer/);
   assert.match((await subtitleJobs(world))[0].log, /2 subtitle tracks need your review/);
   assert.equal(savedFiles(world).length, 2);
   const library = libraryFor(world);
   const { review } = library.state().subtitles;
   assert.deepEqual([review[0].title, review[0].label, review[0].badge, review[0].guesses, review[0].sampleLines],
-    ["Movie", "Subtitle #2", "PGS OCR", [{ name: "Danish", prob: 0.64 }, { name: "Norwegian", prob: 0.31 }], ["Hej", "Hvad laver du?"]]);
+    ["Movie", "Subtitle #1", "PGS OCR", [{ name: "Danish", prob: 0.64 }, { name: "Norwegian", prob: 0.31 }], ["Hej", "Hvad laver du?"]]);
   library.decideSubtitle(review[1].id, "delete");
   assert.equal(savedFiles(world).length, 1, "deleting takes effect at once");
   asked.length = 0;
@@ -440,17 +514,17 @@ test("an unclear track waits for the user, whose answer converts it without a ne
   await until(() => sidecars(world).length === 1, "text file");
   await converted(world);
   assert.deepEqual([asked, sidecars(world)], [[{ langHint: "ja" }], ["Movie.ja.srt"]]);
-  assert.deepEqual([savedFiles(world), library.state().subtitles, world.log.remux.length], [[], { review: [], waiting: 0, running: undefined }, 1]);
+  assert.deepEqual([savedFiles(world), library.state().subtitles, world.log.remux.length], [[], { review: [], waiting: 0, running: undefined }, 0]);
 });
 
 test("without the service the subtitles stay saved, survive a restart, and are converted once it is back", async (t) => {
   const { MediaAiError } = require(path.join(dist, "main/media-ai-client.js"));
   const first = createWorld(t);
-  capturing(first, [pgs(1, "eng"), pgs(2, "swe")]);
+  withPictures(first, [pgs(0, "eng"), pgs(1, "swe")]);
   // It goes away between its health check and the first track.
   first.behaviors.ocr = { ocrPgs: async () => { throw new MediaAiError("gone", "offline"); } };
-  await upload(first);
-  await converted(first);
+  await first.jobs.convertPictureSubtitles("Movie.mkv");
+  await until(async () => (await subtitleJobs(first)).some(({ log }) => /went offline/.test(log)), "the outage");
   assert.match((await subtitleJobs(first))[0].log, /went offline/);
   assert.deepEqual([savedFiles(first).length, sidecars(first), libraryFor(first).state().subtitles.waiting], [2, [], 2]);
   first.jobs.stopAllJobs();
@@ -481,11 +555,11 @@ test("a trim never costs subtitles: it needs the service, and stops before repla
   };
   assert.match((await run()).log, /offline.*Nothing was changed/);
   assert.equal(world.log.remux.length, 0);
-  world.behaviors.ocr = { ocrPgs: async () => ({ srt: srtOf("Hi"), lines: ["Hi"], cueCount: 3, detected: guessed("en", true) }) };
-  capturing(world, [pgs(1, "eng")], { complete: false });
+  world.behaviors.ocr = { detectTextLanguage: async () => guessed("en", true) };
+  capturing(world, [ass(1)], { complete: false });
   assert.match((await run()).log, /Could not save.*Nothing was changed/);
   assert.deepEqual([cloud.get("Movie.mkv").Size, savedFiles(world), world.stages()], [500, [], []]);
-  capturing(world, [pgs(1, "eng")]);
+  capturing(world, [ass(1)]);
   assert.equal((await run()).status, "done");
   await until(() => sidecars(world).length === 1, "text file");
   await converted(world);
@@ -495,7 +569,7 @@ test("a trim never costs subtitles: it needs the service, and stops before repla
 test("a source is deleted, or a movie replaced, only once every wanted subtitle is saved", async (t) => {
   for (const complete of [true, false]) {
     const world = createWorld(t);
-    capturing(world, [pgs(1, "eng")], { complete });
+    capturing(world, [ass(1)], { complete });
     const file = path.join(world.dataDir, "Movie.mkv");
     fs.writeFileSync(file, world.download);
     const [jobId] = world.jobs.enqueueUploadFilesJobs({ paths: [file], move: true });

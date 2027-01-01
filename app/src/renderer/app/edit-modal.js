@@ -14,6 +14,11 @@ const {
   showToast, openCleanConfirmModal, pollPosters, renderMovies, reprobeMovie,
 } = host;
 
+/** Unlike cleaning, this is for movies that are already clean too: those keep their picture subtitles. */
+function canConvertSubtitles(movie) {
+  return movie.isVideo !== false && !isLocalMovie(movie) && !isMovieMissing(movie) && Boolean(window.LumexLabs?.isEnabled("trackTools"));
+}
+
 let editingMovie = null;
 let editDisplayTouched = false;
 let editPosterTouched = false;
@@ -145,6 +150,7 @@ function openEditModal(movie, fromFileDetails = false) {
   editPosterTouched = Boolean(ovPoster);
   $("editReprobeBtn").hidden = !movie.isVideo || isMovieMissing(movie);
   $("editCleanBtn").hidden = !canCleanCloudMovie(movie);
+  $("editSubtitleTextBtn").hidden = !canConvertSubtitles(movie);
 
   const filePath = (movie.localPath || movie.path).replace(/\\/g, "/");
   const folder = filePath.includes("/") ? filePath.slice(0, filePath.lastIndexOf("/") + 1) : "";
@@ -290,6 +296,20 @@ $("resetPosterBtn").addEventListener("click", () => {
 });
 $("editReprobeBtn").addEventListener("click", () => { if (editingMovie) void reprobeMovie(editingMovie, $("editReprobeBtn")); });
 $("editCleanBtn").addEventListener("click", () => { if (editingMovie) { const movie = editingMovie; closeEditModal(); openCleanConfirmModal(movie); } });
+$("editSubtitleTextBtn").addEventListener("click", async () => {
+  if (!editingMovie) return;
+  const button = $("editSubtitleTextBtn");
+  button.disabled = true;
+  try {
+    const result = await lumex.convertPictureSubtitles(editingMovie.path);
+    if (!result?.ok) throw new Error(result?.error || "Could not start converting subtitles");
+    showToast("Converting subtitles in Transfers", "ok");
+  } catch (err) {
+    showToast(err.message || "Could not start converting subtitles", "err");
+  } finally {
+    button.disabled = false;
+  }
+});
 $("findPostersBtn").addEventListener("click", searchPostersForModal);
 $("posterPickerGrid").addEventListener("click", (e) => {
   const choice = e.target.closest(".poster-choice[data-url]");

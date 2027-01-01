@@ -134,19 +134,22 @@ test("a plan says what goes and stays, and a clean movie has none", () => {
   assert.equal(plan.savedBytes, 80_000_000);
   assert.equal(planTracks({ ...streams, audio: [streams.audio[0]], subtitles: [streams.subtitles[0]] }, { originalLanguage: "en" }).plan, undefined);
   const images = { ...streams, pgsSubtitles: [{ ordinal: 2, language: "dan", codec: "hdmv_pgs_subtitle" }] };
-  assert.deepEqual(planTracks(images, { originalLanguage: "en" }).lost, ["Danish · PGS"], "wanted, and without a text version");
+  const kept = planTracks(images, { originalLanguage: "en" });
+  assert.deepEqual([kept.lost, kept.plan.keep.at(-1), kept.plan.savedBytes], [[], "Danish · PGS", 80_000_000], "pictures stay in the movie");
+  const cleaned = { audio: [streams.audio[0]], subtitles: [], pgsSubtitles: [{ ordinal: 0, language: "dan", title: "Danish", codec: "hdmv_pgs_subtitle" }] };
+  assert.equal(planTracks(cleaned, { originalLanguage: "en" }).plan, undefined, "a cleaned movie with pictures is done");
 });
 
-test("picture subtitles are lost only while the service cannot read them; tagged ASS never is", () => {
+test("picture subtitles are never converted or lost; only ASS without a language needs the service", () => {
   const image = (ordinal, language) => ({ ordinal, codec: "hdmv_pgs_subtitle", ...(language ? { language } : {}) });
   const styled = (ordinal, language) => ({ ordinal, codec: "ass", ...(language ? { language } : {}) });
   const streams = { audio: [audio(0, "eng"), audio(1, "fre")], subtitles: [], duration: 1000,
-    pgsSubtitles: [image(0, "eng"), image(1, "dan"), image(2, "fre")], assSubtitles: [styled(3, "swe")] };
+    pgsSubtitles: [image(0, "eng"), image(1, "dan"), image(2, "fre")], assSubtitles: [styled(3, "swe"), styled(4)] };
   const { plan, lost, filtered } = planTracks(streams, { originalLanguage: "en" });
-  assert.deepEqual([plan.convert, lost], [["2 PGS → SRT via OCR (English, Danish)", "1 ASS → SRT (Swedish)"], ["English · PGS", "Danish · PGS"]]);
+  assert.deepEqual([plan.convert, lost], [["2 ASS → SRT (Swedish, Unknown)"], ["Unknown · ASS"]]);
   assert.ok(plan.drop.some((label) => /French.*PGS/.test(label)) && !plan.drop.some((label) => /Danish|Swedish/.test(label)), plan.drop.join());
   assert.deepEqual([lostSubtitles(filtered), lostSubtitles(filtered, true)], [lost, []]);
-  const local = planTracks({ ...streams, pgsSubtitles: [] }, { originalLanguage: "en" });
+  const local = planTracks({ ...streams, assSubtitles: [styled(3, "swe")] }, { originalLanguage: "en" });
   assert.deepEqual([local.lost, local.plan.convert], [[], ["1 ASS → SRT (Swedish)"]]);
 });
 
@@ -176,7 +179,7 @@ const MOVIES = {
   "Extra.mkv": { audio: [audio(0, "eng"), audio(1, "fre")] },
   "Named.mkv": { audio: [audio(0)], found: { overrides: { audio: { 0: { lang: "en" } }, subtitles: {} } } },
   "Unsure.mkv": { audio: [audio(0, "eng"), audio(1)], found: { uncertain: [unsure("audio", 1)] } },
-  "Images.mkv": { audio: [audio(0, "eng"), audio(1, "fre")], pgsSubtitles: [{ ordinal: 0, language: "swe", codec: "hdmv_pgs_subtitle" }] },
+  "Images.mkv": { audio: [audio(0, "eng"), audio(1, "fre")], pgsSubtitles: [{ ordinal: 0, language: "swe", codec: "hdmv_pgs_subtitle" }], assSubtitles: [{ ordinal: 1, codec: "ass" }] },
   "Broken.mkv": new Error("not a movie"),
 };
 
@@ -185,7 +188,7 @@ test("a scan sorts movies, changes nothing, and does not check a known movie twi
   await library.scan();
   const { scan, review, ready } = library.state();
   assert.deepEqual([scan.running, scan.done, scan.total], [false, 6, 6]);
-  assert.deepEqual(scan.summary, { checked: 6, clean: 1, ready: 2, review: 1, held: [{ title: "Images", subtitles: ["Swedish · PGS"] }], waiting: 0,
+  assert.deepEqual(scan.summary, { checked: 6, clean: 1, ready: 2, review: 1, held: [{ title: "Images", subtitles: ["Unknown · ASS"] }], waiting: 0,
     failed: [{ title: "Broken", error: "not a movie" }], cancelled: false });
   assert.deepEqual(ready.map(({ title, keep, drop }) => [title, keep, drop]),
     [["Extra", ["English · AC3 5.1"], ["French · AC3 5.1"]], ["Named", ["English · AC3 5.1"], []]]);
@@ -220,14 +223,22 @@ test("ready and decided movies are cleaned with their own version and languages"
   assert.deepEqual([clips(), library.state().review[0].cleaning], [[], true]);
 });
 
-test("with OCR running, a movie with picture subtitles is offered for trimming", async (t) => {
+test("with the service running, a movie with unnamed styled subtitles is offered for trimming", async (t) => {
   const { library, cleaned } = makeLibrary(t, MOVIES, { client: () => ({ health: async () => ({ ocrReady: true }) }) });
   await library.scan();
   const { scan, ready } = library.state();
   assert.deepEqual([scan.summary.held, scan.summary.ready], [[], 3]);
-  assert.deepEqual(ready.find(({ title }) => title === "Images").convert, ["1 PGS → SRT via OCR (Swedish)"]);
+  assert.deepEqual(ready.find(({ title }) => title === "Images").convert, ["1 ASS → SRT (Unknown)"]);
   library.cleanReady("Images.mkv");
   assert.equal(cleaned[0].needsOcr, true, "the clean checks the service again before it changes anything");
+});
+
+test("plans from a version that turned pictures into text are made again", (t) => {
+  const { store, load } = open(t);
+  const ready = (name, convert) => ({ ...file(name), title: name, overrides: {}, plan: { keep: [], drop: ["x"], convert, savedBytes: 0, labelsOnly: false } });
+  store.addReady(ready("Old.mkv", ["1 PGS → SRT via OCR (English)"]));
+  store.addReady(ready("New.mkv", ["1 ASS → SRT (English)"]));
+  assert.deepEqual(load().ready.map(({ title }) => title), ["New.mkv"]);
 });
 
 test("movies with unknown tracks wait for an offline service and are checked by the next scan", async (t) => {

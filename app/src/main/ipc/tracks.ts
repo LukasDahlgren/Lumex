@@ -4,6 +4,7 @@ import { diagnosticLog } from "../diagnostic-log";
 import { buildFolderRemotePaths, getFolders } from "../folders";
 import { getFranchiseDetector } from "../franchise-detector";
 import { isLabEnabled, labDisabledError } from "../labs";
+import { convertPictureSubtitles } from "../jobs";
 import { getTitleFixer } from "../title-fixer";
 import { getTrackLanguagesState, setTrackLanguages } from "../track-languages";
 import { getTrackLibrary } from "../track-library";
@@ -143,6 +144,17 @@ export function registerTracksIpcHandlers({ handleTrusted }: IpcContext): void {
       if (!isId(id) || !isDecision(decision) || !decision) throw new Error("These subtitles are no longer in review.");
       getTrackLibrary().decideSubtitle(id, decision);
     });
+  });
+  handleTrusted("lumex:convertPictureSubtitles", async (_event, rawPath: unknown): Promise<Result> => {
+    if (!isLabEnabled("trackTools")) return { ok: false, error: labDisabledError("trackTools") };
+    try {
+      const relPath = optionalPath(rawPath);
+      if (!relPath) throw new Error("Choose a cloud movie.");
+      await convertPictureSubtitles(relPath);
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
+    }
   });
   handleTrusted("lumex:dismissTrackReview", (_event, id: unknown): Result => {
     if (!isLabEnabled("trackTools")) return { ok: false, error: labDisabledError("trackTools") };

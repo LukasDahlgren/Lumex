@@ -591,7 +591,7 @@ function init({ $, lumex, showToast, openPage, openSettingsToTab, onWaitingChang
     const { summary } = scan;
     renderJob("tracks", scan, summary && `${summary.clean} clean`, summary ? [
       summary.waiting && `${count(summary.waiting, "movie")} skipped: they have unknown tracks and Local AI was offline.`,
-      summary.held.length && `${count(summary.held.length, "movie")} left alone, because their picture subtitles need Local AI to become text: ${summary.held.map(({ title, subtitles: lost }) => `${title} (${lost.join(", ")})`).join("; ")}`,
+      summary.held.length && `${count(summary.held.length, "movie")} left alone, because Local AI has to find the language of their styled subtitles: ${summary.held.map(({ title, subtitles: lost }) => `${title} (${lost.join(", ")})`).join("; ")}`,
       listFailures(summary.failed, "movie", "could not be checked"),
     ] : []);
 

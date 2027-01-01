@@ -690,6 +690,31 @@ export async function extractMatroskaSubtitle(
 }
 
 /**
+ * Every picture of one indexed PGS track, still encoded, from small range reads of only its blocks. Throws
+ * when any of them cannot be read, so a text version never misses lines silently.
+ */
+export async function readMatroskaPgsBlocks(
+  read: RangeReader,
+  index: MatroskaSubtitleIndex,
+  ordinal: number,
+  maxBytes: number,
+  signal?: AbortSignal,
+): Promise<PgsRawBlock[]> {
+  const track = index.tracks.find((t) => t.ordinal === ordinal);
+  if (!track || track.codecId !== "S_HDMV/PGS" || track.encrypted) throw new Error("PGS track cannot be read");
+  const cues = distinctBlockCues(index.cues.get(track.number) ?? []);
+  if (!cues.length) throw new Error("The subtitles are not in the movie's seek index. Clean the movie, then try again.");
+  const { blocks, failed } = await readTrackBlocks(read, cues, PGS_BLOCK_WINDOW_BYTES, maxBytes, signal);
+  const out: PgsRawBlock[] = [];
+  for (const { block, data } of decodeBlocks(blocks, track, maxBytes)) {
+    if (data) out.push({ timeSec: block.cue.time * index.timestampScale / 1e9, payload: data });
+  }
+  signal?.throwIfAborted();
+  if (failed || out.length !== cues.length) throw new Error("Some of the subtitle pictures could not be read.");
+  return out.sort((a, b) => a.timeSec - b.timeSec);
+}
+
+/**
  * Decoded transparent PNG overlay cues for one indexed PGS (`S_HDMV/PGS`) track within a time
  * window, read directly via bounded Matroska range requests without touching video frames.
  */

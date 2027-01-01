@@ -1,13 +1,14 @@
 /**
- * Turns the subtitles saved while a movie was cleaned into text files next to it. PGS pictures are read by
- * the local track AI service, which gets only the subtitle stream and the movie's length, never a name or path.
+ * Turns saved subtitles into text files next to the movie: ASS left out while it was cleaned, and PGS when the
+ * user asks. PGS pictures are read by the local track AI service, which gets only the subtitle stream and the
+ * movie's length, never a name or path.
  */
 import path from "node:path";
 import { isLabEnabled } from "./labs";
 import { MediaAiError, type LanguageGuess, type MediaAiClient } from "./media-ai-client";
-import { MAX_SIDECAR_SUBTITLE_BYTES } from "./sidecar-subtitles";
+import { MAX_SIDECAR_SUBTITLE_BYTES, type SidecarSubtitle } from "./sidecar-subtitles";
 import { reviewLines, srtLines } from "./track-detect";
-import { filterTracksForRemux, normalizeLanguageCode } from "./track-policy";
+import { classifySubtitleTrack, filterTracksForRemux, normalizeLanguageCode, trackLanguage, type PolicyStreams, type RemuxTrack, type TrackPolicyOptions } from "./track-policy";
 import type { TrackLanguages } from "../shared/types";
 import type { SavedSubtitle } from "./track-review";
 
@@ -55,6 +56,32 @@ export function sanitizeSrt(srt: string): string | undefined {
 /** Whether the track policy keeps subtitles in this language. */
 export function isWantedLanguage(language: string, originalLanguage?: string, keepLanguages?: TrackLanguages): boolean {
   return filterTracksForRemux({ audio: [], subtitles: [{ ordinal: 0, language }] }, { originalLanguage, keepLanguages }).subtitles.length > 0;
+}
+
+/**
+ * The wanted PGS tracks worth converting: one for each language, and one forced, that has no text version in
+ * the movie or next to it. Full subtitles are chosen over SDH ones. Tracks without a language are all read.
+ */
+export function pictureTracksToConvert(streams: PolicyStreams, sidecars: readonly Pick<SidecarSubtitle, "lang" | "forced">[],
+  policy: TrackPolicyOptions): RemuxTrack[] {
+  const kept = filterTracksForRemux(streams, policy);
+  const key = (language: string, forced: boolean) => `${language}|${forced}`;
+  const done = new Set<string>();
+  for (const track of kept.subtitles) {
+    const language = trackLanguage(track);
+    if (language) done.add(key(language, classifySubtitleTrack(track).forced));
+  }
+  for (const { lang, forced } of sidecars) {
+    const language = normalizeLanguageCode(lang);
+    if (language) done.add(key(language, forced));
+  }
+  const sdh = (track: RemuxTrack) => Number(classifySubtitleTrack(track).sdh);
+  return [...kept.pgsSubtitles ?? []].sort((a, b) => sdh(a) - sdh(b) || a.ordinal - b.ordinal).filter((track) => {
+    const language = trackLanguage(track);
+    if (!language) return true;
+    const role = key(language, classifySubtitleTrack(track).forced);
+    return !done.has(role) && Boolean(done.add(role));
+  });
 }
 
 interface ParsedSrtCue { index: number; timing: string; text: string }

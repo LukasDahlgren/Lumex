@@ -8,9 +8,10 @@ const { buildSubtitleMkv, DEV_VIDEO_FIXTURE, supCues } = require("./ffmpeg-fixtu
 
 const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
 const main = (name) => require(path.join(dist, `main/${name}.js`));
-const { sidecarPath, sanitizeSrt, isWantedLanguage, convertSubtitle } = main("pgs-ocr");
+const { sidecarPath, sanitizeSrt, isWantedLanguage, convertSubtitle, pictureTracksToConvert } = main("pgs-ocr");
 const { findSidecarSubtitles } = main("sidecar-subtitles");
-const { MAX_SUP_BYTES, SubtitleCapture } = main("subtitle-capture");
+const { MAX_SUP_BYTES, SubtitleCapture, supSegments } = main("subtitle-capture");
+const { extractMatroskaPgsSubtitle, indexedPgsOrdinals, readMatroskaPgsBlocks, readMatroskaSubtitleIndex } = main("matroska-subtitles");
 const { MediaAiClient } = main("media-ai-client");
 const { TrackReviewStore } = main("track-review");
 
@@ -114,7 +115,7 @@ test("damage, limits and a full disk cost only the subtitles", () => {
   assert.ok(MAX_SUP_BYTES * 4 / 3 < 128 * 1024 * 1024, "the largest track still fits in one request");
 });
 
-test("one pass writes a text-only movie and saves its picture and styled subtitles in step with it", sandboxed, async (t) => {
+test("one pass keeps picture subtitles in the movie, readable from its index, and saves styled ones next to it", sandboxed, async (t) => {
   const { remuxToStream } = main("remux");
   const dir = tempDir(t);
   const text = path.join(dir, "subs.mkv"), source = path.join(dir, "movie.mkv");
@@ -139,13 +140,30 @@ test("one pass writes a text-only movie and saves its picture and styled subtitl
       ffmpegBin: bundled("ffmpeg"), ffprobeBin: bundled("ffprobe"), originalLanguage: "en",
       captureSubtitles: (tracks) => { wanted = tracks; return capture = new SubtitleCapture(tracks, (extension) => store.createSubtitleFile(extension), store.subtitleBudget()); },
     });
-    assert.deepEqual(wanted.map(({ ordinal }) => ordinal), [1, 4, 3], "French is not even copied");
-    const probe = JSON.parse(execFileSync(bundled("ffprobe"), ["-v", "error", "-show_entries", "stream=codec_type,codec_name", "-of", "json", clean], { windowsHide: true }));
-    assert.deepEqual(probe.streams.filter(({ codec_type }) => codec_type === "subtitle").map(({ codec_name }) => codec_name), ["subrip"], "the movie itself holds text only");
+    assert.deepEqual(wanted.map(({ ordinal }) => ordinal), [3], "only styled subtitles leave the movie");
+    const probe = JSON.parse(execFileSync(bundled("ffprobe"), ["-v", "error", "-show_entries", "stream=codec_type,codec_name:stream_tags=language,title", "-of", "json", clean], { windowsHide: true }));
+    assert.deepEqual(probe.streams.filter(({ codec_type }) => codec_type === "subtitle").map(({ codec_name, tags }) => [codec_name, tags?.language]),
+      [["subrip", "eng"], ["hdmv_pgs_subtitle", "eng"], ["hdmv_pgs_subtitle", "eng"]], "text first, then pictures, without French");
 
     const { saved, failed } = capture.end(true);
-    assert.deepEqual([failed, saved.map(({ track }) => track.ordinal)], [[], [1, 3]], "the empty track neither fails the movie nor leaves a file");
-    const files = saved.map(({ filename }) => fs.readFileSync(path.join(dir, "snippets", filename)));
+    assert.deepEqual([failed, saved.map(({ track }) => track.ordinal)], [[], [3]]);
+    const bytes = fs.readFileSync(clean);
+    const read = async (start, end) => bytes.subarray(start, end + 1);
+    const index = await readMatroskaSubtitleIndex(read, bytes.length);
+    assert.deepEqual([...indexedPgsOrdinals(index)], [1], "the empty track does not fail the movie");
+    const page = await extractMatroskaPgsSubtitle(read, index, 1, { start: 0, end: 40 });
+    assert.equal(page.cues.length, 3, "Web Share can draw the pictures");
+    const blocks = await readMatroskaPgsBlocks(read, index, 1, MAX_SUP_BYTES);
+    await assert.rejects(readMatroskaPgsBlocks(read, index, 1, 1000), /too large/);
+    await assert.rejects(readMatroskaPgsBlocks(read, index, 2, MAX_SUP_BYTES), /seek index/);
+    const pictures = index.cues.get(index.tracks[1].number);
+    const hole = pictures[2].clusterOffset;
+    await assert.rejects(readMatroskaPgsBlocks(async (start, end) => {
+      const part = Buffer.from(bytes.subarray(start, end + 1));
+      if (hole >= start && hole <= end) part.fill(0, hole - start);
+      return part;
+    }, index, 1, MAX_SUP_BYTES), /could not be read/, "a missing picture is an error, not a gap");
+    const files = [Buffer.concat(blocks.map(({ payload, timeSec }) => supSegments(payload, timeSec * 1000))), fs.readFileSync(path.join(dir, "snippets", saved[0].filename))];
     const times = (file) => supCues(file).filter((_cue, i) => i % 2 === 0).map(({ startMs }) => Math.round(startMs));
     assert.deepEqual(supCues(files[0]).map(({ data }) => data), cues.map(({ data }) => data), "zlib-compressed pictures arrive unpacked");
     const packets = JSON.parse(execFileSync(bundled("ffprobe"), ["-v", "error", "-select_streams", "s:0", "-show_entries", "packet=pts_time", "-of", "json", clean], { windowsHide: true })).packets;
@@ -156,6 +174,15 @@ test("one pass writes a text-only movie and saves its picture and styled subtitl
     store.removeSubtitleFiles(saved.map(({ filename }) => filename));
   }
   assert.deepEqual(fs.readdirSync(path.join(dir, "snippets")), []);
+});
+
+test("only picture subtitles without a text version are converted, one for each language and role", () => {
+  const track = (ordinal, language, extra) => ({ ...pgs(ordinal, language), ...extra });
+  const streams = { audio: [], subtitles: [{ ordinal: 0, language: "dan", codec: "subrip" }], pgsSubtitles: [
+    track(1, "eng", { hearingImpaired: true }), track(2, "eng"), track(3, "eng"), track(4, "eng", { forced: true }), track(5, "dan"), track(6, "swe"), track(7, "fre"), track(8)] };
+  const chosen = (sidecars) => pictureTracksToConvert(streams, sidecars, { originalLanguage: "en" }).map(({ ordinal }) => ordinal).sort();
+  assert.deepEqual(chosen([]), [2, 4, 6, 8]);
+  assert.deepEqual(chosen([{ lang: "en", forced: false }, { lang: "sv", forced: false }]), [4, 8]);
 });
 
 test("saved subtitles survive a restart and other cleans, and their files cannot be redirected", (t) => {

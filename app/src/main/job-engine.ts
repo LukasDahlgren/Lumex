@@ -43,13 +43,16 @@ import { readConversionMode } from "./performance-settings";
 import { MAX_TRANSFER_WORKERS } from "./remux-resources";
 import { diagnosticLog } from "./diagnostic-log";
 import { MediaAiError } from "./media-ai-client";
-import { convertSubtitle, needsTrackAi, sidecarPath, type SidecarTags } from "./pgs-ocr";
-import { isPgs, SubtitleCapture, type CaptureFile } from "./subtitle-capture";
+import { readMatroskaPgsBlocks, readMatroskaSubtitleIndex } from "./matroska-subtitles";
+import { convertSubtitle, needsTrackAi, pictureTracksToConvert, sidecarPath, type SidecarTags } from "./pgs-ocr";
+import { findSidecarSubtitles } from "./sidecar-subtitles";
+import { isPgs, MAX_SUP_BYTES, SubtitleCapture, supSegments, type CaptureFile } from "./subtitle-capture";
 import { classifySubtitleTrack, trackLanguage, type FilteredTracks, type RemuxTrack, type TrackPolicyOptions } from "./track-policy";
 import { getTrackLanguages } from "./track-languages";
 import type { CloudFile, SavedSubtitle } from "./track-review";
 import { connectOcr, detectBeforeTransfer, getTrackReviews, type TransferDetection } from "./track-service";
-import { cloudTrackSource, localTrackSource, remoteTrackSource, urlTrackSource, type TrackSource } from "./track-source";
+import { cloudTrackSource, localTrackSource, probeTrackSource, remoteTrackSource, urlTrackSource, type TrackSource } from "./track-source";
+import { readRange } from "./web-share-hls-workers";
 import { setFolderMembership } from "./folders";
 import { setTransferProcessPaused } from "./transfer-process";
 import { recordDriveCounter } from "./drive-activity";
@@ -121,7 +124,7 @@ type QueueItem =
 export interface CleanRequest {
   file: CloudFile;
   tracks: TrackPolicyOptions;
-  /** Refuse to start while the track AI service cannot read this movie's picture subtitles. */
+  /** Refuse to start while the track AI service cannot name the language of this movie's styled subtitles. */
   needsOcr?: true;
 }
 
@@ -623,7 +626,7 @@ function logTracks(name: string, tracks: KeptTracks, policy: TrackPolicyOptions)
   if (!tracks.dropped.length && !tracks.audioFallbackKept && !tracks.unknownOriginalKept) return;
   const dropped = tracks.dropped.map(({ type, ordinal, reason }) => `${type} ${ordinal + 1} (${reason})`).join(", ");
   diagnosticLog("app", `Tracks of ${name} (original language ${policy.originalLanguage ?? "unknown"}): kept ${tracks.audio.length} audio and ` +
-    `${tracks.subtitles.length} subtitle${dropped ? `; left out ${dropped}` : ""}` +
+    `${tracks.subtitles.length + (tracks.pgsSubtitles?.length ?? 0)} subtitle${dropped ? `; left out ${dropped}` : ""}` +
     `${tracks.audioFallbackKept ? "; kept audio outside the chosen languages because nothing else was left" : ""}` +
     `${tracks.unknownOriginalKept ? "; kept foreign audio because one of those tracks may be the original" : ""}.`);
 }
@@ -788,7 +791,19 @@ function recordTracks(relPath: string, info: LibraryRawItem, kept: KeptTracks | 
   }
 }
 
-/** Saves the picture and styled subtitles of one movie while it is cleaned. */
+/** What is remembered about a subtitle track until it is a text file. */
+function savedSubtitle(relPath: string, track: RemuxTrack, filename: string, originalLanguage?: string, durationSec?: number) {
+  const { forced, sdh } = classifySubtitleTrack(track);
+  const language = trackLanguage(track);
+  return {
+    path: relPath, title: resolveDisplay(relPath, path.posix.basename(relPath)).title, filename, ordinal: track.ordinal,
+    format: isPgs(track) ? "pgs" as const : "ass" as const, ...(language ? { language } : {}),
+    ...(forced ? { forced: true as const } : {}), ...(sdh ? { sdh: true as const } : {}),
+    ...(durationSec ? { durationSec } : {}), ...(originalLanguage ? { originalLanguage } : {}),
+  };
+}
+
+/** Saves the styled subtitles of one movie while it is cleaned. Picture subtitles stay in the movie. */
 class SubtitleSaver {
   private capture?: SubtitleCapture;
   private ids?: string[];
@@ -817,16 +832,7 @@ class SubtitleSaver {
     const { saved, failed } = this.capture.end(true);
     this.incomplete = failed.length > 0;
     for (const { track, error } of failed) diagnosticLog("app", `Subtitle ${track.ordinal + 1} of ${relPath} was not saved: ${error}`);
-    const entries = saved.map(({ track, filename }) => {
-      const { forced, sdh } = classifySubtitleTrack(track);
-      const language = trackLanguage(track);
-      return {
-        path: relPath, title: resolveDisplay(relPath, path.posix.basename(relPath)).title, filename, ordinal: track.ordinal,
-        format: isPgs(track) ? "pgs" as const : "ass" as const, ...(language ? { language } : {}),
-        ...(forced ? { forced: true as const } : {}), ...(sdh ? { sdh: true as const } : {}),
-        ...(durationSec ? { durationSec } : {}), ...(originalLanguage ? { originalLanguage } : {}),
-      };
-    });
+    const entries = saved.map(({ track, filename }) => savedSubtitle(relPath, track, filename, originalLanguage, durationSec));
     if (engineHost.emitEffect) {
       // Set first: files that could not be handed over are left behind rather than removed.
       this.workerSavedFiles = saved.map(({ filename }) => filename);
@@ -835,7 +841,7 @@ class SubtitleSaver {
       } catch (error) {
         this.incomplete = true;
         diagnosticLog("app", `Could not save the subtitles of ${relPath}: ${String(error)}`);
-        return " Its picture subtitles could not be saved.";
+        return " Its styled subtitles could not be saved.";
       }
     } else {
       try {
@@ -843,11 +849,11 @@ class SubtitleSaver {
       } catch (error) {
         this.incomplete = true;
         diagnosticLog("app", `Could not save the subtitles of ${relPath}: ${String(error)}`);
-        return " Its picture subtitles could not be saved.";
+        return " Its styled subtitles could not be saved.";
       }
     }
     return (saved.length ? ` ${saved.length === 1 ? "One subtitle track is" : `${saved.length} subtitle tracks are`} converted to text next.` : "") +
-      (failed.length ? ` ${failed.length === 1 ? "One picture subtitle track" : `${failed.length} picture subtitle tracks`} could not be saved.` : "");
+      (failed.length ? ` ${failed.length === 1 ? "One styled subtitle track" : `${failed.length} styled subtitle tracks`} could not be saved.` : "");
   }
 
   /** The movie was not replaced after all, so it still has its subtitles. */
@@ -921,8 +927,8 @@ async function publishStage(rcloneBin: string, stage: string, staged: LibraryRaw
 }
 
 // --- Saved subtitles -------------------------------------------------------------
-// Picture subtitles take a minute or two each to read, so they follow the transfer as their own job, one
-// at a time. Whatever cannot be converted yet stays saved: until the service is back, or for the user.
+// Styled subtitles follow the transfer as their own job. Picture subtitles take a minute or two each to read, so
+// they are only converted when the user asks. Everything runs one at a time. Whatever cannot be converted yet stays saved: until the service is back, or for the user.
 
 let subtitleWork: Promise<void> | undefined;
 let subtitlesAdded = false;
@@ -961,6 +967,113 @@ async function runSavedSubtitles(): Promise<void> {
     const movie = ready.filter((item) => item.path === ready[0].path);
     if (!await convertMovieSubtitles(rcloneBin, movie, client)) client = undefined;
   }
+}
+
+const readingPictures = new Set<string>();
+
+/**
+ * Converts the picture subtitles of one cloud movie, because the user asked. Only their own blocks are read, and the
+ * movie is not changed. Resolves with the job once it has started; the pictures then join the saved subtitles.
+ */
+export async function convertPictureSubtitles(relPath: string): Promise<string> {
+  const info = engineHost.getDriveLibraryEntry(relPath);
+  if (!info) throw new Error("This movie is not in cloud storage.");
+  if (pendingCleanPaths.has(relPath) || ingestPaths.has(relPath)) throw new Error("Another transfer is already using this movie.");
+  const saved = getTrackReviews().subtitles.filter((item) => item.path === relPath && item.format === "pgs");
+  if (saved.some(({ state }) => state === "review")) throw new Error("This movie has subtitles waiting for your answer in Cleanup, Tracks.");
+  if (saved.length || readingPictures.has(relPath)) throw new Error("This movie's picture subtitles are already being converted.");
+  const { ffprobe: ffprobeBin } = getResolvedBins();
+  if (!ffprobeBin) throw new Error("Install FFmpeg and ffprobe to convert subtitles.");
+  readingPictures.add(relPath);
+  try {
+    if (!await connectOcr()) throw new Error("Local AI is offline, so picture subtitles cannot be read.");
+    if (shuttingDown) throw new Error("Lumex is closing.");
+  } catch (error) {
+    readingPictures.delete(relPath);
+    throw error;
+  }
+  const jobId = crypto.randomBytes(4).toString("hex");
+  const dir = path.posix.dirname(relPath);
+  const job: TransferJob = {
+    id: jobId, url: relPath, filename: path.posix.basename(relPath), dest: dir === "." ? REMOTE : `${REMOTE}${dir}/`,
+    kind: "subtitles", status: "running", startedAt: Date.now() / 1000, log: "Looking for picture subtitles...",
+  };
+  const controller = new AbortController();
+  jobs.set(jobId, job);
+  jobAborts.set(jobId, () => controller.abort());
+  notifyJobsChanged();
+  void savePictureSubtitles(relPath, info.Size, ffprobeBin, job, controller.signal)
+    .then((done) => {
+      if (controller.signal.aborted) return;
+      // The conversion shows up as its own job.
+      if (done === undefined) jobs.delete(jobId);
+      else Object.assign(job, { status: "done", exitCode: 0, log: done });
+    })
+    .catch((error) => {
+      if (controller.signal.aborted) return;
+      Object.assign(job, { status: "error", exitCode: 1, log: error instanceof Error ? error.message : String(error) });
+    })
+    .finally(() => {
+      controller.abort();
+      readingPictures.delete(relPath);
+      jobAborts.delete(jobId);
+      notifyJobsChanged();
+      convertSavedSubtitles();
+    });
+  return jobId;
+}
+
+/** Returns what to tell the user when there was nothing to convert. Rejects when a track could not be read. */
+async function savePictureSubtitles(relPath: string, size: number, ffprobeBin: string, job: TransferJob, signal: AbortSignal): Promise<string | undefined> {
+  const source = cloudTrackSource(relPath, size);
+  const [streams, originalLanguage] = await Promise.all([probeTrackSource(ffprobeBin, source, signal), findOriginalLanguage(relPath)]);
+  const tracks = pictureTracksToConvert(streams, findSidecarSubtitles(relPath, getLibrarySnapshot().files),
+    { originalLanguage, keepLanguages: getTrackLanguages() });
+  if (!tracks.length) {
+    return streams.pgsSubtitles?.length ? "Nothing to convert: your languages already have text subtitles." : "This movie has no picture subtitles.";
+  }
+  const read = (start: number, end: number, readSignal?: AbortSignal) => readRange(source, start, end, readSignal ?? signal);
+  const index = await readMatroskaSubtitleIndex(read, size, signal);
+  const reviews = getTrackReviews();
+  // Handed over together at the end, so a cancelled read never starts a conversion.
+  const files: CaptureFile[] = [];
+  const entries: ReturnType<typeof savedSubtitle>[] = [];
+  let failure: string | undefined;
+  try {
+    for (const [at, track] of tracks.entries()) {
+      job.log = `Reading picture subtitles from the movie (${at + 1} of ${tracks.length})...`;
+      notifyJobsChanged();
+      try {
+        const blocks = await readMatroskaPgsBlocks(read, index, track.ordinal, MAX_SUP_BYTES, signal);
+        const sup = Buffer.concat(blocks.map(({ payload, timeSec }) => supSegments(payload, timeSec * 1000)));
+        if (sup.length > Math.min(MAX_SUP_BYTES, reviews.subtitleBudget())) throw new Error("There is not enough space to save the subtitles.");
+        signal.throwIfAborted();
+        const file = reviews.createSubtitleFile("sup");
+        files.push(file);
+        file.write(sup);
+        file.close();
+        entries.push(savedSubtitle(relPath, track, file.filename, originalLanguage, streams.duration));
+      } catch (error) {
+        signal.throwIfAborted();
+        failure ??= error instanceof Error ? error.message : String(error);
+        diagnosticLog("app", `Picture subtitle ${track.ordinal + 1} of ${relPath} could not be read: ${String(error)}`);
+      }
+    }
+    signal.throwIfAborted();
+    reviews.addSubtitles(entries);
+  } catch (error) {
+    entries.length = 0;
+    throw error;
+  } finally {
+    const handedOver = new Set(entries.map(({ filename }) => filename));
+    for (const file of files) {
+      if (handedOver.has(file.filename)) continue;
+      try { file.close(); } catch { /* Removed below. */ }
+      try { file.remove(); } catch { /* Swept on the next launch. */ }
+    }
+  }
+  if (failure) throw new Error(failure);
+  return undefined;
 }
 
 const OFFLINE_CLIENT: NonNullable<Awaited<ReturnType<typeof connectOcr>>> = {
@@ -1156,7 +1269,7 @@ async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise
     }
 
     if (item.request?.needsOcr && !await connectOcr(signal)) {
-      throw new Error("Local Track AI is offline, so this movie's picture subtitles cannot be converted to text. Nothing was changed.");
+      throw new Error("Local Track AI is offline, so the language of this movie's styled subtitles cannot be found. Nothing was changed.");
     }
 
     // Languages that a scan already found, or that the user chose, are not looked up again.
@@ -1203,7 +1316,7 @@ async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise
       (result, duration) => { kept = result; durationSec = duration; }, subtitles);
     // The original still has them, so a trim stops here rather than lose any.
     const unsaved = item.request && subtitles.problem();
-    if (unsaved) throw new Error(`Could not save this movie's picture subtitles: ${unsaved} Nothing was changed.`);
+    if (unsaved) throw new Error(`Could not save this movie's styled subtitles: ${unsaved} Nothing was changed.`);
 
     job.log = "Verifying clean copy in cloud storage...";
     const staged = (await verifyRemoteFile(stage)).info;
@@ -1240,7 +1353,7 @@ async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise
     };
     // Saved first: after the swap, these files are the only copy, even if Lumex stops halfway.
     const subtitleNote = subtitles.keep(target, tracks.originalLanguage, durationSec);
-    if (item.request && subtitles.incomplete) throw new Error("Could not save this movie's picture subtitles. Nothing was changed.");
+    if (item.request && subtitles.incomplete) throw new Error("Could not save this movie's styled subtitles. Nothing was changed.");
     const journal = writeCleanJournal(swap);
     pendingCleanPaths.add(relPath);
     pendingCleanPaths.add(target);

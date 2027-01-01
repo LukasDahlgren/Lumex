@@ -46,7 +46,7 @@ interface RemuxOptions extends TrackPolicyOptions {
   /** Which tracks the policy kept and dropped, once the input is probed. */
   onTracks?: (tracks: FilteredTracks<RemuxTrack, RemuxTrack>, durationSec?: number) => void;
   /**
-   * Called with the wanted PGS and ASS subtitles, which the clean movie leaves out, before a streamed
+   * Called with the wanted ASS subtitles, which the clean movie leaves out, before a streamed
    * lossless remux. The sink then receives them as a subtitle-only Matroska stream, in the given order.
    */
   captureSubtitles?: (tracks: RemuxTrack[]) => Pick<SubtitleCapture, "push" | "end"> | undefined;
@@ -83,7 +83,7 @@ export function reservedCuesOffset(streams: ValidatedRemuxStreams, inputBytes: n
   const packetsPerSecond =
     streams.video.reduce((sum, track) => sum + Math.min(240, track.frameRate && track.frameRate > 0 ? track.frameRate : 60), 0) +
     streams.audio.reduce((sum, track) => sum + (AUDIO_PACKETS_PER_SECOND[track.codec ?? ""] ?? 1200), 0) +
-    streams.subtitles.length * 2;
+    (streams.subtitles.length + (streams.pgsSubtitles?.length ?? 0)) * 2;
   const clusters = inputBytes / PIPED_CLUSTER_BYTES + duration + 1;
   const offset = Math.ceil(inputBytes + duration * packetsPerSecond * MAX_BLOCK_OVERHEAD +
     clusters * MAX_CLUSTER_OVERHEAD + 1024 * 1024);
@@ -111,7 +111,8 @@ function indexedConsumer(
     return consume(counted, signal);
   };
   // Dropping audio or bitmap subtitle tracks shrinks the output by an unknown amount; reserving the
-  // source size would pad those savings right back with Void zeroes.
+  // source size would pad those savings right back with Void zeroes. Kept bitmap tracks can grow it
+  // instead: mkvmerge compresses them and FFmpeg writes them unpacked.
   const cuesAt = reserveIndex && inputBytes !== undefined
     ? reservedCuesOffset(streams, inputBytes) : undefined;
   if (cuesAt === undefined) {
@@ -137,8 +138,9 @@ export function buildRemuxArgs(opts: {
   const { localInput, toolLimit, quality } = opts;
   // runRemux already passes filtered tracks; filtering them again changes nothing.
   const streams = { ...opts.streams, ...filterTracksForRemux(opts.streams, opts) };
+  const copiedSubtitles = quality ? [] : streams.pgsSubtitles ?? [];
   const tracks = buildTrackRemuxArgs({
-    ...streams, originalLanguage: opts.originalLanguage,
+    ...streams, copiedSubtitles, originalLanguage: opts.originalLanguage,
     ...(quality ? { audioOutput: DOWNLOAD_AUDIO_OUTPUT } : {}),
   });
   const mappings = [
@@ -148,7 +150,8 @@ export function buildRemuxArgs(opts: {
   const inputArgs: string[] = [];
   const codecArgs: string[] = [];
   if (!quality) {
-    codecArgs.push("-c", "copy", "-c:s", "srt");
+    codecArgs.push("-c", "copy", "-c:s", "srt",
+      ...copiedSubtitles.flatMap((_track, i) => [`-c:s:${streams.subtitles.length + i}`, "copy"]));
   } else {
     const primaryVideo = streams.video[0];
     const is10Bit = Boolean(primaryVideo?.is10Bit);
@@ -196,8 +199,8 @@ export function buildRemuxArgs(opts: {
     "-map_metadata", "-1", "-map_metadata:s", "-1", "-map_chapters", "-1", ...tracks.metadataArgs,
     // The Matroska muxer consumes this numeric hint to write Duration even on a pipe.
     ...(opts.streamOutput && streams.duration ? ["-metadata", `DURATION=${streams.duration.toFixed(9)}`] : []),
-    // This would also stop the movie when a captured track is empty, so runRemux checks the output then.
-    ...(opts.capture ? [] : ["-abort_on", "empty_output+empty_output_stream"]),
+    // These would also stop the movie when a picture or captured track is empty, so runRemux checks the output then.
+    ...(opts.capture ? [] : ["-abort_on", copiedSubtitles.length ? "empty_output" : "empty_output+empty_output_stream"]),
     "-max_muxing_queue_size", "512", "-muxing_queue_data_threshold", String(16 * 1024 * 1024),
     "-fs", String(toolLimit),
     ...(opts.videoToolboxScale === "trial" ? ["-frames:v", "1", "-f", "null", "pipe:1"]
@@ -453,7 +456,7 @@ async function runRemux(
       await tryVideoToolboxScale(ffmpeg, prefix, streams, options.quality, signal);
     prefix = undefined;
     const wanted = typeof outputPath === "function" && !options.quality
-      ? [...filtered.pgsSubtitles ?? [], ...filtered.assSubtitles ?? []] : [];
+      ? filtered.assSubtitles ?? [] : [];
     if (wanted.length) capture = options.captureSubtitles?.(wanted);
     const args = buildRemuxArgs({
       streams,
@@ -569,7 +572,8 @@ async function runRemux(
     }
     if (pipedOutput.status === "rejected") throw pipedOutput.reason;
     if (pipedInput.status === "rejected") throw pipedInput.reason;
-    if (!size || (capture && indexer.hasEmptyMediaTrack())) throw new Error("Sandboxed FFmpeg produced an empty remuxed movie.");
+    const emptyAllowed = capture || (!options.quality && filtered.pgsSubtitles?.length);
+    if (!size || (emptyAllowed && indexer.hasEmptyMediaTrack())) throw new Error("Sandboxed FFmpeg produced an empty remuxed movie.");
     capture?.end(true);
     complete = true;
   } finally {

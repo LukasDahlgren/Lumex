@@ -275,7 +275,7 @@ export interface PolicyStreams<A extends RemuxTrack = RemuxTrack, S extends Remu
   audio: A[];
   /** Text subtitles a remux can write as SRT. */
   subtitles: S[];
-  /** Blu-ray image subtitles. Not remuxed; kept here for OCR. */
+  /** Blu-ray picture subtitles. A lossless remux copies them after the text tracks; converted downloads leave them out. */
   pgsSubtitles?: S[];
   /** Styled ASS/SSA subtitles. Not remuxed. */
   assSubtitles?: S[];
@@ -458,11 +458,14 @@ export function selectDefaultSubtitleTrack<T extends PolicyTrack>(tracks: readon
 export function buildTrackRemuxArgs(opts: {
   audio: readonly RemuxTrack[];
   subtitles: readonly RemuxTrack[];
+  /** Picture subtitles to copy. They follow the text tracks, so those keep their numbers. */
+  copiedSubtitles?: readonly RemuxTrack[];
   originalLanguage?: string;
   /** What the audio is encoded to, so a converted track is not named after its source format. */
   audioOutput?: { codec: string; channels?: number };
 }): { mapArgs: string[]; metadataArgs: string[] } {
-  const { audio, subtitles, audioOutput } = opts;
+  const { audio, audioOutput } = opts;
+  const subtitles = [...opts.subtitles, ...opts.copiedSubtitles ?? []];
   const original = resolveOriginalLanguage(audio, opts.originalLanguage);
   const defaultAudio = selectDefaultAudioTrack(audio, original);
   const defaultSubtitle = selectDefaultSubtitleTrack(subtitles, original);

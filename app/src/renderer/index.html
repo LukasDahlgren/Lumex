@@ -969,7 +969,7 @@
             </div>
             <p class="folder-error" id="mediaAiError" role="alert" hidden></p>
             <p class="folder-hint">Only this computer, your home network or Tailscale can be used.</p>
-            <details class="settings-more"><summary>More</summary><p>It listens to short clips and reads subtitle lines to find their language, and turns Blu-ray picture subtitles into text. Without it, unknown tracks are always kept.</p></details>
+            <details class="settings-more"><summary>More</summary><p>It listens to short clips and reads subtitle lines to find their language, and turns Blu-ray picture subtitles into text when you ask for it on a movie. Without it, unknown tracks are always kept.</p></details>
           </div>
         </section>
 
@@ -1618,6 +1618,7 @@
           <button class="btn" id="editFilenameToggle" type="button" aria-expanded="false" aria-controls="editFilenameFields">Rename file</button>
           <button class="btn" id="editReprobeBtn" type="button">Reprobe labels</button>
           <button class="btn" id="editCleanBtn" type="button">Clean movie (for TV/DLNA)</button>
+          <button class="btn" id="editSubtitleTextBtn" type="button" title="Reads Blu-ray picture subtitles with Local AI and saves them as text files next to the movie">Convert picture subtitles to text</button>
         </div>
       </section>
       <div class="field edit-movie-editor" id="editFilenameFields" hidden>

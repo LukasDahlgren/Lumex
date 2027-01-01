@@ -1,5 +1,5 @@
 /**
- * Saves the picture (PGS) and styled (ASS) subtitles that a cleaned movie leaves out, while the movie
+ * Saves the styled (ASS) subtitles that a cleaned movie leaves out, while the movie
  * passes through once. The sandboxed FFmpeg worker that writes the clean movie also copies these tracks
  * into a second, subtitle-only Matroska stream on an inherited pipe. This module splits that stream into
  * `.sup` files and plain SRT. Everything is bounded, and no problem here ever stops the movie itself.

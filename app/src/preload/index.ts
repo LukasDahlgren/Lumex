@@ -201,6 +201,7 @@ const api: LumexBridge = {
   getTrackSnippet: (id, type, ordinal, index) => ipcRenderer.invoke("lumex:getTrackSnippet", id, type, ordinal, index),
   decideTrack: (id, type, ordinal, decision) => ipcRenderer.invoke("lumex:decideTrack", id, type, ordinal, decision),
   decideSubtitle: (id, decision) => ipcRenderer.invoke("lumex:decideSubtitle", id, decision),
+  convertPictureSubtitles: (relPath: string) => ipcRenderer.invoke("lumex:convertPictureSubtitles", relPath),
   dismissTrackReview: (id: string) => ipcRenderer.invoke("lumex:dismissTrackReview", id),
   applyTrackReview: (id: string) => ipcRenderer.invoke("lumex:applyTrackReview", id),
   cleanReadyTracks: (relPath?: string) => ipcRenderer.invoke("lumex:cleanReadyTracks", relPath),

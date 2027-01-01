@@ -639,7 +639,7 @@ export interface TrackReviewMovie {
   originalLanguage?: string;
   entries: TrackReviewEntry[];
   otherTracks: string[];
-  /** Subtitles that become text files next to the movie, such as "2 PGS → SRT via OCR (English, Swedish)". */
+  /** Subtitles that become text files next to the movie, such as "2 ASS → SRT (English, Swedish)". */
   convert: string[];
   cleaning: boolean;
 }
@@ -662,7 +662,7 @@ export interface TrackScanSummary {
   clean: number;
   ready: number;
   review: number;
-  /** Not offered for trimming: their subtitles need the track AI service, which is offline. */
+  /** Not offered for trimming: their styled subtitles have no language, and the track AI service is offline. */
   held: { title: string; subtitles: string[] }[];
   /** Movies with unknown tracks that were skipped because the service was offline. */
   waiting: number;
@@ -670,7 +670,7 @@ export interface TrackScanSummary {
   cancelled: boolean;
 }
 
-/** Picture or styled subtitles of a cleaned movie whose language the user has to name. */
+/** Saved picture or styled subtitles whose language the user has to name. */
 export interface TrackSubtitleReview {
   id: string;
   title: string;
@@ -1581,6 +1581,8 @@ export interface LumexBridge {
   decideTrack: (id: string, type: "audio" | "sub", ordinal: number, decision: TrackDecision | null) => Promise<{ ok: boolean; error?: string }>;
   /** Converts and uploads the saved subtitles in this language, or deletes them. */
   decideSubtitle: (id: string, decision: TrackDecision) => Promise<{ ok: boolean; error?: string }>;
+  /** Reads one cloud movie's picture subtitles and saves them as text files next to it. Answers once it has started. */
+  convertPictureSubtitles: (relPath: string) => Promise<{ ok: boolean; error?: string }>;
   dismissTrackReview: (id: string) => Promise<{ ok: boolean; error?: string }>;
   applyTrackReview: (id: string) => Promise<{ ok: boolean; error?: string }>;
   /** Cleans one ready movie, or all of them. */

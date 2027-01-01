@@ -6,7 +6,6 @@ Everything to settle before Lumex is announced. This repository is public, so ke
 
 Drop new ideas here, one line each. Move them to a section below once decided.
 
-- Keep a movie's original picture subtitles when cleaning it, and convert them to text only when asked. Today they are removed and converted automatically, which is slow and needs the local AI service.
 - While subtitles are converted, show the current step and progress, and skip near-identical tracks.
 
 ## Decided

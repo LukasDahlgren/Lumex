@@ -536,6 +536,11 @@ export function convertSavedSubtitles(): void {
   engine.convertSavedSubtitles();
 }
 
+export async function convertPictureSubtitles(relPath: string): Promise<string> {
+  if (cleaningPaths().has(relPath)) throw new Error("Another transfer is already using this movie.");
+  return engine.convertPictureSubtitles(relPath);
+}
+
 export function subtitleProgress(): { title: string; status: string } | undefined {
   return engine.subtitleProgress();
 }

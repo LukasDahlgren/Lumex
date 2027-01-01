@@ -50,13 +50,14 @@ export interface ReviewItem extends CloudFile {
   overrides: TrackOverrides;
   tracks: TrackLists;
   entries: ReviewEntry[];
-  /** Subtitles that become text files next to the movie, such as "2 PGS → SRT via OCR (English, Swedish)". */
+  /** Subtitles that become text files next to the movie, such as "2 ASS → SRT (English, Swedish)". */
   convert?: string[];
 }
 
 /**
- * Picture or styled subtitles saved while a movie was cleaned, until they are a text file next to it. They
- * are the only copy left, so the file goes only once it is uploaded, unwanted, or its movie is deleted.
+ * Styled subtitles saved while a movie was cleaned, or picture subtitles the user asked to convert, until they
+ * are a text file next to it. They can be the only copy left (older versions also removed picture subtitles from
+ * the movie), so the file goes only once it is uploaded, unwanted, or its movie is deleted.
  */
 export interface SavedSubtitle {
   id: string;
@@ -86,7 +87,7 @@ export interface ReadyItem extends CloudFile {
   originalLanguage?: string;
   overrides: TrackOverrides;
   plan: TrackPlan;
-  /** Some of its subtitles survive only through OCR, so it waits while the service is offline. */
+  /** Some of its styled subtitles have no language, which the service has to find, so it waits while that is offline. */
   needsOcr?: true;
 }
 
@@ -126,22 +127,20 @@ function hasCleanTitle(type: "audio" | "sub", track: RemuxTrack): boolean {
 
 const imageLabel = (track: RemuxTrack) => `${synthesizeSubtitleTitle(track)} · ${isPgs(track) ? "PGS" : "ASS"}`;
 
-/** What happens to the wanted PGS and ASS subtitles, such as "2 PGS → SRT via OCR (English, Swedish)". */
-export function convertedSubtitles(filtered: FilteredTracks<RemuxTrack, RemuxTrack>): string[] {
-  const line = (tracks: readonly RemuxTrack[] = [], what: string) =>
-    tracks.length ? [`${tracks.length} ${what} (${tracks.map(synthesizeSubtitleTitle).join(", ")})`] : [];
-  return [...line(filtered.pgsSubtitles, "PGS → SRT via OCR"), ...line(filtered.assSubtitles, "ASS → SRT")];
+/** What happens to the wanted ASS subtitles, such as "2 ASS → SRT (English, Swedish)". PGS stays in the movie. */
+export function convertedSubtitles({ assSubtitles = [] }: FilteredTracks<RemuxTrack, RemuxTrack>): string[] {
+  return assSubtitles.length ? [`${assSubtitles.length} ASS → SRT (${assSubtitles.map(synthesizeSubtitleTitle).join(", ")})`] : [];
 }
 
 /**
- * Wanted PGS and ASS subtitles that cleaning would take away for now: they have no text version in the same
- * language and role, and the track AI service is not there to read them. ASS with a language needs no service.
+ * Wanted ASS subtitles without a language that cleaning would take away for now: no text track matches them,
+ * and the track AI service is not there to name them. ASS with a language needs no service.
  */
 export function lostSubtitles(filtered: FilteredTracks<RemuxTrack, RemuxTrack>, ocrReady = false): string[] {
   if (ocrReady) return [];
   const key = (track: RemuxTrack) => `${trackLanguage(track)}|${track.forced ?? false}`;
   const text = new Set(filtered.subtitles.filter(trackLanguage).map(key));
-  return [...filtered.pgsSubtitles ?? [], ...(filtered.assSubtitles ?? []).filter((track) => !trackLanguage(track))]
+  return (filtered.assSubtitles ?? []).filter((track) => !trackLanguage(track))
     .filter((track) => !text.has(key(track))).map(imageLabel);
 }
 
@@ -151,7 +150,7 @@ export function planTracks(streams: PolicyStreams & { duration?: number }, polic
   const filtered = filterTracksForRemux(streams, policy);
   const labelled = Object.values({ ...policy.trackOverrides?.audio }).concat(Object.values({ ...policy.trackOverrides?.subtitles }))
     .some(({ lang }) => lang);
-  const messy = filtered.audio.some((track) => !hasCleanTitle("audio", track)) || filtered.subtitles.some((track) => !hasCleanTitle("sub", track));
+  const messy = filtered.audio.some((track) => !hasCleanTitle("audio", track)) || [...filtered.subtitles, ...filtered.pgsSubtitles ?? []].some((track) => !hasCleanTitle("sub", track));
   const lost = lostSubtitles(filtered);
   if (!filtered.dropped.length && !labelled && !messy) return { lost, filtered };
   const gone = (type: "audio" | "subtitle", tracks: readonly RemuxTrack[] = []) =>
@@ -166,11 +165,12 @@ export function planTracks(streams: PolicyStreams & { duration?: number }, polic
   return {
     lost, filtered,
     plan: {
-      keep: [...filtered.audio.map(synthesizeAudioTitle), ...filtered.subtitles.map(synthesizeSubtitleTitle)],
+      keep: [...filtered.audio.map(synthesizeAudioTitle), ...filtered.subtitles.map(synthesizeSubtitleTitle),
+        ...(filtered.pgsSubtitles ?? []).map(imageLabel)],
       drop,
       ...(convert.length ? { convert } : {}),
       savedBytes: Math.round(audio.reduce((sum, track) => sum + audioBytes(track, streams.duration ?? 0), 0) +
-        (streams.pgsSubtitles?.length ?? 0) * 30e6),
+        gone("subtitle", streams.pgsSubtitles).length * 30e6),
       labelsOnly: !drop.length && !convert.length,
     },
   };
@@ -268,13 +268,16 @@ const isReady = (value: unknown): value is ReadyItem => {
     Array.isArray(item.plan?.keep) && Array.isArray(item.plan.drop);
 };
 
+/** Plans from versions that turned PGS into text. Those movies are checked again. */
+const convertsPgs = ({ convert }: { convert?: string[] }) => Boolean(convert?.some((line) => line.includes("PGS")));
+
 function readSaved(file: string): Saved {
   const saved = readJsonFile<Partial<Saved>>(file);
   const strings = (value: unknown) => Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : [];
   return {
     version: 1,
-    review: Array.isArray(saved?.review) ? saved.review.filter(isReview) : [],
-    ready: Array.isArray(saved?.ready) ? saved.ready.filter(isReady) : [],
+    review: Array.isArray(saved?.review) ? saved.review.filter(isReview).map((item) => convertsPgs(item) ? { ...item, convert: undefined } : item) : [],
+    ready: Array.isArray(saved?.ready) ? saved.ready.filter((item) => isReady(item) && !convertsPgs(item.plan)) : [],
     clean: strings(saved?.clean),
     dismissed: strings(saved?.dismissed),
     subtitles: Array.isArray(saved?.subtitles) ? saved.subtitles.filter(isSavedSubtitle) : [],

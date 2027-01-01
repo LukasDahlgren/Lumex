@@ -197,7 +197,7 @@ test("the 32-subtitle limit counts kept languages, so a late Swedish track survi
   assert.equal(english.dropped.filter(({ reason }) => reason === "limit").length, 8);
 });
 
-test("probed streams carry normalized tags, flags and PGS and ASS tracks, which are not remuxed", () => {
+test("probed streams carry normalized tags, flags and PGS and ASS tracks; PGS is copied after the text", () => {
   const streams = validateRemuxStreams([
     { codec_type: "video", codec_name: "hevc", width: 3840, height: 2160 },
     { codec_type: "audio", codec_name: "dts", profile: "DTS-HD MA", channels: 6, tags: { language: "en-US", title: "x\u0000\n y" }, disposition: { default: 1, forced: 0, original: 1 } },
@@ -210,7 +210,10 @@ test("probed streams carry normalized tags, flags and PGS and ASS tracks, which 
   assert.deepEqual(streams.assSubtitles, [{ ordinal: 1, language: "eng", codec: "ass" }]);
   assert.deepEqual(streams.subtitles, [{ ordinal: 2, language: "nor", hearingImpaired: true }]);
   const args = buildRemuxArgs({ streams, originalLanguage: "no", localInput: true, toolLimit: 1000 });
-  assert.deepEqual(args.filter((arg) => arg.startsWith("0:s:")), ["0:s:2"]);
+  assert.deepEqual(args.filter((arg) => arg.startsWith("0:s:")), ["0:s:2", "0:s:0"]);
+  assert.deepEqual([args[args.indexOf("-c:s") + 1], args[args.indexOf("-c:s:1") + 1], args[args.indexOf("-abort_on") + 1]], ["srt", "copy", "empty_output"]);
+  const download = buildRemuxArgs({ streams, originalLanguage: "no", localInput: true, toolLimit: 1000, quality: { resolution: "source", videoKbps: 20_000 } });
+  assert.deepEqual(download.filter((arg) => arg.startsWith("0:s:")), ["0:s:2"], "a converted download holds text only");
 });
 
 test("titles are built from validated fields only", () => {
