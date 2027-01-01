@@ -2,6 +2,8 @@
 
 A small Node.js service that runs outside Electron. Caddy sends public browser traffic to it. It handles the password login, sessions, CSRF and throttling. It forwards only authenticated, allowlisted requests to the Lumex host, and it fails closed.
 
+Only streaming through your own domain uses it. [At home and through Tailscale](../docs/setup/sharing.md), Lumex answers devices itself.
+
 See [Windows hosting](../deploy/windows/web-share/README.md) for setup and the [Web Share backlog](../docs/plans/web-share.md) for decisions and open work.
 
 ```text

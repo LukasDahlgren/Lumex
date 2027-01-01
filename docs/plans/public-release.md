@@ -12,6 +12,7 @@ Drop new ideas here, one line each. Move them to a section below once decided.
 ## Decided
 
 - **Two ways to share: browser streaming and TVs (DLNA).** Browser streaming is the main one and must be as easy as possible to start. It belongs in the basic app, not in Labs.
+- **Tailscale is the easy way to watch away from home.** It encrypts the connection, so it stays plain HTTP inside. An own domain with Caddy is for advanced users and stays in Labs.
 - **No Samsung TV app.** It was too specific and has been removed; the `samsung-tv-app` tag has the last version with it. Support for the major TV systems may come later.
 - **Launch with fast video conversion on NVIDIA (Windows) and Apple silicon (Mac) only.** Other computers convert on the CPU. Say so clearly; AMD and Intel support comes later.
 - **Only cloud storage may need a terminal at launch.** Installing and updating Lumex, local files and home sharing never need one. People who want cloud storage set up rclone themselves with a clear guide; creating it inside Lumex comes later. Building from source and self-hosting are for advanced users.
@@ -23,7 +24,7 @@ Drop new ideas here, one line each. Move them to a section below once decided.
 - [ ] Browser streaming on the home network without Caddy, a domain or a separate gateway: turn it on, scan a QR code or type a short code, watch. Built (`home-share*.ts`). Scanning the code, playback and the screen staying on work on a phone with a Windows host. Still to try: a Mac as the host, and typing the `lumex.local` address and code.
   - A device is remembered per address, so it needs a new code when it switches between `lumex.local` and the IP address, or when the computer gets another IP address.
 - [ ] Offer the same thing away from home through Tailscale, without a domain. Built: an opt-in second address for the same code and devices. Works on a phone with a Windows host. Still to try: a Mac as the host.
-- [ ] Finish the Sharing page. It is now one list with a switch per way to watch (at home, away from home, TVs). Away from home is the own domain where one is set up, with the plain Tailscale address as a backup in Advanced, and the Tailscale address everywhere else. Still needs a look in the running app.
+- [ ] Look through the Sharing page on a Mac. It is one list with a switch per way to watch, with explanations behind ⓘ, and has only been used on Windows.
 - **Idea, not decided:** an "Add custom domain" link in the Away from home row while no domain is set up, opening a small setup wizard: type the address, connect Cloudflare with a key that Lumex checks, choose a viewer password, let Lumex install Caddy and the login gateway with one permission prompt, then test each part in plain words. A first version could be Windows only, Cloudflare only and limited to Tailscale, which avoids router settings. Plain Tailscale stays the suggested choice. No link until the wizard exists.
 - [ ] Use one name per feature in the app, README and docs: "Browser streaming" and "TVs (DLNA)". The tray panel and some messages still say "Browser access".
 - [ ] Keep existing own-domain setups working.
@@ -72,7 +73,6 @@ Limits were set for the developer's own machines. Each one should get a safe aut
 
 ## Proposed, not decided
 
-- **Watching away from home through Tailscale** is the easy option. Tailscale encrypts the connection, so it stays plain HTTP inside. Own domain with Caddy stays in Labs.
 - **Phone control:** start and stop sharing from a paired phone, without the sync server or Fleet. It must stay reachable while all sharing is off, so it needs its own switch.
 - **A built-in TMDB key for Lumex,** separate from anyone's personal key, so artwork works without setup. Jellyfin does this. Check TMDB's terms first. The field for a personal key stays.
 

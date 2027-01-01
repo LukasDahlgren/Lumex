@@ -1,6 +1,8 @@
 # Lumex Web Share — Windows Hosting (Phase 3)
 
-Self-hosted Windows edge, service isolation, firewall, Cloudflare DNS-only updater, health check, emergency shutdown, rollback, and offline validation for public Web Share (see the [Web Share backlog](../../../docs/plans/web-share.md)).
+Self-hosted Windows edge, service isolation, firewall, Cloudflare DNS-only updater, health check, emergency shutdown, rollback, and offline validation for browser streaming through your own domain (see the [Web Share backlog](../../../docs/plans/web-share.md)).
+
+You only need this for your own domain. Watching at home or through Tailscale works without it: see [Watch on other screens](../../../docs/setup/sharing.md).
 
 > Public access stays **off by default**. None of the scripts in this directory alter home router settings, publish DNS, enable inbound firewall rules, or launch Lumex Desktop unless explicitly invoked with opt-in actions.
 
@@ -44,9 +46,9 @@ Neither restricted service account has access to `%USERPROFILE%`, `%APPDATA%\rcl
 
 ## Tailscale only or public
 
-The gateway lets in only the owner's Tailscale devices until **Who can connect** in Lumex (Sharing → Browser access), or Fleet, is set to **Public with password**. Details are in the [gateway README](../../../gateway/README.md#who-can-connect).
+The gateway lets in only the owner's Tailscale devices until you choose **Public** in Lumex under **Sharing → Away from home**, in the tray panel or in Fleet. Lumex needs a viewer password before it allows that. Details are in the [gateway README](../../../gateway/README.md#who-can-connect).
 
-The web address stays the same. Lumex moves its A record to this computer's Tailscale address or to the home's public address when the mode changes and when browser access starts. DNS can take a couple of minutes to follow. This needs `cloudflareTokenFile` in `web-share-settings.json`, which `scripts/Enable-TailscaleAccess.ps1` sets. It also moves Caddy to DNS-01 certificates, because TLS-ALPN-01 can't renew while the address isn't public.
+The web address stays the same. Lumex moves its A record to this computer's Tailscale address or to the home's public address when the mode changes and when streaming through the domain starts. DNS can take a couple of minutes to follow. This needs `cloudflareTokenFile` in `web-share-settings.json`, which `scripts/Enable-TailscaleAccess.ps1` sets. It also moves Caddy to DNS-01 certificates, because TLS-ALPN-01 can't renew while the address isn't public.
 
 Run it **before** deploying a gateway that has access modes. Otherwise the gateway starts in Tailscale-only mode while the address still points at the public internet, and nobody can connect. If that happens, choose Public in Lumex on this computer.
 
@@ -95,7 +97,7 @@ Use trusted, administrator-controlled installations of Node.js 24.7+ with Argon2
    ```powershell
    .\deploy\windows\web-share\scripts\Install-Services.ps1 -CaddyExePath 'C:\Program Files\Caddy\caddy.exe' -GatewayServiceExePath 'C:\ProgramData\Lumex\web-share\gateway\config\LumexWebShareGateway.exe' -DesktopOwnerAccount "$env:COMPUTERNAME\$env:USERNAME" -WhatIf
    ```
-3. Verify service identities and file permissions first. Start the gateway manually. Open Lumex and use **Sharing → Browser access** to set a password and enable the viewer. Start staging Caddy manually. Resolve the staging hostname locally to 127.0.0.1 and trust only the disposable staging certificate for testing. Run host-only checks.
+3. Verify service identities and file permissions first. Start the gateway manually. Open Lumex and open **Sharing**, set a password under **Advanced → Viewer password** and turn on **Away from home**. Start staging Caddy manually. Resolve the staging hostname locally to 127.0.0.1 and trust only the disposable staging certificate for testing. Run host-only checks.
    ```powershell
    .\deploy\windows\web-share\scripts\Check-Health.ps1 -Hostname 'lumex-staging.local' -AllowSelfSignedCert
    ```

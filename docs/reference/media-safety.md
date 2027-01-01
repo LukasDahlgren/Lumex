@@ -91,11 +91,17 @@ A cleaned movie holds plain text subtitles only. Wanted PGS and ASS/SSA tracks b
 - **Hardened `mpv` / `libmpv`**: Disables user configs, automatic scripts, `yt-dlp`, external media references, unsafe playlists, and automatic subtitle, audio, or cover-art sidecars. Bundled Lumex controls and embedded tracks remain enabled.
 - **Pinned macOS playback FFmpeg and subtitle stack**: Lumex Player on macOS uses libmpv built from pinned mpv and FFmpeg sources, with FFmpeg linked in and limited to the containers, codecs and subtitle formats Lumex plays. That includes HLS, which carries a remote host's converted qualities. Its only network protocol is plain HTTP for the loopback stream (no TLS; the Seatbelt profile pins the port), and Lua, JavaScript, archive, Blu-ray, DVD and libcurl support are left out. The libraries that read subtitles and embedded fonts (libass with FreeType, HarfBuzz, FriBidi and libunibreak, and uchardet) are also built from pinned sources and linked in, with fonts found through CoreText and no PNG, brotli or bzip2 font support (HVF system fonts go through macOS's own `libhvf`). Only the video rendering libraries (libplacebo, Vulkan/MoltenVK, lcms2, zimg) still come from Homebrew.
 
-## Browser playback (Web Sharing)
+## Browser streaming
+
+Devices can reach the library in three ways, each with its own switch and all off by default ([how to use them](../setup/sharing.md)):
+
+- **At home**: plain HTTP on the home network address, never on every interface. It drops connections from other networks, checks the `Host` header, and pauses when the computer joins another network. Devices pair with a short-lived code or QR invite.
+- **Through Tailscale**: the same server and devices on the computer's Tailscale address. Tailscale encrypts the traffic.
+- **Through your own domain**: HTTPS through Caddy and the [login gateway](../../gateway/README.md) with a viewer password, open to Tailscale devices only or to the internet.
 
 Lumex cannot sandbox the viewer's browser; it controls what the browser receives.
 
-- **No original files**: browsers only get HLS, whose container the sandboxed FFmpeg writes. The gateway refuses `/media` and `/file` to any request with `Sec-Fetch-Dest`, which browsers send over HTTPS and page scripts cannot remove. The desktop app still streams originals into its own player.
+- **No original files**: browsers only get HLS, whose container the sandboxed FFmpeg writes. At home and through Tailscale, original files are never served. The gateway refuses `/media` and `/file` to any request with `Sec-Fetch-Dest`, which browsers send over HTTPS and page scripts cannot remove. The desktop app still streams originals into its own player.
 - **Stream limits**: movies above the upload limits (8192×4320, 240 fps, 16 audio channels) are not playable in Web Sharing.
 - **Page policy**: the CSP allows no inline or third-party script and no workers, and requires Trusted Types, with one policy that can load only the vendored `hls.js`. `Permissions-Policy` turns off device access and screen capture.
 - **What remains**: compressed video is copied unchanged, so a crafted bitstream still reaches the browser's decoder. The browser's own sandbox and its updates are the protection there.

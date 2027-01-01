@@ -48,12 +48,22 @@ Create a key in your [TMDB account settings](https://www.themoviedb.org/settings
 
 ## How it works
 
-<p align="center">
-  <img src="docs/assets/ingest-flow.svg" alt="Direct URL to Encrypted Cloud zero-disk streaming ingest pipeline" width="880">
-</p>
+**Add a movie.** It streams through memory to your cloud storage, cleaned if you choose and always encrypted.
 
 <p align="center">
-  <img src="docs/assets/stream-flow.svg" alt="Encrypted Cloud to Native Playback on-demand range decryption pipeline" width="880">
+  <img src="docs/assets/ingest-flow.svg" alt="A movie flows from a download link into your laptop's memory, is cleaned and encrypted, and flows up to cloud storage. No local storage is needed." width="880">
+</p>
+
+**Watch it.** Lumex decrypts the movie on your computer as it streams and plays it in a sandboxed player.
+
+<p align="center">
+  <img src="docs/assets/stream-flow.svg" alt="Encrypted data flows from cloud storage into your laptop, is decrypted and plays in 4K HDR inside a sandboxed player." width="880">
+</p>
+
+**Watch on other screens.** Turn on [sharing](docs/setup/sharing.md) for browsers and TVs, and choose who gets in.
+
+<p align="center">
+  <img src="docs/assets/share-flow.svg" alt="Your computer decrypts movies and sends them to a TV, another computer and a phone, each playing a different movie. The TV connects over Wi-Fi; the others over Wi-Fi, Tailscale or a public address." width="880">
 </p>
 
 ---
@@ -65,9 +75,7 @@ Create a key in your [TMDB account settings](https://www.themoviedb.org/settings
 - **OS-level media sandboxing** — `mpv`/`libmpv`, `ffmpeg`, and `ffprobe` run isolated from your filesystem, credentials, and network using macOS Seatbelt (`sandbox-exec`) and Windows AppContainer + Job Objects.
 - **Zero-disk encrypted ingest & lossless container cleaning** — Upload local files or direct HTTPS links straight into encrypted cloud storage through bounded RAM. Optionally remux inside the sandbox into clean `.mkv` files—preserving 4K, HDR, Dolby Vision, and lossless audio while stripping attachments, embedded fonts, data streams, and untrusted metadata before bytes reach the cloud.
 - **Full-fidelity native playback & hardware offline copies** — Native `mpv` playback on Windows and Apple Silicon macOS with HDR handling, embedded/sidecar subtitles, resume positions, skip markers, posters, format filters, and Watchlist. Convert custom offline copies on the fly on [supported hardware](#supported-hardware): VideoToolbox (macOS) or NVIDIA NVENC/NVDEC (Windows).
-- **Sharing with TVs and browsers (off by default)** — Watch your movies on other screens:
-  - **TVs (DLNA)** works on a fresh install. TVs and players on your home network can browse the movies you share. It runs behind a loopback-bound proxy that answers only RFC 1918 addresses, asks you to approve each new device by default (remembering its IP and, when known, MAC address), handles SRT and burned-in PGS/VobSub subtitles, and stops when your network changes or, by default, after 30 idle minutes.
-  - **Browser streaming** works at home on a fresh install. Turn on **At home** under **Sharing**, then scan the QR code with a phone or type the address and the six-digit code. Each device connects once and stays allowed until you remove it. Only devices on the same home network are answered. That connection is plain HTTP, so use it on a network you trust. To watch away from home, install [Tailscale](https://tailscale.com) on the computer and the phone and turn on **Away from home** on the same page: only devices on your Tailscale network can connect, and Tailscale encrypts the connection. Letting others watch through a public web address is for advanced users: it needs your own domain, the Caddy web server and the Lumex [login gateway](gateway/README.md). See [Windows hosting](deploy/windows/web-share/README.md).
+- **Watch on other screens (off by default)** — Scan a QR code to watch in the browser on a phone or computer, at home or away through [Tailscale](https://tailscale.com), or play on a TV with DLNA. Only devices you let in can connect. See [Watch on other screens](docs/setup/sharing.md).
 
 ---
 
@@ -102,6 +110,7 @@ npm run dev
 
 - [Documentation index](docs/README.md)
 - [Cloud storage setup (`rclone crypt`)](docs/setup/rclone-setup.md)
+- [Watch on phones, computers and TVs](docs/setup/sharing.md)
 - [Media safety & sandboxing](docs/reference/media-safety.md)
 - [Cross-device sync](docs/setup/cloud-sync.md)
 - [Development, builds & releases](docs/development/development.md)
