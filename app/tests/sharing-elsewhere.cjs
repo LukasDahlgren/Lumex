@@ -56,50 +56,37 @@ function setup(t) {
   return { $, env, document, elsewhere };
 }
 
-test("a service that only the other computer shares shows that computer instead of the local dashboard", async (t) => {
+test("a service that only the other computer shares shows what it streams", async (t) => {
   const { $, env, elsewhere } = setup(t);
   env.hosts = [pc({ browser: ON, dlna: ON }, [STREAM])];
   elsewhere.setLive(true);
   await env.tick();
   await new Promise(setImmediate);
-  assert.deepEqual(["webShareLocalBody", "homeSharePill", "browserElsewhere", "browserElsewherePill"].map((id) => $(id).hidden), [true, true, false, false]);
-  assert.equal($("browserElsewherePill").textContent, "On at DESKTOP-PC");
-  const shown = textOf($("browserElsewhereHosts"));
-  for (const part of ["Streaming from DESKTOP-PC · 1", "Dune", "Transcode", "4K · HDR10 · sent as 1080p", "Browser · Playing · 60 / 120", "8 Mbps"]) {
+  assert.equal($("browserElsewhere").hidden, false);
+  const shown = textOf($("browserElsewhere"));
+  for (const part of ["Browser streaming on DESKTOP-PC · 1", "Dune", "Transcode", "4K · HDR10 · sent as 1080p", "Browser · Playing · 60 / 120", "8 Mbps"]) {
     assert.ok(shown.includes(part), `${part} in ${shown}`);
   }
-  assert.match(textOf($("dlnaElsewhereHosts")), /Nobody is watching/);
+  assert.match(textOf($("dlnaElsewhere")), /Nobody is watching/);
   assert.equal(elsewhere.summary(), "DESKTOP-PC is sharing Browser streaming and TVs (DLNA).");
   assert.equal(env.changes, 1);
 
-  $("browserElsewhereToggle").listeners.click();
-  assert.deepEqual([$("webShareLocalBody").hidden, $("browserElsewhereToggle").textContent], [false, "Hide this computer"]);
-
   env.off.delete("browser");
   elsewhere.render();
-  assert.deepEqual([$("webShareLocalBody").hidden, $("webShareViewerStatusPill").hidden, $("browserElsewhere").hidden], [false, false, true],
-    "turning it on here brings back the local dashboard");
+  assert.equal($("browserElsewhere").hidden, true, "turning it on here shows this computer's own");
 });
 
-test("the local dashboard returns when reports stop, and never leaves while someone types in it", async (t) => {
-  const { $, env, document, elsewhere } = setup(t);
+test("the other computer disappears when its reports stop", async (t) => {
+  const { $, env, elsewhere } = setup(t);
   env.hosts = [pc({ browser: ON })];
-  const field = makeNode("input");
-  $("webShareLocalBody").append(field);
-  document.activeElement = field;
   elsewhere.setLive(true);
   await env.tick();
   await new Promise(setImmediate);
-  assert.equal($("webShareLocalBody").hidden, false);
-  document.activeElement = null;
-  elsewhere.render();
-  assert.equal($("webShareLocalBody").hidden, true);
-
   env.fail = true;
   env.now += 5_000;
   await env.tick();
-  assert.equal($("webShareLocalBody").hidden, true, "one missed report changes nothing");
+  assert.equal($("browserElsewhere").hidden, false, "one missed report changes nothing");
   env.now += 15_000;
   await env.tick();
-  assert.deepEqual([$("webShareLocalBody").hidden, $("browserElsewhere").hidden, elsewhere.summary()], [false, true, ""]);
+  assert.deepEqual([$("browserElsewhere").hidden, elsewhere.summary()], [true, ""]);
 });

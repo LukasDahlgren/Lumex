@@ -7,8 +7,14 @@
 "use strict";
 
 const POLL_MS = 1000;
-/** Ways to watch in a browser: name, its button, its panel. */
-const WAYS = [["home", "homeShareViaHome", "homeSharePanel"], ["tailscale", "homeShareViaTailscale", "tailscaleShareBlock"], ["domain", "shareViaDomain", "awayShareBlock"]];
+/** The web address just moved, and devices keep the old one for about this long. */
+const ACCESS_NOTE_MS = 3 * 60_000;
+/** Ways to watch: name, its row, the button that opens it, what opens. */
+const WAYS = [
+  ["home", "shareWayHome", "homeShareViaHome", "homeSharePanel"],
+  ["away", "shareWayAway", "shareViaAway", "awayShareBlock"],
+  ["tv", "shareWayTv", "shareViaTv", "sharingDlnaPanel"],
+];
 const UNITS = ["B", "KB", "MB", "GB", "TB"];
 
 function formatBytes(bytes) {
@@ -226,6 +232,8 @@ function initSharingPage(host) {
     }
   };
 
+  const deviceIcon = (name) => (/phone|android/i.test(name || "") ? "phone" : "screen");
+
   const runRowAction = async (row, btn) => {
     const c = row._client;
     if (!c) return;
@@ -293,38 +301,19 @@ function initSharingPage(host) {
     return rank(a) - rank(b) || (a.firstSeenAt || 0) - (b.firstSeenAt || 0) || `${a.source}:${a.key}`.localeCompare(`${b.source}:${b.key}`);
   });
 
-  const renderEmpty = (text) => {
-    let empty = clientsEl.querySelector(".sharing-empty");
-    if (!empty) {
-      empty = el("p", "sharing-empty");
-      clientsEl.appendChild(empty);
-    }
-    empty.textContent = text;
+  const renderSummary = (activity) => {
+    const on = mgmtState?.viewerEnabled || activity?.browser?.enabled || isHomeOn() || (activity?.dlnaRunning ?? (dlnaState?.status === "running"));
+    const { bitsPerSecond = 0, bytesSent = 0 } = activity?.totals || {};
+    setText("sharingSummary", on && bitsPerSecond > 0
+      ? `${formatRate(bitsPerSecond)} out · ${formatBytes(bytesSent)} sent this session`
+      : (!on && sharingElsewhere?.summary()) || "Turn on the ways you want to watch.");
   };
 
-  const renderSummary = (activity) => {
-    const summary = $("sharingSummary");
-    if (!summary) return;
-    const viewer = Boolean(mgmtState?.viewerEnabled || activity?.browser?.enabled || isHomeOn());
-    const tv = Boolean(activity?.dlnaRunning ?? (dlnaState?.status === "running"));
-    const active = [];
-    if (viewer) active.push(homeState?.status === "waiting" && !mgmtState?.viewerEnabled ? "Browser streaming is paused" : "Browser streaming");
-    if (tv) active.push("TVs (DLNA)");
-    const elsewhere = sharingElsewhere?.summary();
-    if (active.length === 0 && elsewhere) {
-      summary.textContent = `Sharing is off on this computer. ${elsewhere}`;
-      return;
-    }
-    if (active.length === 0) {
-      summary.textContent = "All sharing is off. Turn on browser streaming below to watch from any browser.";
-      return;
-    }
-    const parts = [active.join(" · ")];
-    if (viewer || tv) {
-      const t = activity?.totals || {};
-      parts.push(`${formatRate(t.bitsPerSecond)} out`, `${formatBytes(t.bytesSent)} sent this session`);
-    }
-    summary.textContent = parts.join(" · ");
+  /** One list for everything that is watching or may watch; hidden while it is empty. */
+  const syncDevices = () => {
+    const watching = activeStreams + [...rows.values()].filter((row) => row._client?.activeStreams > 0).length;
+    setText("sharingDevicesTitle", watching ? `Devices · ${watching} watching` : "Devices");
+    setHidden("sharingDevicesSection", !browserStreamRows.size && !rows.size && !homeDeviceCount);
   };
 
   const renderActivity = (activity) => {
@@ -333,7 +322,6 @@ function initSharingPage(host) {
     renderSummary(activity);
 
     const clients = sortClients((activity.clients || []).filter((c) => c.online || c.activeStreams > 0));
-    $("sharingClientsTitle").textContent = clients.length ? `Online now · ${clients.length}` : "Online now";
     const seen = new Set();
     let previous = null;
     for (const c of clients) {
@@ -355,13 +343,8 @@ function initSharingPage(host) {
       row.remove();
       rows.delete(key);
     }
-    const empty = clientsEl.querySelector(".sharing-empty");
-    if (clients.length) {
-      empty?.remove();
-    } else {
-      renderEmpty("No local devices online. Pick Lumex in your TV's DLNA player.");
-    }
     renderBrowserActivity(activity.browser, now);
+    syncDevices();
     renderDlnaCard();
     sharingElsewhere?.render();
   };
@@ -399,31 +382,56 @@ function initSharingPage(host) {
   let homeState = null;
   let homeBusy = false;
   let homeDevicesSig = "";
-  /** The way to watch that is open: "home", "tailscale" or "domain". Until one is picked, the first that is on. */
-  let way = "home";
+  let homeDeviceCount = 0;
+  /** The way to watch that is open, by name, or "" for none. Starts as the first that is on. */
+  let way = "";
   let wayPicked = false;
+  let connectIn = "homeSharePanel";
+  /**
+   * Away from home is the owner's domain once one is set up, and the plain Tailscale address until then. It stays
+   * the domain while the gateway is briefly unreachable, so the switch never changes what it controls.
+   */
+  let domainSetUp = false;
+  let toggleTailscale = async () => {};
+  let toggleDomain = async () => {};
   const isHomeOn = () => Boolean(homeState) && (homeState.status !== "off" || Boolean(homeState.tailscale?.on));
 
-  const setPill = (id, text, state) => {
-    const pill = $(id);
-    if (!pill) return;
-    pill.textContent = text;
-    pill.dataset.state = state;
+  /** A row's line under its name: what it is, or what needs attention. */
+  const setDesc = (id, text, tone = "") => {
+    const node = $(id);
+    if (!node) return;
+    if (node.textContent !== text) node.textContent = text;
+    node.dataset.tone = tone;
   };
+  const setSwitch = (id, on, disabled) => {
+    const node = $(id);
+    if (!node) return;
+    node.setAttribute("aria-checked", String(on));
+    node.disabled = disabled;
+  };
+  const isWayOn = (name) => ({
+    home: Boolean(homeState) && homeState.status !== "off",
+    away: domainSetUp ? Boolean(mgmtState?.viewerEnabled) : Boolean(homeState?.tailscale?.on),
+    tv: dlnaState?.status === "running",
+  })[name];
 
   const renderWays = () => {
     if (!wayPicked && homeState && (mgmtState || !hasMgmtApi)) {
-      way = homeState.status !== "off" ? "home" : homeState.tailscale?.on ? "tailscale" : mgmtState?.viewerEnabled ? "domain" : "home";
+      way = WAYS.find(([name]) => isWayOn(name))?.[0] ?? "";
       wayPicked = true;
     }
-    for (const [name, tile, panel] of WAYS) {
-      $(tile)?.classList.toggle("is-on", way === name);
-      $(tile)?.setAttribute("aria-pressed", String(way === name));
+    for (const [name, row, button, panel] of WAYS) {
+      $(row)?.classList.toggle("is-on", isWayOn(name));
+      $(row)?.classList.toggle("is-open", way === name);
+      $(button)?.setAttribute("aria-expanded", String(way === name));
       setHidden(panel, way !== name);
     }
-    const live = homeState?.status === "on" || Boolean(homeState?.tailscale?.url) || Boolean(mgmtState?.viewerEnabled);
-    const on = live || isHomeOn();
-    setPill("homeSharePill", live ? "On" : on ? "Paused" : "Off", live ? "on" : on ? "warn" : "off");
+    // Home and Tailscale connect a phone the same way, so one block moves between them.
+    const host = way === "away" ? "awayShareBlock" : "homeSharePanel";
+    if (host !== connectIn && $(host) && $("homeShareConnect")) {
+      $(host).append($("homeShareConnect"));
+      connectIn = host;
+    }
   };
 
   const openWay = (name) => {
@@ -432,23 +440,24 @@ function initSharingPage(host) {
     renderWays();
     if (homeState) renderHome(homeState);
   };
-  for (const [name, tile] of WAYS) $(tile)?.addEventListener("click", () => openWay(name));
+  /** Turning one on shows what to do next; turning it off puts that away. */
+  const followSwitch = (name, on) => {
+    if (on) openWay(name);
+    else if (way === name) openWay("");
+  };
+  for (const [name, , button] of WAYS) $(button)?.addEventListener("click", () => openWay(way === name ? "" : name));
 
   const homeDeviceRow = (device, now) => {
     const row = el("div", "sharing-client");
     const art = el("div", "sharing-client-art");
     art.setAttribute("aria-hidden", "true");
-    setArt(art, "", /phone|android/i.test(device.name) ? "phone" : "screen");
+    setArt(art, "", deviceIcon(device.name));
     const main = el("div", "sharing-client-main");
     const head = el("div", "sharing-client-head");
     head.append(el("strong", "sharing-client-name", device.name));
-    if (device.watching) {
-      const live = el("span", "sharing-state", "Watching now");
-      live.dataset.state = "on";
-      head.append(live);
-    }
     main.append(head);
-    if (!device.watching && device.lastSeenAt) main.append(el("div", "sharing-client-status", `Last used ${formatAgo(now - device.lastSeenAt)}`));
+    const status = device.watching ? "Watching now" : device.lastSeenAt ? `Last used ${formatAgo(now - device.lastSeenAt)}` : "";
+    if (status) main.append(el("div", "sharing-client-status", status));
     const btn = el("button", "btn btn-ghost sharing-row-action is-danger", "Remove");
     btn.type = "button";
     btn.title = "It needs a new code to watch again";
@@ -467,33 +476,74 @@ function initSharingPage(host) {
     return row;
   };
 
+  /** The Away from home row, and the plain Tailscale address in Advanced that stands by once a domain is set up. */
+  const renderAway = () => {
+    const tailscale = homeState?.tailscale || { on: false, available: false };
+    const gw = mgmtState?.gateway || {};
+    const viewerOn = Boolean(mgmtState?.viewerEnabled);
+    const problem = tailscale.error || (tailscale.on && !tailscale.url ? "Paused. Open Tailscale on this computer to continue." : "");
+    const cannotTurnOn = !tailscale.on && !tailscale.available;
+    const loading = !homeState || (hasMgmtApi && !mgmtState);
+
+    setHidden("awayIconTailscale", domainSetUp);
+    $("awayIconDomain")?.toggleAttribute?.("hidden", !domainSetUp);
+    if (domainSetUp) {
+      const ready = viewerOn || (gw.reachable && gw.passwordConfigured);
+      const access = !ready ? "Your domain's login service isn't running"
+        : gw.accessMode === "tailscale" ? "Your domain, limited to Tailscale"
+        : viewerOn ? "Your domain, open to the internet with your password" : "Your domain, with your password";
+      setDesc("awayShareDesc", !viewerOn && tailscale.on ? `${access}. Your plain Tailscale address is still on.` : access, ready ? "" : "warn");
+      setSwitch("awayShareToggleBtn", viewerOn, mgmtBusy || !ready);
+      setText("awayShareHint", viewerOn ? "" : "Turn this on to watch from any browser at your own web address.");
+    } else {
+      setDesc("awayShareDesc", problem || (cannotTurnOn && !loading ? "Needs Tailscale on this computer" : "Your own devices, through Tailscale"), problem ? "warn" : "");
+      setSwitch("awayShareToggleBtn", tailscale.on, homeBusy || cannotTurnOn || loading);
+      setText("awayShareHint", tailscale.url ? "Connect each phone once before you leave home."
+        : cannotTurnOn ? "Install Tailscale on this computer and your phone, then turn this on."
+        : "Turn this on, then connect your phone with a code. Nothing is open to the internet.");
+    }
+    setHidden("awayShareHint", domainSetUp && viewerOn);
+    setHidden("webShareConnect", !domainSetUp || !viewerOn);
+    setHidden("awayShareSetup", domainSetUp || !gw.reachable);
+    setHidden("awayShareBackup", !domainSetUp || !tailscale.on);
+
+    setHidden("tailscaleBackupBlock", !domainSetUp);
+    setSwitch("tailscaleShareToggleBtn", tailscale.on, homeBusy || cannotTurnOn);
+    setText("tailscaleBackupHint", problem || (cannotTurnOn ? "Needs Tailscale on this computer." : "A backup for when your domain doesn't work. Phones connect with a code instead of the password."));
+    setHidden("tailscaleBackupRow", !tailscale.url);
+    setText("tailscaleBackupUrl", (tailscale.url || "").replace("http://", ""));
+    setText("tailscaleBackupCode", homeState?.code ? `Code for a new device: ${homeState.code.slice(0, 3)} ${homeState.code.slice(3)}` : "");
+  };
+
+  const copyLink = async (url) => {
+    if (!url) return;
+    try {
+      await navigator.clipboard.writeText(url);
+      showToast("Copied link", "ok");
+    } catch {
+      showToast("Could not copy the link", "err");
+    }
+  };
+
   const renderHome = (state) => {
     homeState = state;
     const tailscale = state.tailscale || { on: false, available: false };
     const atHome = state.status === "on";
     const homeOn = state.status !== "off";
-    setPill("homeShareHomePill", { on: "On", starting: "Starting…", waiting: "Paused" }[state.status] || "Off", atHome ? "on" : homeOn ? "warn" : "off");
-    setPill("tailscaleSharePill", tailscale.url ? "On" : tailscale.on ? "Paused" : "Off", tailscale.url ? "on" : tailscale.on ? "warn" : "off");
+    setDesc("homeShareDesc", state.error || (state.status === "starting" ? "Starting…" : "Any phone or computer on your Wi-Fi"), state.error ? "warn" : "");
+    setSwitch("homeShareToggleBtn", homeOn, homeBusy);
     renderWays();
 
-    const toggle = $("homeShareToggleBtn");
-    if (toggle) {
-      toggle.textContent = homeOn ? "Turn off" : "Turn on";
-      toggle.classList.toggle("btn-primary", !homeOn);
-      toggle.disabled = homeBusy;
-    }
-    setText("homeShareError", state.error || "");
-    setHidden("homeShareError", !state.error);
-
-    const away = way === "tailscale";
-    const shownUrl = away ? tailscale.url : way === "home" && atHome ? state.url : "";
+    const away = way === "away";
+    const shownUrl = away ? (domainSetUp ? "" : tailscale.url) : way === "home" && atHome ? state.url : "";
     setHidden("homeShareConnect", !shownUrl);
+    setHidden("homeShareHint", atHome);
     if (shownUrl) {
       const shownQr = away ? tailscale.qr : state.qr;
-      setText("homeShareUrl", shownUrl);
-      setText("homeShareIp", state.ipUrl || "");
+      setText("homeShareUrl", shownUrl.replace("http://", ""));
+      setText("homeShareIp", (state.ipUrl || "").replace("http://", ""));
       setHidden("homeShareIpRow", away || state.ipUrl === state.url);
-      setText("homeShareWhere", shownQr ? "Scan with your phone’s camera, or open" : "Open on your phone");
+      setText("homeShareWhere", shownQr ? "Scan with your phone’s camera" : "Connect a phone");
       setText("homeShareHelp", away
         ? "Open the Tailscale app on the phone and check that it is connected to the same Tailscale network as this computer. Keep this computer awake."
         : "Use the same Wi-Fi as this computer, not a guest network, and keep this computer awake. If Windows or macOS asks whether Lumex may accept connections, allow it for private networks.");
@@ -514,29 +564,21 @@ function initSharingPage(host) {
       }
     }
 
-    setText("tailscaleShareHint", tailscale.error ? tailscale.error
-      : tailscale.url ? "Watch from anywhere through Tailscale. Connect each phone once before you leave home."
-      : tailscale.available ? "Watch from anywhere on your own devices, through Tailscale."
-      : tailscale.on ? "Tailscale isn't connected on this computer. Open Tailscale to continue."
-      : "Install Tailscale on this computer and your phone to watch from anywhere. No domain needed.");
-    const tailscaleToggle = $("tailscaleShareToggleBtn");
-    if (tailscaleToggle) {
-      tailscaleToggle.textContent = tailscale.on ? "Turn off" : "Turn on";
-      tailscaleToggle.classList.toggle("btn-primary", !tailscale.on);
-      tailscaleToggle.disabled = homeBusy;
-    }
-    setHidden("tailscaleShareToggleBtn", !tailscale.on && !tailscale.available);
+    renderAway();
 
     const list = $("homeShareDevicesList");
     const now = Date.now();
-    const sig = JSON.stringify([Math.floor(now / 60000), state.devices]);
-    setHidden("homeShareDevicesBlock", state.devices.length === 0);
+    // A device that plays something is already listed with its movie.
+    const playing = new Set((lastBrowserActivity?.streams || []).filter((s) => !s.preloading).map((s) => s.deviceName));
+    const devices = state.devices.filter((d) => !(d.watching && playing.has(d.name)));
+    homeDeviceCount = devices.length;
+    const sig = JSON.stringify([Math.floor(now / 60000), devices]);
     if (list && sig !== homeDevicesSig) {
       homeDevicesSig = sig;
-      const ordered = state.devices.slice().sort((a, b) => Number(b.watching) - Number(a.watching) || (b.lastSeenAt || 0) - (a.lastSeenAt || 0));
+      const ordered = devices.slice().sort((a, b) => Number(b.watching) - Number(a.watching) || (b.lastSeenAt || 0) - (a.lastSeenAt || 0));
       list.replaceChildren(...ordered.map((device) => homeDeviceRow(device, now)));
     }
-    syncStreamsVisibility();
+    syncDevices();
     syncNavIndicator();
   };
 
@@ -551,9 +593,6 @@ function initSharingPage(host) {
     }
   };
 
-  /** Nobody can be watching while both ways in are off. */
-  const syncStreamsVisibility = () => setHidden("webShareStreamsSection", hasHomeApi && !isHomeOn() && !mgmtState?.viewerEnabled);
-
   if (hasHomeApi) {
     $("homeShareToggleBtn")?.addEventListener("click", async () => {
       if (homeBusy || !homeState) return;
@@ -563,7 +602,8 @@ function initSharingPage(host) {
       let state = homeState;
       try {
         state = await lumex.setHomeShareEnabled(enabled);
-        if (!state.error) showToast(enabled ? "Watching at home is on" : "Watching at home is off", "ok");
+        wayPicked = true;
+        way = enabled && !state.error ? "home" : way === "home" ? "" : way;
       } catch (err) {
         showToast(err?.message || "Could not change browser streaming", "err");
       } finally {
@@ -571,22 +611,26 @@ function initSharingPage(host) {
         renderHome(state);
       }
     });
-    $("tailscaleShareToggleBtn")?.addEventListener("click", async () => {
+    toggleTailscale = async () => {
       if (homeBusy || !homeState) return;
       const on = !homeState.tailscale?.on;
       homeBusy = true;
-      $("tailscaleShareToggleBtn").disabled = true;
+      for (const id of ["awayShareToggleBtn", "tailscaleShareToggleBtn"]) if ($(id)) $(id).disabled = true;
       let state = homeState;
       try {
         state = await lumex.setHomeShareTailscale(on);
-        if (!state.tailscale?.error) showToast(on ? "Watching away from home is on" : "Watching away from home is off", "ok");
+        if (!domainSetUp) {
+          wayPicked = true;
+          way = on ? "away" : way === "away" ? "" : way;
+        }
       } catch (err) {
         showToast(err?.message || "Could not change Tailscale access", "err");
       } finally {
         homeBusy = false;
         renderHome(state);
       }
-    });
+    };
+    $("tailscaleShareToggleBtn")?.addEventListener("click", () => toggleTailscale());
     $("homeShareNewCodeBtn")?.addEventListener("click", async () => {
       try {
         renderHome(await lumex.newHomeShareCode());
@@ -594,16 +638,7 @@ function initSharingPage(host) {
         showToast(err?.message || "Could not make a new code", "err");
       }
     });
-    $("homeShareCopyBtn")?.addEventListener("click", async () => {
-      const url = $("homeShareUrl")?.textContent;
-      if (!url) return;
-      try {
-        await navigator.clipboard.writeText(url);
-        showToast("Copied link", "ok");
-      } catch {
-        showToast("Could not copy the link", "err");
-      }
-    });
+    $("homeShareCopyBtn")?.addEventListener("click", () => copyLink(way === "away" ? homeState?.tailscale?.url : homeState?.url));
   }
 
   // ----- Browser access management (gateway loopback management channel) -----
@@ -612,6 +647,7 @@ function initSharingPage(host) {
   let mgmtBusy = false;
   /** Opening the domain to the internet is asked about first. */
   let confirmingPublic = false;
+  let accessChangedAt = 0;
   /** Last failed Browser access toggle; kept until the next action or refresh. */
   let mgmtActionError = "";
   let mgmtTimer = null;
@@ -620,6 +656,7 @@ function initSharingPage(host) {
   let devicesSig = "";
   const browserStreamRows = new Map();
   let activeBrowserSessionIds = new Set();
+  let activeStreams = 0;
   let lastBrowserActivity = null;
 
   const browserStreamSpec = (s) => {
@@ -710,7 +747,7 @@ function initSharingPage(host) {
     const poster = movie && typeof posterUrl === "function" ? posterUrl(movie) : "";
     const isPlaying = !s.preloading && s.status !== "paused" && s.status !== "ended" && (s.openRanges > 0 || s.bitsPerSecond > 0 || s.status === "playing");
     row.classList.toggle("is-streaming", isPlaying);
-    setArt(p.art, poster, "screen");
+    setArt(p.art, poster, deviceIcon(s.deviceName));
 
     p.primary.textContent = title;
     p.primary.title = title;
@@ -763,7 +800,7 @@ function initSharingPage(host) {
   };
   const renderDomainLink = () => {
     const url = domainUrl();
-    setText("webSharePublicUrl", url);
+    setText("webSharePublicUrl", url.replace(/^https:\/\/|\/$/g, ""));
     setHidden("webSharePublicUrlRow", !url);
     setHidden("webSharePublicCopyBtn", !url);
     setHidden("webShareConnectFallback", Boolean(url));
@@ -859,10 +896,7 @@ function initSharingPage(host) {
       [...nextActiveSessions].some((id) => !activeBrowserSessionIds.has(id));
     activeBrowserSessionIds = nextActiveSessions;
 
-    const heading = $("webShareStreamsHeading");
-    if (heading) {
-      heading.textContent = playing.length ? `Playing now · ${playing.length}` : "Playing now";
-    }
+    activeStreams = playing.length;
     const metaEl = $("webShareStreamsMeta");
     if (metaEl) {
       const metaParts = [];
@@ -893,19 +927,6 @@ function initSharingPage(host) {
         if (seen.has(id)) continue;
         row.remove();
         browserStreamRows.delete(id);
-      }
-      let empty = listEl.querySelector(".sharing-empty");
-      if (streams.length) {
-        empty?.remove();
-      } else {
-        if (!empty) {
-          empty = el("p", "sharing-empty");
-          listEl.appendChild(empty);
-        }
-        const viewerOn = Boolean(browser?.enabled ?? mgmtState?.viewerEnabled);
-        empty.textContent = viewerOn
-          ? "No active browser streams."
-          : "Turn on browser streaming to watch movies in a browser.";
       }
     }
 
@@ -958,31 +979,15 @@ function initSharingPage(host) {
       }
     }
 
-    const toggleBtn = $("webShareViewerToggleBtn");
-    if (toggleBtn) {
-      toggleBtn.textContent = viewerOn ? "Turn off" : "Turn on";
-      toggleBtn.classList.toggle("btn-primary", !viewerOn);
-      toggleBtn.disabled = mgmtBusy || (!viewerOn && (!gw.reachable || !gw.passwordConfigured));
-    }
-
     // Most people have no domain and no gateway, so a missing gateway is an error only while it should be running.
     const domainReady = viewerOn || (gw.reachable && gw.passwordConfigured);
-    const errEl = $("webShareMgmtError");
-    if (errEl) errEl.textContent = viewerOn && gw.error && gw.message ? gw.message : mgmtActionError;
-    if (viewerOn && gw.error) setPill("webShareViewerStatusPill", "Needs attention", "err");
-    else setPill("webShareViewerStatusPill", viewerOn ? "On" : domainReady ? "Off" : "Not set up", viewerOn ? "on" : "off");
+    domainSetUp ||= domainReady;
+    setText("webShareMgmtError", viewerOn && gw.error && gw.message ? gw.message : mgmtActionError);
     if (homeState) renderHome(homeState); // It may be what decides which one opens.
-    else renderWays();
-    setHidden("webShareViewerToggleBtn", !domainReady);
-    setHidden("webShareConnect", !viewerOn);
-    setText("awayShareHint", domainReady
-      ? "Watch from any browser at your own web address."
-      : gw.reachable
-        ? "Almost set up. Choose a viewer password."
-        : "Needs your own domain and the Lumex login gateway on this computer. See deploy/windows/web-share/README.md.");
-    // Without the gateway there is nothing to set up in the app yet.
-    setHidden("awayShareSetupBtn", domainReady || !gw.reachable);
-    syncStreamsVisibility();
+    else {
+      renderWays();
+      renderAway();
+    }
 
     renderDomainLink();
     // Older gateways can't limit access, so say that instead of offering a choice.
@@ -991,15 +996,17 @@ function initSharingPage(host) {
     setHidden("webShareAccessBlock", !isPublicGatewayEnabled() || !gw.reachable);
     setText("webShareAccessHint", !mode
       ? "This gateway can't limit access yet, so anyone on the internet can reach the sign-in page. Update it to change this."
-      : mode === "public" ? "Anyone on the internet can reach the sign-in page." : "Only devices on your Tailscale network can open it.");
+      : mode === "public" ? "The sign-in page is open to the internet. Only the password keeps others out." : "Phones need Tailscale connected, and the password.");
     if (mode !== "tailscale" || !canChange) confirmingPublic = false;
-    const accessBtn = $("webShareAccessBtn");
-    if (accessBtn) {
-      accessBtn.textContent = mode === "public" ? "Limit to Tailscale" : "Open to the internet…";
-      accessBtn.disabled = mgmtBusy;
-      accessBtn.hidden = !canChange || confirmingPublic;
+    setHidden("webShareAccessPill", !mode);
+    for (const [id, name] of [["webShareAccessTailscale", "tailscale"], ["webShareAccessPublic", "public"]]) {
+      const btn = $(id);
+      if (!btn) continue;
+      btn.setAttribute("aria-pressed", String(mode === name));
+      btn.disabled = mgmtBusy || !canChange;
     }
     setHidden("webShareAccessConfirm", !confirmingPublic);
+    setHidden("webShareAccessNote", Date.now() - accessChangedAt > ACCESS_NOTE_MS);
     const accessConfirmBtn = $("webShareAccessConfirmBtn");
     if (accessConfirmBtn) accessConfirmBtn.disabled = mgmtBusy;
 
@@ -1289,7 +1296,7 @@ function initSharingPage(host) {
       void poll();
     });
 
-    $("webShareViewerToggleBtn")?.addEventListener("click", async () => {
+    toggleDomain = async () => {
       if (mgmtBusy) return;
       const nextEnabled = !mgmtState?.viewerEnabled;
       mgmtBusy = true;
@@ -1302,7 +1309,7 @@ function initSharingPage(host) {
           mgmtActionError = res?.message || "Could not change browser access.";
           showToast(res?.message || "Could not change browser access", "err");
         } else {
-          showToast(nextEnabled ? "Your domain is on" : "Your domain is off", "ok");
+          followSwitch("away", nextEnabled);
         }
       } catch (err) {
         mgmtActionError = err?.message || "Could not change browser access.";
@@ -1311,7 +1318,7 @@ function initSharingPage(host) {
         mgmtBusy = false;
         renderMgmtState(mgmtState);
       }
-    });
+    };
 
     const setAccessMode = async (mode) => {
       if (mgmtBusy || mode === mgmtState?.gateway?.accessMode || !isPublicGatewayEnabled()) return;
@@ -1323,6 +1330,7 @@ function initSharingPage(host) {
         if (res?.state) mgmtState = res.state;
         // A message on success means the web address did not follow.
         mgmtActionError = res?.ok ? res.message || "" : res?.message || "Could not change who can connect.";
+        if (res?.ok) accessChangedAt = Date.now();
         if (mgmtActionError) showToast(mgmtActionError, "err");
         else showToast(mode === "public" ? "Your domain is open to the internet" : "Your domain is limited to Tailscale", "ok");
       } catch (err) {
@@ -1334,9 +1342,13 @@ function initSharingPage(host) {
         renderMgmtState(mgmtState);
       }
     };
-    $("webShareAccessBtn")?.addEventListener("click", () => {
-      if (mgmtState?.gateway?.accessMode === "public") return setAccessMode("tailscale");
-      confirmingPublic = true;
+    $("webShareAccessTailscale")?.addEventListener("click", () => {
+      confirmingPublic = false;
+      renderMgmtState(mgmtState);
+      return setAccessMode("tailscale");
+    });
+    $("webShareAccessPublic")?.addEventListener("click", () => {
+      confirmingPublic = mgmtState?.gateway?.accessMode === "tailscale";
       renderMgmtState(mgmtState);
     });
     $("webShareAccessCancelBtn")?.addEventListener("click", () => {
@@ -1426,28 +1438,26 @@ function initSharingPage(host) {
     });
   }
 
+  $("awayShareToggleBtn")?.addEventListener("click", () => (domainSetUp ? toggleDomain() : toggleTailscale()));
+  $("tailscaleBackupCopyBtn")?.addEventListener("click", () => copyLink(homeState?.tailscale?.url));
+  $("awayShareBackupBtn")?.addEventListener("click", () => openAdvanced("tailscaleBackupBlock"));
+
   // ----- DLNA section -----
   const renderDlnaCard = () => {
     const state = dlnaState || { status: "stopped" };
     const running = state.status === "running";
     const busy = state.status === "starting" || state.status === "stopping";
-    const statusEl = $("sharingDlnaStatus");
-    if (statusEl) {
-      statusEl.textContent = state.status === "starting"
-        ? "Starting…"
-        : state.status === "stopping" ? "Stopping…" : running ? "On" : "Off";
-      statusEl.dataset.state = running ? "on" : busy ? "warn" : "off";
-    }
     const name = state.name || "Lumex";
     setText("sharingDlnaOffName", name);
-    setHidden("sharingDlnaOff", running);
     setHidden("sharingDlnaFacts", !running);
-    setHidden("sharingDlnaClients", !running);
-    setText("sharingDlnaName", name);
 
     const lan = running && state.lanIp && state.port ? `${state.lanIp}:${state.port}` : "";
     setText("sharingDlnaStatusSub", lan);
     setHidden("sharingDlnaLanRow", !lan);
+    setDesc("sharingDlnaStatus", busy
+      ? state.status === "starting" ? "Starting…" : "Stopping…"
+      : "Shows up in your TV’s media player (DLNA)");
+    renderWays();
 
     setText("sharingDlnaMode", state.mode === "single-movie"
       ? `One movie: ${state.singleMovieTitle || state.singleMoviePath || "selected movie"}`
@@ -1471,10 +1481,11 @@ function initSharingPage(host) {
   };
 
   $("sharingSettingsBtn")?.addEventListener("click", () => openSettingsToTab("web-share"));
-  $("awayShareSetupBtn")?.addEventListener("click", () => {
+  const openAdvanced = (id) => {
     if ($("sharingAdvanced")?.hidden) $("sharingAdvancedToggle")?.click();
-    $("sharingAdvanced")?.scrollIntoView({ block: "nearest" });
-  });
+    $(id)?.scrollIntoView?.({ block: "center" });
+  };
+  $("awayShareSetupBtn")?.addEventListener("click", () => openAdvanced("webSharePasswordFormWrap"));
   $("sharingAdvancedToggle")?.addEventListener("click", () => {
     const panel = $("sharingAdvanced");
     const toggle = $("sharingAdvancedToggle");
@@ -1485,9 +1496,11 @@ function initSharingPage(host) {
     toggle.setAttribute("aria-expanded", open ? "true" : "false");
     if (label) label.textContent = open ? "Hide" : "Show";
   });
-  $("sharingDlnaCard")?.addEventListener("click", (event) => {
+  $("shareWayTv")?.addEventListener("click", (event) => {
     if (event.target.closest?.("[data-open-tv-settings]")) openSettingsToTab("tv");
   });
+  // tv-settings.js starts and stops it.
+  $("sharingDlnaToggleBtn")?.addEventListener("click", () => followSwitch("tv", dlnaState?.status !== "running"));
 
   // ----- Control from another computer -----
   let remoteControl = null;
@@ -1609,7 +1622,6 @@ function initSharingPage(host) {
       passwordFormOpen = false;
       expanded.sessions = expanded.devices = false;
       clearPasswordFields();
-      sharingElsewhere?.closeLocal();
       syncTimer();
     },
   };

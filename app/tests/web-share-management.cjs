@@ -536,10 +536,10 @@ test("renderer sharing-page management controls handle toggle, password, revocat
 
   const ids = [
     "sharingPage", "sharingClients", "sharingPairedGroup", "webShareDevices",
-    "sharingClientsTitle", "sharingSummary", "sharingDlnaStatus", "sharingDlnaStatusSub",
+    "sharingDevicesTitle", "sharingDevicesSection", "sharingSummary", "sharingDlnaStatus", "sharingDlnaStatusSub",
     "sharingDlnaLanRow", "sharingDlnaNote", "sharingDlnaError",
-    "webShareMgmtCard", "webShareViewerStatusPill", "webShareGatewayStatusPill",
-    "webShareMgmtSummary", "webShareMgmtRefreshBtn", "webShareViewerToggleBtn",
+    "webShareMgmtCard", "awayShareDesc", "webShareGatewayStatusPill",
+    "webShareMgmtRefreshBtn", "awayShareToggleBtn",
     "webShareMgmtError", "webSharePasswordExpandBtn", "webSharePasswordFormWrap",
     "webSharePasswordForm", "webSharePasswordInput",
     "webSharePasswordConfirmInput", "webSharePasswordToggleBtn", "webSharePasswordSubmitBtn",
@@ -648,7 +648,7 @@ test("renderer sharing-page management controls handle toggle, password, revocat
   ctl.show();
   await new Promise((r) => setImmediate(r));
 
-  assert.equal(nodes.get("webShareViewerStatusPill").textContent, "Not set up");
+  assert.equal(nodes.get("awayShareDesc").textContent, "Your own devices, through Tailscale");
   assert.equal(nodes.get("webShareGatewayStatusPill").textContent, "Password not set");
   assert.equal(nodes.get("webSharePasswordFormWrap").hidden, false);
   assert.equal(nodes.get("webSharePasswordExpandBtn").hidden, true);
@@ -682,12 +682,6 @@ test("renderer sharing-page management controls handle toggle, password, revocat
   state = original;
   await refresh();
 
-  // Enable browser access -> sidebar live dot lights up
-  await nodes.get("webShareViewerToggleBtn").trigger("click");
-  assert.equal(nodes.get("webShareViewerStatusPill").textContent, "On");
-  assert.equal(nodes.get("webShareViewerToggleBtn").textContent, "Turn off");
-  assert.equal(nodes.get("sharingNavLive").hidden, false);
-
   // Revoke session from row button
   const sessionRevokeBtn = nodes.get("webShareSessionsList").children[0].children[1];
   await sessionRevokeBtn.trigger("click");
@@ -712,6 +706,11 @@ test("renderer sharing-page management controls handle toggle, password, revocat
   assert.equal(nodes.get("webSharePasswordFormWrap").hidden, true);
   assert.equal(nodes.get("webSharePasswordExpandBtn").hidden, false);
   assert.equal(nodes.get("webSharePasswordExpandBtn").textContent, "Change password");
+
+  // With a password set, turning the domain on -> sidebar live dot lights up
+  await nodes.get("awayShareToggleBtn").trigger("click");
+  assert.equal(nodes.get("awayShareToggleBtn").attributes["aria-checked"], "true");
+  assert.equal(nodes.get("sharingNavLive").hidden, false);
 
   // Expanding password form shows it; hiding the page collapses it and clears typed secret
   await nodes.get("webSharePasswordExpandBtn").trigger("click");
@@ -826,14 +825,14 @@ test("renderer sharing-page renders browser dashboard stats, live streams, and s
 
   const ids = [
     "sharingPage", "sharingClients", "sharingPairedGroup", "webShareDevices",
-    "sharingClientsTitle", "sharingSummary", "sharingDlnaStatus", "sharingDlnaStatusSub",
+    "sharingDevicesTitle", "sharingDevicesSection", "sharingSummary", "sharingDlnaStatus", "sharingDlnaStatusSub",
     "sharingDlnaLanRow", "sharingDlnaNote", "sharingDlnaError",
-    "webShareMgmtCard", "webShareViewerStatusPill", "webShareGatewayStatusPill",
-    "webShareMgmtSummary", "webShareMgmtRefreshBtn", "webShareViewerToggleBtn",
+    "webShareMgmtCard", "awayShareDesc", "webShareGatewayStatusPill",
+    "webShareMgmtRefreshBtn", "awayShareToggleBtn",
     "webShareMgmtError", "webSharePublicUrlRow", "webSharePublicUrl", "webSharePublicCopyBtn",
     "webShareStatStreams", "webShareStatStreamsSub", "webShareStatThroughput", "webShareStatThroughputSub",
     "webShareStatDrive", "webShareStatDriveSub", "webShareStatSessions", "webShareStatSessionsSub",
-    "webShareStreamsHeading", "webShareStreamsMeta", "webShareStreamsList",
+    "webShareStreamsMeta", "webShareStreamsList",
     "webShareSessionsHeading", "webShareRevokeAllBtn", "webShareSessionsList",
     "webShareRememberedHeading", "webShareRememberedDevicesList",
     "webSharePasswordExpandBtn", "webSharePasswordFormWrap", "webSharePasswordForm",
@@ -944,13 +943,13 @@ test("renderer sharing-page renders browser dashboard stats, live streams, and s
   await new Promise((r) => setImmediate(r));
 
   assert.equal(nodes.get("webSharePublicUrlRow").hidden, false);
-  assert.equal(nodes.get("webSharePublicUrl").textContent, "https://watch.example.com/");
+  assert.equal(nodes.get("webSharePublicUrl").textContent, "watch.example.com");
   assert.equal(nodes.get("webShareStatStreams").textContent, "1 / 2");
   assert.equal(nodes.get("webShareStatStreamsSub").textContent, "1 / 1 transcoding");
   assert.equal(nodes.get("webShareStatThroughput").textContent, "14.5 Mbps");
   assert.equal(nodes.get("webShareStatDrive").textContent, "22.0 Mbps");
   assert.equal(nodes.get("webShareStatSessions").textContent, "1 active");
-  assert.equal(nodes.get("webShareStreamsHeading").textContent, "Playing now · 1");
+  assert.equal(nodes.get("sharingDevicesTitle").textContent, "Devices · 1 watching");
   assert.equal(nodes.get("webShareStreamsList").children.length, 1);
 
   const streamRow = nodes.get("webShareStreamsList").children[0];
@@ -974,7 +973,7 @@ test("renderer sharing-page renders browser dashboard stats, live streams, and s
   };
   activity.browser.streams = [preload, playingStream];
   await poll();
-  assert.equal(nodes.get("webShareStreamsHeading").textContent, "Playing now · 1");
+  assert.equal(nodes.get("sharingDevicesTitle").textContent, "Devices · 1 watching");
   assert.match(nodes.get("webShareStreamsMeta").textContent, /^1 preloading/);
   assert.equal(streamRow._parts.preload.hidden, true);
   const preloadRow = nodes.get("webShareStreamsList").children.find((r) => r._stream?.playbackId === "pb_preload");
@@ -986,7 +985,7 @@ test("renderer sharing-page renders browser dashboard stats, live streams, and s
   // Play takes over the preload's token: the same row becomes a stream.
   activity.browser.streams = [{ ...preload, preloading: undefined, status: "playing" }, playingStream];
   await poll();
-  assert.equal(nodes.get("webShareStreamsHeading").textContent, "Playing now · 2");
+  assert.equal(nodes.get("sharingDevicesTitle").textContent, "Devices · 2 watching");
   assert.equal(preloadRow._parts.preload.hidden, true);
   assert.equal(preloadRow.classList.contains("is-streaming"), true);
 
@@ -1072,14 +1071,16 @@ test("the Sharing page turns on home streaming without a gateway and shows how t
   assert.equal($("homeShareToggleBtn").disabled, false);
   assert.equal($("homeShareConnect").hidden, true);
   assert.equal($("webShareMgmtError").textContent, "", "no gateway is normal");
-  assert.match($("awayShareHint").textContent, /^Needs your own domain/);
-  assert.equal($("webShareViewerToggleBtn").hidden, true);
+  assert.equal($("awayShareToggleBtn").disabled, false, "no domain needed");
+  assert.equal($("tailscaleBackupBlock").hidden, true);
+  assert.equal($("sharingDevicesSection").hidden, true);
 
+  const checked = (id) => $(id).attributes["aria-checked"];
   await $("homeShareToggleBtn").click();
-  assert.equal($("homeSharePill").textContent, "On");
-  assert.equal($("homeShareConnect").hidden, false);
-  assert.equal($("homeShareUrl").textContent, on.url);
-  assert.equal($("homeShareIp").textContent, on.ipUrl);
+  assert.equal(checked("homeShareToggleBtn"), "true");
+  assert.deepEqual([$("homeSharePanel").hidden, $("homeShareConnect").hidden], [false, false], "turning it on opens it");
+  assert.equal($("homeShareUrl").textContent, "lumex.local:47100");
+  assert.equal($("homeShareIp").textContent, "192.168.1.20:47100");
   assert.equal($("homeShareCode").textContent, "482 913");
   assert.equal($("homeShareCodeHint").textContent, "Code for a new device · 4:32");
   assert.equal($("homeShareQr").querySelector("path").attributes.d, on.qr.path);
@@ -1087,24 +1088,21 @@ test("the Sharing page turns on home streaming without a gateway and shows how t
   assert.equal($("sharingNavLive").hidden, false);
 
   // Each way to watch has its own switch and its own link.
-  assert.equal($("tailscaleShareBlock").hidden, true);
-  $("homeShareViaTailscale").click();
-  assert.deepEqual([$("tailscaleShareBlock").hidden, $("homeSharePanel").hidden, $("homeShareConnect").hidden], [false, true, true]);
+  assert.equal($("awayShareBlock").hidden, true);
+  $("shareViaAway").click();
+  assert.deepEqual([$("awayShareBlock").hidden, $("homeSharePanel").hidden, $("homeShareConnect").hidden], [false, true, true]);
   home = { ...on, tailscale: tailscaleOff };
-  await $("tailscaleShareToggleBtn").click();
-  assert.equal($("tailscaleSharePill").textContent, "On");
-  assert.equal($("homeShareUrl").textContent, "http://100.64.0.7:47100");
+  await $("awayShareToggleBtn").click();
+  assert.equal(checked("awayShareToggleBtn"), "true");
+  assert.equal($("homeShareUrl").textContent, "100.64.0.7:47100");
   assert.equal($("homeShareQr").querySelector("path").attributes.d, "M0 0h1v1h-1z");
   assert.equal($("homeShareIpRow").hidden, true);
   $("homeShareViaHome").click();
-  assert.equal($("homeShareUrl").textContent, on.url);
+  assert.equal($("homeShareUrl").textContent, "lumex.local:47100");
   assert.equal($("homeShareQr").querySelector("path").attributes.d, on.qr.path);
-  await $("tailscaleShareToggleBtn").click();
-  assert.equal($("tailscaleSharePill").textContent, "Off");
-  $("shareViaDomain").click();
-  assert.deepEqual([$("awayShareBlock").hidden, $("homeShareConnect").hidden, $("webShareViewerStatusPill").textContent], [false, true, "Not set up"]);
-  $("homeShareViaHome").click();
-
+  await $("awayShareToggleBtn").click();
+  assert.equal(checked("awayShareToggleBtn"), "false");
+  assert.equal($("webShareConnect").hidden, true, "nothing about a domain");
   home = { ...on, code: undefined, qr: undefined, codeLocked: true };
   page.hide(); page.show();
   await settle();
@@ -1114,9 +1112,9 @@ test("the Sharing page turns on home streaming without a gateway and shows how t
   assert.equal($("homeShareCode").textContent, "482 913");
 
   await $("homeShareToggleBtn").click();
-  assert.equal($("homeSharePill").textContent, "Off");
-  assert.equal($("homeShareConnect").hidden, true);
-  assert.equal($("homeShareDevicesBlock").hidden, false, "devices can be removed while it is off");
+  assert.equal(checked("homeShareToggleBtn"), "false");
+  assert.deepEqual([$("homeSharePanel").hidden, $("homeShareConnect").hidden], [true, true]);
+  assert.equal($("sharingDevicesSection").hidden, false, "devices can be removed while it is off");
 });
 
 test("the domain shows the gateway's own address and is opened to the internet only after asking", async () => {
@@ -1133,23 +1131,65 @@ test("the domain shows the gateway's own address and is opened to the internet o
   env.page.show();
   await env.settle();
   assert.equal($("awayShareBlock").hidden, false, "the one that is on opens first");
-  assert.equal($("homeSharePill").textContent, "On");
-  assert.equal($("webSharePublicUrl").textContent, "https://watch.example.com/");
+  assert.equal($("awayShareDesc").textContent, "Your domain, limited to Tailscale");
+  assert.equal($("webSharePublicUrl").textContent, "watch.example.com");
   assert.equal($("webShareConnectFallback").hidden, true);
   await $("webSharePublicCopyBtn").click();
   assert.equal(env.copied, "https://watch.example.com/");
 
-  assert.match($("webShareAccessHint").textContent, /^Only devices on your Tailscale/);
-  await $("webShareAccessBtn").click();
+  assert.match($("webShareAccessHint").textContent, /^Phones need Tailscale/);
+  await $("webShareAccessPublic").click();
   assert.equal($("webShareAccessConfirm").hidden, false);
   await $("webShareAccessCancelBtn").click();
   assert.equal($("webShareAccessConfirm").hidden, true);
   assert.deepEqual(modes, []);
-  await $("webShareAccessBtn").click();
+  await $("webShareAccessPublic").click();
   await $("webShareAccessConfirmBtn").click();
   assert.deepEqual(modes, ["public"]);
+  assert.equal($("webShareAccessPublic").attributes["aria-pressed"], "true");
   assert.equal($("webShareAccessConfirm").hidden, true);
-  assert.match($("webShareAccessHint").textContent, /^Anyone on the internet/);
-  await $("webShareAccessBtn").click();
+  assert.match($("webShareAccessHint").textContent, /^The sign-in page is open to the internet/);
+  assert.equal($("webShareAccessNote").hidden, false, "phones need a moment to follow");
+  await $("webShareAccessTailscale").click();
   assert.deepEqual(modes, ["public", "tailscale"]);
+});
+
+test("with a domain, Away from home is the domain and a Tailscale address that was on stays on in Advanced", async () => {
+  const gateway = { reachable: true, passwordConfigured: true, sessionCount: 0, deviceCount: 0, accessMode: "tailscale", host: "watch.example.com" };
+  let viewerEnabled = false;
+  let tailscale = { on: true, available: true, url: "http://100.64.0.7:47100", qr: { size: 41, path: "M0 0h1v1h-1z" } };
+  const calls = [];
+  const state = () => ({ viewerEnabled, sessions: [], devices: [], gateway: { ...gateway } });
+  const env = sharingPage({
+    getWebShareManagementState: async () => state(),
+    getHomeShare: async () => ({ status: "off", devices: [], code: "482913", codeExpiresInMs: 60_000, tailscale }),
+    setWebShareViewerEnabled: async (on) => { calls.push(["domain", on]); viewerEnabled = on; return { ok: true, state: state() }; },
+    setHomeShareTailscale: async (on) => { calls.push(["tailscale", on]); tailscale = { on, available: true }; return { status: "off", devices: [], tailscale }; },
+    setWebShareAccessMode: async (mode) => { calls.push(["access", mode]); return { ok: true, state: state() }; },
+  });
+  const { $ } = env;
+  const checked = (id) => $(id).attributes["aria-checked"];
+  await env.settle();
+  env.page.show();
+  await env.settle();
+  assert.deepEqual([checked("awayShareToggleBtn"), checked("tailscaleShareToggleBtn")], ["false", "true"]);
+  assert.match($("awayShareDesc").textContent, /^Your domain, limited to Tailscale\. Your plain Tailscale address is still on/);
+  assert.deepEqual([$("tailscaleBackupBlock").hidden, $("tailscaleBackupUrl").textContent], [false, "100.64.0.7:47100"]);
+
+  await $("awayShareToggleBtn").click();
+  assert.deepEqual(calls, [["domain", true]], "only the domain changes");
+  assert.deepEqual([$("webShareConnect").hidden, $("homeShareConnect").hidden, $("awayShareBackup").hidden], [false, true, false]);
+  assert.equal($("awayShareDesc").textContent, "Your domain, limited to Tailscale");
+
+  await $("tailscaleShareToggleBtn").click();
+  assert.deepEqual(calls.slice(1), [["tailscale", false]]);
+  assert.deepEqual([checked("awayShareToggleBtn"), $("awayShareBlock").hidden, $("awayShareBackup").hidden], ["true", false, true]);
+
+  // A gateway that stops answering must not turn the switch into the Tailscale one.
+  viewerEnabled = false;
+  gateway.reachable = false;
+  await $("webShareMgmtRefreshBtn").click();
+  await env.settle();
+  assert.equal($("awayShareToggleBtn").disabled, true);
+  assert.match($("awayShareDesc").textContent, /login service isn't running/);
 });

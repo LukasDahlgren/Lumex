@@ -550,7 +550,8 @@ function createRendererFixture(bridgeOverrides = {}, envOverrides = {}) {
           await fn(event);
         }
       },
-      setAttribute() {},
+      attributes: {},
+      setAttribute(name, value) { this.attributes[name] = value; },
       removeAttribute() {},
       toggleAttribute() {},
       setCustomValidity() {},
@@ -726,16 +727,17 @@ test("the Sharing page starts and stops DLNA with the saved settings", async () 
   await new Promise((resolve) => setImmediate(resolve));
 
   const dlnaBtn = nodes.get("sharingDlnaToggleBtn");
+  const checked = () => dlnaBtn.attributes?.["aria-checked"];
 
-  assert.equal(dlnaBtn.textContent, "Start DLNA");
+  assert.notEqual(checked(), "true");
   assert.equal(dlnaBtn.disabled, false);
 
-  // Start shows Starting… while in flight, then Stop DLNA.
+  // The switch moves at once and waits while it starts.
   resolvePendingDlnaStart = () => {};
   const startDlnaClick = dlnaBtn.dispatch("click");
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(dlnaBtn.disabled, true);
-  assert.equal(dlnaBtn.textContent, "Starting…");
+  assert.equal(checked(), "true");
   resolvePendingDlnaStart();
   resolvePendingDlnaStart = null;
   await startDlnaClick;
@@ -745,14 +747,14 @@ test("the Sharing page starts and stops DLNA with the saved settings", async () 
   assert.equal(dlnaCalls[0][1].name, "Living Room");
   assert.equal(dlnaCalls[0][1].cleanedOnly, true);
   assert.equal(dlnaBtn.disabled, false);
-  assert.equal(dlnaBtn.textContent, "Stop DLNA");
+  assert.equal(checked(), "true");
   assert.equal(dlnaBtn.classList.contains("is-running"), true);
 
   // Stop.
   await dlnaBtn.dispatch("click");
   assert.equal(dlnaCalls.length, 2);
   assert.equal(dlnaCalls[1][0], false);
-  assert.equal(dlnaBtn.textContent, "Start DLNA");
+  assert.notEqual(checked(), "true");
   assert.equal(dlnaBtn.classList.contains("is-running"), false);
 });
 

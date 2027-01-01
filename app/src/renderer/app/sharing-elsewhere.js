@@ -18,9 +18,9 @@ const DELIVERY = {
 /** `isOff(service)` is true once a service is known to be off on this computer. */
 function init({ $, lumex, el, setArt, formatRate, formatClock, isOff, onChange }) {
   const services = [
-    { name: "browser", title: "Browser streaming", prefix: "browserElsewhere", localBody: "webShareLocalBody", localPill: "homeSharePill" },
-    { name: "dlna", title: "TVs (DLNA)", prefix: "dlnaElsewhere", localBody: "dlnaLocalBody", localPill: "sharingDlnaStatus" },
-  ].filter((s) => $(s.prefix)).map((s) => ({ ...s, shown: false, localOpen: false, sig: "" }));
+    { name: "browser", title: "Browser streaming", prefix: "browserElsewhere" },
+    { name: "dlna", title: "TVs (DLNA)", prefix: "dlnaElsewhere" },
+  ].filter((s) => $(s.prefix)).map((s) => ({ ...s, shown: false, sig: "" }));
   let hosts = [];
   let fetchedAt = 0;
   let timer = null;
@@ -67,7 +67,7 @@ function init({ $, lumex, el, setArt, formatRate, formatClock, isOff, onChange }
     const streams = host.streams.filter((s) => s.source === service.name);
     const block = el("div", "sharing-block");
     const head = el("div", "sharing-block-head");
-    head.append(el("h4", "sharing-label", `Streaming from ${host.deviceName}${streams.length ? ` · ${streams.length}` : ""}`));
+    head.append(el("h4", "sharing-label", `${service.title} on ${host.deviceName}${streams.length ? ` · ${streams.length}` : ""}`));
     if (streams.length) {
       const total = streams.reduce((sum, s) => sum + s.bitsPerSecond, 0);
       head.append(el("span", "sharing-mono sharing-block-meta", `${formatRate(total)} out`));
@@ -85,27 +85,14 @@ function init({ $, lumex, el, setArt, formatRate, formatClock, isOff, onChange }
     for (const service of services) {
       const sharing = freshHosts().filter((h) => h.switches[service.name].on);
       const show = sharing.length > 0 && isOff(service.name);
-      if (!show) service.localOpen = false;
       if (show !== service.shown) changed = true;
       service.shown = show;
-
-      const localBody = $(service.localBody);
-      // Never take a field away from someone typing in it.
-      const typing = localBody.contains(document.activeElement) && document.activeElement.matches("input, select");
-      localBody.hidden = show && !service.localOpen && !typing;
-      $(service.localPill).hidden = show;
       $(service.prefix).hidden = !show;
-      const pill = $(`${service.prefix}Pill`);
-      pill.hidden = !show;
       if (!show) continue;
-      pill.textContent = `On at ${sharing.map((h) => h.deviceName).join(", ")}`;
-      const toggle = $(`${service.prefix}Toggle`);
-      toggle.textContent = localBody.hidden ? "Show this computer" : "Hide this computer";
-      toggle.setAttribute("aria-expanded", String(!localBody.hidden));
       const sig = JSON.stringify(sharing.map((h) => [h.deviceId, h.deviceName, h.switches[service.name].error, h.streams]));
       if (sig === service.sig) continue;
       service.sig = sig;
-      $(`${service.prefix}Hosts`).replaceChildren(...sharing.map((h) => hostBlock(service, h)));
+      $(service.prefix).replaceChildren(...sharing.map((h) => hostBlock(service, h)));
     }
     if (changed) onChange();
   };
@@ -129,13 +116,6 @@ function init({ $, lumex, el, setArt, formatRate, formatClock, isOff, onChange }
     }
     render();
   };
-
-  for (const service of services) {
-    $(`${service.prefix}Toggle`).addEventListener("click", () => {
-      service.localOpen = !service.localOpen;
-      render();
-    });
-  }
 
   const syncLive = () => {
     if (wantLive && isRemoteHostLabEnabled()) {
@@ -163,7 +143,6 @@ function init({ $, lumex, el, setArt, formatRate, formatClock, isOff, onChange }
 
   return {
     render,
-    isShown: (name) => services.some((s) => s.name === name && s.shown),
     /** "DESKTOP-PC is sharing Browser access and DLNA." for each computer that shares something. */
     summary: () => freshHosts().flatMap((host) => {
       const on = services.filter((s) => host.switches[s.name].on).map((s) => s.title);
@@ -174,9 +153,6 @@ function init({ $, lumex, el, setArt, formatRate, formatClock, isOff, onChange }
     setLive(live) {
       wantLive = Boolean(live);
       syncLive();
-    },
-    closeLocal() {
-      for (const service of services) service.localOpen = false;
     },
   };
 }

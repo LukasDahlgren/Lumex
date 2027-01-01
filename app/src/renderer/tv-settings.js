@@ -465,16 +465,7 @@ function renderDlnaState(state = dlnaState) {
     const dlnaOn = dlnaRunning && !dlnaStopping;
     sharingDlnaToggleBtn.classList.toggle("is-running", dlnaOn);
     sharingDlnaToggleBtn.disabled = dlnaStarting || dlnaStopping;
-    const baseDlnaLabel = dlnaStarting
-      ? "Starting…"
-      : dlnaStopping
-        ? "Stopping…"
-        : dlnaOn
-          ? "Stop DLNA"
-          : "Start DLNA";
-    sharingDlnaToggleBtn.textContent = dlnaOn && pendingCount > 0
-      ? `${baseDlnaLabel} (${pendingCount})`
-      : baseDlnaLabel;
+    sharingDlnaToggleBtn.setAttribute("aria-checked", String(dlnaOn || dlnaStarting));
     if (dlnaOn) {
       const parts = [state.name || dlnaName];
       if (state.lanIp && state.port) parts.push(`${state.lanIp}:${state.port}`);
