@@ -7,8 +7,6 @@
 "use strict";
 
 const POLL_MS = 1000;
-/** The web address just moved, and devices keep the old one for about this long. */
-const ACCESS_NOTE_MS = 3 * 60_000;
 /** Ways to watch: name, its row, the button that opens it, what opens. */
 const WAYS = [
   ["home", "shareWayHome", "homeShareViaHome", "homeSharePanel"],
@@ -306,7 +304,7 @@ function initSharingPage(host) {
     const { bitsPerSecond = 0, bytesSent = 0 } = activity?.totals || {};
     setText("sharingSummary", on && bitsPerSecond > 0
       ? `${formatRate(bitsPerSecond)} out · ${formatBytes(bytesSent)} sent this session`
-      : (!on && sharingElsewhere?.summary()) || "Turn on the ways you want to watch.");
+      : (!on && sharingElsewhere?.summary()) || "");
   };
 
   /** One list for everything that is watching or may watch; hidden while it is empty. */
@@ -490,29 +488,26 @@ function initSharingPage(host) {
     if (domainSetUp) {
       const ready = viewerOn || (gw.reachable && gw.passwordConfigured);
       const access = !ready ? "Your domain's login service isn't running"
-        : gw.accessMode === "tailscale" ? "Your domain, limited to Tailscale"
-        : viewerOn ? "Your domain, open to the internet with your password" : "Your domain, with your password";
-      setDesc("awayShareDesc", !viewerOn && tailscale.on ? `${access}. Your plain Tailscale address is still on.` : access, ready ? "" : "warn");
+        : `Your domain · ${nextAccessMode ? "Changing…" : gw.accessMode === "tailscale" ? "Tailscale only" : "Public"}`;
+      setDesc("awayShareDesc", !viewerOn && tailscale.on ? `${access} · Plain Tailscale address is on` : access, ready ? "" : "warn");
       setSwitch("awayShareToggleBtn", viewerOn, mgmtBusy || !ready);
-      setText("awayShareHint", viewerOn ? "" : "Turn this on to watch from any browser at your own web address.");
+      setText("awayShareHint", viewerOn ? "" : "Turn on to watch at your own web address.");
     } else {
-      setDesc("awayShareDesc", problem || (cannotTurnOn && !loading ? "Needs Tailscale on this computer" : "Your own devices, through Tailscale"), problem ? "warn" : "");
+      setDesc("awayShareDesc", problem || (cannotTurnOn && !loading ? "Needs Tailscale on this computer" : "Tailscale"), problem ? "warn" : "");
       setSwitch("awayShareToggleBtn", tailscale.on, homeBusy || cannotTurnOn || loading);
-      setText("awayShareHint", tailscale.url ? "Connect each phone once before you leave home."
-        : cannotTurnOn ? "Install Tailscale on this computer and your phone, then turn this on."
-        : "Turn this on, then connect your phone with a code. Nothing is open to the internet.");
+      setText("awayShareHint", cannotTurnOn ? "Install Tailscale on this computer and your phone first." : "Turn on to get a code for your phone.");
     }
-    setHidden("awayShareHint", domainSetUp && viewerOn);
+    setHidden("awayShareHint", domainSetUp ? viewerOn : Boolean(tailscale.url));
     setHidden("webShareConnect", !domainSetUp || !viewerOn);
     setHidden("awayShareSetup", domainSetUp || !gw.reachable);
     setHidden("awayShareBackup", !domainSetUp || !tailscale.on);
 
     setHidden("tailscaleBackupBlock", !domainSetUp);
     setSwitch("tailscaleShareToggleBtn", tailscale.on, homeBusy || cannotTurnOn);
-    setText("tailscaleBackupHint", problem || (cannotTurnOn ? "Needs Tailscale on this computer." : "A backup for when your domain doesn't work. Phones connect with a code instead of the password."));
+    setText("tailscaleBackupHint", problem || (cannotTurnOn ? "Needs Tailscale on this computer" : ""));
     setHidden("tailscaleBackupRow", !tailscale.url);
     setText("tailscaleBackupUrl", (tailscale.url || "").replace("http://", ""));
-    setText("tailscaleBackupCode", homeState?.code ? `Code for a new device: ${homeState.code.slice(0, 3)} ${homeState.code.slice(3)}` : "");
+    setText("tailscaleBackupCode", homeState?.code ? `Code: ${homeState.code.slice(0, 3)} ${homeState.code.slice(3)}` : "");
   };
 
   const copyLink = async (url) => {
@@ -530,7 +525,7 @@ function initSharingPage(host) {
     const tailscale = state.tailscale || { on: false, available: false };
     const atHome = state.status === "on";
     const homeOn = state.status !== "off";
-    setDesc("homeShareDesc", state.error || (state.status === "starting" ? "Starting…" : "Any phone or computer on your Wi-Fi"), state.error ? "warn" : "");
+    setDesc("homeShareDesc", state.error || (state.status === "starting" ? "Starting…" : "Your Wi-Fi"), state.error ? "warn" : "");
     setSwitch("homeShareToggleBtn", homeOn, homeBusy);
     renderWays();
 
@@ -543,16 +538,16 @@ function initSharingPage(host) {
       setText("homeShareUrl", shownUrl.replace("http://", ""));
       setText("homeShareIp", (state.ipUrl || "").replace("http://", ""));
       setHidden("homeShareIpRow", away || state.ipUrl === state.url);
-      setText("homeShareWhere", shownQr ? "Scan with your phone’s camera" : "Connect a phone");
+      setText("homeShareWhere", !shownQr ? "Connect a phone" : away ? "Scan before you leave home" : "Scan with your phone");
       setText("homeShareHelp", away
-        ? "Open the Tailscale app on the phone and check that it is connected to the same Tailscale network as this computer. Keep this computer awake."
-        : "Use the same Wi-Fi as this computer, not a guest network, and keep this computer awake. If Windows or macOS asks whether Lumex may accept connections, allow it for private networks.");
+        ? "The phone needs Tailscale connected, and this computer must stay awake. Each phone connects once."
+        : "Use the same Wi-Fi as this computer, not a guest network, and keep this computer awake. Allow Lumex if your firewall asks.");
       setText("homeShareHelpMore", away
-        ? "Tailscale encrypts the connection. Nothing is open to the internet."
-        : "At home the connection isn't encrypted, so turn this on only on a network you trust.");
+        ? "Encrypted, and nothing is open to the internet."
+        : "Not encrypted, so use it only on a network you trust.");
       setText("homeShareCode", state.code ? `${state.code.slice(0, 3)} ${state.code.slice(3)}` : "");
       setText("homeShareCodeHint", state.code
-        ? `Code for a new device · ${formatClock((state.codeExpiresInMs || 0) / 1000)}`
+        ? `${formatClock((state.codeExpiresInMs || 0) / 1000)} left`
         : state.codeLocked ? "Too many wrong codes were entered." : "");
       setHidden("homeShareNewCodeBtn", !state.codeLocked);
       setHidden("homeShareQr", !shownQr);
@@ -645,9 +640,8 @@ function initSharingPage(host) {
   const mgmtCard = $("webShareMgmtCard");
   const hasMgmtApi = Boolean(mgmtCard && typeof lumex.getWebShareManagementState === "function");
   let mgmtBusy = false;
-  /** Opening the domain to the internet is asked about first. */
-  let confirmingPublic = false;
-  let accessChangedAt = 0;
+  /** The access mode being switched to, shown at once. */
+  let nextAccessMode = "";
   /** Last failed Browser access toggle; kept until the next action or refresh. */
   let mgmtActionError = "";
   let mgmtTimer = null;
@@ -994,21 +988,15 @@ function initSharingPage(host) {
     const mode = gw.accessMode || "";
     const canChange = Boolean(mode) && gw.reachable && (mode === "public" || gw.passwordConfigured);
     setHidden("webShareAccessBlock", !isPublicGatewayEnabled() || !gw.reachable);
-    setText("webShareAccessHint", !mode
-      ? "This gateway can't limit access yet, so anyone on the internet can reach the sign-in page. Update it to change this."
-      : mode === "public" ? "The sign-in page is open to the internet. Only the password keeps others out." : "Phones need Tailscale connected, and the password.");
-    if (mode !== "tailscale" || !canChange) confirmingPublic = false;
+    setText("webShareAccessHint", mode ? "" : "Anyone on the internet can reach the sign-in page. Update the gateway to limit it.");
+    setHidden("webShareAccessHint", Boolean(mode));
     setHidden("webShareAccessPill", !mode);
     for (const [id, name] of [["webShareAccessTailscale", "tailscale"], ["webShareAccessPublic", "public"]]) {
       const btn = $(id);
       if (!btn) continue;
-      btn.setAttribute("aria-pressed", String(mode === name));
-      btn.disabled = mgmtBusy || !canChange;
+      btn.setAttribute("aria-pressed", String((nextAccessMode || mode) === name));
+      btn.disabled = !canChange;
     }
-    setHidden("webShareAccessConfirm", !confirmingPublic);
-    setHidden("webShareAccessNote", Date.now() - accessChangedAt > ACCESS_NOTE_MS);
-    const accessConfirmBtn = $("webShareAccessConfirmBtn");
-    if (accessConfirmBtn) accessConfirmBtn.disabled = mgmtBusy;
 
     const pwExpand = $("webSharePasswordExpandBtn");
     const pwWrap = $("webSharePasswordFormWrap");
@@ -1323,6 +1311,7 @@ function initSharingPage(host) {
     const setAccessMode = async (mode) => {
       if (mgmtBusy || mode === mgmtState?.gateway?.accessMode || !isPublicGatewayEnabled()) return;
       mgmtBusy = true;
+      nextAccessMode = mode;
       mgmtActionError = "";
       renderMgmtState(mgmtState);
       try {
@@ -1330,32 +1319,19 @@ function initSharingPage(host) {
         if (res?.state) mgmtState = res.state;
         // A message on success means the web address did not follow.
         mgmtActionError = res?.ok ? res.message || "" : res?.message || "Could not change who can connect.";
-        if (res?.ok) accessChangedAt = Date.now();
         if (mgmtActionError) showToast(mgmtActionError, "err");
-        else showToast(mode === "public" ? "Your domain is open to the internet" : "Your domain is limited to Tailscale", "ok");
+        else showToast(`${mode === "public" ? "Public" : "Tailscale only"}. Phones can take a couple of minutes to notice.`, "ok");
       } catch (err) {
         mgmtActionError = err?.message || "Could not change who can connect.";
         showToast(mgmtActionError, "err");
       } finally {
         mgmtBusy = false;
-        confirmingPublic = false;
+        nextAccessMode = "";
         renderMgmtState(mgmtState);
       }
     };
-    $("webShareAccessTailscale")?.addEventListener("click", () => {
-      confirmingPublic = false;
-      renderMgmtState(mgmtState);
-      return setAccessMode("tailscale");
-    });
-    $("webShareAccessPublic")?.addEventListener("click", () => {
-      confirmingPublic = mgmtState?.gateway?.accessMode === "tailscale";
-      renderMgmtState(mgmtState);
-    });
-    $("webShareAccessCancelBtn")?.addEventListener("click", () => {
-      confirmingPublic = false;
-      renderMgmtState(mgmtState);
-    });
-    $("webShareAccessConfirmBtn")?.addEventListener("click", () => setAccessMode("public"));
+    $("webShareAccessTailscale")?.addEventListener("click", () => setAccessMode("tailscale"));
+    $("webShareAccessPublic")?.addEventListener("click", () => setAccessMode("public"));
 
     $("webSharePasswordExpandBtn")?.addEventListener("click", () => {
       passwordFormOpen = !passwordFormOpen;
@@ -1449,19 +1425,15 @@ function initSharingPage(host) {
     const busy = state.status === "starting" || state.status === "stopping";
     const name = state.name || "Lumex";
     setText("sharingDlnaOffName", name);
-    setHidden("sharingDlnaFacts", !running);
 
-    const lan = running && state.lanIp && state.port ? `${state.lanIp}:${state.port}` : "";
-    setText("sharingDlnaStatusSub", lan);
-    setHidden("sharingDlnaLanRow", !lan);
     setDesc("sharingDlnaStatus", busy
       ? state.status === "starting" ? "Starting…" : "Stopping…"
-      : "Shows up in your TV’s media player (DLNA)");
+      : "DLNA");
     renderWays();
 
-    setText("sharingDlnaMode", state.mode === "single-movie"
+    const library = state.mode === "single-movie"
       ? `One movie: ${state.singleMovieTitle || state.singleMoviePath || "selected movie"}`
-      : state.mode === "cleaned-only" ? "Cleaned movies only" : "All movies");
+      : state.mode === "cleaned-only" ? "Cleaned movies only" : "";
 
     const connected = (lastActivity?.clients || []).filter((c) => c.online || c.activeStreams > 0).length;
     // Saved TVs plus TVs allowed for this session only.
@@ -1472,7 +1444,9 @@ function initSharingPage(host) {
     const tvs = [];
     if (connected) tvs.push(`${connected} connected`);
     if (approved) tvs.push(`${approved} approved`);
-    setText("sharingDlnaTvs", tvs.length ? tvs.join(" · ") : "None yet");
+    const facts = [library, ...tvs].filter(Boolean).join(" · ");
+    setText("sharingDlnaFacts", facts);
+    setHidden("sharingDlnaFacts", !running || !facts);
 
     const pending = running && Array.isArray(state.pendingDevices) ? state.pendingDevices.length : 0;
     setText("sharingDlnaNote", pending ? `${pending} TV${pending === 1 ? " is" : "s are"} waiting for approval` : "");

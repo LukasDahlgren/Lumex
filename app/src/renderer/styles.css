@@ -7369,6 +7369,8 @@ body.keyboard-nav .setup-choice:focus-visible { background: var(--surface-hover)
 .sharing-page [hidden] { display: none !important; }
 .sharing-inner { max-width: 760px; gap: 24px; }
 .sharing-summary { font-variant-numeric: tabular-nums; }
+.sharing-summary:empty,
+.sharing-setting-text > span:empty { display: none; }
 
 .sharing-section {
   display: flex;
@@ -7426,7 +7428,7 @@ body.keyboard-nav .setup-choice:focus-visible { background: var(--surface-hover)
 }
 
 /* Cards */
-.sharing-card { overflow: hidden; min-width: 0; }
+.sharing-card { min-width: 0; }
 .sharing-card-bar {
   display: flex;
   align-items: center;
@@ -7662,25 +7664,6 @@ body.keyboard-nav .sharing-row-action.is-danger:focus-visible:not(:disabled) {
   border-color: transparent;
 }
 
-/* Facts: label over value */
-.sharing-facts { margin: 0; }
-.sharing-facts > div { min-width: 0; }
-.sharing-facts dt {
-  font-size: 11px;
-  font-weight: 550;
-  color: var(--muted);
-}
-.sharing-facts dd {
-  margin: 0;
-  font-size: 12.5px;
-  color: var(--text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  user-select: text;
-  font-variant-numeric: tabular-nums;
-}
-.sharing-facts dd.sharing-mono { font-size: 11.5px; }
 
 /* Browser access: viewer password */
 .sharing-setting-row {
@@ -7703,6 +7686,8 @@ body.keyboard-nav .sharing-row-action.is-danger:focus-visible:not(:disabled) {
 .sharing-way + .sharing-way { border-top: 1px solid var(--divider); }
 .sharing-way-row { display: flex; align-items: center; padding-right: 16px; }
 .sharing-way-row:hover { background: rgba(255, 255, 255, 0.02); }
+.sharing-way:first-child .sharing-way-row { border-radius: var(--radius-md) var(--radius-md) 0 0; }
+.sharing-way:last-child:not(.is-open) .sharing-way-row { border-radius: 0 0 var(--radius-md) var(--radius-md); }
 .sharing-way-main {
   appearance: none;
   flex: 1;
@@ -7795,51 +7780,79 @@ body.keyboard-nav .sharing-switch:focus-visible { filter: brightness(1.25); }
 }
 .sharing-text-btn:hover:not(:disabled),
 body.keyboard-nav .sharing-text-btn:focus-visible { color: var(--text); text-decoration-color: currentColor; outline: none; }
-.sharing-access { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
-.sharing-way-body .sharing-domain > .sharing-access { margin-top: 16px; }
+.sharing-access { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.sharing-way-body .sharing-domain > .sharing-access { margin-top: 12px; }
 .sharing-pill {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
   gap: 3px;
+  width: min(100% - 28px, 300px);
   padding: 3px;
   border: 1px solid var(--border);
-  border-radius: 18px;
-  background: var(--bg);
+  border-radius: 999px;
+  background: var(--surface);
 }
 .sharing-pill button {
   appearance: none;
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 8px;
   height: 30px;
-  padding: 0 14px;
+  padding: 0 10px;
   border: 0;
   border-radius: 999px;
   background: none;
-  color: var(--text-2);
+  color: var(--muted);
   font: inherit;
   font-size: 12.5px;
   font-weight: 550;
+  white-space: nowrap;
   cursor: default;
+  transition: background 0.16s ease, color 0.16s ease;
 }
+.sharing-pill button[aria-pressed="true"] { background: #2a2a2a; color: var(--text); }
 .sharing-pill button:hover:not(:disabled),
-body.keyboard-nav .sharing-pill button:focus-visible { color: var(--text); outline: none; }
-.sharing-pill button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
+body.keyboard-nav .sharing-pill button:focus-visible { color: var(--text); }
+.sharing-pill button:focus-visible { outline: none; }
 .sharing-pill button:disabled:not([aria-pressed="true"]) { opacity: 0.45; }
 .sharing-pill svg { width: 15px; height: 15px; }
 .sharing-pill .sharing-ts-mark { grid-template-columns: repeat(3, 3.5px); gap: 1.8px; }
 .sharing-pill .sharing-ts-mark i { width: 3.5px; height: 3.5px; }
-.sharing-devices { padding: 4px 14px; }
-.sharing-confirm {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 12px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
+/* Background and troubleshooting, out of the way until asked for. */
+.sharing-info { position: relative; display: inline-flex; vertical-align: -3px; }
+.sharing-info button { appearance: none; display: grid; padding: 0; border: 0; background: none; color: var(--muted); cursor: default; }
+.sharing-info button:focus-visible { outline: none; }
+.sharing-info:hover button,
+body.keyboard-nav .sharing-info button:focus-visible { color: var(--text); }
+.sharing-info svg { width: 15px; height: 15px; }
+.sharing-info .sharing-info-text {
+  display: none;
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 6px);
+  left: -12px;
+  width: max-content;
+  max-width: min(270px, 60vw);
+  padding: 10px 12px;
+  border: 1px solid var(--pop-border);
+  border-radius: var(--pop-radius);
+  background: var(--pop-bg);
+  box-shadow: var(--pop-shadow);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.45;
 }
-.sharing-confirm p { flex: 1 1 280px; font-size: 12.5px; color: var(--text); }
+.sharing-info:hover .sharing-info-text,
+.sharing-info:focus-within .sharing-info-text { display: grid; gap: 6px; }
+/* The pill reaches the right edge in a narrow window, so its text opens to the left. */
+.sharing-info #webShareAccessInfo { right: -12px; left: auto; }
+/* Keeps it open on the way from the icon to the text. */
+.sharing-info-text::before { content: ""; position: absolute; inset: -8px 0 auto; height: 8px; }
+.sharing-info-text span { font-size: inherit; color: inherit; }
+.sharing-info-text b { color: var(--text); font-weight: 600; }
+.sharing-devices { padding: 4px 14px; }
 .home-share-connect { display: flex; align-items: center; gap: 18px; }
 .home-share-qr { width: 104px; height: 104px; flex: none; border-radius: var(--radius-sm); background: #ededed; }
 .home-share-qr svg { display: block; width: 100%; height: 100%; }
@@ -7865,11 +7878,6 @@ body.keyboard-nav .sharing-pill button:focus-visible { color: var(--text); outli
 }
 .home-share-code:empty { display: none; }
 .home-share-code-row .sharing-section-hint { font-variant-numeric: tabular-nums; }
-.home-share-help { margin-top: 6px; font-size: 12px; color: var(--muted); }
-.home-share-help summary { width: fit-content; color: var(--text-2); }
-.home-share-help summary:hover,
-body.keyboard-nav .home-share-help summary:focus-visible { color: var(--text); outline: none; }
-.home-share-help p { margin-top: 6px; max-width: 60ch; }
 /* Tailscale's mark: nine dots, with the T in full strength. */
 .sharing-ts-mark { display: grid; grid-template-columns: repeat(3, 5px); gap: 2.5px; }
 .sharing-ts-mark i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; opacity: 0.35; }
@@ -7936,7 +7944,6 @@ body.keyboard-nav .web-share-password-input:focus-visible,
 }
 
 /* DLNA */
-.sharing-dlna-facts { display: flex; flex-wrap: wrap; gap: 10px 32px; }
 .sharing-dlna-pending { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 16px 14px 66px; }
 
 .sidebar-sharing-live {
@@ -7957,7 +7964,7 @@ body.keyboard-nav .web-share-password-input:focus-visible,
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .sharing-way-icon, .sharing-way-chevron, .sharing-switch, .sharing-switch::after { transition: none; }
+  .sharing-pill button, .sharing-way-icon, .sharing-way-chevron, .sharing-switch, .sharing-switch::after { transition: none; }
 }
 @media (max-width: 620px) {
   .sharing-client-metrics { display: none; }

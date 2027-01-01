@@ -648,7 +648,7 @@ test("renderer sharing-page management controls handle toggle, password, revocat
   ctl.show();
   await new Promise((r) => setImmediate(r));
 
-  assert.equal(nodes.get("awayShareDesc").textContent, "Your own devices, through Tailscale");
+  assert.equal(nodes.get("awayShareDesc").textContent, "Tailscale");
   assert.equal(nodes.get("webShareGatewayStatusPill").textContent, "Password not set");
   assert.equal(nodes.get("webSharePasswordFormWrap").hidden, false);
   assert.equal(nodes.get("webSharePasswordExpandBtn").hidden, true);
@@ -1082,7 +1082,7 @@ test("the Sharing page turns on home streaming without a gateway and shows how t
   assert.equal($("homeShareUrl").textContent, "lumex.local:47100");
   assert.equal($("homeShareIp").textContent, "192.168.1.20:47100");
   assert.equal($("homeShareCode").textContent, "482 913");
-  assert.equal($("homeShareCodeHint").textContent, "Code for a new device · 4:32");
+  assert.equal($("homeShareCodeHint").textContent, "4:32 left");
   assert.equal($("homeShareQr").querySelector("path").attributes.d, on.qr.path);
   assert.equal($("homeShareDevicesList").children.length, 1);
   assert.equal($("sharingNavLive").hidden, false);
@@ -1117,7 +1117,7 @@ test("the Sharing page turns on home streaming without a gateway and shows how t
   assert.equal($("sharingDevicesSection").hidden, false, "devices can be removed while it is off");
 });
 
-test("the domain shows the gateway's own address and is opened to the internet only after asking", async () => {
+test("the domain shows the gateway's own address and who can open it changes with one click", async () => {
   const gateway = { reachable: true, passwordConfigured: true, sessionCount: 0, deviceCount: 0, accessMode: "tailscale", host: "watch.example.com" };
   const state = () => ({ viewerEnabled: true, sessions: [], devices: [], gateway: { ...gateway } });
   const modes = [];
@@ -1131,27 +1131,28 @@ test("the domain shows the gateway's own address and is opened to the internet o
   env.page.show();
   await env.settle();
   assert.equal($("awayShareBlock").hidden, false, "the one that is on opens first");
-  assert.equal($("awayShareDesc").textContent, "Your domain, limited to Tailscale");
+  assert.equal($("awayShareDesc").textContent, "Your domain · Tailscale only");
   assert.equal($("webSharePublicUrl").textContent, "watch.example.com");
   assert.equal($("webShareConnectFallback").hidden, true);
   await $("webSharePublicCopyBtn").click();
   assert.equal(env.copied, "https://watch.example.com/");
 
-  assert.match($("webShareAccessHint").textContent, /^Phones need Tailscale/);
-  await $("webShareAccessPublic").click();
-  assert.equal($("webShareAccessConfirm").hidden, false);
-  await $("webShareAccessCancelBtn").click();
-  assert.equal($("webShareAccessConfirm").hidden, true);
-  assert.deepEqual(modes, []);
-  await $("webShareAccessPublic").click();
-  await $("webShareAccessConfirmBtn").click();
+  const changing = $("webShareAccessPublic").click();
+  assert.equal($("webShareAccessPublic").attributes["aria-pressed"], "true", "the choice shows at once");
+  assert.match($("awayShareDesc").textContent, /Changing…$/);
+  await changing;
   assert.deepEqual(modes, ["public"]);
   assert.equal($("webShareAccessPublic").attributes["aria-pressed"], "true");
-  assert.equal($("webShareAccessConfirm").hidden, true);
-  assert.match($("webShareAccessHint").textContent, /^The sign-in page is open to the internet/);
-  assert.equal($("webShareAccessNote").hidden, false, "phones need a moment to follow");
+  assert.equal($("awayShareDesc").textContent, "Your domain · Public");
+  assert.match(env.toasts.at(-1), /couple of minutes/);
   await $("webShareAccessTailscale").click();
   assert.deepEqual(modes, ["public", "tailscale"]);
+
+  // Public needs a password.
+  gateway.passwordConfigured = false;
+  await $("webShareMgmtRefreshBtn").click();
+  await env.settle();
+  assert.equal($("webShareAccessPublic").disabled, true);
 });
 
 test("with a domain, Away from home is the domain and a Tailscale address that was on stays on in Advanced", async () => {
@@ -1173,13 +1174,13 @@ test("with a domain, Away from home is the domain and a Tailscale address that w
   env.page.show();
   await env.settle();
   assert.deepEqual([checked("awayShareToggleBtn"), checked("tailscaleShareToggleBtn")], ["false", "true"]);
-  assert.match($("awayShareDesc").textContent, /^Your domain, limited to Tailscale\. Your plain Tailscale address is still on/);
+  assert.match($("awayShareDesc").textContent, /^Your domain · Tailscale only · Plain Tailscale address is on/);
   assert.deepEqual([$("tailscaleBackupBlock").hidden, $("tailscaleBackupUrl").textContent], [false, "100.64.0.7:47100"]);
 
   await $("awayShareToggleBtn").click();
   assert.deepEqual(calls, [["domain", true]], "only the domain changes");
   assert.deepEqual([$("webShareConnect").hidden, $("homeShareConnect").hidden, $("awayShareBackup").hidden], [false, true, false]);
-  assert.equal($("awayShareDesc").textContent, "Your domain, limited to Tailscale");
+  assert.equal($("awayShareDesc").textContent, "Your domain · Tailscale only");
 
   await $("tailscaleShareToggleBtn").click();
   assert.deepEqual(calls.slice(1), [["tailscale", false]]);
