@@ -4,7 +4,7 @@ The desktop app lives in [`app/`](../../app/), with test suites and their runner
 
 ## Run from source
 
-Use Node.js 22 to match the release workflow. Install `rclone` for Drive or the streaming regression suite. On Windows, use MSYS2 CLANG64 with clang++ and lld. Run `npm run build:win-sandbox` for the native sandbox and stream plugin, then `npm run build:win-ffmpeg` for the pinned minimal `ffmpeg.exe` and `ffprobe.exe`. The sandbox and player can also build with Visual Studio Build Tools and the Desktop development with C++ workload. Extract the x64 `libmpv` development archive into `app/resources-libmpv/` and run `npm run build:win-sandbox -- -Player` to build the native player. On macOS, install `mpv` and `ffmpeg` via Homebrew, and run `npm run build:mac-ffmpeg` (needs Xcode command line tools, `cmake` and `python3`; about five minutes) to build the pinned minimal `ffmpeg`/`ffprobe` that packaged builds ship. Once `app/resources-bin/ffmpeg` exists, source builds use it instead of Homebrew's. For the player, `brew install libplacebo vulkan-loader vulkan-headers molten-vk little-cms2 zimg` and run `npm run build:mac-libmpv` (about two minutes) to build the pinned libmpv with its playback-only FFmpeg and pinned subtitle stack (libass, FreeType, HarfBuzz, FriBidi, libunibreak, uchardet) into `app/resources-libmpv-mac/`. Without it, `npm run build` warns and links Homebrew's `mpv` instead, and packaging refuses that player. Homebrew's full `ffmpeg` is still needed for test fixtures that use `lavfi`.
+Use Node.js 22 to match the release workflow. Install `rclone` for Drive or the streaming regression suite. On Windows, use MSYS2 CLANG64 with clang++ and lld. Run `npm run build:win-sandbox` for the native sandbox and stream plugin, then `npm run build:win-ffmpeg` for the pinned minimal `ffmpeg.exe` and `ffprobe.exe`. The sandbox and player can also build with Visual Studio Build Tools and the Desktop development with C++ workload. Extract the x64 `libmpv` development archive into `app/resources-libmpv/` and run `npm run build:win-sandbox -- -Player` to build the native player. On macOS, run `npm run build:mac-ffmpeg` (needs Xcode command line tools, `cmake` and `python3`; about five minutes) to build the pinned minimal `ffmpeg`/`ffprobe` that packaged builds ship. Once `app/resources-bin/ffmpeg` exists, source builds use it instead of a Homebrew install. Homebrew `ffmpeg` is still needed for some local fixture scripts that use `lavfi`. For the player, `brew install libplacebo vulkan-loader vulkan-headers molten-vk little-cms2 zimg` and run `npm run build:mac-libmpv` (about two minutes) to build the pinned libmpv with its playback-only FFmpeg and pinned subtitle stack (libass, FreeType, HarfBuzz, FriBidi, libunibreak, uchardet) into `app/resources-libmpv-mac/`. Without it, `npm run build` warns and links Homebrew's `mpv` instead, and packaging refuses that player.
 
 ```bash
 cd app
@@ -33,7 +33,7 @@ Run these commands from `app/`. Packaging cleans the previous build output in `a
 | `npm run dist:store` | Windows x64 Microsoft Store MSIX under `app/release/store/` |
 | `npm run dist:mac` | macOS Apple Silicon (arm64) DMG and ZIP bundles |
 
-The release command `npm run ship -- patch` builds the app, bumps the version, commits release files, tags the commit, and pushes to GitHub. The [release workflow](../../.github/workflows/release.yml) publishes the Windows and macOS assets. Verify the downloads and update feeds on the release after the workflow finishes.
+The release command `npm run ship -- patch` builds the app, bumps the version, commits release files, tags the commit, and pushes to GitHub. The [release workflow](../../.github/workflows/release.yml) publishes the Windows and macOS assets. Tests and packaging run as separate jobs so a release waits on the slower of the two. Windows installers use 7z compression level 1. Verify the downloads and update feeds on the release after the workflow finishes.
 
 ### Private Microsoft Store release
 
@@ -64,10 +64,12 @@ These builds are not Apple-notarized. macOS can still block a fresh browser down
 
 `.github/workflows/check-media-binaries.yml` runs weekly. It compares the pins below with upstream and opens or updates one issue, "[Security] Media binary updates available", that says what to change. The job fails if an upstream can't be reached. Bump the pins when the issue appears.
 
+`.github/workflows/warm-media-caches.yml` keeps the pinned FFmpeg, macOS libmpv, Electron, and electron-builder caches on `main`. A release tag can restore caches from `main`, and cannot restore caches saved on another branch or an earlier tag. The workflow runs when those build scripts or `package-lock.json` change, weekly, and by hand.
+
 | Pinned | Where |
 | --- | --- |
 | FFmpeg, for Windows and both macOS builds (the workers and the player) | `app/scripts/build-windows-ffmpeg.sh` |
-| Windows libmpv (`shinchiro/mpv-winbuild-cmake`) | `.github/workflows/release.yml` |
+| Windows libmpv (`shinchiro/mpv-winbuild-cmake`) | `.github/actions/prepare-release/action.yml` |
 | macOS mpv, libass, FreeType, HarfBuzz, FriBidi, libunibreak, uchardet | `app/scripts/build-mac-libmpv.sh` |
 | dav1d for macOS (the workers and the player) | `app/scripts/build-mac-ffmpeg.sh` |
 | `hls.js` in the Web Share player | `app/package.json` |

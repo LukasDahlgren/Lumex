@@ -56,7 +56,7 @@ const tag = `v${pkg.version}`;
 console.log(`[ship] Committing, tagging ${tag}, and pushing...`);
 run(
   "git",
-  ["add", "app/", ".github/workflows/release.yml"],
+  ["add", "app/", ".github/"],
   repoRoot,
 );
 run("git", ["commit", "-m", `chore: release ${tag}`], repoRoot);

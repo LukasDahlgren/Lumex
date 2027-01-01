@@ -23,15 +23,14 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    name: Build (${{ matrix.platform }})
+  test:
+    name: Test (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON((github.event_name == 'workflow_dispatch' && inputs.target == 'windows-only') && '[{"os":"windows-latest","platform":"win-x64","artifact":"lumex-win-x64"}]' || (github.event_name == 'workflow_dispatch' && inputs.target == 'macos-only') && '[{"os":"macos-latest","platform":"mac-arm64","artifact":"lumex-mac-arm64"}]' || '[{"os":"windows-latest","platform":"win-x64","artifact":"lumex-win-x64"},{"os":"macos-latest","platform":"mac-arm64","artifact":"lumex-mac-arm64"}]') }}
-
+        include: ${{ fromJSON((github.event_name == 'workflow_dispatch' && inputs.target == 'windows-only') && '[{"os":"windows-latest","platform":"win-x64"}]' || (github.event_name == 'workflow_dispatch' && inputs.target == 'macos-only') && '[{"os":"macos-latest","platform":"mac-arm64"}]' || '[{"os":"windows-latest","platform":"win-x64"},{"os":"macos-latest","platform":"mac-arm64"}]') }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -42,179 +41,61 @@ jobs:
         run: |
           node -e "const expected = 'v' + require('./app/package.json').version; if (process.env.GITHUB_REF_NAME !== expected) { console.error('Tag', process.env.GITHUB_REF_NAME, 'does not match', expected); process.exit(1); }"
 
-      # Lumex Player links a pinned libmpv built from source against a playback-only
-      # FFmpeg and a pinned libass/FreeType/HarfBuzz/FriBidi/uchardet stack
-      # (build-mac-libmpv.sh). Homebrew supplies only the rendering libraries;
-      # never install Homebrew's mpv, ffmpeg or libass here.
-      - name: Install native macOS player dependencies
-        if: runner.os == 'macOS'
-        id: mac-player-deps
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: 1
-          HOMEBREW_NO_INSTALL_CLEANUP: 1
-        run: |
-          deps="libplacebo vulkan-loader vulkan-headers molten-vk little-cms2 zimg"
-          brew install $deps
-          echo "LUMEX_REQUIRE_PINNED_LIBMPV=1" >> "$GITHUB_ENV"
-          # The cached libmpv links these dylibs by path, so their versions are part of the key.
-          echo "versions=$(brew list --versions $deps | tr ' \n' '-_')" >> "$GITHUB_OUTPUT"
-
-      - name: Cache pinned macOS libmpv
-        if: runner.os == 'macOS'
-        id: cache-mac-libmpv
-        uses: actions/cache@v4
+      - name: Prepare native media tools and app build
+        uses: ./.github/actions/prepare-release
         with:
-          path: app/resources-libmpv-mac
-          key: mac-libmpv-${{ hashFiles('app/scripts/build-mac-libmpv.sh', 'app/scripts/build-mac-ffmpeg.sh', 'app/scripts/build-windows-ffmpeg.sh') }}-${{ steps.mac-player-deps.outputs.versions }}
+          platform: ${{ matrix.platform }}
+          sandbox: ${{ matrix.platform == 'win-x64' && '-WithTest -Player' || '' }}
 
-      - name: Build pinned macOS libmpv
-        if: runner.os == 'macOS' && steps.cache-mac-libmpv.outputs.cache-hit != 'true'
-        working-directory: app
-        run: bash scripts/build-mac-libmpv.sh
-
-      - name: Cache Electron & electron-builder (Windows)
-        if: runner.os == 'Windows'
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/AppData/Local/electron/Cache
-            ~/AppData/Local/electron-builder/Cache
-          key: ${{ runner.os }}-${{ runner.arch }}-electron-${{ hashFiles('app/package-lock.json') }}
-          restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-electron-
-
-      - name: Cache Electron & electron-builder (macOS)
-        if: runner.os == 'macOS'
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/Library/Caches/electron
-            ~/Library/Caches/electron-builder
-          key: ${{ runner.os }}-${{ runner.arch }}-electron-${{ hashFiles('app/package-lock.json') }}
-          restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-electron-
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: app/package-lock.json
-
-      - name: Install dependencies
-        working-directory: app
-        run: npm ci --no-audit --no-fund
-
-      - name: Typecheck & build
-        working-directory: app
-        run: npm run build
-
-      - name: Cache pinned minimal macOS FFmpeg
-        if: runner.os == 'macOS'
-        id: cache-mac-ffmpeg
-        uses: actions/cache@v4
-        with:
-          path: |
-            app/resources-bin/ffmpeg
-            app/resources-bin/ffprobe
-            app/resources-bin/FFMPEG-PROVENANCE.txt
-          key: mac-minimal-ffmpeg-${{ hashFiles('app/scripts/build-mac-ffmpeg.sh', 'app/scripts/build-windows-ffmpeg.sh') }}
-
-      - name: Build pinned minimal macOS FFmpeg
-        if: runner.os == 'macOS' && steps.cache-mac-ffmpeg.outputs.cache-hit != 'true'
-        working-directory: app
-        run: npm run build:mac-ffmpeg
-
-      - name: Cache pinned minimal Windows FFmpeg
-        if: runner.os == 'Windows'
-        id: cache-win-ffmpeg
-        uses: actions/cache@v4
-        with:
-          path: |
-            app/resources-bin/ffmpeg.exe
-            app/resources-bin/ffprobe.exe
-            app/resources-bin/FFMPEG-PROVENANCE.txt
-          key: win-minimal-ffmpeg-${{ hashFiles('app/scripts/build-windows-ffmpeg.sh', 'app/scripts/build-windows-ffmpeg.ps1') }}
-
-      - name: Setup MSYS2 CLANG64 for Windows FFmpeg build
-        id: setup-msys2
-        if: runner.os == 'Windows' && steps.cache-win-ffmpeg.outputs.cache-hit != 'true'
-        uses: msys2/setup-msys2@v2
-        with:
-          msystem: CLANG64
-          update: false
-          install: >-
-            make
-            diffutils
-            mingw-w64-clang-x86_64-clang
-            mingw-w64-clang-x86_64-lld
-            mingw-w64-clang-x86_64-nasm
-            mingw-w64-clang-x86_64-pkgconf
-            mingw-w64-clang-x86_64-libx264
-            mingw-w64-clang-x86_64-x265
-            mingw-w64-clang-x86_64-dav1d
-            mingw-w64-clang-x86_64-zlib
-            mingw-w64-clang-x86_64-ffnvcodec-headers
-
-      - name: Fetch libmpv for the native Windows player
+      - name: Verify Windows media sandbox
         if: matrix.platform == 'win-x64'
         working-directory: app
-        shell: pwsh
-        run: |
-          $ProgressPreference = 'SilentlyContinue'
-          $archive = Join-Path $env:RUNNER_TEMP 'libmpv-dev.7z'
-          Invoke-WebRequest 'https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261207/mpv-dev-x86_64-20261207-git-afd386480c.7z' -OutFile $archive
-          $expected = 'B3A816437948ED2BD93400F671006004F6C87C900023A18A7678F43BD8B9D1F6'
-          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
-            throw 'libmpv development archive failed SHA-256 verification'
-          }
-          7z x -y "-oresources-libmpv" $archive | Out-Null
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          foreach ($file in 'libmpv-2.dll', 'include/mpv/client.h') {
-            if (!(Test-Path -LiteralPath (Join-Path 'resources-libmpv' $file) -PathType Leaf)) { throw "libmpv file is missing: $file" }
-          }
-
-      - name: Build bundled Windows FFmpeg and verify media sandbox
-        if: runner.os == 'Windows'
-        working-directory: app
-        env:
-          MSYS2_ROOT: ${{ steps.setup-msys2.outputs.msys2-location }}
-        run: |
-          $ProgressPreference = 'SilentlyContinue'
-          if (!(Test-Path -LiteralPath 'resources-bin/ffmpeg.exe' -PathType Leaf) -or !(Test-Path -LiteralPath 'resources-bin/ffprobe.exe' -PathType Leaf)) {
-            npm run build:win-ffmpeg
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-          Write-Host "Windows fixture owner is the runner user: $($identity.Owner -eq $identity.User)"
-          npm run build:win-sandbox -- -WithTest -Player
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node --test --test-name-pattern=Windows tests/process-isolation.cjs
+        run: node --test --test-name-pattern=Windows tests/process-isolation.cjs
 
       # After the FFmpeg builds: verify-native-player.cjs checks the bundled ffmpeg/ffprobe.
       - name: Verify release, Electron fuse and macOS signature hooks
         working-directory: app
-        run: node --test tests/release-assets.cjs tests/mac-signature.cjs tests/electron-fuses.cjs tests/ship.cjs tests/media-provenance.cjs
+        run: node --test tests/release-assets.cjs tests/mac-signature.cjs tests/electron-fuses.cjs tests/ship.cjs tests/media-provenance.cjs tests/workflow-caches.cjs
 
-      - name: Run headless test suites
-        working-directory: app
-        run: |
-          npm run test:headless:built
-
+      # Headless suites already ran on this commit in CI. Safety stays here: CI does not run it.
       - name: Run safety test suite
-        if: runner.os == 'Windows'
+        if: matrix.platform == 'win-x64'
         working-directory: app
         run: npm run test:safety:built
+
+  package:
+    name: Package (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON((github.event_name == 'workflow_dispatch' && inputs.target == 'windows-only') && '[{"os":"windows-latest","platform":"win-x64","artifact":"lumex-win-x64"}]' || (github.event_name == 'workflow_dispatch' && inputs.target == 'macos-only') && '[{"os":"macos-latest","platform":"mac-arm64","artifact":"lumex-mac-arm64"}]' || '[{"os":"windows-latest","platform":"win-x64","artifact":"lumex-win-x64"},{"os":"macos-latest","platform":"mac-arm64","artifact":"lumex-mac-arm64"}]') }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify release tag matches package version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          node -e "const expected = 'v' + require('./app/package.json').version; if (process.env.GITHUB_REF_NAME !== expected) { console.error('Tag', process.env.GITHUB_REF_NAME, 'does not match', expected); process.exit(1); }"
+
+      - name: Prepare native media tools and app build
+        uses: ./.github/actions/prepare-release
+        with:
+          platform: ${{ matrix.platform }}
+          sandbox: ${{ matrix.platform == 'win-x64' && '-Player' || '' }}
 
       - name: Package Windows installers
         if: matrix.platform == 'win-x64'
         working-directory: app
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
-          MSYS2_ROOT: ${{ steps.setup-msys2.outputs.msys2-location }}
-          # electron-builder defaults the setup and portable 7z payloads to -mx=9. Level 5 halves
-          # packaging time (portable: 345s -> 176s locally) for about 4% larger installers.
-          ELECTRON_BUILDER_COMPRESSION_LEVEL: "5"
+          LUMEX_SKIP_WINDOWS_NATIVE_REBUILD: "1"
+          # Level 5 was the previous setting. On a 375 MB Electron tree, 7z -mx=1
+          # took 4s against 51s at -mx=5, for about 20% larger archives.
+          ELECTRON_BUILDER_COMPRESSION_LEVEL: "1"
         run: |
           npx electron-builder --win --publish never
           Copy-Item -LiteralPath 'resources-bin/FFMPEG-PROVENANCE.txt' -Destination 'release/FFMPEG-PROVENANCE.txt' -Force
@@ -258,7 +139,7 @@ jobs:
 
   stage-and-publish:
     name: Stage & Publish Release
-    needs: build
+    needs: [test, package]
     if: (github.event_name == 'workflow_dispatch' && inputs.target == 'all') || startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: write

@@ -1,0 +1,83 @@
+name: Warm Media Caches
+
+# Release tags can restore caches saved on main, and cannot restore caches saved
+# on another branch or an earlier tag. This workflow keeps the pinned FFmpeg,
+# macOS libmpv, Electron, and electron-builder caches on main so a tag does not
+# rebuild or re-download them. A cache restore also refreshes GitHub's 7-day
+# unused expiry.
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "app/package-lock.json"
+      - "app/scripts/build-mac-libmpv.sh"
+      - "app/scripts/build-mac-ffmpeg.sh"
+      - "app/scripts/build-windows-ffmpeg.sh"
+      - "app/scripts/build-windows-ffmpeg.ps1"
+      - ".github/actions/prepare-release/action.yml"
+      - ".github/workflows/warm-media-caches.yml"
+      - ".github/workflows/release.yml"
+      - ".github/workflows/native.yml"
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: warm-media-caches-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Warm Windows release caches
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/prepare-release
+        with:
+          platform: win-x64
+          sandbox: "-Player"
+      - name: Verify cached Windows FFmpeg
+        shell: pwsh
+        working-directory: app
+        run: |
+          foreach ($file in 'resources-bin/ffmpeg.exe', 'resources-bin/ffprobe.exe', 'resources-bin/FFMPEG-PROVENANCE.txt') {
+            if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "missing $file" }
+          }
+      - name: Fill Electron and electron-builder caches
+        shell: pwsh
+        working-directory: app
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+          LUMEX_SKIP_WINDOWS_NATIVE_REBUILD: "1"
+          ELECTRON_BUILDER_COMPRESSION_LEVEL: "1"
+        run: npx electron-builder --win --publish never
+
+  macos:
+    name: Warm macOS release caches
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/prepare-release
+        with:
+          platform: mac-arm64
+      - name: Verify cached macOS media binaries
+        shell: bash
+        working-directory: app
+        run: |
+          test -x resources-bin/ffmpeg
+          test -x resources-bin/ffprobe
+          test -f resources-bin/FFMPEG-PROVENANCE.txt
+          test -f resources-libmpv-mac/lib/libmpv.2.dylib
+          test -f resources-libmpv-mac/MPV-PROVENANCE.txt
+      - name: Fill Electron and electron-builder caches
+        shell: bash
+        working-directory: app
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+        run: npx electron-builder --mac dmg zip --arm64 --publish never

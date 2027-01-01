@@ -7,8 +7,11 @@ module.exports = async function verifyNativePlayer(context) {
     if (process.platform !== 'win32') throw new Error('The Windows sandbox must be built on Windows');
     const app = context.packager.projectDir;
     // Build the sandbox and the native player so the installer always ships both.
-    execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
-      path.join(app, 'scripts', 'build-windows-sandbox.ps1'), '-Player'], { stdio: 'inherit' });
+    // Release packaging sets this after the same job already built those binaries.
+    if (process.env.LUMEX_SKIP_WINDOWS_NATIVE_REBUILD !== '1') {
+      execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
+        path.join(app, 'scripts', 'build-windows-sandbox.ps1'), '-Player'], { stdio: 'inherit' });
+    }
     const report = verifyWindowsBuildBundle(app);
     const gaps = report.libmpv.missingStrictMitigations;
     console.log(

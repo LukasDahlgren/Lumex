@@ -326,14 +326,14 @@ export function selectLatestLibraryRelease(libOrId, payload) {
 
 /**
  * Extract pinned Windows libmpv release tag, asset, download URL, mpv commit,
- * and SHA-256 from `.github/workflows/release.yml`.
+ * and SHA-256 from `.github/actions/prepare-release/action.yml`.
  */
 export function parsePinnedLibmpvFromReleaseWorkflow(text) {
   const urlRegex =
     /https:\/\/github\.com\/shinchiro\/mpv-winbuild-cmake\/releases\/download\/([^/\s'"]+)\/([^/\s'"]+\.7z)/;
   const urlMatch = urlRegex.exec(text);
   if (!urlMatch) {
-    throw new Error("Could not find shinchiro/mpv-winbuild-cmake download URL in release.yml");
+    throw new Error("Could not find shinchiro/mpv-winbuild-cmake download URL in the release prepare action");
   }
 
   const [url, tag, asset] = urlMatch;
@@ -342,7 +342,7 @@ export function parsePinnedLibmpvFromReleaseWorkflow(text) {
   const afterUrl = text.slice(urlMatch.index + url.length, urlMatch.index + url.length + 500);
   const shaMatch = /\$expected\s*=\s*['"]([0-9a-f]{64})['"]/i.exec(afterUrl);
   if (!shaMatch) {
-    throw new Error("Could not find libmpv SHA-256 pin near shinchiro download URL in release.yml");
+    throw new Error("Could not find libmpv SHA-256 pin near shinchiro download URL in the release prepare action");
   }
 
   const commitMatch = /-git-([0-9a-f]+)\.7z$/i.exec(asset);
@@ -372,7 +372,7 @@ export function readPinnedMediaVersions({
   const ffmpegPath =
     ffmpegBuildScriptPath || path.join(repoRoot, "app", "scripts", "build-windows-ffmpeg.sh");
   const workflowPath =
-    releaseWorkflowPath || path.join(repoRoot, ".github", "workflows", "release.yml");
+    releaseWorkflowPath || path.join(repoRoot, ".github", "actions", "prepare-release", "action.yml");
 
   const ffmpeg = parsePinnedFfmpegFromBuildScript(fs.readFileSync(ffmpegPath, "utf8"));
   const libmpv = parsePinnedLibmpvFromReleaseWorkflow(fs.readFileSync(workflowPath, "utf8"));
@@ -758,7 +758,7 @@ export function formatUpdateReport(comparison, { checkedAt } = {}) {
         : "";
       const linkNote = comparison.libmpv.latestUrl || comparison.libmpv.latestReleaseUrl || "";
       lines.push(
-        `- **libmpv ${comparison.libmpv.current} → ${comparison.libmpv.latest}**${assetNote}: download ${linkNote ? `\`${linkNote}\`` : "the latest archive"}, verify its SHA-256, and update \`.github/workflows/release.yml\` (and local \`app/resources-libmpv/PROVENANCE.txt\`).`,
+        `- **libmpv ${comparison.libmpv.current} → ${comparison.libmpv.latest}**${assetNote}: download ${linkNote ? `\`${linkNote}\`` : "the latest archive"}, verify its SHA-256, and update \`.github/actions/prepare-release/action.yml\` (and local \`app/resources-libmpv/PROVENANCE.txt\`).`,
       );
     }
     if (comparison.macMpv?.outdated) {
@@ -971,7 +971,7 @@ async function runCli(argv) {
     } else {
       const workflowPath =
         args["release-workflow"] ||
-        path.join(args["repo-root"] || DEFAULT_REPO_ROOT, ".github", "workflows", "release.yml");
+        path.join(args["repo-root"] || DEFAULT_REPO_ROOT, ".github", "actions", "prepare-release", "action.yml");
       libmpvProvenance = parsePinnedLibmpvFromReleaseWorkflow(
         fs.readFileSync(workflowPath, "utf8"),
       );

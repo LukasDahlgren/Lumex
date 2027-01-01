@@ -1,0 +1,163 @@
+name: Prepare release build
+description: Restore media caches and build the native pieces a release job needs.
+
+inputs:
+  platform:
+    description: win-x64 or mac-arm64
+    required: true
+  sandbox:
+    description: Windows sandbox build flags, or empty to skip
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Install native macOS player dependencies
+      if: inputs.platform == 'mac-arm64'
+      id: mac-player-deps
+      shell: bash
+      env:
+        HOMEBREW_NO_AUTO_UPDATE: 1
+        HOMEBREW_NO_INSTALL_CLEANUP: 1
+      run: |
+        deps="libplacebo vulkan-loader vulkan-headers molten-vk little-cms2 zimg"
+        brew install $deps
+        echo "LUMEX_REQUIRE_PINNED_LIBMPV=1" >> "$GITHUB_ENV"
+        echo "versions=$(brew list --versions $deps | tr ' \n' '-_')" >> "$GITHUB_OUTPUT"
+
+    - name: Cache pinned macOS libmpv
+      if: inputs.platform == 'mac-arm64'
+      id: cache-mac-libmpv
+      uses: actions/cache@v4
+      with:
+        path: app/resources-libmpv-mac
+        key: mac-libmpv-${{ hashFiles('app/scripts/build-mac-libmpv.sh', 'app/scripts/build-mac-ffmpeg.sh', 'app/scripts/build-windows-ffmpeg.sh') }}-${{ steps.mac-player-deps.outputs.versions }}
+
+    - name: Build pinned macOS libmpv
+      if: inputs.platform == 'mac-arm64' && steps.cache-mac-libmpv.outputs.cache-hit != 'true'
+      shell: bash
+      working-directory: app
+      run: bash scripts/build-mac-libmpv.sh
+
+    - name: Cache Electron and electron-builder (Windows)
+      if: inputs.platform == 'win-x64'
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/AppData/Local/electron/Cache
+          ~/AppData/Local/electron-builder/Cache
+        key: ${{ runner.os }}-${{ runner.arch }}-electron-${{ hashFiles('app/package-lock.json') }}
+        restore-keys: |
+          ${{ runner.os }}-${{ runner.arch }}-electron-
+
+    - name: Cache Electron and electron-builder (macOS)
+      if: inputs.platform == 'mac-arm64'
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/Library/Caches/electron
+          ~/Library/Caches/electron-builder
+        key: ${{ runner.os }}-${{ runner.arch }}-electron-${{ hashFiles('app/package-lock.json') }}
+        restore-keys: |
+          ${{ runner.os }}-${{ runner.arch }}-electron-
+
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: 22
+        cache: npm
+        cache-dependency-path: app/package-lock.json
+
+    - name: Install dependencies
+      shell: bash
+      working-directory: app
+      run: npm ci --no-audit --no-fund
+
+    - name: Build
+      shell: bash
+      working-directory: app
+      run: npm run build
+
+    - name: Cache pinned minimal macOS FFmpeg
+      if: inputs.platform == 'mac-arm64'
+      id: cache-mac-ffmpeg
+      uses: actions/cache@v4
+      with:
+        path: |
+          app/resources-bin/ffmpeg
+          app/resources-bin/ffprobe
+          app/resources-bin/FFMPEG-PROVENANCE.txt
+        key: mac-minimal-ffmpeg-${{ hashFiles('app/scripts/build-mac-ffmpeg.sh', 'app/scripts/build-windows-ffmpeg.sh') }}
+
+    - name: Build pinned minimal macOS FFmpeg
+      if: inputs.platform == 'mac-arm64' && steps.cache-mac-ffmpeg.outputs.cache-hit != 'true'
+      shell: bash
+      working-directory: app
+      run: npm run build:mac-ffmpeg
+
+    - name: Cache pinned minimal Windows FFmpeg
+      if: inputs.platform == 'win-x64'
+      id: cache-win-ffmpeg
+      uses: actions/cache@v4
+      with:
+        path: |
+          app/resources-bin/ffmpeg.exe
+          app/resources-bin/ffprobe.exe
+          app/resources-bin/FFMPEG-PROVENANCE.txt
+        key: win-minimal-ffmpeg-${{ hashFiles('app/scripts/build-windows-ffmpeg.sh', 'app/scripts/build-windows-ffmpeg.ps1') }}
+
+    - name: Setup MSYS2 CLANG64 for Windows FFmpeg build
+      id: setup-msys2
+      if: inputs.platform == 'win-x64' && steps.cache-win-ffmpeg.outputs.cache-hit != 'true'
+      uses: msys2/setup-msys2@v2
+      with:
+        msystem: CLANG64
+        update: false
+        install: >-
+          make
+          diffutils
+          mingw-w64-clang-x86_64-clang
+          mingw-w64-clang-x86_64-lld
+          mingw-w64-clang-x86_64-nasm
+          mingw-w64-clang-x86_64-pkgconf
+          mingw-w64-clang-x86_64-libx264
+          mingw-w64-clang-x86_64-x265
+          mingw-w64-clang-x86_64-dav1d
+          mingw-w64-clang-x86_64-zlib
+          mingw-w64-clang-x86_64-ffnvcodec-headers
+
+    - name: Fetch libmpv for the native Windows player
+      if: inputs.platform == 'win-x64'
+      shell: pwsh
+      working-directory: app
+      run: |
+        $ProgressPreference = 'SilentlyContinue'
+        $archive = Join-Path $env:RUNNER_TEMP 'libmpv-dev.7z'
+        Invoke-WebRequest 'https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261207/mpv-dev-x86_64-20261207-git-afd386480c.7z' -OutFile $archive
+        $expected = 'B3A816437948ED2BD93400F671006004F6C87C900023A18A7678F43BD8B9D1F6'
+        if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
+          throw 'libmpv development archive failed SHA-256 verification'
+        }
+        7z x -y "-oresources-libmpv" $archive | Out-Null
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        foreach ($file in 'libmpv-2.dll', 'include/mpv/client.h') {
+          if (!(Test-Path -LiteralPath (Join-Path 'resources-libmpv' $file) -PathType Leaf)) { throw "libmpv file is missing: $file" }
+        }
+
+    - name: Build bundled Windows FFmpeg and native player
+      if: inputs.platform == 'win-x64'
+      shell: pwsh
+      working-directory: app
+      env:
+        MSYS2_ROOT: ${{ steps.setup-msys2.outputs.msys2-location }}
+      run: |
+        $ProgressPreference = 'SilentlyContinue'
+        if (!(Test-Path -LiteralPath 'resources-bin/ffmpeg.exe' -PathType Leaf) -or !(Test-Path -LiteralPath 'resources-bin/ffprobe.exe' -PathType Leaf)) {
+          npm run build:win-ffmpeg
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
+        if ('${{ inputs.sandbox }}') {
+          npm run build:win-sandbox -- ${{ inputs.sandbox }}
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }

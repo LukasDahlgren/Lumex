@@ -117,7 +117,7 @@ test("formatMediaProvenanceNotes renders Markdown section and CLI supports --out
   );
   assert.equal(fs.readFileSync(outFile, "utf8"), notes);
 
-  // Verify CLI works when --libmpv-provenance is omitted (falls back to release.yml).
+  // Verify CLI works when --libmpv-provenance is omitted (falls back to the prepare-release action).
   const stdoutFallback = execFileSync(
     process.execPath,
     [SCRIPT_PATH, "--format-release-notes", "--ffmpeg-provenance", ffmpegFile],

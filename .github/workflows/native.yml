@@ -125,12 +125,10 @@ jobs:
             app/resources-bin/FFMPEG-PROVENANCE.txt
           key: mac-minimal-ffmpeg-${{ hashFiles('app/scripts/build-mac-ffmpeg.sh', 'app/scripts/build-windows-ffmpeg.sh') }}
 
-      # The native tests run the bundled minimal FFmpeg from resources-bin, as packaged
-      # builds do. Homebrew's full ffmpeg stays on PATH for tests that build fixtures with lavfi.
+      # Native tests use the bundled minimal FFmpeg and the checked-in fixture.
       - name: Set up macOS media tools
         if: runner.os == 'macOS'
         run: |
-          brew install ffmpeg
           if [ ! -x resources-bin/ffmpeg ] || [ ! -x resources-bin/ffprobe ]; then
             npm run build:mac-ffmpeg
           fi
