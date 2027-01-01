@@ -103,6 +103,8 @@ const CONVERSION_WAIT_MS = 4_000;
 /** How long a disconnected TV keeps its slot for that new connection. */
 const CONVERSION_GRACE_MS = 3_000;
 const TRANSCODE_FIRST_BYTE_TIMEOUT_MS = 30_000;
+/** Once as it was, then once on the CPU decoder. */
+const MAX_GPU_STALL_RETRIES = 2;
 
 const CAPTION_INDEX_WAIT_MS = 8_000;
 const MAX_SUBTITLE_DOCUMENTS = 16;
@@ -196,6 +198,8 @@ export class DlnaProxy {
   private readonly loggedAudioConversion = new Set<string>();
   /** Paths whose VideoToolbox hardware decode failed at startup; subsequent attempts decode on CPU. */
   private readonly vtSoftwareDecode = new Set<string>();
+  /** Files whose GPU workers stopped responding twice for one request, or after playback began: decoded on the CPU from then on. */
+  private readonly gpuStallDecode = new Set<string>();
   /** Bounded cache of Matroska header + Cues for fast range-based seeking on DLNA streams. */
   private readonly mkvSeekCache = new Map<string, { head: Buffer; headerFeed: Buffer; cues: Buffer } | null>();
   /** Matroska subtitle tracks and indexed blocks per movie (null: none, or not Matroska). */
@@ -1183,6 +1187,8 @@ export class DlnaProxy {
     rawUrl: string,
     relPath: string,
     mode: { kind: "transcode"; probe: LiveMediaProbe } | { kind: "remux"; probe?: LiveMediaProbe | null },
+    /** GPU stalls already met while answering this request. */
+    stalls = 0,
   ): Promise<void> {
     if (res.destroyed || res.writableEnded) return;
     const method = (req.method || "GET").toUpperCase();
@@ -1244,7 +1250,11 @@ export class DlnaProxy {
     };
     let started = false;
     try {
-      started = await this.runFfmpegMedia(res, req, rawUrl, relPath, mode, { ffmpeg, startSec, dlnaHeaders, free });
+      started = await this.runFfmpegMedia(res, req, rawUrl, relPath, mode, { ffmpeg, startSec, dlnaHeaders, free,
+        ...(stalls < MAX_GPU_STALL_RETRIES ? { retryStalled: () => {
+          if (stalls > 0) this.rememberGpuStall(relPath);
+          void this.serveFfmpegMedia(req, res, rawUrl, relPath, mode, stalls + 1).catch(() => res.destroy());
+        } } : {}) });
     } finally {
       if (!started) free(false); // Otherwise the stream frees it when FFmpeg has exited.
     }
@@ -1263,6 +1273,12 @@ export class DlnaProxy {
     }
   }
 
+  private rememberGpuStall(relPath: string): void {
+    if (this.gpuStallDecode.size >= MAX_PROBE_CACHE_ENTRIES) this.gpuStallDecode.delete(this.gpuStallDecode.values().next().value!);
+    this.gpuStallDecode.add(relPath);
+    diagnosticLog("app", `[DLNA] GPU worker stopped responding for ${relPath}; decoding it on the CPU from now on`);
+  }
+
   /** Resolves true once an FFmpeg worker runs, which then calls `free` when it exits. */
   private async runFfmpegMedia(
     res: http.ServerResponse,
@@ -1270,8 +1286,10 @@ export class DlnaProxy {
     rawUrl: string,
     relPath: string,
     mode: { kind: "transcode"; probe: LiveMediaProbe } | { kind: "remux"; probe?: LiveMediaProbe | null },
-    { ffmpeg, startSec, dlnaHeaders, free }: {
+    { ffmpeg, startSec, dlnaHeaders, free, retryStalled }: {
       ffmpeg: string; startSec: number; dlnaHeaders: http.OutgoingHttpHeaders; free: (clientLeft: boolean) => void;
+      /** Answer the request with a new worker set, after a GPU stall before the first byte. */
+      retryStalled?: () => void;
     },
   ): Promise<boolean> {
     let inputByteOffset = 0;
@@ -1363,7 +1381,7 @@ export class DlnaProxy {
           height: mode.probe.height,
         };
         // Decided (and trial-tested once per codec/bit depth) before the TV gets any bytes.
-        hwDecode = await selectNvdecDecode(ffmpeg, encoder, source);
+        hwDecode = this.gpuStallDecode.has(relPath) ? undefined : await selectNvdecDecode(ffmpeg, encoder, source);
         if (hwDecode === "nvdec") nvdecSource = source;
       }
       if (res.destroyed || res.writableEnded) return false;
@@ -1517,6 +1535,13 @@ export class DlnaProxy {
         diagnosticLog("app", `[DLNA] Transcode exited with code ${code} for ${relPath}: ${diagnostics}`);
       }
       const nvdecFailed = proc instanceof LiveGpuTranscode ? proc.nvdecStartupFailed() : isNvdecStartupError(stderrTail);
+      const stalled = proc instanceof LiveGpuTranscode && proc.stall !== undefined;
+      if (stalled && retryStalled && !headersSent && !res.destroyed) {
+        retryStalled();
+        return;
+      }
+      // Bytes already sent cannot be taken back: the TV's next request starts over.
+      if (stalled && headersSent) this.rememberGpuStall(relPath);
       // FFmpeg exits before any output when the CUDA device cannot be opened.
       if (nvdecSource && code !== 0 && code !== null && !headersSent && !stopped && nvdecFailed) {
         reportNvdecStartupFailure(ffmpeg, nvdecSource);

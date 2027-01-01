@@ -51,7 +51,7 @@ import {
   type LiveGpuVideoPlan,
   type LiveVideoSource,
 } from "./gpu-live";
-import { canEncodeRawNvenc } from "./gpu-encode";
+import { canEncodeRawNvenc, GpuStallError } from "./gpu-encode";
 import { detectToneMapSupport, hdrTransferOf, hdrToSdrFilters } from "./hdr-tonemap";
 import { detectFlacSupport } from "./flac-support";
 import type { WebShareViewerStreamCall, WebShareViewerStreaming, WebShareViewerStreamResult } from "./web-share-viewer";
@@ -268,6 +268,8 @@ interface MovieEntry {
   videoCodecStrings: Map<string, Promise<string | undefined>>;
   /** Hardware decode (VideoToolbox or NVDEC) rejected this movie once; transcode with software decoding from now on. */
   softwareDecode?: boolean;
+  /** When GPU workers of this movie stopped responding (performance.now()), within GPU_STALL_WINDOW_MS. */
+  gpuStalls?: number[];
   softwareAvc?: boolean;
   retryAvcOnCpu?: boolean;
   /** Matroska subtitle tracks and their indexed blocks (null: not Matroska or unreadable). */
@@ -301,6 +303,11 @@ interface SubtitleLookaheadState {
  * instead of paying for a new one and another source open. It stays evictable and a seek ends it.
  */
 const STARTUP_RETRY_MS = 1500;
+/** Stalls this close together count as one problem: the first is retried as it was, the second on the CPU decoder. */
+const GPU_STALL_WINDOW_MS = 5 * 60_000;
+const GPU_STALL_RETRIES = 2;
+/** A new GPU worker waits this long for a stalled one to go away. */
+const GPU_STALL_EXIT_MS = 3000;
 
 /**
  * Concurrency limiter that always dequeues foreground (priority 0) waiters ahead of background
@@ -413,6 +420,8 @@ export class WebShareHls implements WebShareViewerStreaming {
   private readonly short: Semaphore | null;
   private readonly perMovie = new Map<string, Semaphore>();
   private readonly prewarmedHls = new Map<string, PrewarmedHls>();
+  /** Settles when the last stalled GPU workers are gone, or after GPU_STALL_EXIT_MS. For every movie: they share the card. */
+  private gpuStallExit?: Promise<unknown>;
   private readonly webTimings = new Map<string, WebTiming>();
   private readonly sessions = new Set<ContinuousHlsSession>();
   private readonly conversions = new Map<ContinuousHlsSession, ConversionLease>();
@@ -829,7 +838,9 @@ export class WebShareHls implements WebShareViewerStreaming {
           client: o.client, firm: o.firm || !session.isPrewarm, onTaken: () => this.dropSession(session, "evicted"),
         }) : undefined;
         if (lease) this.conversions.set(session, lease);
-        return this.acquireSessionSlots(mId, signal, lease);
+        const slots = this.acquireSessionSlots(mId, signal, lease);
+        const { gpuStallExit } = this;
+        return tc?.options.gpu && gpuStallExit ? Promise.all([slots, gpuStallExit]).then(([release]) => release) : slots;
       },
       onInit: inits.has(initKey) ? undefined : (init) => {
         if (!inits.has(initKey)) {
@@ -841,6 +852,7 @@ export class WebShareHls implements WebShareViewerStreaming {
         }
         finishInit?.();
       },
+      onStalled: (exited) => this.noteGpuStall(o.entry, exited),
       onDispose: (s, reason) => {
         finishInit?.();
         this.dropSession(s, s.isPrewarm ? "failed" : reason);
@@ -1702,6 +1714,10 @@ export class WebShareHls implements WebShareViewerStreaming {
     const done = entry.inits.get(cacheKey);
     if (done) return waitWithSignal(done, signal);
     const work = new SharedWork((workSignal) => this.makeInit(entry, source, plan, layout, variant, tc?.options, workSignal).catch((err) => {
+        // First stall: once more as it was. Not through init(), which would join this very job.
+        if (!(err instanceof GpuStallError) || workSignal.aborted || recentGpuStalls(entry).length >= GPU_STALL_RETRIES) throw err;
+        return this.makeInit(entry, source, plan, layout, variant, tc?.options, workSignal);
+      }).catch((err) => {
         // Cancelled because every requester left: not a decode failure.
         if (workSignal.aborted) throw err;
         if (tc?.options.encoder === "h264_nvenc") {
@@ -1714,6 +1730,11 @@ export class WebShareHls implements WebShareViewerStreaming {
           // so a rejected stream (unsupported profile, older Mac) switches this movie to software decode.
           diagnosticLog("app", `[WebShare] VideoToolbox decode failed; using software decode: ${err instanceof Error ? err.message.slice(0, 300) : String(err)}`);
           entry.softwareDecode = true;
+          return this.init(entry, source, plan, layout, variant, choice, workSignal);
+        }
+        if (err instanceof GpuStallError) {
+          // The CPU decoder has its own cache key, so init() starts a new job for it.
+          if (!canRetryGpuStall(entry) || tc?.options.hwDecode !== "nvdec") throw err;
           return this.init(entry, source, plan, layout, variant, choice, workSignal);
         }
         const stderr = (err as { stderr?: string } | null)?.stderr ?? (err instanceof Error ? err.message : String(err));
@@ -1895,6 +1916,7 @@ export class WebShareHls implements WebShareViewerStreaming {
     signal?.addEventListener("abort", cancel, { once: true });
     try {
       signal?.throwIfAborted();
+      if (transcode?.gpu) await this.gpuStallExit;
       const body = await this.sourceCache.open(entry, source, seg.byteStart, end, abort.signal);
       if (abort.signal.aborted) {
         body.destroy();
@@ -1906,6 +1928,11 @@ export class WebShareHls implements WebShareViewerStreaming {
           usesNvdec(transcode)), "segment");
       const timer = setTimeout(() => abort.abort(), SEGMENT_FIRST_BYTE_TIMEOUT_MS);
       abort.signal.addEventListener("abort", () => { worker.kill(); body.destroy(); }, { once: true });
+      let stall: GpuStallError | undefined;
+      const stalled = worker.stalled?.then((err) => {
+        stall = err;
+        this.noteGpuStall(entry, worker.exited);
+      });
       let out = Buffer.alloc(0);
       let init: Buffer | undefined;
       worker.proc.stdout!.on("data", (c: Buffer) => {
@@ -1915,9 +1942,10 @@ export class WebShareHls implements WebShareViewerStreaming {
         if (init || out.length > MAX_INIT_BYTES) worker.kill();
       });
       feedWorker(worker, layout.headerFeed, body, new BlockSlicer({ videoTracks: layout.videoTracks, endTicks: layout.segments[1]?.startTicks, onEnd: () => body.destroy() }));
-      await worker.exited;
+      await (stalled ? Promise.race([worker.exited, stalled]) : worker.exited);
       clearTimeout(timer);
       signal?.throwIfAborted();
+      if (!init && stall) throw stall;
       if (!init) {
         const stderr = worker.stderr();
         const err = new Error(`Could not prepare the stream${stderr ? `: ${stderr.slice(0, 200)}` : ""}`) as Error & { stderr?: string };
@@ -2032,6 +2060,10 @@ export class WebShareHls implements WebShareViewerStreaming {
       entry.sourcePlayhead = seg.byteStart;
       return await session.readSegment(seg.index, call.signal);
     } catch (err) {
+      if (err instanceof GpuStallError && !call.signal?.aborted) {
+        if (canRetryGpuStall(entry)) return this.segment(movieId, entry, source, plan, layout, variant, seg, choice, call, served);
+        if (tc?.options.encoder === "h264_nvenc") entry.retryAvcOnCpu = true;
+      }
       const stderr = (err as { startupStderr?: string } | null)?.startupStderr;
       if (tc?.options.encoder === "h264_nvenc" && stderr?.includes("GPU encoder:") && !call.signal?.aborted) {
         entry.retryAvcOnCpu = true;
@@ -2048,6 +2080,21 @@ export class WebShareHls implements WebShareViewerStreaming {
       }
       throw err;
     }
+  }
+
+  /** Remember a stalled GPU worker. A second one soon after moves this movie's decoding to the CPU. */
+  private noteGpuStall(entry: MovieEntry, exited: Promise<unknown>): void {
+    entry.gpuStalls = [...recentGpuStalls(entry), performance.now()];
+    this.gpuStallExit = Promise.race([exited, new Promise<void>((resolve) => {
+      const timer = setTimeout(() => {
+        webHlsLog("gpu-stalled workers still running; starting the next conversion anyway");
+        resolve();
+      }, GPU_STALL_EXIT_MS);
+      timer.unref();
+      void exited.then(() => clearTimeout(timer));
+    })]);
+    if (entry.gpuStalls.length >= GPU_STALL_RETRIES) entry.softwareDecode = true;
+    webHlsLog(`gpu-stalled count=${entry.gpuStalls.length} next=${!canRetryGpuStall(entry) ? "fail" : entry.softwareDecode ? "cpu-decode" : "same"}`);
   }
 
   private async extractSubtitle(source: WebShareSource, ordinal: number, signal?: AbortSignal): Promise<string> {
@@ -2084,6 +2131,14 @@ export class WebShareHls implements WebShareViewerStreaming {
       release();
     }
   }
+}
+
+function recentGpuStalls(entry: MovieEntry): number[] {
+  return (entry.gpuStalls ?? []).filter((at) => performance.now() - at < GPU_STALL_WINDOW_MS);
+}
+
+function canRetryGpuStall(entry: MovieEntry): boolean {
+  return recentGpuStalls(entry).length <= GPU_STALL_RETRIES;
 }
 
 function liveVideoFromPlan(v: NonNullable<MoviePlan["video"]>): LiveVideoSource {

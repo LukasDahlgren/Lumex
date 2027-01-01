@@ -22,6 +22,52 @@ let gpuTail: Promise<void> = Promise.resolve();
 
 export class GpuEncodeError extends Error {}
 
+/** A GPU worker had input and room for output, but produced nothing (seen as an NVIDIA driver stall). */
+export class GpuStallError extends Error {
+  constructor(readonly role: string) { super(`${role} stopped responding.`); }
+}
+
+/** One GPU worker as the stall watch sees it. */
+export interface GpuStage {
+  role: string;
+  /** Input is waiting that the worker has not read, or its input has ended. */
+  hasInput(): boolean;
+  /** The next stage has not taken what this worker already produced (a paused viewer). */
+  outputBlocked(): boolean;
+  /** Bytes produced so far. */
+  produced(): number;
+  exited(): boolean;
+}
+
+const GPU_STALL_TICK_MS = 1000;
+/** Before the first output: opening CUDA, and up to ~10 s of scale_cuda compilation after a driver update. */
+const GPU_STALL_START_TICKS = 20;
+const GPU_STALL_TICKS = 8;
+
+/**
+ * Report a GPU worker that stopped producing although it could. A slow source (no input waiting) and
+ * a paused viewer (output blocked) never count. Counts ticks, not clock time, so sleep does not either.
+ */
+export function watchGpuStages(stages: readonly GpuStage[], onStall: (role: string) => void): () => void {
+  const seen = stages.map(() => ({ bytes: 0, ticks: 0 }));
+  const timer = setInterval(() => {
+    for (const [i, stage] of stages.entries()) {
+      const state = seen[i];
+      const bytes = stage.produced();
+      if (stage.exited() || bytes !== state.bytes || !stage.hasInput() || stage.outputBlocked()) {
+        state.bytes = bytes;
+        state.ticks = 0;
+      } else if (++state.ticks >= (bytes ? GPU_STALL_TICKS : GPU_STALL_START_TICKS)) {
+        clearInterval(timer);
+        onStall(stage.role);
+        return;
+      }
+    }
+  }, GPU_STALL_TICK_MS);
+  timer.unref();
+  return () => clearInterval(timer);
+}
+
 function isBrokenPipe(error: unknown): boolean {
   const code = (error as NodeJS.ErrnoException | undefined)?.code;
   return code === "EPIPE" || code === "EOF" || code === "ECONNRESET" || code === "ERR_STREAM_PREMATURE_CLOSE";
@@ -343,6 +389,8 @@ export interface GpuPipelineSpec {
   report?: { listener: ConversionListener; duration: number };
   /** Bytes buffered between the encoder and the muxer (lets the source reach a late sidecar packet). */
   encodedBufferBytes?: number;
+  /** Live transcodes: called once when a GPU worker stalls. The pipeline has then failed and its workers are being killed. */
+  onStall?: (error: GpuStallError) => void;
 }
 
 export interface GpuPipeline {
@@ -383,6 +431,7 @@ export function startGpuPipeline(spec: GpuPipelineSpec): GpuPipeline {
   let encoderCrashed = false;
   let crashed: GpuRole | undefined;
   let disposed = false;
+  let stopWatch: (() => void) | undefined;
   const fail = (error: unknown) => { if (!failure && !spec.signal.aborted) failure = error; guard.abort(error); };
   const protect = async (operation: Promise<unknown>) => { try { await operation; } catch (error) { fail(error); throw error; } };
   const countBytes = (stage: keyof typeof progress, bufferBytes = 64 * 1024) => new Transform({
@@ -395,6 +444,7 @@ export function startGpuPipeline(spec: GpuPipelineSpec): GpuPipeline {
   const dispose = () => {
     if (disposed) return;
     disposed = true;
+    stopWatch?.();
     guard.abort();
     for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
     for (const launch of launches) launch.cleanup();
@@ -458,6 +508,26 @@ export function startGpuPipeline(spec: GpuPipelineSpec): GpuPipeline {
       // Compressed video only, so a small buffer lets the demuxer reach a delayed sidecar packet.
       if (nvdec) operations.push(decoder.exited,
         protect(pipeline(source.proc.stdout!, countBytes("demuxed", 4 * 1024 * 1024), decoder.proc.stdin!, { signal })));
+    }
+    const { onStall } = spec;
+    if (onStall) {
+      const stage = (role: GpuRole, proc: ChildProcess, next: ChildProcess, produced: () => number): GpuStage => ({
+        role, produced,
+        hasInput: () => proc.stdin!.writableLength > 0 || proc.stdin!.writableEnded,
+        outputBlocked: () => next.stdin!.writableLength > 0,
+        exited: () => proc.exitCode !== null || proc.signalCode !== null,
+      });
+      stopWatch = watchGpuStages([
+        ...(!nvdec || zeroCopy ? [] : [stage("NVDEC decoder", decoder.proc, encoder.proc, () => progress.decoded)]),
+        stage("GPU encoder", encoder.proc, muxer.proc, () => progress.encoded),
+      ], (role) => {
+        if (signal.aborted) return;
+        const error = new GpuStallError(role);
+        diagnosticLog("app", `[GPU] ${error.message} Pipeline bytes: demuxed=${progress.demuxed}, decoded=${progress.decoded}, encoded=${progress.encoded}, audio=${progress.sidecar}, muxed=${progress.muxed}`);
+        fail(error);
+        onStall(error);
+      });
+      signal.addEventListener("abort", stopWatch, { once: true });
     }
     if (sidecar) operations.push(protect(pipeline(source.proc.stdio[3] as Readable, countBytes("sidecar"), muxer.proc.stdio[3] as Writable, { signal })));
     return {
