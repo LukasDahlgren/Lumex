@@ -3,11 +3,15 @@
  *
  * It stays on across restarts, but only on the network it was turned on for: elsewhere it pauses, and it
  * comes back at home. The network is recognised by its address range and, when known, its router.
+ *
+ * It can also listen on this computer's Tailscale address, for watching away from home. That is off until the
+ * owner turns it on, and works wherever the computer is. Each has its own switch. Both share the viewer, the
+ * code and the devices.
  */
 import path from "node:path";
 import type { HomeShareState } from "../shared/types";
-import { startHomeShareServer, type HomeShareServer } from "./home-share-server";
-import { subnetOf, type LanInterface } from "./lan-network";
+import { homeNetworkClientIp, startHomeShareServer, type HomeShareServer, type HomeShareServerOptions } from "./home-share-server";
+import { subnetOf, tailscaleClientIp, type LanInterface } from "./lan-network";
 import { qrSvgFor } from "./qr-code";
 import type { HomeViewerChannel } from "./web-share-host";
 import type { WebShareMdnsHandle } from "./web-share-mdns";
@@ -24,10 +28,16 @@ const OLD_COOKIE_MS = 24 * 60 * 60_000;
 export interface HomeShareSettings {
   enabled: boolean;
   network?: { subnet: string; routerMac?: string };
+  /** Reachable through Tailscale. */
+  tailscale?: boolean;
+  /** What was on when the single switch in the tray turned everything off. */
+  resume?: { home: boolean; tailscale: boolean };
 }
 
 export interface HomeShareDeps {
   interfaces(): LanInterface[];
+  /** This computer's Tailscale address, or null while Tailscale isn't connected. */
+  tailscaleAddress(): string | null;
   /** Hardware address of a device on the network, or null when unknown. */
   macOf(ip: string): Promise<string | null>;
   openViewer(): Promise<HomeViewerChannel>;
@@ -47,10 +57,13 @@ export interface HomeShareDeps {
 
 const ELSEWHERE = "Paused. This computer is on a different network than the one you turned this on for. To use this network instead, turn it off and on again.";
 
-interface Running {
+/** One address other devices can reach. */
+interface Door {
   address: string;
   server: HomeShareServer;
-  viewer: HomeViewerChannel;
+}
+
+interface Running extends Door {
   mdns: WebShareMdnsHandle | null;
 }
 
@@ -63,10 +76,16 @@ const likelyRouter = (subnet: string) => subnet.split("/")[0].replace(/\d+$/, (l
 export class HomeShare {
   private readonly pairing: WebSharePairing;
   private settings: HomeShareSettings;
+  /** At home. */
   private running: Running | null = null;
+  private tailscale: Door | null = null;
+  /** Shared by both doors, and open while either is. */
+  private viewer: HomeViewerChannel | null = null;
   private status: HomeShareState["status"] = "off";
   private error = "";
-  private qr: { token: string; svg: HomeShareState["qr"] } | null = null;
+  private tailscaleError = "";
+  /** By address, for the current invite. */
+  private readonly qrs = new Map<string, HomeShareState["qr"]>();
   private inviteToken = "";
   private timer: NodeJS.Timeout | null = null;
   private lastCheckAt = 0;
@@ -84,8 +103,9 @@ export class HomeShare {
     });
   }
 
+  /** Either way in is turned on. */
   isEnabled(): boolean {
-    return this.settings.enabled;
+    return this.settings.enabled || this.settings.tailscale === true;
   }
 
   isStreaming(): boolean {
@@ -94,15 +114,31 @@ export class HomeShare {
 
   /** Turns it on again after a restart when it was on before. */
   startSaved(): Promise<void> {
-    return this.settings.enabled ? this.inOrder(() => this.follow()) : Promise.resolve();
+    return this.isEnabled() ? this.inOrder(() => this.follow()) : Promise.resolve();
   }
 
+  /** One switch for both, for the tray: turning it back on restores what was on. */
+  async setAll(on: boolean): Promise<void> {
+    if (on) {
+      const { home, tailscale } = this.settings.resume ?? { home: true, tailscale: false };
+      if (tailscale) await this.setTailscale(true);
+      if (home) await this.setEnabled(true);
+      return;
+    }
+    if (!this.isEnabled()) return;
+    const resume = { home: this.settings.enabled, tailscale: this.settings.tailscale === true };
+    await this.setEnabled(false);
+    await this.setTailscale(false);
+    this.save({ resume });
+  }
+
+  /** At home only. */
   setEnabled(enabled: boolean): Promise<void> {
     return this.inOrder(async () => {
       this.error = "";
       if (!enabled) {
         this.pause();
-        this.save({ enabled: false });
+        this.save({ enabled: false, resume: undefined });
         this.status = "off";
         return;
       }
@@ -113,16 +149,25 @@ export class HomeShare {
         this.error = "Connect this computer to your home network first.";
         return;
       }
-      this.save({ enabled: true, network: { subnet } });
+      this.save({ enabled: true, network: { subnet }, resume: undefined });
       this.forgetRouterCheck();
       await this.follow();
-      if (!this.running) this.save({ enabled: false }); // It never worked, so don't keep trying after a restart.
-      if (!this.running) this.status = "off";
+      if (this.running) return;
+      this.pause();
+      this.save({ enabled: false }); // It never worked, so don't keep trying after a restart.
+      this.status = "off";
+    });
+  }
+
+  setTailscale(on: boolean): Promise<void> {
+    return this.inOrder(async () => {
+      this.save({ tailscale: on, resume: undefined });
+      await this.followTailscale();
     });
   }
 
   newCode(): void {
-    if (this.running) this.issueCode();
+    if (this.isOpen()) this.issueCode();
   }
 
   removeDevice(deviceId: string): boolean {
@@ -130,7 +175,7 @@ export class HomeShare {
   }
 
   deviceNameForSession(sessionId: string): string | undefined {
-    const deviceId = this.running?.server.deviceForSession(sessionId);
+    const deviceId = this.deviceForSession(sessionId);
     return deviceId ? this.pairing.getDevice(deviceId)?.name : undefined;
   }
 
@@ -144,21 +189,26 @@ export class HomeShare {
         deviceId, name, watching: watching.has(deviceId),
         ...(lastSeenAt ? { lastSeenAt: Date.parse(lastSeenAt) } : {}),
       })),
+      tailscale: {
+        on: this.settings.tailscale === true,
+        available: this.deps.tailscaleAddress() !== null,
+        ...(this.tailscaleError ? { error: this.tailscaleError } : {}),
+      },
     };
-    if (!this.running) return state;
-    const { address, server, mdns } = this.running;
-    state.url = `http://${mdns?.hostName ?? address}:${server.port}`;
-    state.ipUrl = `http://${address}:${server.port}`;
+    if (!this.isOpen()) return state;
+    if (this.running) {
+      const { address, server, mdns } = this.running;
+      state.url = `http://${mdns?.hostName ?? address}:${server.port}`;
+      state.ipUrl = `http://${address}:${server.port}`;
+    }
+    if (this.tailscale) state.tailscale.url = `http://${this.tailscale.address}:${this.tailscale.server.port}`;
     if (connecting && !this.pairing.getActiveCode() && !this.pairing.isCodeLocked()) this.issueCode();
     const code = this.pairing.getActiveCode();
     if (code) {
       state.code = code.code;
       state.codeExpiresInMs = this.pairing.codeRemainingMs() ?? 0;
-      if (this.qr?.token !== this.inviteToken) {
-        // In the fragment, so the invite never reaches a log and opening the page does not use it up.
-        this.qr = { token: this.inviteToken, svg: qrSvgFor(`${state.ipUrl}/login#${this.inviteToken}`) };
-      }
-      state.qr = this.qr.svg;
+      if (state.ipUrl) state.qr = this.qrFor(state.ipUrl);
+      if (state.tailscale.url) state.tailscale.qr = this.qrFor(state.tailscale.url);
     } else if (this.pairing.isCodeLocked()) {
       state.codeLocked = true;
     }
@@ -168,7 +218,22 @@ export class HomeShare {
   /** Stops at once, for quitting. It comes back at the next start when it was on. */
   closeNow(): void {
     this.closed = true;
-    this.pause();
+    this.closeDoors();
+  }
+
+  private isOpen(): boolean {
+    return Boolean(this.running || this.tailscale);
+  }
+
+  private deviceForSession(sessionId: string): string | undefined {
+    return this.running?.server.deviceForSession(sessionId) ?? this.tailscale?.server.deviceForSession(sessionId);
+  }
+
+  private qrFor(url: string): HomeShareState["qr"] {
+    let qr = this.qrs.get(url);
+    // In the fragment, so the invite never reaches a log and opening the page does not use it up.
+    if (!qr) this.qrs.set(url, qr = qrSvgFor(`${url}/login#${this.inviteToken}`));
+    return qr;
   }
 
   private inOrder(job: () => Promise<void>): Promise<void> {
@@ -185,13 +250,13 @@ export class HomeShare {
     return next;
   }
 
-  private save(settings: HomeShareSettings): void {
-    this.settings = settings;
-    this.deps.settings.save(settings);
+  private save(change: Partial<HomeShareSettings>): void {
+    this.settings = { ...this.settings, ...change };
+    this.deps.settings.save(this.settings);
   }
 
   private watch(): void {
-    if (this.settings.enabled && !this.closed) {
+    if (this.isEnabled() && !this.closed) {
       if (this.timer) return;
       this.timer = setInterval(() => void this.inOrder(() => this.follow()).catch(() => {}), WATCH_MS);
       this.timer.unref?.();
@@ -201,8 +266,13 @@ export class HomeShare {
     }
   }
 
-  /** Runs on the saved network, moves along when the computer's address changes, and pauses anywhere else. */
   private async follow(): Promise<void> {
+    await this.followHome();
+    await this.followTailscale();
+  }
+
+  /** Runs on the saved network, moves along when the computer's address changes, and pauses anywhere else. */
+  private async followHome(): Promise<void> {
     const network = this.settings.network;
     if (!this.settings.enabled || !network) return;
     const now = Date.now();
@@ -240,6 +310,23 @@ export class HomeShare {
     }
   }
 
+  /** Runs wherever this computer is, for as long as Tailscale is connected. */
+  private async followTailscale(): Promise<void> {
+    const wanted = this.settings.tailscale === true && !this.closed;
+    const address = wanted ? this.deps.tailscaleAddress() : null;
+    if (address && address === this.tailscale?.address) return;
+    this.closeTailscale();
+    this.tailscaleError = "";
+    if (!address) return;
+    try {
+      const server = await this.openDoor({ address, clientIp: tailscaleClientIp, deviceSuffix: " · Tailscale" });
+      if (server) this.tailscale = { address, server };
+    } catch (err) {
+      this.tailscaleError = `Could not start on Tailscale. ${err instanceof Error ? err.message : String(err)}`;
+      this.deps.log?.(`[HomeShare] ${this.tailscaleError}`);
+    }
+  }
+
   private recheckRouter(): void {
     this.routerChecked = false;
     this.routerTries = 0;
@@ -270,28 +357,35 @@ export class HomeShare {
     return "same";
   }
 
-  private async start(lan: LanInterface): Promise<void> {
-    const viewer = await this.deps.openViewer();
+  /** Null when Lumex closed meanwhile. */
+  private async openDoor(door: Pick<HomeShareServerOptions, "address" | "clientIp" | "deviceSuffix">): Promise<HomeShareServer | null> {
+    const viewer = this.viewer ??= await this.deps.openViewer();
     let server: HomeShareServer;
     try {
       server = await startHomeShareServer({
-        address: lan.address, netmask: lan.netmask, ports: this.deps.ports ?? PORTS, pagesDir: this.deps.pagesDir,
+        ...door, ports: this.deps.ports ?? PORTS, pagesDir: this.deps.pagesDir,
         pairing: this.pairing, viewer,
         onPaired: () => this.dropCode(),
         ...(this.deps.clientAddress ? { clientAddress: this.deps.clientAddress } : {}),
       });
     } catch (err) {
-      viewer.close();
+      this.closeIfUnused();
       throw err;
     }
     if (this.closed) {
       server.close();
-      viewer.close();
-      return;
+      this.closeIfUnused();
+      return null;
     }
-    const running: Running = { address: lan.address, server, viewer, mdns: null };
-    this.running = running;
     this.deps.log?.(`[HomeShare] Listening on port ${server.port}`);
+    return server;
+  }
+
+  private async start(lan: LanInterface): Promise<void> {
+    const server = await this.openDoor({ address: lan.address, clientIp: homeNetworkClientIp(lan.address, lan.netmask) });
+    if (!server) return;
+    const running: Running = { address: lan.address, server, mdns: null };
+    this.running = running;
     // The .local name takes a moment to claim and may be unavailable. The IP address always works.
     void this.deps.startMdns({ address: lan.address, port: server.port }).then((mdns) => {
       if (this.running !== running) return void mdns?.stop();
@@ -304,15 +398,32 @@ export class HomeShare {
   private pause(): void {
     const running = this.running;
     this.running = null;
+    running?.server.close();
+    void running?.mdns?.stop().catch(() => {});
+    this.closeIfUnused();
+  }
+
+  private closeTailscale(): void {
+    this.tailscale?.server.close();
+    this.tailscale = null;
+    this.closeIfUnused();
+  }
+
+  private closeDoors(): void {
+    this.pause();
+    this.closeTailscale();
+  }
+
+  private closeIfUnused(): void {
+    if (this.isOpen()) return;
     this.dropCode();
-    if (!running) return;
-    running.server.close();
-    running.viewer.close();
-    void running.mdns?.stop().catch(() => {});
+    this.viewer?.close();
+    this.viewer = null;
   }
 
   private issueCode(): void {
     this.inviteToken = this.pairing.issueInvite().token;
+    this.qrs.clear();
     this.pairing.issueCode();
   }
 
@@ -323,9 +434,8 @@ export class HomeShare {
 
   private playingDevices(): Set<string> {
     const devices = new Set<string>();
-    if (!this.running) return devices;
     for (const sessionId of this.deps.playingSessions()) {
-      const deviceId = this.running.server.deviceForSession(sessionId);
+      const deviceId = this.deviceForSession(sessionId);
       if (deviceId) devices.add(deviceId);
     }
     return devices;

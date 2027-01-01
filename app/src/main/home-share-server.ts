@@ -1,9 +1,10 @@
 /**
- * Browser streaming on the home network: the only Lumex server other devices at home can reach.
+ * Browser streaming on the home network: the only Lumex server other devices at home can reach. A second one
+ * listens on this computer's Tailscale address when the owner turns that on.
  *
  * It signs devices in (a code or a QR invite, see web-share-pairing.ts) and passes their requests on to the
  * viewer's private loopback channel (web-share-viewer-server.ts). The library and playback live there.
- * Plain HTTP: a home address cannot get a certificate that browsers trust.
+ * Plain HTTP: a home address cannot get a certificate that browsers trust. Tailscale encrypts its own traffic.
  */
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
@@ -39,9 +40,12 @@ const PUBLIC_FILES: Record<string, { file: string; type: string }> = {
 };
 
 export interface HomeShareServerOptions {
-  /** The LAN address to listen on, never 0.0.0.0. Only its own subnet is answered. */
+  /** The address to listen on, never 0.0.0.0. */
   address: string;
-  netmask: string;
+  /** The address of a device that may connect, or null to drop the connection. */
+  clientIp(raw: string | undefined): string | null;
+  /** Added to the names of devices that connect here, such as " · Tailscale". */
+  deviceSuffix?: string;
   /** Tried in order until one is free. */
   ports: readonly number[];
   pagesDir: string;
@@ -83,14 +87,21 @@ export function deviceNameFromUserAgent(userAgent: string | undefined, touch = f
   return browser ? `${device} (${browser})` : device;
 }
 
+/** Only devices on the same home network as `address`. */
+export function homeNetworkClientIp(address: string, netmask: string): HomeShareServerOptions["clientIp"] {
+  const subnet = subnetOf(address, netmask);
+  return (raw) => {
+    const ip = normalizeClientIp(raw);
+    return ip && subnet && subnetOf(ip, netmask) === subnet ? ip : null;
+  };
+}
+
 const PAIR_STATUS: Record<Extract<PairAttemptResult, { ok: false }>["error"], number> = {
   invalid_code: 401, expired: 401, rate_limited: 429, bad_request: 400,
 };
 
 export async function startHomeShareServer(opts: HomeShareServerOptions): Promise<HomeShareServer> {
   const { pairing, viewer } = opts;
-  const subnet = subnetOf(opts.address, opts.netmask);
-  if (!subnet) throw new Error("Invalid home network address");
   const agent = new http.Agent({ keepAlive: true, maxSockets: 128 });
   /** One viewer session per device, for as long as this server runs. */
   const sessions = new Map<string, string>();
@@ -177,7 +188,7 @@ export async function startHomeShareServer(opts: HomeShareServerOptions): Promis
   async function pair(req: http.IncomingMessage, res: http.ServerResponse, ip: string, cookie: string | undefined): Promise<void> {
     const body = await readJsonBody(req) as { code?: unknown; invite?: unknown; touch?: unknown } | null;
     if (!body || typeof body !== "object") return sendJson(res, 400, { ok: false, error: "bad_request" });
-    const deviceName = deviceNameFromUserAgent(req.headers["user-agent"], body.touch === true);
+    const deviceName = deviceNameFromUserAgent(req.headers["user-agent"], body.touch === true) + (opts.deviceSuffix ?? "");
     const result = body.invite !== undefined
       ? pairing.redeemInvite({ invite: body.invite, deviceName }, ip, cookie)
       : pairing.pair({ code: body.code, role: "player", deviceName }, ip, cookie);
@@ -190,8 +201,8 @@ export async function startHomeShareServer(opts: HomeShareServerOptions): Promis
   async function handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     setSecurityHeaders(res);
     const fail = (status: number, error: string) => sendJson(res, status, { ok: false, error });
-    const ip = normalizeClientIp(opts.clientAddress ? opts.clientAddress(req) : req.socket.remoteAddress);
-    if (!ip || subnetOf(ip, opts.netmask) !== subnet) return void req.socket.destroy();
+    const ip = opts.clientIp(opts.clientAddress ? opts.clientAddress(req) : req.socket.remoteAddress);
+    if (!ip) return void req.socket.destroy();
     // DNS rebinding: a web page elsewhere can point its own name at this computer, but not change the Host header.
     const host = String(req.headers.host || "").toLowerCase();
     if (host !== `${opts.address}:${port}` && !(hostName && host === `${hostName}:${port}`)) return fail(403, "forbidden");
@@ -303,6 +314,7 @@ export async function startHomeShareServer(opts: HomeShareServerOptions): Promis
       stopRevoked();
       server.close();
       server.closeAllConnections();
+      if (sessions.size) viewer.revokeSessions([...sessions.values()]); // The viewer may stay open for the other address.
       agent.destroy();
     },
   };

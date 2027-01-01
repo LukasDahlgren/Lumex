@@ -13,7 +13,7 @@ const INVITE_MESSAGE = "That QR code was already used or has expired. Scan the o
 
 export function connectError(code, usedInvite = false) {
   if (usedInvite && code !== "rate_limited") return INVITE_MESSAGE;
-  return MESSAGES[code] || "Could not reach Lumex. Make sure it is running and you are on the same Wi-Fi.";
+  return MESSAGES[code] || "Could not reach Lumex. Make sure it is running, and that you are on the same Wi-Fi or connected to Tailscale.";
 }
 
 /** Only digits, shown as "482 913". */

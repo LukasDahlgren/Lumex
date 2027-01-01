@@ -6,6 +6,7 @@ import { HOME_SHARE_FILES, HomeShare, homeSharePagesDir, type HomeShareSettings 
 import { readJsonFile, writeJsonAtomic } from "./json-file";
 import { createMacResolver } from "./lan-mac";
 import { privateLanInterfaces } from "./lan-network";
+import { tailscaleIpv4 } from "./web-share-access";
 import { getWebShareViewerActivity, isDomainSharingSetUp, isWebShareViewerEnabled, openHomeViewerChannel } from "./web-share-host";
 import { startWebShareMdns } from "./web-share-mdns";
 import type { WebShareTrustData } from "./web-share-pairing";
@@ -18,6 +19,7 @@ const dataFile = (name: string) => path.join(getDataDir(), name);
 export function getHomeShare(): HomeShare {
   return homeShare ??= new HomeShare({
     interfaces: () => privateLanInterfaces(),
+    tailscaleAddress: () => tailscaleIpv4(),
     macOf: createMacResolver(),
     openViewer: openHomeViewerChannel,
     startMdns: (options) => startWebShareMdns(options),

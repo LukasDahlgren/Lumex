@@ -1281,7 +1281,6 @@ export interface WebShareGatewayDevice {
   name?: string;
 }
 
-/** Who can reach Browser access: only devices on the owner's Tailscale network, or anyone with the password. */
 /** Browser streaming on the home network. It needs only Lumex: no domain, gateway or password. */
 export interface HomeShareState {
   /** "waiting": on, but paused until this computer is back on its home network. */
@@ -1297,8 +1296,19 @@ export interface HomeShareState {
   codeLocked?: boolean;
   qr?: { size: number; path: string };
   devices: { deviceId: string; name: string; watching: boolean; lastSeenAt?: number }[];
+  /** The same movies through Tailscale, for watching away from home. */
+  tailscale: {
+    on: boolean;
+    /** Tailscale is connected on this computer. */
+    available: boolean;
+    /** Set while it is reachable. A device that connects here is remembered separately from home. */
+    url?: string;
+    qr?: HomeShareState["qr"];
+    error?: string;
+  };
 }
 
+/** Who can reach Browser access: only devices on the owner's Tailscale network, or anyone with the password. */
 export type BrowserAccessMode = "tailscale" | "public";
 
 export interface WebShareManagementState {
@@ -1442,6 +1452,7 @@ export interface LumexBridge {
   /** `connecting`: the Sharing page is open and should show a code for a new device. */
   getHomeShare: (connecting: boolean) => Promise<HomeShareState>;
   setHomeShareEnabled: (enabled: boolean) => Promise<HomeShareState>;
+  setHomeShareTailscale: (on: boolean) => Promise<HomeShareState>;
   newHomeShareCode: () => Promise<HomeShareState>;
   removeHomeShareDevice: (deviceId: string) => Promise<HomeShareState>;
   getWebShareManagementState: () => Promise<WebShareManagementState>;

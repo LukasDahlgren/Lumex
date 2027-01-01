@@ -67,7 +67,7 @@ Create a key in your [TMDB account settings](https://www.themoviedb.org/settings
 - **Full-fidelity native playback & hardware offline copies** — Native `mpv` playback on Windows and Apple Silicon macOS with HDR handling, embedded/sidecar subtitles, resume positions, skip markers, posters, format filters, and Watchlist. Convert custom offline copies on the fly on [supported hardware](#supported-hardware): VideoToolbox (macOS) or NVIDIA NVENC/NVDEC (Windows).
 - **Sharing with TVs and browsers (off by default)** — Watch your movies on other screens:
   - **TVs (DLNA)** works on a fresh install. TVs and players on your home network can browse the movies you share. It runs behind a loopback-bound proxy that answers only RFC 1918 addresses, asks you to approve each new device by default (remembering its IP and, when known, MAC address), handles SRT and burned-in PGS/VobSub subtitles, and stops when your network changes or, by default, after 30 idle minutes.
-  - **Browser streaming** works at home on a fresh install. Turn it on under **Sharing**, then scan the QR code with a phone or type the address and the six-digit code. Each device connects once and stays allowed until you remove it. Only devices on the same home network are answered. That connection is plain HTTP, so use it on a network you trust. Watching away from home is for advanced users: it needs your own domain, the Caddy web server and the Lumex [login gateway](gateway/README.md). See [Windows hosting](deploy/windows/web-share/README.md).
+  - **Browser streaming** works at home on a fresh install. Turn on **At home** under **Sharing**, then scan the QR code with a phone or type the address and the six-digit code. Each device connects once and stays allowed until you remove it. Only devices on the same home network are answered. That connection is plain HTTP, so use it on a network you trust. To watch away from home, install [Tailscale](https://tailscale.com) on the computer and the phone and turn on **Away from home** on the same page: only devices on your Tailscale network can connect, and Tailscale encrypts the connection. Letting others watch through a public web address is for advanced users: it needs your own domain, the Caddy web server and the Lumex [login gateway](gateway/README.md). See [Windows hosting](deploy/windows/web-share/README.md).
 
 ---
 
@@ -79,7 +79,7 @@ Playback, sandboxing, lossless container cleaning, and TVs (DLNA) are part of th
 - **Remote Host & Wake-on-LAN** — Offloads heavy transcoding or hosting to another machine on your network, with automatic Wake-on-LAN.
 - **Cloud Sync** — Syncs library metadata, watch history, playback position, and shared caches across devices via an optional self-hosted sync server (`server/`).
 - **Track Tools** — Automated audio/subtitle track detection & review, and PGS subtitle OCR. *(Lossless **Clean container** stays in Core.)*
-- **Public Web Share Gateway** — Shows who can connect to Browser streaming: only your Tailscale devices, or anyone with the password. Needs the Caddy + gateway setup (`gateway/`, `deploy/windows/`).
+- **Public Web Share Gateway** — Lets you watch through your own domain: only on your Tailscale devices, or from anywhere with the password. Needs the Caddy + gateway setup (`gateway/`, `deploy/windows/`).
 - **External Local Control** — Exposes a loopback control API for external local dashboards.
 - **Diagnostics & Tracing** — Deep drive/playback request tracing, profiling, and video debug options.
 

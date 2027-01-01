@@ -7,7 +7,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import type { BrowserAccessMode } from "../shared/types";
-import { parseIpv4Octets } from "./lan-network";
+import { tailscaleClientIp } from "./lan-network";
 import { isPublicIpv4 } from "./url-pipe";
 
 const CF_API = "https://api.cloudflare.com/client/v4";
@@ -32,8 +32,7 @@ export function tailscaleIpv4(interfaces: NodeJS.Dict<os.NetworkInterfaceInfo[]>
   for (const addresses of Object.values(interfaces)) {
     if (!addresses?.some((a) => a.address.toLowerCase().startsWith("fd7a:115c:a1e0:"))) continue;
     for (const { address } of addresses) {
-      const octets = parseIpv4Octets(address);
-      if (octets && octets[0] === 100 && octets[1] >= 64 && octets[1] <= 127) return address;
+      if (tailscaleClientIp(address)) return address;
     }
   }
   return null;

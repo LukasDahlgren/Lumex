@@ -22,8 +22,8 @@ Drop new ideas here, one line each. Move them to a section below once decided.
 
 - [ ] Browser streaming on the home network without Caddy, a domain or a separate gateway: turn it on, scan a QR code or type a short code, watch. Built (`home-share*.ts`). Scanning the code, playback and the screen staying on work on a phone with a Windows host. Still to try: a Mac as the host, and typing the `lumex.local` address and code.
   - A device is remembered per address, so it needs a new code when it switches between `lumex.local` and the IP address, or when the computer gets another IP address.
-- [ ] Offer the same thing away from home through Tailscale, without a domain.
-- [ ] Finish the Sharing page. The first version of the new design is in, and still needs work and a look in the running app.
+- [ ] Offer the same thing away from home through Tailscale, without a domain. Built: an opt-in second address for the same code and devices. Works on a phone with a Windows host. Still to try: a Mac as the host.
+- [ ] Finish the Sharing page. It now has one card per way to watch (at home, away from home, own domain), each with its own switch. Still needs a look in the running app.
 - [ ] Use one name per feature in the app, README and docs: "Browser streaming" and "TVs (DLNA)". The tray panel and some messages still say "Browser access".
 - [ ] Keep existing own-domain setups working.
 
@@ -71,7 +71,7 @@ Limits were set for the developer's own machines. Each one should get a safe aut
 
 ## Proposed, not decided
 
-- **Watching away from home through Tailscale,** using its HTTPS, as the easy option. Own domain with Caddy stays in Labs.
+- **Watching away from home through Tailscale** is the easy option. Tailscale encrypts the connection, so it stays plain HTTP inside. Own domain with Caddy stays in Labs.
 - **Phone control:** start and stop sharing from a paired phone, without the sync server or Fleet. It must stay reachable while all sharing is off, so it needs its own switch.
 - **A built-in TMDB key for Lumex,** separate from anyone's personal key, so artwork works without setup. Jellyfin does this. Check TMDB's terms first. The field for a personal key stays.
 

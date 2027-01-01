@@ -648,7 +648,7 @@ test("renderer sharing-page management controls handle toggle, password, revocat
   ctl.show();
   await new Promise((r) => setImmediate(r));
 
-  assert.equal(nodes.get("webShareViewerStatusPill").textContent, "Off");
+  assert.equal(nodes.get("webShareViewerStatusPill").textContent, "Not set up");
   assert.equal(nodes.get("webShareGatewayStatusPill").textContent, "Password not set");
   assert.equal(nodes.get("webSharePasswordFormWrap").hidden, false);
   assert.equal(nodes.get("webSharePasswordExpandBtn").hidden, true);
@@ -999,7 +999,8 @@ test("renderer sharing-page renders browser dashboard stats, live streams, and s
   assert.equal(copiedUrl, "https://watch.example.com/");
 });
 
-test("the Sharing page turns on home streaming without a gateway and shows how to connect", async () => {
+/** The Sharing page's elements, as far as index.html has them. */
+function sharingPage(lumex, labOn = true) {
   const fs = require("node:fs");
   const vm = require("node:vm");
   const html = fs.readFileSync(path.join(__dirname, "../src/renderer/index.html"), "utf8");
@@ -1024,34 +1025,45 @@ test("the Sharing page turns on home streaming without a gateway and shows how t
     if (!nodes.has(id)) nodes.set(id, makeNode());
     return nodes.get(id);
   };
+  const env = { $, toasts: [], copied: "", settle: () => new Promise((resolve) => setImmediate(resolve)) };
+  const sandbox = {
+    window: { LumexLabs: { isEnabled: () => labOn } }, navigator: { clipboard: { writeText: async (text) => { env.copied = text; } } },
+    document: { hidden: false, createElement: makeNode, addEventListener() {} }, setInterval: () => 1, clearInterval() {},
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../src/renderer/sharing-page.js"), "utf8"), sandbox);
+  env.page = sandbox.window.LumexSharingPage.init({
+    $, showToast: (text) => env.toasts.push(text), getAllMovies: () => [], posterUrl: () => "", openSettingsToTab() {},
+    lumex: {
+      getSharingActivity: async () => ({ dlnaRunning: false, totals: {}, clients: [] }),
+      getDlnaState: async () => ({ status: "stopped" }), onDlnaState() {}, ...lumex,
+    },
+  });
+  return env;
+}
+
+test("the Sharing page turns on home streaming without a gateway and shows how to connect", async () => {
   const phone = { deviceId: "d1", name: "iPhone (Safari)", watching: true, lastSeenAt: Date.now() };
   const on = {
     status: "on", url: "http://lumex.local:47100", ipUrl: "http://192.168.1.20:47100",
     code: "482913", codeExpiresInMs: 272_000, qr: { size: 41, path: "M4 4h7v1h-7z" }, devices: [phone],
   };
-  let home = { status: "off", devices: [] };
+  const tailscaleOff = { on: false, available: true };
+  let home = { status: "off", devices: [], tailscale: tailscaleOff };
   const asked = [];
-  const sandbox = {
-    window: {}, navigator: {}, document: { hidden: false, createElement: makeNode, addEventListener() {} },
-    setInterval: () => 1, clearInterval() {},
-  };
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../src/renderer/sharing-page.js"), "utf8"), sandbox);
-  const page = sandbox.window.LumexSharingPage.init({
-    $, showToast() {}, getAllMovies: () => [], posterUrl: () => "", openSettingsToTab() {},
-    lumex: {
-      getSharingActivity: async () => ({ dlnaRunning: false, totals: {}, clients: [] }),
-      getDlnaState: async () => ({ status: "stopped" }), onDlnaState() {},
-      getWebShareManagementState: async () => ({
-        viewerEnabled: false, sessions: [], devices: [],
-        gateway: { reachable: false, passwordConfigured: false, error: "unavailable", message: "The gateway is not running." },
-      }),
-      getHomeShare: async (connecting) => { asked.push(connecting); return home; },
-      setHomeShareEnabled: async (enabled) => { home = enabled ? on : { status: "off", devices: [phone] }; return home; },
-      newHomeShareCode: async () => { home = on; return home; },
-      removeHomeShareDevice: async () => { home = { ...on, devices: [] }; return home; },
+  const { $, page, settle } = sharingPage({
+    getWebShareManagementState: async () => ({
+      viewerEnabled: false, sessions: [], devices: [],
+      gateway: { reachable: false, passwordConfigured: false, error: "unavailable", message: "The gateway is not running." },
+    }),
+    getHomeShare: async (connecting) => { asked.push(connecting); return home; },
+    setHomeShareEnabled: async (enabled) => { home = enabled ? on : { status: "off", devices: [phone] }; return home; },
+    setHomeShareTailscale: async (enabled) => {
+      home = { ...on, tailscale: enabled ? { on: true, available: true, url: "http://100.64.0.7:47100", qr: { size: 41, path: "M0 0h1v1h-1z" } } : tailscaleOff };
+      return home;
     },
+    newHomeShareCode: async () => { home = on; return home; },
+    removeHomeShareDevice: async () => { home = { ...on, devices: [] }; return home; },
   });
-  const settle = () => new Promise((resolve) => setImmediate(resolve));
   await settle();
   assert.deepEqual(asked, [false], "no code is made while the page is closed");
   page.show();
@@ -1074,6 +1086,25 @@ test("the Sharing page turns on home streaming without a gateway and shows how t
   assert.equal($("homeShareDevicesList").children.length, 1);
   assert.equal($("sharingNavLive").hidden, false);
 
+  // Each way to watch has its own switch and its own link.
+  assert.equal($("tailscaleShareBlock").hidden, true);
+  $("homeShareViaTailscale").click();
+  assert.deepEqual([$("tailscaleShareBlock").hidden, $("homeSharePanel").hidden, $("homeShareConnect").hidden], [false, true, true]);
+  home = { ...on, tailscale: tailscaleOff };
+  await $("tailscaleShareToggleBtn").click();
+  assert.equal($("tailscaleSharePill").textContent, "On");
+  assert.equal($("homeShareUrl").textContent, "http://100.64.0.7:47100");
+  assert.equal($("homeShareQr").querySelector("path").attributes.d, "M0 0h1v1h-1z");
+  assert.equal($("homeShareIpRow").hidden, true);
+  $("homeShareViaHome").click();
+  assert.equal($("homeShareUrl").textContent, on.url);
+  assert.equal($("homeShareQr").querySelector("path").attributes.d, on.qr.path);
+  await $("tailscaleShareToggleBtn").click();
+  assert.equal($("tailscaleSharePill").textContent, "Off");
+  $("shareViaDomain").click();
+  assert.deepEqual([$("awayShareBlock").hidden, $("homeShareConnect").hidden, $("webShareViewerStatusPill").textContent], [false, true, "Not set up"]);
+  $("homeShareViaHome").click();
+
   home = { ...on, code: undefined, qr: undefined, codeLocked: true };
   page.hide(); page.show();
   await settle();
@@ -1086,4 +1117,39 @@ test("the Sharing page turns on home streaming without a gateway and shows how t
   assert.equal($("homeSharePill").textContent, "Off");
   assert.equal($("homeShareConnect").hidden, true);
   assert.equal($("homeShareDevicesBlock").hidden, false, "devices can be removed while it is off");
+});
+
+test("the domain shows the gateway's own address and is opened to the internet only after asking", async () => {
+  const gateway = { reachable: true, passwordConfigured: true, sessionCount: 0, deviceCount: 0, accessMode: "tailscale", host: "watch.example.com" };
+  const state = () => ({ viewerEnabled: true, sessions: [], devices: [], gateway: { ...gateway } });
+  const modes = [];
+  const env = sharingPage({
+    getWebShareManagementState: async () => state(),
+    getHomeShare: async () => ({ status: "off", devices: [], tailscale: { on: false, available: false } }),
+    setWebShareAccessMode: async (mode) => { modes.push(mode); gateway.accessMode = mode; return { ok: true, state: state() }; },
+  });
+  const { $ } = env;
+  await env.settle();
+  env.page.show();
+  await env.settle();
+  assert.equal($("awayShareBlock").hidden, false, "the one that is on opens first");
+  assert.equal($("homeSharePill").textContent, "On");
+  assert.equal($("webSharePublicUrl").textContent, "https://watch.example.com/");
+  assert.equal($("webShareConnectFallback").hidden, true);
+  await $("webSharePublicCopyBtn").click();
+  assert.equal(env.copied, "https://watch.example.com/");
+
+  assert.match($("webShareAccessHint").textContent, /^Only devices on your Tailscale/);
+  await $("webShareAccessBtn").click();
+  assert.equal($("webShareAccessConfirm").hidden, false);
+  await $("webShareAccessCancelBtn").click();
+  assert.equal($("webShareAccessConfirm").hidden, true);
+  assert.deepEqual(modes, []);
+  await $("webShareAccessBtn").click();
+  await $("webShareAccessConfirmBtn").click();
+  assert.deepEqual(modes, ["public"]);
+  assert.equal($("webShareAccessConfirm").hidden, true);
+  assert.match($("webShareAccessHint").textContent, /^Anyone on the internet/);
+  await $("webShareAccessBtn").click();
+  assert.deepEqual(modes, ["public", "tailscale"]);
 });

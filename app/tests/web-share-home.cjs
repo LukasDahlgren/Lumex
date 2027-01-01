@@ -74,9 +74,10 @@ function send(port, { method = "GET", path: target = "/", headers = {}, json, or
 }
 
 function makeHome(t, { lans = [LAN], store = {}, mdns = null, macOf = async () => null, now, viewer = makeViewer(t).viewer } = {}) {
-  const env = { lans, store, viewer, macOf, channels: [] };
+  const env = { lans, store, viewer, macOf, channels: [], tailscale: null };
   env.home = new HomeShare({
     interfaces: () => env.lans,
+    tailscaleAddress: () => env.tailscale,
     macOf: (ip) => env.macOf(ip),
     async openViewer() {
       const key = crypto.randomBytes(32).toString("base64url");
@@ -95,20 +96,21 @@ function makeHome(t, { lans = [LAN], store = {}, mdns = null, macOf = async () =
   });
   t.after(() => env.home.closeNow());
   env.port = () => Number(new URL(env.home.getState().ipUrl).port);
+  env.tailscalePort = () => Number(new URL(env.home.getState().tailscale.url).port);
   return env;
 }
 
-async function signIn(env, options = {}) {
+async function signIn(env, { port = env.port(), from, ...options } = {}) {
   const { code } = env.home.getState(true);
-  const res = await send(env.port(), { method: "POST", path: "/login", json: { code }, ...options });
+  const res = await send(port, { method: "POST", path: "/login", json: { code }, from, ...options });
   assert.equal(res.status, 200, res.text);
   const cookie = res.headers["set-cookie"][0].split(";")[0];
-  const session = (await send(env.port(), { path: "/api/session", headers: { cookie } })).json;
+  const session = (await send(port, { path: "/api/session", headers: { cookie }, from })).json;
   return { cookie, csrf: { cookie, "x-lumex-csrf": session.csrfToken }, session };
 }
 
-async function play(env, { cookie }) {
-  const { json } = await send(env.port(), { path: "/api/stream/fixture", headers: { cookie } });
+async function play(env, { cookie }, { port = env.port(), from } = {}) {
+  const { json } = await send(port, { path: "/api/stream/fixture", headers: { cookie }, from });
   assert.match(json.token, /^[\w-]{32}$/);
   return json.token;
 }
@@ -346,6 +348,100 @@ test("the router is recorded after a quick off and on, and a silent one never br
   assert.equal(silent.home.getState().status, "on");
 });
 
+const AWAY = "100.64.0.7";
+
+/** Streaming at home and through Tailscale, with a phone playing on each. */
+async function bothWays(t, options) {
+  const env = makeHome(t, options);
+  env.tailscale = "127.0.0.1";
+  await env.home.setEnabled(true);
+  assert.equal(env.home.getState().tailscale.url, undefined, "off until it is asked for");
+  await env.home.setTailscale(true);
+  const away = { port: env.tailscalePort(), from: AWAY };
+  const phone = await signIn(env);
+  const awayPhone = await signIn(env, away);
+  await play(env, phone);
+  await play(env, awayPhone, away);
+  assert.equal(env.viewer.snapshot().playbacks.length, 2);
+  return { env, away, phone, awayPhone };
+}
+
+test("Tailscale is a second way in, with the same code and only for Tailscale's own addresses", async (t) => {
+  const { env, away, phone, awayPhone } = await bothWays(t);
+  assert.equal(env.channels.length, 1, "both use one viewer");
+  const state = env.home.getState(true);
+  assert.notEqual(state.qr.path, state.tailscale.qr.path);
+  assert.deepEqual(state.devices.map((d) => [d.name, d.watching]).sort(), [["iPhone (Safari) · Tailscale", true], ["iPhone (Safari)", true]]);
+  for (const from of ["8.8.8.8", "192.168.1.5", "127.0.0.1", "100.63.0.1", "100.128.0.1"]) {
+    await assert.rejects(send(away.port, { from, path: "/login" }), /socket hang up|ECONNRESET/, from);
+  }
+  await assert.rejects(send(env.port(), { from: AWAY, path: "/login" }), /socket hang up|ECONNRESET/);
+  assert.equal((await send(away.port, { from: AWAY, path: "/login", host: `evil.example:${away.port}` })).status, 403);
+  assert.equal((await send(away.port, { from: AWAY, path: "/api/library" })).status, 401);
+
+  const device = state.devices.find((d) => d.name.endsWith("Tailscale"));
+  env.home.removeDevice(device.deviceId);
+  assert.equal(env.viewer.snapshot().playbacks.length, 1, "only the removed one stops");
+  assert.equal((await send(away.port, { from: AWAY, path: "/api/library", headers: { cookie: awayPhone.cookie } })).status, 401);
+  assert.equal((await send(env.port(), { path: "/api/library", headers: { cookie: phone.cookie } })).status, 200);
+});
+
+test("losing one way in leaves the other playing", async (t) => {
+  const { env, away, awayPhone } = await bothWays(t);
+  const homePort = env.port();
+  env.lans = [];
+  await env.home.startSaved();
+  assert.equal(env.home.getState().status, "waiting");
+  await assert.rejects(send(homePort, { path: "/login" }), /ECONNREFUSED/);
+  assert.equal(env.viewer.snapshot().playbacks.length, 1);
+  assert.ok(env.home.getState(true).code, "a phone can still be connected");
+  assert.equal(env.home.getState(true).qr, undefined);
+
+  env.lans = [LAN];
+  await env.home.startSaved();
+  await play(env, await signIn(env));
+  env.tailscale = null;
+  await env.home.startSaved();
+  assert.deepEqual(env.home.getState().tailscale, { on: true, available: false });
+  await assert.rejects(send(away.port, { from: AWAY, path: "/login" }), /ECONNREFUSED/);
+  assert.equal(env.viewer.snapshot().playbacks.length, 1);
+
+  env.tailscale = "127.0.0.1";
+  await env.home.startSaved();
+  await play(env, awayPhone, { port: env.tailscalePort(), from: AWAY });
+  await env.home.setTailscale(false);
+  assert.equal(env.home.getState().tailscale.url, undefined);
+  assert.equal(env.viewer.snapshot().playbacks.length, 1);
+  await env.home.setEnabled(false);
+  assert.equal(env.viewer.snapshot().playbacks.length, 0);
+});
+
+test("the Tailscale choice is kept, and works after a restart away from home", async (t) => {
+  const store = {};
+  const env = makeHome(t, { store, macOf: async () => ROUTER });
+  env.tailscale = "127.0.0.1";
+  await env.home.setTailscale(true);
+  assert.ok(env.home.getState().tailscale.url, "it does not need streaming at home");
+  assert.equal(env.home.isEnabled(), true);
+  await env.home.setEnabled(true);
+  await env.home.setEnabled(false);
+  assert.ok(env.home.getState().tailscale.url, "each has its own switch");
+  await env.home.setEnabled(true);
+  await env.home.setAll(false);
+  assert.deepEqual([env.home.isEnabled(), env.home.getState().status, env.home.getState().tailscale.url], [false, "off", undefined]);
+  await env.home.setAll(true);
+  assert.equal(env.home.getState().status, "on");
+  assert.equal(store.settings.network.routerMac, ROUTER);
+  assert.ok(env.home.getState().tailscale.url);
+  env.home.closeNow();
+
+  const hotel = makeHome(t, { store, lans: [] });
+  hotel.tailscale = "127.0.0.1";
+  await hotel.home.startSaved();
+  assert.equal(hotel.home.getState().status, "waiting");
+  assert.ok(hotel.home.getState().tailscale.url);
+});
+
 test("the tray and panel switch controls only the domain where one is set up, and home otherwise", async () => {
   const { registerSharingIpcHandlers } = load("ipc/sharing");
   const state = { domain: false, home: true, setUp: true };
@@ -356,7 +452,7 @@ test("the tray and panel switch controls only the domain where one is set up, an
       isDomainSetUp: () => state.setUp, isLabEnabled: () => false,
       isViewerEnabled: () => state.domain, setViewerEnabled: async (on) => { state.domain = on; },
       onBrowserShareChanged: (on) => shown.push(on),
-      homeShare: { isEnabled: () => state.home, setEnabled: async (on) => { state.home = on; }, getState: () => ({ status: "on", devices: [] }) },
+      homeShare: { isEnabled: () => state.home, setAll: async (on) => { state.home = on; }, getState: () => ({ status: "on", devices: [] }) },
       management: {
         getManagementState: async (viewerEnabled) => ({ viewerEnabled, gateway: { reachable: true, passwordConfigured: true }, sessions: [], devices: [] }),
         endAllSessions: async () => ({ ok: true }),

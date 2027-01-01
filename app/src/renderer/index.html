@@ -437,17 +437,14 @@
 
         <section class="sharing-section" id="webShareMgmtCard" aria-labelledby="webShareMgmtTitle">
           <header class="sharing-section-head">
-            <span class="sharing-section-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18z"/></svg></span>
+            <span class="sharing-section-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="15" rx="2"/><path d="M3 8.5h18"/><path d="M10.3 11.6v4.8l4-2.4z" fill="currentColor"/></svg></span>
             <div class="sharing-section-text">
               <div class="sharing-section-title-row">
                 <h3 class="sharing-section-title" id="webShareMgmtTitle">Browser streaming</h3>
                 <span class="sharing-state" id="homeSharePill" data-state="off">Off</span>
                 <span class="sharing-state" id="browserElsewherePill" data-state="on" hidden></span>
               </div>
-              <p class="sharing-section-hint" id="webShareMgmtSummary">Watch on a phone, tablet or computer. Nothing to install.</p>
-            </div>
-            <div class="sharing-head-actions">
-              <button class="btn btn-primary" id="homeShareToggleBtn" type="button">Turn on</button>
+              <p class="sharing-section-hint" id="webShareMgmtSummary">Watch in a browser. Pick where you’ll be.</p>
             </div>
           </header>
 
@@ -459,11 +456,49 @@
             </div>
           </div>
           <div class="settings-card sharing-card" id="webShareLocalBody">
-            <p class="sharing-notice" id="homeShareError" role="status" hidden></p>
-            <div class="sharing-block home-share-connect" id="homeShareConnect" hidden>
+            <div class="sharing-ways" role="group" aria-label="Ways to watch">
+              <button class="sharing-way is-on" id="homeShareViaHome" type="button" aria-pressed="true">
+                <span class="sharing-way-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 9.5a14 14 0 0 1 19 0"/><path d="M5.8 13a9 9 0 0 1 12.4 0"/><path d="M9.1 16.4a4.2 4.2 0 0 1 5.8 0"/><circle cx="12" cy="19.4" r="0.6" fill="currentColor"/></svg></span>
+                <span class="sharing-way-text">
+                  <strong>At home</strong>
+                  <span class="sharing-state" id="homeShareHomePill" data-state="off">Off</span>
+                </span>
+              </button>
+              <button class="sharing-way" id="homeShareViaTailscale" type="button" aria-pressed="false">
+                <span class="sharing-way-icon" aria-hidden="true"><span class="sharing-ts-mark"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span></span>
+                <span class="sharing-way-text">
+                  <strong>Away from home</strong>
+                  <span class="sharing-state" id="tailscaleSharePill" data-state="off">Off</span>
+                </span>
+              </button>
+              <button class="sharing-way" id="shareViaDomain" type="button" aria-pressed="false">
+                <span class="sharing-way-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18z"/></svg></span>
+                <span class="sharing-way-text">
+                  <strong>Your own domain</strong>
+                  <span class="sharing-state" id="webShareViewerStatusPill" data-state="off">Off</span>
+                </span>
+              </button>
+            </div>
+
+            <div class="sharing-way-panel" id="homeSharePanel">
+              <div class="sharing-setting-row">
+                <p class="sharing-way-hint">Watch on any phone, tablet or computer on your home Wi-Fi.</p>
+                <button class="btn" id="homeShareToggleBtn" type="button">Turn on</button>
+              </div>
+              <p class="sharing-way-notice" id="homeShareError" role="status" hidden></p>
+            </div>
+
+            <div class="sharing-way-panel" id="tailscaleShareBlock" hidden>
+              <div class="sharing-setting-row">
+                <p class="sharing-way-hint" id="tailscaleShareHint" role="status"></p>
+                <button class="btn" id="tailscaleShareToggleBtn" type="button" hidden>Turn on</button>
+              </div>
+            </div>
+
+            <div class="home-share-connect" id="homeShareConnect" hidden>
               <div class="home-share-qr" id="homeShareQr" role="img" aria-label="QR code that connects a phone" hidden><svg aria-hidden="true"><path fill="#0b0b0b"/></svg></div>
               <div class="home-share-copy">
-                <p class="sharing-label" id="homeShareWhere">On your home Wi-Fi, scan this or open</p>
+                <p class="sharing-label" id="homeShareWhere">Scan with your phone’s camera, or open</p>
                 <p class="sharing-mono home-share-url" id="homeShareUrl"></p>
                 <p class="sharing-section-hint" id="homeShareIpRow" hidden>If that doesn't open: <span class="sharing-mono home-share-ip" id="homeShareIp"></span></p>
                 <p class="home-share-code-row">
@@ -473,11 +508,39 @@
                 </p>
                 <details class="home-share-help">
                   <summary>Phone can't open it?</summary>
-                  <p>Use the same Wi-Fi as this computer, not a guest network, and keep this computer awake. If Windows or macOS asks whether Lumex may accept connections, allow it for private networks.</p>
-                  <p>At home the connection isn't encrypted, so turn this on only on a network you trust.</p>
+                  <p id="homeShareHelp"></p>
+                  <p id="homeShareHelpMore"></p>
                 </details>
               </div>
               <button class="btn" id="homeShareCopyBtn" type="button">Copy link</button>
+            </div>
+
+            <div class="sharing-way-panel" id="awayShareBlock" hidden>
+              <div class="sharing-setting-row">
+                <p class="sharing-way-hint" id="awayShareHint"></p>
+                <button class="btn" id="awayShareSetupBtn" type="button" hidden>Set password</button>
+                <button class="btn" id="webShareViewerToggleBtn" type="button" hidden>Turn on</button>
+              </div>
+              <div class="sharing-domain" id="webShareConnect" hidden>
+                <div class="sharing-setting-row">
+                  <div class="sharing-domain-copy">
+                    <p class="sharing-label">Open in a browser and sign in with the viewer password</p>
+                    <p class="sharing-mono home-share-url" id="webSharePublicUrlRow" hidden><span id="webSharePublicUrl"></span></p>
+                    <p class="sharing-section-hint" id="webShareConnectFallback" hidden>Lumex can't see your web address right now. Your usual link still works if the domain is set up.</p>
+                  </div>
+                  <button class="btn" id="webSharePublicCopyBtn" type="button" hidden>Copy link</button>
+                </div>
+                <div class="sharing-setting-row" id="webShareAccessBlock" hidden>
+                  <p class="sharing-section-hint" id="webShareAccessHint" role="status"></p>
+                  <button class="btn btn-ghost sharing-row-action" id="webShareAccessBtn" type="button" hidden></button>
+                </div>
+                <div class="sharing-confirm" id="webShareAccessConfirm" role="group" aria-label="Open to the internet" hidden>
+                  <p>Anyone on the internet will be able to reach the sign-in page. Only the viewer password keeps them out.</p>
+                  <button class="btn btn-ghost" id="webShareAccessCancelBtn" type="button">Cancel</button>
+                  <button class="btn btn-primary" id="webShareAccessConfirmBtn" type="button">Open to the internet</button>
+                </div>
+              </div>
+              <p class="folder-error web-share-error" id="webShareMgmtError" role="alert"></p>
             </div>
 
             <div class="sharing-block" id="webShareStreamsSection">
@@ -489,58 +552,8 @@
             </div>
 
             <div class="sharing-block" id="homeShareDevicesBlock" hidden>
-              <h4 class="sharing-label">Devices that can watch at home</h4>
+              <h4 class="sharing-label">Devices that can watch</h4>
               <div class="sharing-rows" id="homeShareDevicesList"></div>
-            </div>
-
-            <div class="sharing-block" id="awayShareBlock">
-              <div class="sharing-setting-row">
-                <div class="sharing-setting-text">
-                  <span class="sharing-section-title-row">
-                    <strong>Away from home</strong>
-                    <span class="sharing-state" id="webShareViewerStatusPill" data-state="off">Off</span>
-                  </span>
-                  <span id="awayShareHint">Uses your own domain.</span>
-                </div>
-                <button class="btn" id="awayShareSetupBtn" type="button" hidden>Set password</button>
-                <button class="btn" id="webShareViewerToggleBtn" type="button" hidden>Turn on</button>
-              </div>
-            </div>
-            <div class="sharing-connect" id="webShareConnect" hidden>
-              <p class="sharing-connect-where" id="webShareConnectWhere">Open in a browser</p>
-              <div class="sharing-connect-row">
-                <div class="sharing-connect-copy">
-                  <div class="sharing-link" id="webSharePublicUrlRow" hidden>
-                    <span class="sharing-mono sharing-link-text" id="webSharePublicUrl"></span>
-                  </div>
-                  <p class="sharing-connect-signin" id="webShareConnectSignIn">Sign in with the viewer password</p>
-                  <p class="sharing-section-hint" id="webShareConnectFallback">Browser streaming needs the gateway and a viewer password. Those stay in Advanced until a domain is set.</p>
-                </div>
-                <button class="btn btn-primary" id="webSharePublicCopyBtn" type="button" hidden>Copy link</button>
-              </div>
-            </div>
-            <p class="folder-error web-share-error sharing-card-error" id="webShareMgmtError" role="alert"></p>
-
-            <div class="sharing-block" id="webShareAccessBlock" data-lab="publicGateway">
-              <div class="sharing-who">
-                <strong id="webShareAccessLabel">Who can watch</strong>
-                <span id="webShareAccessHint" role="status"></span>
-              </div>
-              <div class="sharing-pill" id="webShareAccessPill" role="group" aria-labelledby="webShareAccessLabel">
-                <button class="sharing-pill-btn" id="webShareAccessTailscale" type="button" data-mode="tailscale" disabled>
-                  <span class="sharing-ts-mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
-                  Tailscale
-                </button>
-                <button class="sharing-pill-btn" id="webShareAccessPublic" type="button" data-mode="public" disabled>
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18z"/></svg>
-                  Public
-                </button>
-              </div>
-              <select class="sharing-access-select" id="webShareAccessMode" hidden aria-hidden="true" tabindex="-1" disabled>
-                <option value="" hidden>Unknown</option>
-                <option value="tailscale">Tailscale only</option>
-                <option value="public">Public with password</option>
-              </select>
             </div>
 
             <div class="sharing-advanced" id="sharingAdvanced" hidden>

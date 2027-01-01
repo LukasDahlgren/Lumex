@@ -125,6 +125,7 @@ function createIpcFixture({ getMainWindow } = {}) {
         isEnabled: () => false, isStreaming: () => false,
         getState: () => ({ status: "off", devices: [] }),
         setEnabled: async (on) => { calls.push(["homeShare.setEnabled", on]); },
+        setTailscale: async (on) => { calls.push(["homeShare.setTailscale", on]); },
         newCode: () => calls.push(["homeShare.newCode"]),
         removeDevice: (id) => calls.push(["homeShare.removeDevice", id]),
       }),

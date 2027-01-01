@@ -34,6 +34,7 @@ const api: LumexBridge = {
   getWebShareManagementState: () => ipcRenderer.invoke("lumex:getWebShareManagementState"),
   getHomeShare: (connecting: boolean) => ipcRenderer.invoke("lumex:getHomeShare", connecting),
   setHomeShareEnabled: (enabled: boolean) => ipcRenderer.invoke("lumex:setHomeShareEnabled", enabled),
+  setHomeShareTailscale: (on: boolean) => ipcRenderer.invoke("lumex:setHomeShareTailscale", on),
   newHomeShareCode: () => ipcRenderer.invoke("lumex:newHomeShareCode"),
   removeHomeShareDevice: (deviceId: string) => ipcRenderer.invoke("lumex:removeHomeShareDevice", deviceId),
   setWebShareViewerEnabled: (enabled: boolean) => ipcRenderer.invoke("lumex:setWebShareViewerEnabled", enabled),

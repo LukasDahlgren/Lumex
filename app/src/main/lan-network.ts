@@ -50,6 +50,12 @@ export function normalizeClientIp(raw: string | undefined): string | null {
   return null;
 }
 
+/** Like normalizeClientIp, for a server on this computer's Tailscale address: only Tailscale's own range. */
+export function tailscaleClientIp(raw: string | undefined): string | null {
+  const octets = parseIpv4Octets(raw);
+  return octets && octets[0] === 100 && octets[1] >= 64 && octets[1] <= 127 ? octets.join(".") : null;
+}
+
 export interface LanInterface {
   address: string;
   netmask: string;

@@ -273,6 +273,10 @@ export function registerSharingIpcHandlers(
     if (typeof enabled === "boolean") await homeShare.setEnabled(enabled);
     return homeShare.getState(true);
   });
+  handleTrusted("lumex:setHomeShareTailscale", async (_event, on: unknown) => {
+    if (typeof on === "boolean") await homeShare.setTailscale(on);
+    return homeShare.getState(true);
+  });
   handleTrusted("lumex:newHomeShareCode", () => {
     homeShare.newCode();
     return homeShare.getState(true);
@@ -284,7 +288,7 @@ export function registerSharingIpcHandlers(
 
   const setBrowserStreaming = async (enabled: boolean): Promise<{ ok: boolean; message?: string }> => {
     if (isDomainSetUp()) return setBrowserShareEnabled(enabled);
-    await homeShare.setEnabled(enabled);
+    await homeShare.setAll(enabled);
     const { error } = homeShare.getState();
     return error ? { ok: false, message: error } : { ok: true };
   };
