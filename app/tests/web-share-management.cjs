@@ -69,7 +69,7 @@ test("constants pin loopback host 127.0.0.1 and port 47103", () => {
   assert.equal(MANAGEMENT_KEY_HEADER, "x-lumex-management-key");
 });
 
-test("resolveManagementKeyPath uses env override or Windows ProgramData default", () => {
+test("resolveManagementKeyPath uses env override or the domain setup's folder on Windows and macOS", () => {
   const fromEnv = resolveManagementKeyPath(
     { LUMEX_GATEWAY_MANAGEMENT_KEY_FILE: "/etc/lumex/management-key.txt" },
     "darwin",
@@ -92,9 +92,14 @@ test("resolveManagementKeyPath uses env override or Windows ProgramData default"
     filePath: "C:\\ProgramData\\Lumex\\web-share\\shared-auth\\management-key.txt",
   });
 
-  const macUnset = resolveManagementKeyPath({}, "darwin");
-  assert.equal(macUnset.ok, false);
-  assert.equal(macUnset.error, "key_missing");
+  assert.deepEqual(resolveManagementKeyPath({}, "darwin"), {
+    ok: true,
+    filePath: "/Library/Application Support/Lumex/web-share/shared-auth/management-key.txt",
+  });
+
+  const linuxUnset = resolveManagementKeyPath({}, "linux");
+  assert.equal(linuxUnset.ok, false);
+  assert.equal(linuxUnset.error, "key_missing");
 });
 
 test("readManagementKey validates length, charset, BOM, and error states without leaking key", async () => {
@@ -1015,6 +1020,7 @@ function sharingPage(lumex, labOn = true) {
       querySelector(selector) { return selector === "path" ? (this.path ??= Object.assign(makeNode(), { parentNode: makeNode() })) : null; },
       addEventListener(type, fn) { listeners[type] = fn; },
       click: () => listeners.click?.({ preventDefault() {} }),
+      submit: () => listeners.submit?.({ preventDefault() {} }),
     };
     return node;
   };
@@ -1052,7 +1058,7 @@ test("the Sharing page turns on home streaming without a gateway and shows how t
   const { $, page, settle } = sharingPage({
     getWebShareManagementState: async () => ({
       viewerEnabled: false, sessions: [], devices: [],
-      gateway: { reachable: false, passwordConfigured: false, error: "unavailable", message: "The gateway is not running." },
+      gateway: { reachable: false, passwordConfigured: false, error: "key_missing", message: "Management key file was not found." },
     }),
     getHomeShare: async (connecting) => { asked.push(connecting); return home; },
     setHomeShareEnabled: async (enabled) => { home = enabled ? on : { status: "off", devices: [phone] }; return home; },
@@ -1072,6 +1078,8 @@ test("the Sharing page turns on home streaming without a gateway and shows how t
   assert.equal($("homeShareConnect").hidden, true);
   assert.equal($("webShareMgmtError").textContent, "", "no gateway is normal");
   assert.equal($("awayShareToggleBtn").disabled, false, "no domain needed");
+  assert.equal($("awayShareAccessNote").hidden, false, "says why Public can't be chosen");
+  assert.match($("awayShareAccessNote").textContent, /Public needs your own domain/);
   assert.equal($("tailscaleBackupBlock").hidden, true);
   assert.equal($("sharingDevicesSection").hidden, true);
 
@@ -1132,6 +1140,7 @@ test("the domain shows the gateway's own address and who can open it changes wit
   await env.settle();
   assert.equal($("awayShareBlock").hidden, false, "the one that is on opens first");
   assert.equal($("awayShareDesc").textContent, "Your domain · Tailscale only");
+  assert.deepEqual([$("awayShareAccessNote").hidden, $("webShareAccessHint").hidden], [true, true], "the choice needs no reason");
   assert.equal($("webSharePublicUrl").textContent, "watch.example.com");
   assert.equal($("webShareConnectFallback").hidden, true);
   await $("webSharePublicCopyBtn").click();
@@ -1153,6 +1162,120 @@ test("the domain shows the gateway's own address and who can open it changes wit
   await $("webShareMgmtRefreshBtn").click();
   await env.settle();
   assert.equal($("webShareAccessPublic").disabled, true);
+  assert.match($("webShareAccessHint").textContent, /Choose a viewer password/);
+});
+
+test("Advanced says whether a missing gateway is normal, and how to fix one that stopped", async () => {
+  let gateway = { reachable: false, passwordConfigured: false, sessionCount: 0, deviceCount: 0, error: "key_missing", message: "Management key file was not found." };
+  const env = sharingPage({
+    getWebShareManagementState: async () => ({ viewerEnabled: false, sessions: [], devices: [], gateway }),
+    getHomeShare: async () => ({ status: "off", devices: [], tailscale: { on: false, available: true } }),
+  });
+  const { $ } = env;
+  await env.settle();
+  env.page.show();
+  await env.settle();
+  assert.deepEqual([$("webShareGatewayStatusPill").textContent, $("webShareGatewayStatusPill").dataset.state], ["No domain on this computer", "off"]);
+  assert.match($("webShareGatewayHelp").textContent, /^Nothing is wrong/);
+  assert.match($("awayShareAccessNote").textContent, /Public needs your own domain/);
+  assert.deepEqual([$("webShareSessionsGrid").hidden, $("webSharePasswordBlock").hidden], [true, true], "nothing that can't be used");
+
+  const show = async (next) => {
+    gateway = { ...gateway, ...next };
+    await $("webShareMgmtRefreshBtn").click();
+    await env.settle();
+  };
+  await show({ error: "gateway_unreachable", message: "Not reachable." });
+  assert.equal($("webShareGatewayStatusPill").dataset.state, "err");
+  assert.match($("webShareGatewayHelp").textContent, /start LumexWebShareGateway/);
+  assert.match($("awayShareAccessNote").textContent, /isn't running/);
+
+  await show({ error: "unauthorized", message: "Gateway rejected the management key." });
+  assert.match($("webShareGatewayHelp").textContent, /rejected the management key\. To fix it.*restart LumexWebShareGateway/);
+
+  await show({ reachable: true, error: undefined, message: undefined });
+  assert.match($("webShareGatewayHelp").textContent, /viewer password/);
+  assert.equal($("webSharePasswordBlock").hidden, false);
+  await show({ passwordConfigured: true });
+  assert.deepEqual([$("webShareGatewayHelpBlock").hidden, $("webShareSessionsGrid").hidden], [true, false]);
+});
+
+test("a Mac sets up, repairs and removes its domain from the Sharing page", async () => {
+  const none = { reachable: false, passwordConfigured: false, sessionCount: 0, deviceCount: 0, error: "key_missing", message: "Management key file was not found." };
+  const ready = { reachable: true, passwordConfigured: true, sessionCount: 0, deviceCount: 0, accessMode: "tailscale", host: "watch.example.com" };
+  let gateway = none;
+  let setup = { supported: true, installed: false, outdated: false, startsAtLogin: false };
+  let answer = null;
+  const asked = [];
+  const lumex = {
+    getWebShareManagementState: async () => ({ viewerEnabled: false, sessions: [], devices: [], gateway }),
+    getHomeShare: async () => ({ status: "off", devices: [], tailscale: { on: false, available: true } }),
+    getDomainSetup: async () => setup,
+    setUpDomain: async (input) => {
+      asked.push({ ...input });
+      if (answer) return { ...answer, state: setup };
+      gateway = ready;
+      setup = { ...setup, installed: true };
+      return { ok: true, state: setup };
+    },
+    removeDomain: async () => { gateway = none; setup = { ...setup, installed: false }; return { ok: true, state: setup }; },
+    setDomainStartsAtLogin: async (on) => { setup = { ...setup, startsAtLogin: on }; return { ok: true, state: setup }; },
+  };
+  const env = sharingPage(lumex);
+  const { $ } = env;
+  const refresh = async () => { env.page.hide(); env.page.show(); await env.settle(); await env.settle(); };
+  await refresh();
+  assert.deepEqual([$("domainSetupOffer").hidden, $("awayShareAccessNote").hidden, $("domainManageBlock").hidden], [false, true, true]);
+  await $("domainSetupOpenBtn").click();
+  assert.deepEqual([$("domainSetupOffer").hidden, $("domainSetupForm").hidden], [true, false]);
+
+  const fill = (password) => {
+    $("domainSetupAddress").value = " watch.example.com ";
+    $("domainSetupToken").value = "token";
+    $("domainSetupPassword").value = password;
+  };
+  fill("short");
+  await $("domainSetupForm").submit();
+  assert.match($("domainSetupError").textContent, /at least 12 characters/);
+  assert.equal(asked.length, 0);
+  answer = { ok: false, message: "Cancelled. Nothing was changed." };
+  fill("fake Test passw0rd");
+  await $("domainSetupForm").submit();
+  assert.deepEqual([$("domainSetupError").textContent, $("domainSetupForm").hidden], [answer.message, false], "what was typed stays");
+  answer = null;
+  const working = $("domainSetupForm").submit();
+  assert.deepEqual([$("domainSetupForm").hidden, $("domainSetupStep").hidden], [true, false]);
+  await working;
+  assert.deepEqual(asked.at(-1), { domain: "watch.example.com", token: "token", password: "fake Test passw0rd" });
+  assert.deepEqual([$("domainSetupToken").value, $("domainSetupPassword").value], ["", ""]);
+  assert.deepEqual([$("domainSetupForm").hidden, $("domainSetupStep").hidden, $("domainManageBlock").hidden], [true, true, false]);
+  assert.equal($("awayShareDesc").textContent, "Your domain · Tailscale only");
+
+  gateway = { ...ready, reachable: false, error: "gateway_unreachable", message: "Not reachable." };
+  setup = { ...setup, outdated: true };
+  await refresh();
+  assert.equal($("webShareGatewayHelp").textContent, "Your web address isn't working. Press Update.");
+  assert.deepEqual([$("domainRepairBtn").textContent, $("domainManageStatus").textContent], ["Update", "An update is ready"]);
+  setup = { ...setup, outdated: false };
+  await $("domainRepairBtn").click();
+  assert.deepEqual(asked.at(-1), {}, "asks for nothing again");
+  assert.equal($("domainRepairBtn").textContent, "Repair");
+  await $("domainLoginToggleBtn").click();
+  assert.equal($("domainLoginToggleBtn").attributes["aria-checked"], "true");
+
+  await $("domainRemoveBtn").click();
+  assert.deepEqual([$("domainRemoveBtn").textContent, setup.installed], ["Remove for good?", true], "asks first");
+  await $("domainRemoveBtn").click();
+  assert.deepEqual([$("domainManageBlock").hidden, $("awayShareDesc").textContent, $("domainSetupOffer").hidden], [true, "Tailscale", false]);
+
+  // Without the lab, and on computers that can't do it, nothing about it shows.
+  for (const other of [sharingPage(lumex, false), sharingPage({ ...lumex, getDomainSetup: async () => ({ supported: false, installed: false, outdated: false, startsAtLogin: false }) })]) {
+    await other.settle();
+    other.page.show();
+    await other.settle();
+    await other.settle();
+    assert.deepEqual([other.$("domainSetupOffer").hidden, other.$("domainManageBlock").hidden], [true, true]);
+  }
 });
 
 test("with a domain, Away from home is the domain and a Tailscale address that was on stays on in Advanced", async () => {

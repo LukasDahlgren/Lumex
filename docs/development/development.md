@@ -71,6 +71,7 @@ These builds are not Apple-notarized. macOS can still block a fresh browser down
 | macOS mpv, libass, FreeType, HarfBuzz, FriBidi, libunibreak, uchardet | `app/scripts/build-mac-libmpv.sh` |
 | dav1d for macOS (the workers and the player) | `app/scripts/build-mac-ffmpeg.sh` |
 | `hls.js` in the Web Share player | `app/package.json` |
+| Caddy, Go and Node.js for hosting a domain from a Mac (not checked weekly) | [`gateway/mac-host`](../../gateway/mac-host/README.md#updating-the-pinned-programs) |
 
 The player's rendering libraries still come from Homebrew and are not checked ([security roadmap](../plans/security-roadmap.md#3-player-libraries-still-from-homebrew)). Their versions are part of the release cache key and are recorded in `MPV-PROVENANCE.txt`. Release notes list only the Windows binaries; the macOS `FFMPEG-PROVENANCE.txt` and `MPV-PROVENANCE.txt` ship inside the app.
 

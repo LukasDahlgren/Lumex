@@ -117,7 +117,18 @@ const dataRoot = (process.env.LUMEX_WEB_SHARE_ROOT || "").trim() || defaultRoot;
 
 const gatewayConfigDir = path.join(dataRoot, "gateway", "config");
 const caddyConfigDir = path.join(dataRoot, "caddy", "config");
-const boundarySrc = path.join(repoRoot, "deploy", "windows", "web-share", "caddy", "lumex-boundary.caddy");
+// The build's own copies, as the setup in Lumex installs them: sources from a Windows checkout have CRLF line
+// endings and would always look changed.
+const bundleDir = path.join(appRoot, "dist", "mac-web-share");
+if (!existsSync(bundleDir)) {
+  console.error("[update:gateway] Run `npm run build` first.");
+  process.exit(1);
+}
+const boundarySrc = path.join(bundleDir, "lumex-boundary.caddy");
+const macGatewayFiles = readdirSync(path.join(bundleDir, "gateway"), { recursive: true, withFileTypes: true })
+  .filter((entry) => entry.isFile())
+  .map((entry) => path.join(entry.parentPath, entry.name))
+  .map((src) => ({ src, rel: path.relative(path.join(bundleDir, "gateway"), src) }));
 const boundaryDst = path.join(caddyConfigDir, "lumex-boundary.caddy");
 
 /** True when dst is missing, unreadable, or differs from src. */
@@ -131,7 +142,7 @@ function differs(src, dst) {
 
 const changedGatewayFiles = restartOnly
   ? []
-  : gatewaySources().filter(({ src, rel }) => differs(src, path.join(gatewayConfigDir, rel)));
+  : macGatewayFiles.filter(({ src, rel }) => differs(src, path.join(gatewayConfigDir, rel)));
 const caddyChanged =
   !restartOnly && existsSync(boundarySrc) && existsSync(caddyConfigDir) && differs(boundarySrc, boundaryDst);
 

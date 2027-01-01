@@ -36,7 +36,21 @@ Keep Tailscale connected on both while you watch. It encrypts the connection, an
 
 ### Your own domain
 
-For advanced users on Windows. With your own domain, people sign in at your web address with a viewer password. It needs the Caddy web server and the Lumex login gateway: see [Windows hosting](../../deploy/windows/web-share/README.md). Also turn on **Settings → Labs → Public Web Share Gateway**.
+For advanced users. With your own domain, people sign in at your web address with a viewer password. The domain must use Cloudflare. First turn on **Settings → Labs → Public Web Share Gateway**.
+
+**On a Mac:**
+
+1. At Cloudflare, open **API Tokens** and create a token with the template **Edit zone DNS**, for your domain only. It can change every DNS record of that domain, but can't reach your other domains, payments or Cloudflare login.
+2. In Lumex, open **Sharing → Away from home** and choose **Set up**.
+3. Enter the web address (such as `watch.example.com`), the token and a viewer password. macOS asks for an administrator password once.
+
+Lumex downloads and checks what it needs, which takes a few minutes the first time. **Repair**, **Update** and **Remove** are under **Advanced**. To keep sharing after a restart, turn on **Share when I sign in to this computer** there. Details: [Mac hosting](../../gateway/mac-host/README.md).
+
+**On Windows,** follow [Windows hosting](../../deploy/windows/web-share/README.md).
+
+Without a domain on a computer, **Away from home** always uses Tailscale there, so there is no **Public** choice.
+
+Both your PC and your Mac can be set up for the same address. Turn **Away from home** off on one and on at the other, and the address moves within a couple of minutes. Each computer has its own viewer password and remembered devices, so choose the same password on both. For **Public**, your router must also forward port 443 to the computer that shares.
 
 Once it is set up, **Away from home** turns your domain on and off, and you choose who can open it:
 

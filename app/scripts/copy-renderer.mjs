@@ -1,7 +1,7 @@
 import { buildMacMenu } from "./build-mac-menu.mjs";
 import { buildMacPlayer } from "./build-mac-player.mjs";
 import { buildMacPlayerHost } from "./build-mac-player-host.mjs";
-import { cpSync, mkdirSync, rmSync } from "node:fs";
+import { cpSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -43,6 +43,31 @@ const vendorDir = path.join(distWebShare, "assets", "vendor");
 mkdirSync(vendorDir, { recursive: true });
 cpSync(path.join(hlsDist, "dist", "hls.min.js"), path.join(vendorDir, "hls.min.js"));
 cpSync(path.join(hlsDist, "LICENSE"), path.join(vendorDir, "hls.js.LICENSE.txt"));
+
+// What a Mac needs to host the owner's domain (mac-domain-setup.ts). It is built on every platform so the
+// tests can check it. It lives in gateway/ because updates send only app/ and gateway/ to a Mac. Text gets LF endings: a checkout from Windows has CRLF, which breaks the shell script.
+const repoRoot = path.resolve(appRoot, "..");
+const macHost = path.join(repoRoot, "gateway", "mac-host");
+const distMacHost = path.join(appRoot, "dist", "mac-web-share");
+rmSync(distMacHost, { recursive: true, force: true });
+const copyText = (source, destination) => {
+  mkdirSync(path.dirname(destination), { recursive: true });
+  writeFileSync(destination, readFileSync(source, "utf8").replace(/\r\n/g, "\n"));
+};
+for (const name of ["Caddyfile", "lumex-boundary.caddy", "service.sb", "install.sh", "pins.json", "com.lumex.web-share.caddy.plist", "com.lumex.web-share.gateway.plist"]) {
+  copyText(path.join(macHost, name), path.join(distMacHost, name));
+}
+for (const name of ["main.go", "go.mod", "go.sum"]) {
+  copyText(path.join(macHost, "caddy-build", name), path.join(distMacHost, "caddy-build", name));
+}
+for (const name of readdirSync(path.join(repoRoot, "gateway", "src")).filter((name) => name.endsWith(".mjs"))) {
+  copyText(path.join(repoRoot, "gateway", "src", name), path.join(distMacHost, "gateway", "src", name));
+}
+for (const name of ["login.html", "assets/login.css", "assets/login.js", "assets/tokens.css"]) {
+  copyText(path.join(srcWebShare, name), path.join(distMacHost, "gateway", "login", name));
+}
+mkdirSync(path.join(distMacHost, "gateway", "login", "assets", "fonts"), { recursive: true });
+cpSync(path.join(srcWebShare, "assets", "fonts", "Inter.ttf"), path.join(distMacHost, "gateway", "login", "assets", "fonts", "Inter.ttf"));
 
 const assetsDir = path.join(appRoot, "assets");
 mkdirSync(assetsDir, { recursive: true });

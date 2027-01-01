@@ -1,10 +1,16 @@
 #!/usr/bin/env node
 // Service entry point. Exits non-zero (fail closed) on any configuration problem.
 import { ConfigError, loadConfig } from "./config.mjs";
+import { createLogFile } from "./log-file.mjs";
 import { startGateway } from "./server.mjs";
 
+// The service manager usually collects stderr (WinSW on Windows). Where it can't limit the size, name a file.
+const logLine = process.env.LUMEX_GATEWAY_LOG_FILE
+  ? createLogFile(process.env.LUMEX_GATEWAY_LOG_FILE)
+  : (line) => process.stderr.write(`${line}\n`);
+
 function jsonLogger(event) {
-  process.stderr.write(`${JSON.stringify({ t: new Date().toISOString(), ...event })}\n`);
+  logLine(JSON.stringify({ t: new Date().toISOString(), ...event }));
 }
 
 try {

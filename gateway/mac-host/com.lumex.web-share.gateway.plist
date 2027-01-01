@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- install.sh replaces @LIBRARY@. Everyone can read this file, so it holds no secrets. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.lumex.web-share.gateway</string>
+	<key>UserName</key>
+	<string>_lumexgateway</string>
+	<key>GroupName</key>
+	<string>_lumexgateway</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/bin/sandbox-exec</string>
+		<string>-D</string>
+		<string>STATE=@LIBRARY@/Application Support/Lumex/web-share/gateway/state</string>
+		<string>-D</string>
+		<string>LOGS=@LIBRARY@/Logs/Lumex/web-share/gateway</string>
+		<string>-f</string>
+		<string>@LIBRARY@/Application Support/Lumex/web-share/service.sb</string>
+		<string>@LIBRARY@/Application Support/Lumex/web-share/bin/node</string>
+		<string>--env-file=@LIBRARY@/Application Support/Lumex/web-share/gateway/config/gateway.env</string>
+		<string>@LIBRARY@/Application Support/Lumex/web-share/gateway/config/src/main.mjs</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>@LIBRARY@/Application Support/Lumex/web-share/gateway/config</string>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+	<key>Umask</key>
+	<integer>63</integer>
+	<key>SoftResourceLimits</key>
+	<dict>
+		<key>NumberOfFiles</key>
+		<integer>8192</integer>
+	</dict>
+	<key>StandardOutPath</key>
+	<string>/dev/null</string>
+	<key>StandardErrorPath</key>
+	<string>@LIBRARY@/Logs/Lumex/web-share/gateway-stderr.log</string>
+</dict>
+</plist>

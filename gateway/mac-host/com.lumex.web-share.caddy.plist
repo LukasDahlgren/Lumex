@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- install.sh replaces @LIBRARY@. Everyone can read this file, so it holds no secrets. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.lumex.web-share.caddy</string>
+	<key>UserName</key>
+	<string>_lumexcaddy</string>
+	<key>GroupName</key>
+	<string>_lumexcaddy</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/bin/sandbox-exec</string>
+		<string>-D</string>
+		<string>STATE=@LIBRARY@/Application Support/Lumex/web-share/caddy/data</string>
+		<string>-D</string>
+		<string>LOGS=@LIBRARY@/Logs/Lumex/web-share/caddy</string>
+		<string>-f</string>
+		<string>@LIBRARY@/Application Support/Lumex/web-share/service.sb</string>
+		<string>@LIBRARY@/Application Support/Lumex/web-share/bin/caddy</string>
+		<string>run</string>
+		<string>--envfile</string>
+		<string>@LIBRARY@/Application Support/Lumex/web-share/caddy/config/caddy.env</string>
+		<string>--config</string>
+		<string>@LIBRARY@/Application Support/Lumex/web-share/caddy/config/Caddyfile</string>
+		<string>--adapter</string>
+		<string>caddyfile</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>@LIBRARY@/Application Support/Lumex/web-share/caddy/config</string>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+	<key>Umask</key>
+	<integer>63</integer>
+	<key>SoftResourceLimits</key>
+	<dict>
+		<key>NumberOfFiles</key>
+		<integer>8192</integer>
+	</dict>
+	<key>StandardOutPath</key>
+	<string>/dev/null</string>
+	<key>StandardErrorPath</key>
+	<string>@LIBRARY@/Logs/Lumex/web-share/caddy-stderr.log</string>
+</dict>
+</plist>

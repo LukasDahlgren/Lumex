@@ -16,6 +16,7 @@ import type { WebShareHomeShelf, WebShareLibrary, WebShareMovie } from "../share
 import { recordPlayback, savePlaybackProgress, getPreferences, getProgress, notifyCloudChange } from "./cloud-sync";
 import { getResumePoint } from "./resume-position";
 import { getDataDir } from "./config";
+import { domainKeyFile } from "./domain-host-paths";
 import { readMoviePlaybackSettings, saveMoviePlaybackSettings, type TrackChoice } from "./movie-playback-settings";
 import { readCachedDescription } from "./description-cache";
 import { diagnosticLog } from "./diagnostic-log";
@@ -994,8 +995,7 @@ const homeSlot: ViewerSlot = { epoch: 0 };
 let openingSlot = false;
 
 function viewerKeyFile(): string {
-  return process.env.LUMEX_GATEWAY_SERVICE_KEY_FILE || (process.platform === "win32"
-    ? path.join(process.env.ProgramData || "C:\\ProgramData", "Lumex", "web-share", "shared-auth", "backend-service-key.txt") : "");
+  return process.env.LUMEX_GATEWAY_SERVICE_KEY_FILE || domainKeyFile("backend-service-key.txt") || "";
 }
 
 /** The gateway's key is on this computer, so the owner has set up their own domain here. */

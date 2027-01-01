@@ -474,6 +474,144 @@ function initSharingPage(host) {
     return row;
   };
 
+  /** No domain was ever set up on this computer, which is normal. Its login service being stopped is not. */
+  const hasNoDomain = (gw) => !gw.reachable && gw.error === "key_missing";
+
+  // ----- Setting up the owner's domain from here (Mac) -----
+  const hasDomainApi = typeof lumex.getDomainSetup === "function";
+  /** DomainSetupState, or null until it is known. */
+  let domainSetup = null;
+  let domainBusy = false;
+  let domainFormOpen = false;
+  const domainStep = () => domainSetup?.step || (domainBusy ? "Checking your domain…" : "");
+  const canSetUpDomain = () => Boolean(domainSetup?.supported) && !domainSetup.installed && !domainSetUp && isPublicGatewayEnabled();
+
+  const renderDomainSetup = () => {
+    const installed = Boolean(domainSetup?.installed);
+    const step = domainStep();
+    setHidden("domainSetupForm", !domainFormOpen || Boolean(step));
+    setText("domainSetupStep", step);
+    setHidden("domainSetupStep", !step);
+    setHidden("domainManageBlock", !installed);
+    setText("domainManageStatus", step || (domainSetup?.outdated ? "An update is ready" : ""));
+    setText("domainRepairBtn", domainSetup?.outdated ? "Update" : "Repair");
+    for (const id of ["domainRepairBtn", "domainRemoveBtn"]) if ($(id)) $(id).disabled = Boolean(step);
+    setSwitch("domainLoginToggleBtn", Boolean(domainSetup?.startsAtLogin), Boolean(step));
+  };
+  const showDomainError = (message) => {
+    setText("domainSetupError", message);
+    setHidden("domainSetupError", !message);
+  };
+  const refreshDomainSetup = async () => {
+    if (!hasDomainApi) return;
+    try {
+      domainSetup = await lumex.getDomainSetup();
+      renderDomainSetup();
+      if (mgmtState) renderMgmtState(mgmtState); // Its help text depends on who can repair the service.
+      else renderAway();
+    } catch {
+      // The next poll tries again.
+    }
+  };
+  /** Runs one change and shows what came of it. Resolves to its result. */
+  const changeDomain = async (change, done) => {
+    if (domainBusy) return null;
+    domainBusy = true;
+    showDomainError("");
+    renderDomainSetup();
+    renderAway();
+    let result;
+    try {
+      result = await change();
+    } catch (err) {
+      result = { ok: false, message: err?.message || "Something went wrong. Try again." };
+    }
+    domainBusy = false;
+    if (result.state) domainSetup = result.state;
+    if (result.needsDetails) {
+      domainFormOpen = true;
+      openWay("away");
+    }
+    if (result.message) {
+      showDomainError(result.message);
+      if (!result.needsDetails) showToast(result.message, "err");
+    } else if (result.ok && done) showToast(done, "ok");
+    renderDomainSetup();
+    await refreshMgmt();
+    renderAway();
+    return result;
+  };
+  const closeDomainForm = () => {
+    domainFormOpen = false;
+    for (const id of ["domainSetupAddress", "domainSetupToken", "domainSetupPassword"]) if ($(id)) $(id).value = "";
+  };
+  if (hasDomainApi) {
+    $("domainSetupOpenBtn")?.addEventListener("click", () => {
+      domainFormOpen = true;
+      showDomainError("");
+      renderDomainSetup();
+      renderAway();
+      $("domainSetupAddress")?.focus?.();
+    });
+    $("domainSetupCancelBtn")?.addEventListener("click", () => {
+      closeDomainForm();
+      showDomainError("");
+      renderDomainSetup();
+      renderAway();
+    });
+    $("domainSetupForm")?.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const value = (id) => $(id)?.value || "";
+      const password = value("domainSetupPassword");
+      // A repair that asks for details keeps the password it has.
+      if ((!domainSetup?.installed || password) && [...password].length < 12) {
+        showDomainError("The viewer password needs at least 12 characters.");
+        return;
+      }
+      const result = await changeDomain(() => lumex.setUpDomain({
+        domain: value("domainSetupAddress").trim(), token: value("domainSetupToken").trim(), ...(password ? { password } : {}),
+      }), "Your domain is ready. Turn on Away from home to use it.");
+      if (!result?.ok) return;
+      closeDomainForm();
+      renderDomainSetup();
+    });
+    $("domainRepairBtn")?.addEventListener("click", () => changeDomain(() => lumex.setUpDomain({}), "Your domain is ready"));
+    const removeBtn = $("domainRemoveBtn");
+    removeBtn?.addEventListener("click", async () => {
+      if (removeBtn.textContent !== "Remove for good?") {
+        removeBtn.textContent = "Remove for good?";
+        return;
+      }
+      removeBtn.textContent = "Remove";
+      const result = await changeDomain(() => lumex.removeDomain(), "Your domain was removed from this computer");
+      if (!result?.ok) return;
+      domainSetUp = false; // Away from home is plain Tailscale again.
+      if (homeState) renderHome(homeState);
+      else renderAway();
+    });
+    removeBtn?.addEventListener("blur", () => { removeBtn.textContent = "Remove"; });
+    $("domainLoginToggleBtn")?.addEventListener("click", async () => {
+      try {
+        const result = await lumex.setDomainStartsAtLogin(!domainSetup?.startsAtLogin);
+        domainSetup = result.state;
+        if (!result.ok) showToast(result.message, "err");
+      } catch (err) {
+        showToast(err?.message || "Could not save that", "err");
+      }
+      renderDomainSetup();
+    });
+  }
+
+  /** Why Tailscale only and Public can't be chosen here, or "" when they can or their absence needs no reason. */
+  const accessNote = (gw) => {
+    if (!mgmtState) return "";
+    if (domainSetUp) return isPublicGatewayEnabled() ? "" : "To choose Public, turn on Public Web Share Gateway in Settings → Labs.";
+    // Without the lab, Public is never mentioned. A reachable gateway only lacks its password, which has its own line.
+    if (!isPublicGatewayEnabled() || gw.reachable) return "";
+    if (!hasNoDomain(gw)) return "Your domain's login service isn't running. See Advanced.";
+    return "Public needs your own domain.";
+  };
+
   /** The Away from home row, and the plain Tailscale address in Advanced that stands by once a domain is set up. */
   const renderAway = () => {
     const tailscale = homeState?.tailscale || { on: false, available: false };
@@ -491,7 +629,9 @@ function initSharingPage(host) {
         : `Your domain · ${nextAccessMode ? "Changing…" : gw.accessMode === "tailscale" ? "Tailscale only" : "Public"}`;
       setDesc("awayShareDesc", !viewerOn && tailscale.on ? `${access} · Plain Tailscale address is on` : access, ready ? "" : "warn");
       setSwitch("awayShareToggleBtn", viewerOn, mgmtBusy || !ready);
-      setText("awayShareHint", viewerOn ? "" : "Turn on to watch at your own web address.");
+      setText("awayShareHint", viewerOn ? "" : isPublicGatewayEnabled()
+        ? "Turn on to watch at your own web address and choose Tailscale only or Public."
+        : "Turn on to watch at your own web address.");
     } else {
       setDesc("awayShareDesc", problem || (cannotTurnOn && !loading ? "Needs Tailscale on this computer" : "Tailscale"), problem ? "warn" : "");
       setSwitch("awayShareToggleBtn", tailscale.on, homeBusy || cannotTurnOn || loading);
@@ -499,6 +639,11 @@ function initSharingPage(host) {
     }
     setHidden("awayShareHint", domainSetUp ? viewerOn : Boolean(tailscale.url));
     setHidden("webShareConnect", !domainSetUp || !viewerOn);
+    const offerSetup = canSetUpDomain();
+    const note = offerSetup && hasNoDomain(gw) ? "" : accessNote(gw);
+    setHidden("domainSetupOffer", !offerSetup || domainFormOpen || Boolean(domainStep()));
+    setText("awayShareAccessNote", note);
+    setHidden("awayShareAccessNote", !note);
     setHidden("awayShareSetup", domainSetUp || !gw.reachable);
     setHidden("awayShareBackup", !domainSetUp || !tailscale.on);
 
@@ -869,11 +1014,12 @@ function initSharingPage(host) {
     const statSessions = $("webShareStatSessions");
     const statSessionsSub = $("webShareStatSessionsSub");
     if (statSessions) {
-      statSessions.textContent = gwReachable ? `${sessions.length} active` : "Offline";
+      statSessions.textContent = gwReachable ? `${sessions.length} active` : "–";
       statSessions.dataset.state = gwReachable && sessions.length > 0 ? "on" : "";
     }
     if (statSessionsSub) {
-      statSessionsSub.textContent = gwReachable ? `${devices.length} remembered` : "Gateway unreachable";
+      statSessionsSub.textContent = gwReachable ? `${devices.length} remembered`
+        : hasNoDomain(state?.gateway || {}) ? "Only with a domain" : "Not available";
     }
   };
 
@@ -950,6 +1096,16 @@ function initSharingPage(host) {
     if (pwError) pwError.textContent = "";
   };
 
+  /** What the state of the login service means and what to do about it, for the top of Advanced. */
+  const gatewayHelp = (gw) => {
+    if (gw.reachable) return gw.passwordConfigured ? "" : "Choose a viewer password below to finish setting up your domain.";
+    if (hasNoDomain(gw)) return "Nothing is wrong. You only need a domain to watch at your own web address.";
+    if (domainSetup?.installed) return `Your web address isn't working. Press ${domainSetup.outdated ? "Update" : "Repair"}.`;
+    const works = "Your web address won't work until this is fixed. At home, Tailscale and TVs still work.";
+    if (gw.error === "gateway_unreachable") return `${works} To fix it, open Services in Windows, start LumexWebShareGateway, then press refresh here.`;
+    return `${works} ${gw.message || "The login service gave an unexpected answer."} To fix it, open Services in Windows and restart LumexWebShareGateway. If that doesn't help, run the domain setup again.`;
+  };
+
   const renderMgmtState = (state) => {
     if (!hasMgmtApi) return;
     mgmtState = state;
@@ -961,8 +1117,14 @@ function initSharingPage(host) {
 
     const gwPill = $("webShareGatewayStatusPill");
     if (gwPill) {
-      if (!gw.reachable) {
-        gwPill.textContent = "Gateway offline";
+      if (!state) {
+        gwPill.textContent = "Checking…";
+        gwPill.dataset.state = "muted";
+      } else if (hasNoDomain(gw)) {
+        gwPill.textContent = "No domain on this computer";
+        gwPill.dataset.state = "off";
+      } else if (!gw.reachable) {
+        gwPill.textContent = gw.error === "gateway_unreachable" ? "Your domain's login service isn't running" : "Lumex can't use your domain's login service";
         gwPill.dataset.state = "err";
       } else if (!gw.passwordConfigured) {
         gwPill.textContent = "Password not set";
@@ -972,6 +1134,13 @@ function initSharingPage(host) {
         gwPill.dataset.state = "on";
       }
     }
+
+    const help = state ? gatewayHelp(gw) : "";
+    setText("webShareGatewayHelp", help);
+    setHidden("webShareGatewayHelpBlock", !help);
+    // Sessions and the viewer password live in the gateway, so without it there is nothing to show or change.
+    setHidden("webShareSessionsGrid", !gw.reachable);
+    setHidden("webSharePasswordBlock", !gw.reachable);
 
     // Most people have no domain and no gateway, so a missing gateway is an error only while it should be running.
     const domainReady = viewerOn || (gw.reachable && gw.passwordConfigured);
@@ -988,8 +1157,10 @@ function initSharingPage(host) {
     const mode = gw.accessMode || "";
     const canChange = Boolean(mode) && gw.reachable && (mode === "public" || gw.passwordConfigured);
     setHidden("webShareAccessBlock", !isPublicGatewayEnabled() || !gw.reachable);
-    setText("webShareAccessHint", mode ? "" : "Anyone on the internet can reach the sign-in page. Update the gateway to limit it.");
-    setHidden("webShareAccessHint", Boolean(mode));
+    const accessHint = !mode ? "Anyone on the internet can reach the sign-in page. Update the gateway to limit it."
+      : canChange ? "" : "Choose a viewer password before making it public.";
+    setText("webShareAccessHint", accessHint);
+    setHidden("webShareAccessHint", !accessHint);
     setHidden("webShareAccessPill", !mode);
     for (const [id, name] of [["webShareAccessTailscale", "tailscale"], ["webShareAccessPublic", "public"]]) {
       const btn = $(id);
@@ -1242,6 +1413,7 @@ function initSharingPage(host) {
 
   const refreshCards = () => {
     void refreshMgmt();
+    void refreshDomainSetup();
     void refreshHostCache();
   };
 
@@ -1596,6 +1768,7 @@ function initSharingPage(host) {
       passwordFormOpen = false;
       expanded.sessions = expanded.devices = false;
       clearPasswordFields();
+      if (!domainBusy) closeDomainForm();
       syncTimer();
     },
   };

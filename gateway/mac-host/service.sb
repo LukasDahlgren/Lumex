@@ -1,0 +1,8 @@
+(version 1)
+; Around both services, on top of their own accounts: no personal files or other disks, no starting
+; programs, and nothing written outside their own folders.
+(allow default)
+(deny process-fork)
+(deny file-read* (subpath "/Users") (subpath "/Volumes"))
+(deny file-write*)
+(allow file-write* (subpath (param "STATE")) (subpath (param "LOGS")) (literal "/dev/null"))

@@ -479,6 +479,21 @@
             </div>
             <div class="sharing-way-body" id="awayShareBlock" hidden>
               <p id="awayShareHint"></p>
+              <p id="awayShareAccessNote" hidden></p>
+              <p id="domainSetupOffer" hidden>Public needs your own domain. <button class="sharing-text-btn" id="domainSetupOpenBtn" type="button">Set up</button></p>
+              <form class="domain-setup" id="domainSetupForm" hidden novalidate autocomplete="off">
+                <strong>Your own domain <span class="sharing-info"><button type="button" aria-label="What you need" aria-describedby="domainSetupInfo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 7.8v.1"/></svg></button><span class="sharing-info-text" id="domainSetupInfo" role="tooltip"><span>Your domain must be at Cloudflare.</span><span>Public also needs port 443 forwarded to this computer on your router.</span></span></span></strong>
+                <input class="web-share-password-input" id="domainSetupAddress" type="text" inputmode="url" autocapitalize="off" spellcheck="false" maxlength="253" placeholder="watch.example.com" aria-label="Web address" />
+                <input class="web-share-password-input" id="domainSetupToken" type="password" autocomplete="off" spellcheck="false" maxlength="300" placeholder="Cloudflare API token" aria-label="Cloudflare API token" aria-describedby="domainSetupTokenHint" />
+                <p class="domain-setup-hint" id="domainSetupTokenHint">Use the template <strong>Edit zone DNS</strong>, for this domain only. <a class="sharing-text-btn" href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener noreferrer">Create token</a> <span class="sharing-info"><button type="button" aria-label="What the token can do" aria-describedby="domainSetupTokenInfo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 7.8v.1"/></svg></button><span class="sharing-info-text" id="domainSetupTokenInfo" role="tooltip"><span><b>It can:</b> read and change every DNS record of this domain. Lumex only changes your web address and the records that prove the domain is yours.</span><span><b>It can't:</b> reach your other domains, payments or Cloudflare login.</span><span>It is stored only on this computer. You can delete it at Cloudflare at any time, but your web address then stops working after a while.</span></span></span></p>
+                <input class="web-share-password-input" id="domainSetupPassword" type="password" autocomplete="new-password" spellcheck="false" maxlength="1024" placeholder="New viewer password (12+ characters)" aria-label="New viewer password" />
+                <div class="web-share-password-actions">
+                  <button class="btn btn-primary" id="domainSetupSubmitBtn" type="submit">Set up</button>
+                  <button class="btn btn-ghost" id="domainSetupCancelBtn" type="button">Cancel</button>
+                </div>
+              </form>
+              <p id="domainSetupStep" role="status" hidden></p>
+              <p class="folder-error web-share-error" id="domainSetupError" role="alert" hidden></p>
               <p id="awayShareSetup" hidden>Your domain is almost set up. <button class="sharing-text-btn" id="awayShareSetupBtn" type="button">Choose a viewer password</button></p>
               <div class="sharing-domain" id="webShareConnect" hidden>
                 <p id="webSharePublicUrlRow" hidden><strong class="sharing-mono home-share-url" id="webSharePublicUrl"></strong> <button class="sharing-text-btn" id="webSharePublicCopyBtn" type="button" hidden>Copy</button></p>
@@ -545,6 +560,27 @@
             <button class="btn btn-icon sharing-refresh-btn" id="webShareMgmtRefreshBtn" type="button" title="Refresh" aria-label="Refresh browser streaming status"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66L20 8.5"/><path d="M20 3.5v5h-5"/></svg></button>
           </div>
 
+          <div class="sharing-block" id="webShareGatewayHelpBlock" hidden>
+            <p class="sharing-section-hint" id="webShareGatewayHelp" role="status"></p>
+          </div>
+
+          <div class="sharing-block" id="domainManageBlock" hidden>
+            <div class="sharing-setting-row">
+              <div class="sharing-setting-text">
+                <strong>Your domain on this computer</strong>
+                <span id="domainManageStatus" role="status"></span>
+              </div>
+              <div class="sharing-head-actions">
+                <button class="btn" id="domainRepairBtn" type="button">Repair</button>
+                <button class="btn btn-ghost sharing-row-action is-danger" id="domainRemoveBtn" type="button">Remove</button>
+              </div>
+            </div>
+            <div class="sharing-setting-row">
+              <div class="sharing-setting-text"><strong id="domainLoginLabel">Share when I sign in to this computer</strong></div>
+              <button class="sharing-switch" id="domainLoginToggleBtn" type="button" role="switch" aria-checked="false" aria-labelledby="domainLoginLabel"></button>
+            </div>
+          </div>
+
           <div class="sharing-stats" id="webShareDashboardStats" aria-label="Browser streaming overview">
             <div class="sharing-stat">
               <span class="sharing-stat-label">Streams</span>
@@ -568,7 +604,7 @@
             </div>
           </div>
 
-          <div class="sharing-block-grid">
+          <div class="sharing-block-grid" id="webShareSessionsGrid">
             <div class="sharing-block">
               <div class="sharing-block-head">
                 <h4 class="sharing-label" id="webShareSessionsHeading">Active browser sessions</h4>
@@ -613,7 +649,7 @@
             </div>
           </div>
 
-          <div class="sharing-block sharing-password">
+          <div class="sharing-block sharing-password" id="webSharePasswordBlock">
             <div class="sharing-setting-row">
               <div class="sharing-setting-text">
                 <strong id="webSharePasswordHeading">Viewer password</strong>

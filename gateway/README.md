@@ -4,7 +4,7 @@ A small Node.js service that runs outside Electron. Caddy sends public browser t
 
 Only streaming through your own domain uses it. [At home and through Tailscale](../docs/setup/sharing.md), Lumex answers devices itself.
 
-See [Windows hosting](../deploy/windows/web-share/README.md) for setup and the [Web Share backlog](../docs/plans/web-share.md) for decisions and open work.
+See [Windows hosting](../deploy/windows/web-share/README.md) or [Mac hosting](mac-host/README.md) for setup and the [Web Share backlog](../docs/plans/web-share.md) for decisions and open work.
 
 ```text
 Browser ─HTTPS→ Caddy ─→ gateway 127.0.0.1:47101 ─signed context→ Lumex host 127.0.0.1:47102
@@ -34,6 +34,7 @@ node src/main.mjs                                  # starts both loopback listen
 | `LUMEX_GATEWAY_STATE_DIR` | Absolute directory holding `password.json`, `devices.json` and `access.json`. |
 | `LUMEX_GATEWAY_PORT` / `_BACKEND_PORT` / `_MANAGEMENT_PORT` | Default 47101 / 47102 / 47103. Listeners always bind `127.0.0.1`. |
 | `LUMEX_GATEWAY_LOGIN_DIR` | Optional. Absolute path to the built `web-share` folder that holds the frontend's `login.html` template and its assets. When unset, the gateway serves a minimal built-in page at the same URLs. |
+| `LUMEX_GATEWAY_LOG_FILE` | Optional. Writes the log to this file instead of stderr, at most 10 MB plus one older file. The Mac service uses it. |
 
 Prefer the `_FILE` form for secrets. A missing or short secret, a duplicate key, a bad host, a relative state directory or a port clash stops startup.
 
@@ -177,7 +178,7 @@ This is a separate loopback listener for the desktop app. Caddy must never route
 
 ## Logging
 
-The logger receives only event names and reasons such as `login_ok`, `login_failed`, `login_throttled`, `edge_rejected`, `session_end` and `upstream_unavailable`. It never receives passwords, cookies, tokens, URLs, titles, device names or client addresses. `main.mjs` writes JSON lines to stderr.
+The logger receives only event names and reasons such as `login_ok`, `login_failed`, `login_throttled`, `edge_rejected`, `session_end` and `upstream_unavailable`. It never receives passwords, cookies, tokens, URLs, titles, device names or client addresses. `main.mjs` writes JSON lines to stderr, or to `LUMEX_GATEWAY_LOG_FILE`.
 
 ## Windows notes (unverified here; developed and tested on macOS)
 

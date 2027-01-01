@@ -1318,6 +1318,35 @@ export interface HomeShareState {
   };
 }
 
+/** Hosting the owner's own domain from this computer, where Lumex can set it up by itself (Mac). */
+export interface DomainSetupState {
+  supported: boolean;
+  installed: boolean;
+  /** This version of Lumex comes with newer service files than the installed ones. */
+  outdated: boolean;
+  /** What is happening right now, while setting up or removing. */
+  step?: string;
+  /** Lumex starts sharing when the user signs in to this computer. */
+  startsAtLogin: boolean;
+}
+
+export interface DomainSetupInput {
+  domain?: string;
+  /** Cloudflare API token with Zone DNS edit. Left out to keep the saved one. */
+  token?: string;
+  /** Viewer password. Left out to keep the current one. */
+  password?: string;
+}
+
+export interface DomainSetupResult {
+  ok: boolean;
+  /** An error, or on success something the user should still know. */
+  message?: string;
+  /** A repair that lacks the saved address or token: ask for them. */
+  needsDetails?: boolean;
+  state: DomainSetupState;
+}
+
 /** Who can reach browser streaming: only devices on the owner's Tailscale network, or anyone with the password. */
 export type BrowserAccessMode = "tailscale" | "public";
 
@@ -1466,6 +1495,11 @@ export interface LumexBridge {
   newHomeShareCode: () => Promise<HomeShareState>;
   removeHomeShareDevice: (deviceId: string) => Promise<HomeShareState>;
   getWebShareManagementState: () => Promise<WebShareManagementState>;
+  getDomainSetup: () => Promise<DomainSetupState>;
+  /** Sets up, repairs or updates the domain's services. The system asks for an administrator password. */
+  setUpDomain: (input: DomainSetupInput) => Promise<DomainSetupResult>;
+  removeDomain: () => Promise<DomainSetupResult>;
+  setDomainStartsAtLogin: (on: boolean) => Promise<DomainSetupResult>;
   setWebShareViewerEnabled: (enabled: boolean) => Promise<WebShareManagementActionResult>;
   onWebShareViewerChanged: (cb: (enabled: boolean) => void) => () => void;
   /** `message` on success is a warning: access changed, but the web address did not follow. */

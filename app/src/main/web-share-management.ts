@@ -3,14 +3,15 @@
  *
  * Security invariants:
  * - Connects only to 127.0.0.1 (IPv4 loopback) with an explicit Host header and no Origin/Cookie.
- * - Reads the management key from LUMEX_GATEWAY_MANAGEMENT_KEY_FILE or, on Windows,
- *   %ProgramData%\Lumex\web-share\shared-auth\management-key.txt.
+ * - Reads the management key from LUMEX_GATEWAY_MANAGEMENT_KEY_FILE or the domain setup's own folder
+ *   (domain-host-paths.ts).
  * - Never exposes, logs, or echoes the management key or viewer passwords.
  * - Explicitly projects gateway JSON responses before returning data to IPC/renderer.
  */
 import * as fs from "fs";
 import * as http from "http";
 import * as path from "path";
+import { domainKeyFile } from "./domain-host-paths";
 import { normalizeCustomDomain } from "./web-share-http";
 import { isLabEnabled, labDisabledError } from "./labs";
 import type {
@@ -70,17 +71,8 @@ export function resolveManagementKeyPath(
     return { ok: true, filePath: fromEnv };
   }
 
-  if (platform === "win32") {
-    const programData = (
-      (typeof env.ProgramData === "string" && env.ProgramData.trim()) ||
-      (typeof env.PROGRAMDATA === "string" && env.PROGRAMDATA.trim()) ||
-      "C:\\ProgramData"
-    );
-    return {
-      ok: true,
-      filePath: path.win32.join(programData, "Lumex", "web-share", "shared-auth", "management-key.txt"),
-    };
-  }
+  const filePath = domainKeyFile("management-key.txt", env, platform);
+  if (filePath) return { ok: true, filePath };
 
   return {
     ok: false,

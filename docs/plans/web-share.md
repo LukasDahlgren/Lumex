@@ -1,6 +1,6 @@
 # Web Share backlog
 
-Public Web Share has been live on Windows since 2026-12-20. How it works is documented where it runs: the [gateway](../../gateway/README.md) (login, sessions, allowed routes), [Windows hosting](../../deploy/windows/web-share/README.md) (Caddy, services, firewall, DNS, auto-host, shutdown) and [media safety](../reference/media-safety.md). Limits such as stream count, transcodes and bandwidth live in [`web-share-browser.ts`](../../app/src/shared/web-share-browser.ts). Checks that need a person are in [platform verification](../development/platform-verification.md).
+Public Web Share has been live on Windows since 2026-12-20, and a Mac can [host it too](mac-domain-hosting.md). How it works is documented where it runs: the [gateway](../../gateway/README.md) (login, sessions, allowed routes), [Windows hosting](../../deploy/windows/web-share/README.md) (Caddy, services, firewall, DNS, auto-host, shutdown), [Mac hosting](../../gateway/mac-host/README.md) and [media safety](../reference/media-safety.md). Limits such as stream count, transcodes and bandwidth live in [`web-share-browser.ts`](../../app/src/shared/web-share-browser.ts). Checks that need a person are in [platform verification](../development/platform-verification.md).
 
 ## Decisions to keep
 

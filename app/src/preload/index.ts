@@ -32,6 +32,10 @@ const api: LumexBridge = {
     return () => ipcRenderer.removeListener("lumex:dlna-state", handler);
   },
   getWebShareManagementState: () => ipcRenderer.invoke("lumex:getWebShareManagementState"),
+  getDomainSetup: () => ipcRenderer.invoke("lumex:getDomainSetup"),
+  setUpDomain: (input) => ipcRenderer.invoke("lumex:setUpDomain", input),
+  removeDomain: () => ipcRenderer.invoke("lumex:removeDomain"),
+  setDomainStartsAtLogin: (on: boolean) => ipcRenderer.invoke("lumex:setDomainStartsAtLogin", on),
   getHomeShare: (connecting: boolean) => ipcRenderer.invoke("lumex:getHomeShare", connecting),
   setHomeShareEnabled: (enabled: boolean) => ipcRenderer.invoke("lumex:setHomeShareEnabled", enabled),
   setHomeShareTailscale: (on: boolean) => ipcRenderer.invoke("lumex:setHomeShareTailscale", on),

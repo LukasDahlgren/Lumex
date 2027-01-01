@@ -1,6 +1,8 @@
 import * as path from "path";
 import type {
   BrowserAccessMode,
+  DomainSetupInput,
+  DomainSetupResult,
   DlnaDeviceDecision,
   DlnaSettings,
   DlnaStartOptions,
@@ -23,6 +25,7 @@ import { getHomeShare, setHomeShareListener } from "../home-share-service";
 import type { HomeShare } from "../home-share";
 import { getWebShareManagementClient, type WebShareManagementClient } from "../web-share-management";
 import { syncBrowserAccessAddress, type AddressSyncResult } from "../web-share-access";
+import { getMacDomainSetup, type MacDomainSetup } from "../mac-domain-setup";
 import { diagnosticLog } from "../diagnostic-log";
 import { getPerformanceStatus, setPerformanceSettings } from "../performance-limits";
 import { getHostCacheStatus, setHostCacheSize } from "../web-share-host-cache-service";
@@ -39,6 +42,7 @@ export interface SharingIpcDependencies {
   isLabEnabled?: (key: LabsFeatureKey) => boolean;
   homeShare?: HomeShare;
   isDomainSetUp?: () => boolean;
+  domainSetup?: MacDomainSetup;
 }
 
 export interface SharingController {
@@ -294,6 +298,21 @@ export function registerSharingIpcHandlers(
   };
 
   handleTrusted("lumex:getWebShareManagementState", async (): Promise<WebShareManagementState> => loadManagementState());
+
+  const domainSetup = () => deps.domainSetup ?? getMacDomainSetup();
+  handleTrusted("lumex:getDomainSetup", () => domainSetup().getState());
+  handleTrusted("lumex:setUpDomain", async (_event, input: unknown): Promise<DomainSetupResult> => {
+    if (!checkLab("publicGateway")) return { ok: false, message: labDisabledError("publicGateway"), state: domainSetup().getState() };
+    const { domain, token, password } = (input && typeof input === "object" ? input : {}) as DomainSetupInput;
+    const text = (value: unknown) => (typeof value === "string" ? value : undefined);
+    return domainSetup().setUp({ domain: text(domain), token: text(token), password: text(password) });
+  });
+  handleTrusted("lumex:removeDomain", async (): Promise<DomainSetupResult> => {
+    return domainSetup().remove(async () => {
+      if (isViewerEnabled()) await setBrowserShareEnabled(false);
+    });
+  });
+  handleTrusted("lumex:setDomainStartsAtLogin", (_event, on: unknown) => domainSetup().setStartsAtLogin(on === true));
 
   handleTrusted(
     "lumex:setWebShareViewerEnabled",

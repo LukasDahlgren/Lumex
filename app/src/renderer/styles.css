@@ -7504,6 +7504,7 @@ body.keyboard-nav .setup-choice:focus-visible { background: var(--surface-hover)
 }
 .sharing-block-grid + .sharing-block { border-top: 1px solid var(--divider); }
 .sharing-stats + .sharing-block { border-top: 0; }
+.sharing-block + .sharing-stats { border-top: 1px solid var(--divider); }
 .sharing-block-head {
   display: flex;
   align-items: center;
@@ -7769,6 +7770,11 @@ body.keyboard-nav .sharing-switch:focus-visible { filter: brightness(1.25); }
 .sharing-way-body p > .sharing-text-btn { margin-left: 6px; }
 .sharing-way-body p > .sharing-text-btn:first-child { margin-left: 0; }
 .sharing-way-body strong { color: var(--text); font-weight: 600; }
+.domain-setup { display: flex; flex-direction: column; gap: 8px; max-width: 360px; }
+.domain-setup[hidden] { display: none; }
+.domain-setup .web-share-password-input { flex: none; }
+.domain-setup-hint { margin-bottom: 4px; }
+.domain-setup-hint > .sharing-info { margin-left: 4px; }
 .sharing-way-error { margin: 0; padding: 0 16px 14px 66px; }
 .sharing-way-error:empty { display: none; }
 .sharing-text-btn {
