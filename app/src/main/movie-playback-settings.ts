@@ -223,6 +223,36 @@ export function resolveTrackChoice(tracks: readonly KnownTrack[], type: OverlayT
   return String(candidates[0].id);
 }
 
+/** A text track inside a remote movie. A converted quality has none, so the player gets them as external files. */
+export interface EmbeddedSubtitle {
+  title: string;
+  lang?: string;
+  forced: boolean;
+  /** Position among the movie's subtitle tracks, and among those in the same language. */
+  ordinal: number;
+  languageOrdinal: number;
+}
+
+const playerTrack = (tracks: readonly KnownTrack[], sub: EmbeddedSubtitle): KnownTrack | undefined =>
+  tracks.find((t) => t.type === "sub" && t.external && t.title?.toLowerCase() === sub.title.toLowerCase());
+
+/** Like describeTrack, for a converted quality: describes the movie's own track, so the choice also holds in the original. */
+export function describeEmbeddedSubtitle(tracks: readonly KnownTrack[], embedded: readonly EmbeddedSubtitle[], id: string): TrackChoice | undefined {
+  const sub = embedded.find((entry) => String(playerTrack(tracks, entry)?.id) === id);
+  if (!sub) return describeTrack(tracks, "sub", id);
+  return validTrackChoice({ id: sub.ordinal + 1, lang: sub.lang, forced: sub.forced, ordinal: sub.languageOrdinal });
+}
+
+/** Like resolveTrackChoice, for a converted quality. */
+export function resolveEmbeddedSubtitle(tracks: readonly KnownTrack[], embedded: readonly EmbeddedSubtitle[], choice: TrackChoice | undefined): string | undefined {
+  if (!choice || choice.off || choice.external) return resolveTrackChoice(tracks, "sub", choice);
+  const sameLang = embedded.filter((sub) => sameLanguage(sub.lang, choice.lang));
+  const sub = sameLang.find((entry) => entry.ordinal + 1 === choice.id)
+    // An image track that cannot be shown here gives way to a text track of the same kind.
+    ?? sameLang.find((entry) => entry.forced === Boolean(choice.forced));
+  return sub && playerTrack(tracks, sub)?.id.toString();
+}
+
 /**
  * A key per track, from what describes it instead of its id, which shifts when the file is replaced.
  * Tracks with the same description are told apart by their order. External tracks that are not

@@ -24,6 +24,9 @@ import {
   resolveTrackNames,
   saveMoviePlaybackSettings,
   saveTrackName,
+  describeEmbeddedSubtitle,
+  resolveEmbeddedSubtitle,
+  type EmbeddedSubtitle,
 } from "./movie-playback-settings";
 import type { HelperStatus } from "./native-mac-player";
 import { createResumeAnchor, getResumePoint, getResumeStart } from "./resume-position";
@@ -55,6 +58,8 @@ export interface RemotePlaybackOptions {
   checkQuality?: (quality: string, startSec?: number, signal?: AbortSignal) => Promise<boolean>;
   /** The viewer picked this quality in the player's menu, and it loaded. */
   onQualityPicked?: (quality: string) => void;
+  /** The movie's own text subtitles, added to the player in a converted quality. */
+  embeddedSubtitles?: readonly (EmbeddedSubtitle & { url: string })[];
   /** Live link to the host, shown in the player's info popup. */
   connection?: () => RemotePlaybackConnection;
   /** Names the host's library gives this movie's embedded tracks. */
@@ -121,6 +126,8 @@ interface Player {
     urlForQuality: (quality: string, startSec?: number) => string | null;
     audioLanguage: string;
     switching?: boolean;
+    /** Picked in the menu; remembered once it plays. */
+    picked?: string;
   };
   /** This player has shown a remote host, so every local or Drive movie after it clears that. */
   remoteConnectionShown?: boolean;
@@ -644,6 +651,11 @@ function trackPlayback(
   const sidecarByTitle = new Map(subtitles.map((sub) => [sub.title.toLowerCase(), sub.name]));
   const knownTracks = (): KnownTrack[] => tracks.map((t) => t.type === "sub" && t.external && t.title
     ? { ...t, externalName: sidecarByTitle.get(t.title.toLowerCase()) } : t);
+  // A converted quality has one audio track and no subtitles of its own, so track numbers mean something else there.
+  const embeddedSubtitles = remote?.embeddedSubtitles ?? [];
+  const isConverted = () => (player.remoteQuality?.quality ?? "original") !== "original";
+  const resolveSubtitle = (choice: MoviePlaybackSettings["subtitle"]) => isConverted()
+    ? resolveEmbeddedSubtitle(knownTracks(), embeddedSubtitles, choice) : resolveTrackChoice(knownTracks(), "sub", choice);
   const policyTracks = (type: OverlayTrack["type"]) => tracks.filter((t) => t.type === type)
     // mpv reports every flag; only a raised one says more than the title.
     .map((t) => ({ ...t, language: t.lang, forced: t.forced || undefined }));
@@ -658,7 +670,8 @@ function trackPlayback(
   const sendTrackNames = () => {
     if (!observing || shownTrackNames === null) return;
     const own = resolveTrackNames(knownTracks(), readMoviePlaybackSettings(settingsPath()).trackNames);
-    const names = [...(remote?.trackNames ?? []).filter((host) => !own.some((t) => t.type === host.type && t.id === host.id)), ...own];
+    // The host's names are for the original's track numbers. Converted subtitles already carry them as titles.
+    const names = [...(isConverted() ? [] : remote?.trackNames ?? []).filter((host) => !own.some((t) => t.type === host.type && t.id === host.id)), ...own];
     const next = JSON.stringify(names);
     if (next === shownTrackNames) return;
     shownTrackNames = next;
@@ -711,6 +724,16 @@ function trackPlayback(
     const choice = selectDefaultSubtitleTrack(subs, audioLanguage);
     return choice === "no" ? "no" : String(choice.id);
   };
+  /** Call right before this movie loads again in another quality: its tracks are not the viewer's new choices. */
+  let reloads = 0;
+  const prepareReload = () => {
+    reloads += 1;
+    settingsReady = false;
+    trackMemoryFrom = Infinity;
+    tracks = [];
+    seenTrack.audio = seenTrack.sub = undefined;
+    automaticTrack.audio = automaticTrack.sub = undefined;
+  };
   // The subtitle size and style the player shows; the viewer's changes in its menu are saved for every movie.
   let seenStyle: SubtitleAppearance | undefined;
   const setTrack = async (type: "audio" | "sub", id: string) => {
@@ -734,7 +757,7 @@ function trackPlayback(
       }
     }
   };
-  const addSidecars = async () => {
+  const addSidecars = async (subtitles: readonly { url: string; title: string; lang?: string }[], current: () => boolean) => {
     const proc = player.proc;
     // Register every Windows source first so their downloads overlap; mpv then opens them in order.
     const sources = subtitles.map((sub) => {
@@ -742,7 +765,7 @@ function trackPlayback(
     });
     for (const [index, sub] of subtitles.entries()) {
       const source = sources[index];
-      if (!observing || !source) continue;
+      if (!current() || !source) continue;
       try {
         if (proc instanceof NativePlayerSession) await proc.addSubtitle(source, sub.title, sub.lang);
         else await sendPlayerCommand(player, ["sub-add", source, "auto", sub.title, ...(sub.lang ? [sub.lang] : [])],
@@ -753,9 +776,13 @@ function trackPlayback(
     }
   };
   const restoreSettings = async () => {
+    // Loading another quality starts this over; an earlier run must not touch the new file.
+    const load = reloads;
+    const current = () => observing && load === reloads;
     shownTrackNames = "[]";
     sendTrackNames();
-    const settings = { subScale: 1, ...savedSettings };
+    // After a quality switch, what the viewer chose since the movie opened counts too.
+    const settings = { subScale: 1, ...savedSettings, ...(reloads ? readMoviePlaybackSettings(settingsPath()) : {}) };
     // Set every time, so a reused player drops the previous movie's style.
     const style: SubtitleAppearance = readSubtitleAppearance() ?? { scale: settings.subScale, yellow: false, background: false };
     seenStyle = { ...style };
@@ -771,7 +798,7 @@ function trackPlayback(
       else void setSettingsPending(player, false);
     };
     try {
-      if (!observing) return;
+      if (!current()) return;
       // Usually already applied before loadfile; this covers players that load from their argv.
       // Rendering preferences are cosmetic: a player that rejects them still restores tracks.
       if (macHelper) {
@@ -789,15 +816,15 @@ function trackPlayback(
         ]);
       } else {
         await syncVideoQuality(player).catch(() => {});
-        if (!observing) return;
+        if (!current()) return;
         await syncDebugOptions(player).catch(() => {});
-        if (!observing) return;
+        if (!current()) return;
         // The Windows player turns these into mpv's subtitle colors (see applySubtitleStyle).
         for (const [property, value] of [["user-data/lumex-sub-yellow", style.yellow], ["user-data/lumex-sub-background", style.background]] as const) {
-          if (!observing) return;
+          if (!current()) return;
           await sendPlayerCommand(player, ["set_property", property, value], { timeoutMs: FIRST_FRAME_TIMEOUT_MS }).catch(() => {});
         }
-        if (!observing) return;
+        if (!current()) return;
         await sendPlayerCommand(player, ["set_property", "sub-scale", style.scale], { timeoutMs: FIRST_FRAME_TIMEOUT_MS });
         await sendPlayerCommand(player, ["set_property", "sub-pos", subPos], { timeoutMs: FIRST_FRAME_TIMEOUT_MS }).catch(() => {});
         // The Windows player turns this into mpv's text and image subtitle peaks (80-1000 nits).
@@ -806,13 +833,13 @@ function trackPlayback(
           Math.min(1000, Math.max(80, settings.subBrightness ?? 200))], { timeoutMs: FIRST_FRAME_TIMEOUT_MS }).catch(() => {});
         await refreshTracks();
       }
-      if (!observing) return;
+      if (!current()) return;
       await waitForTracks((list) => list.length > 0, 2000);
-      if (!observing) return;
+      if (!current()) return;
       await syncWindowsDolbyVision(player).catch((error) => {
         diagnosticLog("app", `[playback] ${new Date().toISOString()} Dolby Vision base layer not selected: ${error instanceof Error ? error.message : String(error)}`);
       });
-      if (!observing) return;
+      if (!current()) return;
       // A remembered audio track that is gone leaves the language preference (alang) in charge.
       // With nothing remembered, Lumex picks: mpv would follow the default flags set by whoever made the file.
       const audio = settings.audio ? resolveTrackChoice(knownTracks(), "audio", settings.audio)
@@ -837,28 +864,30 @@ function trackPlayback(
           await (automaticSubtitle ? selectAutomatically : setTrack)("sub", early);
           restoredSid = early;
         }
-        if (!observing) return;
+        if (!current()) return;
       }
       if (!macHelper) releaseStart();
-      if (subtitles.length) {
-        await addSidecars();
+      const embedded = isConverted() ? embeddedSubtitles : [];
+      if (subtitles.length || embedded.length) {
+        await addSidecars([...subtitles, ...embedded], current);
         await refreshTracks();
         // The macOS helper adds sidecars asynchronously. Wait longer only when one of them is the remembered track.
-        await waitForTracks((list) => subtitles.every((sub) => list.some((t) => t.externalName === sub.name)),
-          settings.subtitle?.external ? SUBTITLE_ADD_TIMEOUT_MS : 3000);
+        await waitForTracks((list) => subtitles.every((sub) => list.some((t) => t.externalName === sub.name)) &&
+          embedded.every((sub) => list.some((t) => t.type === "sub" && t.title?.toLowerCase() === sub.title.toLowerCase())),
+          settings.subtitle?.external || embedded.length && settings.subtitle && !settings.subtitle.off ? SUBTITLE_ADD_TIMEOUT_MS : 3000);
       }
-      if (!observing) return;
+      if (!current()) return;
       const legacy = settings.subtitleTrack;
       // The movie may already be running while sidecars load; a subtitle picked meanwhile stays.
       const viewerChose = !macHelper && automaticSubtitle && !automaticTrack.sub &&
         seenTrack.sub !== undefined && seenTrack.sub !== (restoredSid ?? "no");
-      const sid = automaticSubtitle ? (viewerChose ? "auto" : defaultSubtitle()) : resolveTrackChoice(knownTracks(), "sub", settings.subtitle)
-        ?? (!settings.subtitle && legacy && (legacy === "no" || tracks.some((t) => t.type === "sub" && String(t.id) === legacy)) ? legacy : "auto");
+      const sid = automaticSubtitle ? (viewerChose ? "auto" : defaultSubtitle()) : resolveSubtitle(settings.subtitle)
+        ?? (!settings.subtitle && legacy && (legacy === "no" || !isConverted() && tracks.some((t) => t.type === "sub" && String(t.id) === legacy)) ? legacy : "auto");
       // Setting sid also resets a choice a reused player carried over from the previous movie.
       if (sid !== restoredSid) await (automaticSubtitle && sid !== "auto" ? selectAutomatically : setTrack)("sub", sid);
       // Validate old settings against the actual track list once before trusting their
       // numbers at startup. Never bind a sidecar to an embedded slot.
-      if (observing && relPath && version) {
+      if (current() && relPath && version && !isConverted()) {
         const patch: MoviePlaybackSettings = {};
         for (const [key, type, id] of [["audio", "audio", audio], ["subtitle", "sub", sid]] as const) {
           const choice = settings[key];
@@ -869,10 +898,11 @@ function trackPlayback(
         }
         if (patch.audio || patch.subtitle) saveMoviePlaybackSettings(relPath, patch);
       }
-      settingsReady = observing;
+      if (!current()) return;
+      settingsReady = true;
       trackMemoryFrom = Date.now() + TRACK_MEMORY_GRACE_MS;
     } catch { /* Leave saved preferences intact if restoration fails. */ } finally {
-      if (observing) releaseStart();
+      if (current()) releaseStart();
     }
   };
   // Size, color and background chosen in the player's subtitle settings apply to every movie, like
@@ -913,7 +943,9 @@ function trackPlayback(
     if (status.subPos !== undefined) patch.subPos = status.subPos;
     if (status.subBrightness !== undefined) patch.subBrightness = status.subBrightness;
     for (const [type, id] of Date.now() < trackMemoryFrom ? [] : changed) {
-      const choice = describeTrack(knownTracks(), type, id);
+      if (type === "audio" && isConverted()) continue;
+      const choice = type === "sub" && isConverted()
+        ? describeEmbeddedSubtitle(knownTracks(), embeddedSubtitles, id) : describeTrack(knownTracks(), type, id);
       if (choice && version && !choice.external && !choice.off) choice.version = version;
       if (choice) patch[type === "audio" ? "audio" : "subtitle"] = choice;
     }
@@ -1058,17 +1090,21 @@ function trackPlayback(
         const prevQuality = player.remoteQuality.quality;
         player.remoteQuality.switching = true;
         player.remoteQuality.quality = quality;
+        player.remoteQuality.picked = quality;
         tracePlayback(`remote quality switch: ${prevQuality} -> ${quality} at ${pos.toFixed(1)}s`);
         void (async () => {
           try {
             const proc = player.proc as NativePlayerSession;
             await proc.setRemoteQuality(true, quality, player.abort.signal);
+            prepareReload();
             await proc.load(nextUrl, player.playback?.title || relPath || "Movie", pos, player.abort.signal, player.remoteQuality?.audioLanguage || audioLanguage);
-            remote?.onQualityPicked?.(quality);
           } catch (error) {
+            settingsReady = observing;
+            trackMemoryFrom = Date.now() + TRACK_MEMORY_GRACE_MS;
             if (player.remoteQuality) {
               player.remoteQuality.quality = prevQuality;
               player.remoteQuality.switching = false;
+              player.remoteQuality.picked = undefined;
               if (player.proc instanceof NativePlayerSession) {
                 void player.proc.setRemoteQuality(true, prevQuality, player.abort.signal).catch(() => {});
               }
@@ -1076,6 +1112,25 @@ function trackPlayback(
             diagnosticLog("app", `[playback] ${new Date().toISOString()} remote quality switch failed: ${error instanceof Error ? error.message : String(error)}`);
           }
         })();
+      },
+      conversionFailed: (error: string, position: number) => {
+        const failed = player.remoteQuality?.quality ?? "unknown";
+        const original = player.remoteQuality?.urlForQuality("original");
+        const proc = player.proc;
+        diagnosticLog("app", `[playback] ${new Date().toISOString()} remote quality ${failed} failed at ${position.toFixed(1)}s: ${error}; ${original ? "playing the original" : "closing the player"}`);
+        if (!observing || !player.remoteQuality || !original || !(proc instanceof NativePlayerSession)) {
+          discardPlayer(player);
+          return;
+        }
+        player.remoteQuality.quality = "original";
+        player.remoteQuality.picked = undefined;
+        player.remoteQuality.switching = true;
+        prepareReload();
+        void proc.load(original, title || relPath || "Movie", position, player.abort.signal, audioLanguage).catch((loadError) => {
+          if (player.disposed) return;
+          diagnosticLog("app", `[playback] ${new Date().toISOString()} loading the original failed: ${loadError instanceof Error ? loadError.message : String(loadError)}`);
+          discardPlayer(player);
+        });
       },
       playerRestored: () => {
         try { windowHandlers.onPlayerRestored?.(); } catch { /* Window changes must not interrupt playback. */ }
@@ -1088,7 +1143,14 @@ function trackPlayback(
         player.windows?.broker.traceStats("at first playback-restart");
       },
       loaded: () => {
-        if (player.remoteQuality) player.remoteQuality.switching = false;
+        if (player.remoteQuality) {
+          const { picked } = player.remoteQuality;
+          player.remoteQuality.switching = false;
+          player.remoteQuality.picked = undefined;
+          if (picked) {
+            try { remote?.onQualityPicked?.(picked); } catch { /* A disk error must not stop playback. */ }
+          }
+        }
         tracePlayback(`mpv ${mode} file loaded in ${Math.round(performance.now() - started)}ms`);
         player.windows?.broker.traceStats("at file-loaded");
         void restoreSettings();
@@ -1542,7 +1604,10 @@ async function launchPlayerInternal(
     } else {
       // Cold starts must not wait for the helper; observation keeps retrying independently.
       void trackPlayback(player, relPath, title, start, started, "cold", notifyLoaded, networkPlayback, subtitles, savedSettings, version, onProgress, remote, audioLanguage).catch(() => {});
-      if (player.remoteQuality) player.remoteQuality.quality = source.quality;
+      if (player.remoteQuality) {
+        player.remoteQuality.quality = source.quality;
+        player.remoteQuality.switching = source.quality !== "original"; // Until the movie loads.
+      }
     }
     tracePlayback(`cold mpv launch in ${Math.round(performance.now() - started)}ms`);
     return launched(player);

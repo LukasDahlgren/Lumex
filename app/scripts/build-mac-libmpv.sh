@@ -227,6 +227,7 @@ fi
 # Playback allowlist. Containers follow the library's extensions (mkv, mp4, avi,
 # mov, m4v, webm, ts, m2ts, wmv, mpg, mpeg, flv) plus sidecar subtitles; http/tcp
 # carry the loopback stream (http://127.0.0.1) and nothing else: no TLS library.
+# hls plays a remote host's converted qualities (720p, 1080p and custom bitrates).
 # The only encoder is png, for mpv screenshots (the native smoke test uses them).
 FFMPEG_BUILD="${WORK_DIR}/build-ffmpeg"
 rm -rf "${FFMPEG_BUILD}"
@@ -259,7 +260,7 @@ echo "Configuring playback FFmpeg ${FFMPEG_VERSION} for libmpv..."
     --enable-libdav1d \
     --enable-videotoolbox \
     --enable-protocol=file,pipe,fd,http,tcp \
-    --enable-demuxer=matroska,mov,avi,asf,mpegts,mpegps,mpegvideo,flv,srt,ass,webvtt \
+    --enable-demuxer=matroska,mov,avi,asf,mpegts,mpegps,mpegvideo,flv,hls,srt,ass,webvtt \
     --enable-decoder=h264,hevc,av1,libdav1d,vp9,vp8,mpeg1video,mpeg2video,mpeg4,msmpeg4v2,msmpeg4v3,h263,flv,wmv1,wmv2,wmv3,vc1,prores,mjpeg,png,aac,aac_latm,ac3,eac3,dca,truehd,mlp,flac,opus,vorbis,mp1,mp2,mp3,mp1float,mp2float,mp3float,alac,wmav1,wmav2,wmapro,wmalossless,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_s32be,pcm_f32le,pcm_f64le,pcm_u8,pcm_bluray,pcm_dvd,subrip,srt,ass,ssa,webvtt,movtext,pgssub,dvdsub,dvbsub \
     --enable-encoder=png \
     --enable-hwaccel=h264_videotoolbox,hevc_videotoolbox,av1_videotoolbox,vp9_videotoolbox,mpeg1_videotoolbox,mpeg2_videotoolbox,mpeg4_videotoolbox,h263_videotoolbox,prores_videotoolbox \
@@ -274,6 +275,10 @@ echo "Configuring playback FFmpeg ${FFMPEG_VERSION} for libmpv..."
   make -j"${JOBS}" >/dev/null
   make install >/dev/null
 )
+
+# Without it mpv opens an HLS playlist as a list of files, and every converted quality fails.
+nm "${PREFIX}/lib/libavformat.a" 2>/dev/null | grep ' _ff_hls_demuxer$' >/dev/null \
+  || { echo "ERROR: FFmpeg was built without the hls demuxer" >&2; exit 1; }
 
 # libmpv links FFmpeg and the subtitle stack statically, so meson (which does not
 # pass --static) needs the private dependencies (frameworks, dav1d, zlib, iconv,

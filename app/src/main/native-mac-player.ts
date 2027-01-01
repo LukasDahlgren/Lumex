@@ -32,6 +32,7 @@ import {
   type NativeMacPlayerHostEventListener,
   type NativeMacPlayerHostHandle,
 } from "./native-mac-player-host";
+import { diagnosticLog } from "./diagnostic-log";
 import { tracePlayback } from "./playback-trace";
 import { playbackMemoryPlan } from "./playback-memory";
 import { sanitizeChapters, type ChapterEntry } from "./skip-markers";
@@ -42,6 +43,12 @@ import type { OverlayStats, OverlayTrack, RemotePlaybackConnection } from "../sh
 
 const MAX_RPC_BUFFER_BYTES = 256 * 1024;
 const MAX_STRING_BYTES = 512;
+/** How much of the helper's latest error output is kept for the log. */
+const MAX_HELPER_OUTPUT_CHARS = 4096;
+/** mpv can write the reason for a failure just after the event that reports it. */
+const HELPER_OUTPUT_SETTLE_MS = 500;
+/** A converted stream that ends further than this from the end of the movie has failed. */
+const CONVERSION_END_SLACK_SEC = 30;
 const MAC_PLAYER_BUNDLE_ID = "com.lukasdahlgren.lumex.player";
 let cachedDarwinUserCacheDir: string | null | undefined;
 
@@ -186,6 +193,8 @@ export interface NativeObserveCallbacks {
   upNextDismiss?: () => void;
   upNextClose?: () => void;
   selectQuality?: (quality: string) => void;
+  /** The remote host's converted stream failed at this position. The player waits for another load. */
+  conversionFailed?: (error: string, positionSec: number) => void;
   renameTrack?: (type: "audio" | "sub", id: string, name: string) => void;
   progress: (position: number, duration: number | null, ended: boolean, final: boolean) => void;
   state?: (state: {
@@ -472,6 +481,11 @@ function removeSessionTempDirs(): void {
   }
 }
 
+/** A quality the remote host converts (see urlForQuality in remote-host.ts). main.m tells them apart the same way. */
+function isConvertedStream(url: string): boolean {
+  return isLoopbackHttpUrl(url) && url.includes("/hls/master.m3u8");
+}
+
 /**
  * Out-of-process, Seatbelt-sandboxed macOS native libmpv player session.
  * Communicates strictly over a 0700 Unix domain socket using JSON-RPC 2.0.
@@ -511,6 +525,9 @@ export class NativePlayerSession extends EventEmitter {
   private surfaceContextId = 0;
   private upNextArmedForEof = false;
   private statsInFlight = false;
+  /** The latest load: whether the host converts it, and where it started. */
+  private currentLoad: { converted: boolean; start: number };
+  private helperOutput = "";
 
   // Tracked playback state for observers.
   private connected = false;
@@ -540,6 +557,7 @@ export class NativePlayerSession extends EventEmitter {
   ) {
     super();
     this.socketPath = socketPath;
+    this.currentLoad = { converted: isConvertedStream(url), start };
     this.initialLoad = { url, title, start, audioLanguage: options?.audioLanguage ?? "en", ...options?.tracks };
     this.prewarmOnly = Boolean(options?.prewarm);
     this.watchIdle = this.prewarmOnly;
@@ -676,8 +694,14 @@ export class NativePlayerSession extends EventEmitter {
       this.pid = proc.pid;
       activeSession = this;
       if (this.unrefRequested) proc.unref();
-      // Drain stderr so the helper never blocks on full pipe buffers.
-      proc.stderr?.resume();
+      // Reading stderr also keeps the helper from blocking on a full pipe.
+      proc.stderr?.setEncoding("utf8").on("data", (chunk: string) => {
+        this.helperOutput = (this.helperOutput + chunk).slice(-MAX_HELPER_OUTPUT_CHARS);
+      });
+      // After "exit", once the last output is read.
+      proc.once("close", (code, signal) => {
+        if (!this.killed && (code || signal)) this.logHelperOutput();
+      });
 
       proc.once("spawn", () => {
         this.pid = proc.pid;
@@ -797,6 +821,16 @@ export class NativePlayerSession extends EventEmitter {
         this.notifyObserverState();
       } else if (msg.type === "end-file") {
         if (this.awaitingStartFile) return;
+        if (msg.reason === "error" && this.currentLoad.converted) {
+          this.failConversion(msg.error ?? "unknown error");
+          return;
+        }
+        // FFmpeg skips segments the host does not deliver, so a lost stream looks like the end of the movie.
+        if (msg.reason === "eof" && this.currentLoad.converted && this.position !== null && this.duration !== null &&
+            this.duration - this.position > CONVERSION_END_SLACK_SEC) {
+          this.failConversion("the stream ended early");
+          return;
+        }
         this.ended = true;
         this.eof = msg.reason === "eof";
         this.saveObserverProgress(true, this.eof, true);
@@ -838,6 +872,21 @@ export class NativePlayerSession extends EventEmitter {
       this.emit("status", s);
       this.notifyObserverState();
     }
+  }
+
+  /** The helper stays open after this so the original can load in the same window. */
+  private failConversion(error: string): void {
+    const position = this.position ?? this.currentLoad.start;
+    this.awaitingStartFile = true; // Ignore the failed stream's last events.
+    setTimeout(() => this.logHelperOutput(), HELPER_OUTPUT_SETTLE_MS).unref();
+    if (this.observer?.conversionFailed) this.observer.conversionFailed(error, position);
+    else this.kill();
+  }
+
+  private logHelperOutput(): void {
+    const output = this.helperOutput.trim();
+    this.helperOutput = "";
+    if (output) diagnosticLog("app", `[playback] ${new Date().toISOString()} player output:\n${output}`);
   }
 
   private openHostWindow(title: string, audioLanguage: string): void {
@@ -1099,6 +1148,7 @@ export class NativePlayerSession extends EventEmitter {
     this.setWatchIdle(false);
     this.upNextArmedForEof = false;
     this.awaitingStartFile = true;
+    this.currentLoad = { converted: isConvertedStream(url), start };
     this.loaded = false;
     this.ended = false;
     this.eof = false;

@@ -15,6 +15,7 @@ const {
   parseRemoteMovieId,
   remoteMoviePath,
 } = require("../dist/main/remote-host");
+const { CLUSTER_BYTES, pagedSubtitleFile } = require("../dist/main/paged-subtitles");
 
 function createMemorySecretStore() {
   const key = crypto.randomBytes(32);
@@ -144,6 +145,7 @@ async function startMockGateway({ password = "super-secret-password-123", mediaB
   ];
 
   const events = {
+    subtitleReads: [],
     playbackPosts: [],
     favoritePosts: [],
     prefetchPosts: [],
@@ -315,6 +317,9 @@ async function startMockGateway({ password = "super-secret-password-123", mediaB
         audioTracks: [{ id: "a0", label: "English · 5.1", codec: "E-AC-3", channels: 6, delivered: "copy", default: true }],
         subtitleTracks: [
           { id: "s0", label: "English", language: "en", available: true },
+          { id: "s1", label: "English · SDH", language: "en", available: true, pageSeconds: 30 },
+          { id: "s2", label: "English · PGS", language: "en", available: true, pgsOverlay: true },
+          { id: "s3", label: "Swedish", language: "sv", available: false },
           { id: "sc0", label: "Swedish (External)", language: "sv", available: true },
         ],
         playback: { mode: "compatible", container: "MKV", videoCodec: "HEVC Main 10", width: 3840, height: 2160, hdr: "HDR10", bitrateKbps: 25000 },
@@ -418,6 +423,16 @@ async function startMockGateway({ password = "super-secret-password-123", mediaB
 
     const subMatch = /^\/s\/([^/]+)\/subs\/([^/]+)\/([^/]+)\.vtt$/.exec(urlPath);
     if (method === "GET" && subMatch && subMatch[1] === activeStreamToken) {
+      if (subMatch[3] !== "sc0") {
+        // s1 comes in 30-second pages; s0 is whole, like a movie on the host's own disk.
+        const query = new URL(req.url, "http://host").search;
+        events.subtitleReads.push(`${subMatch[3]}${query}`);
+        const page = Number(/^\?page=(\d+)$/.exec(query)?.[1] ?? 2);
+        const time = (sec) => `00:${String(Math.floor(sec / 60)).padStart(2, "0")}:${String(sec % 60).padStart(2, "0")}.000`;
+        res.writeHead(200, { "Content-Type": "text/vtt; charset=utf-8" });
+        res.end(`WEBVTT\n\n${time(page * 30 + 4)} --> ${time(page * 30 + 6)}\n${subMatch[3]} line on page ${page}\n`);
+        return;
+      }
       res.writeHead(200, { "Content-Type": "text/vtt; charset=utf-8", "Content-Length": sampleVtt.length });
       res.end(sampleVtt);
       return;
@@ -599,6 +614,27 @@ test("RemoteHostManager end-to-end: login, Drive+local movies, loopback streamin
     const subRes = await httpGet(subtitles[0].url);
     assert.equal(subRes.status, 200);
     assert.deepEqual(subRes.body, gw.sampleVtt);
+
+    // Embedded text subtitles, for converted qualities.
+    const { embeddedSubtitles } = streamRes.streams;
+    assert.deepEqual(embeddedSubtitles.map(({ url: _url, ...sub }) => sub),
+      [{ title: "English", lang: "en", forced: false, ordinal: 0, languageOrdinal: 0 },
+        { title: "English · SDH", lang: "en", forced: false, ordinal: 1, languageOrdinal: 1 }]);
+    assert.ok(embeddedSubtitles.every((sub) => manager.isPermittedStreamUrl(sub.url, "subtitle")));
+    const embeddedRes = await httpGet(embeddedSubtitles[0].url, { Range: "bytes=0-99" });
+    assert.equal(embeddedRes.status, 206);
+    assert.equal(embeddedRes.body.readUInt32BE(0), 0x1a45dfa3, "a Matroska file");
+    assert.deepEqual(gw.events.subtitleReads, [], "opening a track reads nothing from the host");
+    const readPage = async (sub, page) => {
+      const firstPage = pagedSubtitleFile({ durationSec: 9300, pageSec: 30, language: "en" }).firstPage;
+      const from = firstPage + page * CLUSTER_BYTES;
+      return (await httpGet(sub.url, { Range: `bytes=${from}-${from + 999}` })).body;
+    };
+    assert.ok((await readPage(embeddedSubtitles[0], 2)).includes("s0 line on page 2"));
+    assert.ok(!(await readPage(embeddedSubtitles[0], 1)).includes("line on page"));
+    assert.deepEqual(gw.events.subtitleReads, ["s0"], "a whole track is read once");
+    assert.ok((await readPage(embeddedSubtitles[1], 7)).includes("s1 line on page 7"));
+    assert.deepEqual(gw.events.subtitleReads, ["s0", "s1?page=7"]);
 
     onProgress(500, 9300, false, true, false);
     release();

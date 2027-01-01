@@ -533,14 +533,30 @@ test("macOS: a remote movie starts in the saved quality, or in original when the
   sessions.at(-1).observer.selectQuality("original");
   await until(() => calls.some(([what]) => what === "load"));
   assert.deepEqual(take(), [["menu", "original"], ["load", "original", 60]]);
-  assert.deepEqual(picked, ["original"], "only a pick in the menu is remembered");
+  assert.deepEqual(picked, [], "a pick is not remembered before it plays");
   sessions.at(-1).observer.loaded();
+  assert.deepEqual(picked, ["original"], "only a pick in the menu is remembered");
   failLoads = 1;
   sessions.at(-1).observer.selectQuality("1080p");
   await until(() => calls.filter(([what]) => what === "menu").length === 3);
   take();
   assert.deepEqual(picked, ["original"], "a switch that failed is not");
   failLoads = 0;
+
+  // A converted stream that fails gives way to the original, in the same player and at the same place.
+  sessions.at(-1).observer.selectQuality("720p");
+  await until(() => calls.some(([what]) => what === "load"));
+  take();
+  const playing = sessions.length;
+  sessions.at(-1).observer.conversionFailed("unrecognized file format", 90);
+  await until(() => calls.some(([what]) => what === "load"));
+  assert.deepEqual(take(), [["load", "original", 90]]);
+  sessions.at(-1).observer.state({ positionSec: 90, durationSec: null, paused: false, connected: true, loaded: false, ended: true });
+  assert.deepEqual(take(), [], "the streams stay open for the original");
+  sessions.at(-1).observer.loaded();
+  assert.deepEqual(take(), [["menu", "original"]]);
+  assert.deepEqual(picked, ["original"], "a quality that never played is not remembered");
+  assert.equal(sessions.length, playing);
 
   // The host still counts the previous movie's conversion until its streams are released.
   assert.ok((await open(remote(false))).ok);
@@ -565,6 +581,126 @@ test("macOS: a remote movie starts in the saved quality, or in original when the
   const closed = await open({ ...remote(true), checkQuality: async () => { sessions.at(-1).kill(); return false; } });
   assert.deepEqual([closed.ok, closed.cancelled], [false, true]);
   assert.equal(sessions.length, spawned);
+});
+
+test("macOS: a converted quality gets the movie's own text subtitles, and switching keeps the chosen one", {
+  skip: process.platform === "win32",
+}, async t => {
+  const original = [
+    { id: 1, type: "audio", lang: "en", codec: "eac3" },
+    { id: 2, type: "audio", lang: "sv", codec: "aac" },
+    { id: 1, type: "sub", lang: "en", codec: "subrip" },
+    { id: 2, type: "sub", lang: "sv", codec: "subrip" },
+  ];
+  const settings = { audio: { id: 2, lang: "sv", codec: "aac" } };
+  let session;
+  let ready = 0;
+  class Session extends require("node:events").EventEmitter {
+    exitCode = null;
+    signalCode = null;
+    pid = 780;
+    tracks = original;
+    added = [];
+    sid = "no";
+    constructor() { super(); session = this; queueMicrotask(() => this.emit("spawn")); }
+    unref() {}
+    observe(observer) { this.observer = observer; observer.ready(); return () => {}; }
+    async load(url, _title, _start, _signal, _language, tracks) {
+      this.initial = tracks;
+      this.added = [];
+      this.sid = "no";
+      this.tracks = url.endsWith("original") ? original : [{ id: 1, type: "audio", codec: "aac", selected: true }];
+      this.loads = (this.loads ?? 0) + 1;
+    }
+    async getStatus() { return { tracks: this.tracks }; }
+    async addSubtitle(url, title, lang) {
+      this.added.push(url);
+      this.tracks = [...this.tracks, { id: this.tracks.filter((track) => track.type === "sub").length + 1, type: "sub", external: true, title, lang, codec: "subrip" }];
+    }
+    async setSubtitleTrack(id) { this.sid = String(id); }
+    async setAudioTrack(id) { this.aid = id; }
+    async startupSettingsReady() { ready++; }
+    async focus() {} async setVideoQuality() {} async setSkipPrompt() {} async setUpNext() {} async setRemoteQuality() {}
+    async setSubtitleAppearance() {} async setSubScale() {} async setSubPos() {} async setSubBrightness() {} async stop() {}
+    kill() { this.exitCode = 0; this.emit("exit", 0, null); }
+  }
+  const { player } = fixture(t, { settings, native: {
+    usesNativeMacPlayer: () => true, nativeMacPlayerPath: () => process.execPath, NativePlayerSession: Session,
+  } });
+  const base = "http://127.0.0.1:41234/stream/";
+  const report = (sid) => session.observer.settings({ tracks: session.tracks, audioTrack: "1", subtitleTrack: sid });
+  const loaded = async () => {
+    const before = ready;
+    session.observer.loaded();
+    await until(() => ready > before);
+    report(session.sid);
+  };
+  const pick = async (quality) => {
+    const before = session.loads ?? 0;
+    session.observer.selectQuality(quality);
+    await until(() => (session.loads ?? 0) > before);
+    await loaded();
+  };
+  const open = (startQuality) => player.launchPlayer(`${base}original`, "remote/a", "A", undefined, 60, "en",
+    [{ url: `${base}danish.srt`, title: "Danish", name: "A.da.srt", lang: "da" }], Promise.resolve(), () => {}, undefined, noProgress, {
+      startQuality,
+      urlForQuality: (quality) => `${base}${quality}`,
+      checkQuality: async () => true,
+      embeddedSubtitles: [
+        { url: `${base}s0.mks`, title: "English", lang: "en", forced: false, ordinal: 0, languageOrdinal: 0 },
+        { url: `${base}s1.mks`, title: "Swedish", lang: "sv", forced: false, ordinal: 1, languageOrdinal: 0 },
+      ],
+    });
+  assert.ok((await open("original")).ok);
+  await loaded();
+  assert.deepEqual(session.added, [`${base}danish.srt`], "the original has its own subtitles");
+  // Changes count as the viewer's once the player has settled.
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 1600));
+  await settled();
+  report("2");
+  assert.equal(settings.subtitle.lang, "sv");
+
+  await pick("720p");
+  assert.deepEqual(session.added, [`${base}danish.srt`, `${base}s0.mks`, `${base}s1.mks`]);
+  assert.equal(session.sid, "3", "Swedish stays on");
+  assert.equal(settings.subtitle.id, 2, "its number in the converted quality is not saved");
+  await settled();
+  report("2");
+  assert.deepEqual([settings.subtitle.id, settings.subtitle.lang], [1, "en"]);
+  assert.equal(settings.audio.id, 2, "the one converted audio track is not a choice");
+
+  await pick("original");
+  assert.equal(session.sid, "1", "English picked in 720p stays on");
+  await settled();
+  report("no");
+  await pick("720p");
+  assert.equal(session.sid, "no", "off stays off");
+
+  // Opening in the remembered quality, with choices made in the original.
+  settings.subtitle = { id: 2, lang: "sv", codec: "subrip", ordinal: 0 };
+  session.aid = undefined;
+  assert.ok((await open("720p")).ok);
+  assert.deepEqual([session.initial?.aid, session.initial?.sid], [undefined, undefined], "the original's track numbers are not used");
+  await loaded();
+  assert.equal(session.sid, "3");
+  assert.equal(session.aid, undefined, "the one audio track stays on");
+
+  // Picking another quality while the subtitles are still being added starts over for the new one.
+  const add = session.addSubtitle;
+  let release;
+  session.addSubtitle = function (...args) { return new Promise((resolve) => { release = resolve; }).then(() => add.apply(this, args)); };
+  session.observer.selectQuality("480p");
+  await until(() => session.tracks.length === 1);
+  session.observer.loaded();
+  await until(() => release);
+  session.addSubtitle = add;
+  await pick("original");
+  const { sid } = session;
+  release();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(session.added.filter((url) => url.endsWith(".mks")).length, 0);
+  assert.equal(session.sid, sid);
+  assert.equal(sid, "2", "Swedish in the original");
 });
 
 test("Windows: a remote movie always starts in original", async t => {

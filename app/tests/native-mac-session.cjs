@@ -2,6 +2,7 @@ const { test } = require('node:test');
 const { parseMacSandboxSpawn } = require("./helpers/mac-sandbox-spawn.cjs");
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
+const { PassThrough } = require('node:stream');
 const path = require('node:path');
 const fs = require('node:fs');
 const net = require('node:net');
@@ -122,7 +123,7 @@ test('native helper spawns out-of-process with sandbox, sanitized env, CAContext
           proc.pid = process.pid + 9999;
           proc.exitCode = null;
           proc.signalCode = null;
-          proc.stderr = { resume() {} };
+          proc.stderr = new PassThrough();
           proc.unref = () => {};
           proc.kill = (sig) => {
             proc.exitCode = 0;
@@ -253,6 +254,40 @@ test('helper trace lines are bounded strings and never end playback', () => {
   session.ended = false;
   session.dispatchValidatedMessage(message);
   assert.equal(session.ended, false);
+});
+
+test('only a converted stream that fails asks for another load, and its reason is logged', async () => {
+  const logged = [];
+  const { NativePlayerSession, validateHelperMessage } = loadModule({
+    mocks: { './diagnostic-log': { diagnosticLog: (_name, text) => logged.push(text) } },
+  });
+  const end = (error) => validateHelperMessage(JSON.stringify({ jsonrpc: '2.0', method: 'event',
+    params: { type: 'end-file', ...(error ? { reason: 'error', error } : { reason: 'eof' }) } }));
+  const run = (converted, message, position = null, duration = null) => {
+    const session = Object.create(NativePlayerSession.prototype);
+    EventEmitter.call(session);
+    const seen = [];
+    Object.assign(session, {
+      currentLoad: { converted, start: 60 }, position, duration, awaitingStartFile: false, helperOutput: 'Failed to recognize file format.\n',
+      observer: {
+        loaded() {}, progress() {}, state: (s) => { if (s.ended) seen.push('ended'); },
+        conversionFailed: (...args) => seen.push(args),
+      },
+    });
+    session.dispatchValidatedMessage(message);
+    session.dispatchValidatedMessage(end());
+    return seen;
+  };
+  assert.deepEqual(run(true, end('unrecognized file format')), [['unrecognized file format', 60]], 'later events of the failed stream are ignored');
+  assert.deepEqual(run(true, end('loading failed'), 90), [['loading failed', 90]]);
+  assert.ok(!run(false, end('loading failed')).some(Array.isArray));
+  assert.ok(!run(true, end()).some(Array.isArray), 'the end of the movie is not a failure');
+  assert.ok(!run(true, end(), 5990, 6000).some(Array.isArray));
+  assert.deepEqual(run(true, end(), 2400, 6000), [['the stream ended early', 2400]], 'a lost stream is not the end of the movie');
+  assert.ok(!run(false, end(), 2400, 6000).some(Array.isArray));
+  await new Promise((resolve) => setTimeout(resolve, 700));
+  assert.equal(logged.length, 3);
+  assert.match(logged[0], /player output:\nFailed to recognize file format\.$/);
 });
 
 test('in-process host events (skip, mark, Up Next, rename) are parsed and reach the observer', () => {
@@ -389,7 +424,7 @@ test('prewarmed native player stays headless and pauses watchdog polling until p
           proc.pid = process.pid + 8888;
           proc.exitCode = null;
           proc.signalCode = null;
-          proc.stderr = { resume() {} };
+          proc.stderr = new PassThrough();
           proc.unref = () => {};
           proc.kill = (sig) => {
             proc.exitCode = 0;

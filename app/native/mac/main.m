@@ -73,6 +73,8 @@ static const uint64_t FrameNumberReply = 60;
 static const uint64_t SnapshotCommand = 61;
 static const uint64_t VideoParamsReply = 62;
 static const uint64_t StatsReply = 63;
+static const uint64_t LoadCommand = 64;
+static const uint64_t AddSubtitleCommand = 65;
 
 // "en" or "sv" for the two languages kept ready, from mpv's track language ("eng", "sv-SE", ...).
 static NSString *SubtitleLanguage(NSString *lang) {
@@ -149,6 +151,15 @@ static void disableScriptOption(mpv_handle *mpv, const char *option, const char 
 
 @interface Prototype : NSObject <NSApplicationDelegate>
 @property BOOL hosted;
+// The movie is a quality the remote host converts. If it fails, Lumex loads the original instead.
+@property BOOL converted;
+// That happened, and the next load has not been sent yet.
+@property BOOL conversionFailed;
+// Loads mpv has not run yet: until then its events belong to the previous movie.
+@property NSUInteger pendingLoads;
+// Subtitles that came with a converted movie: [url, title, lang], added one at a time so they stay in order.
+@property NSMutableArray<NSArray<NSString *> *> *subtitleQueue;
+@property BOOL addingSubtitle;
 @property NSString *ipcSocketPath;
 @property NSString *resourcesPath;
 @property int rpcFd;
@@ -499,6 +510,19 @@ static void mpvWakeup(void *ctx);
     return self.seekUncached || age > 0.2;
 }
 
+- (int)addSubtitle:(NSArray<NSString *> *)subtitle reply:(uint64_t)reply {
+    const char *args[] = { "sub-add", subtitle[0].UTF8String, "auto", subtitle[1].UTF8String, subtitle[2].length ? subtitle[2].UTF8String : NULL, NULL };
+    return mpv_command_async(self.mpv, reply, args);
+}
+
+- (void)addNextSubtitle {
+    while (!self.addingSubtitle && self.subtitleQueue.count) {
+        NSArray<NSString *> *next = self.subtitleQueue.firstObject;
+        [self.subtitleQueue removeObjectAtIndex:0];
+        self.addingSubtitle = [self addSubtitle:next reply:AddSubtitleCommand] >= 0;
+    }
+}
+
 - (void)refreshTrackBuffer {
     if (!self.mpv || self.stopping || !self.hasPosition || !isfinite(self.position) || self.position < 0) return;
     [self rearmStartupHold];
@@ -811,7 +835,7 @@ static void mpvWakeup(void *ctx);
             const mpv_node *v = &item->u.list->values[j];
             if (!k) continue;
             if ((!strcmp(k, "hearing-impaired") || !strcmp(k, "visual-impaired") || !strcmp(k, "commentary") || !strcmp(k, "external")) && v->format == MPV_FORMAT_FLAG)
-                details[[NSString stringWithUTF8String:k]] = @(v->u.flag != 0);
+                details[[NSString stringWithUTF8String:k]] = v->u.flag ? @YES : @NO; // A boxed comparison would reach Lumex as a number.
             if (!strcmp(k, "codec-profile") && v->format == MPV_FORMAT_STRING && v->u.string)
                 details[@"codec-profile"] = [NSString stringWithUTF8String:v->u.string];
             if (!strcmp(k, "type") && v->format == MPV_FORMAT_STRING && v->u.string)
@@ -1199,11 +1223,15 @@ static void mpvWakeup(void *ctx);
         int flag = 1;
         mpv_set_property_async(self.mpv, 0, "pause", MPV_FORMAT_FLAG, &flag);
         const char *loadArgs[] = { "loadfile", url.UTF8String, "replace", NULL };
-        int loadRes = mpv_command_async(self.mpv, 0, loadArgs);
+        int loadRes = mpv_command_async(self.mpv, LoadCommand, loadArgs);
         if (loadRes < 0) {
             [self sendRpcError:requestId code:-32000 message:[NSString stringWithUTF8String:mpv_error_string(loadRes)]];
             return;
         }
+        self.pendingLoads++;
+        [self.subtitleQueue removeAllObjects];
+        self.converted = isLoopbackHls;
+        self.conversionFailed = NO;
         if (self.surfaceExported) {
             [self applySurfaceGeometry];
             [self emitSurfaceReady];
@@ -1399,8 +1427,13 @@ static void mpvWakeup(void *ctx);
         }
         if (title.length > 160) title = [title substringToIndex:160];
         if (lang && [lang rangeOfString:@"^[a-z]{2,3}$" options:NSRegularExpressionSearch].location == NSNotFound) lang = nil;
-        const char *args[] = { "sub-add", url.UTF8String, "auto", title.UTF8String, lang ? lang.UTF8String : NULL, NULL };
-        int res = mpv_command_async(self.mpv, 0, args);
+        NSArray<NSString *> *subtitle = @[url, title, lang ?: @""];
+        int res = 0;
+        if ([url hasSuffix:@".mks"]) {
+            if (!self.subtitleQueue) self.subtitleQueue = [NSMutableArray array];
+            if (self.subtitleQueue.count < 128) [self.subtitleQueue addObject:subtitle];
+            [self addNextSubtitle];
+        } else res = [self addSubtitle:subtitle reply:0];
         if (res < 0) [self sendRpcError:requestId code:-32000 message:[NSString stringWithUTF8String:mpv_error_string(res)]];
         else [self sendRpcResult:requestId result:@{ @"ok": @YES }];
         return;
@@ -1972,6 +2005,17 @@ static void mpvWakeup(void *ctx);
             [self receiveStat:event];
             continue;
         }
+        if (event->event_id == MPV_EVENT_COMMAND_REPLY && event->reply_userdata == LoadCommand) {
+            if (self.pendingLoads > 0) self.pendingLoads--;
+            continue;
+        }
+        if (event->event_id == MPV_EVENT_COMMAND_REPLY && event->reply_userdata == AddSubtitleCommand) {
+            self.addingSubtitle = NO;
+            [self addNextSubtitle];
+            continue;
+        }
+        BOOL staleFile = self.pendingLoads > 0 || self.conversionFailed;
+        if (event->event_id == MPV_EVENT_START_FILE && staleFile) continue;
         if (event->event_id == MPV_EVENT_START_FILE || event->event_id == MPV_EVENT_END_FILE) {
             self.lastStats = nil;
             self.collectingStats = nil;
@@ -2223,6 +2267,7 @@ static void mpvWakeup(void *ctx);
                 self.metalLayer = nil;
                 self.mpvWindow = nil;
             }
+            if (staleFile) continue;
             if (self.hosted) {
                 NSString *reason = @"unknown";
                 switch (end->reason) {
@@ -2241,6 +2286,12 @@ static void mpvWakeup(void *ctx);
             }
             if (end->error < 0) {
                 fprintf(stderr, "Playback failed: %s\n", mpv_error_string(end->error));
+                if (self.converted) {
+                    self.conversionFailed = YES;
+                    const char *stopArgs[] = { "stop", NULL };
+                    mpv_command_async(self.mpv, 0, stopArgs);
+                    continue;
+                }
                 exitStatus = 1;
                 [self finish];
                 return;

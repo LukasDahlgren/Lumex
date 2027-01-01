@@ -27,6 +27,8 @@ import { encodeRemotePath, getDataDir } from "./config";
 import { writeJsonAtomicOrThrow } from "./json-file";
 import { isLabEnabled, labDisabledError } from "./labs";
 import { defaultSecretStore, type SecretStore } from "./secret-store";
+import { sameLanguage } from "./movie-playback-settings";
+import { PagedSubtitleTrack, parseHostVtt, type SubtitleCue } from "./paged-subtitles";
 import { parseQuality } from "./web-share-hls-playlist";
 import { MOVIE_ID_RE } from "./web-share-sanitize";
 import type { BrowserLibrary, BrowserMovie, BrowserMovieInfo } from "../shared/web-share-browser";
@@ -63,6 +65,12 @@ const STREAM_HEADER_TIMEOUT_MS = 25_000;
 /** What the player may see of the host's answer to a media request. */
 const MEDIA_HEADERS = ["content-type", "content-length", "content-range", "accept-ranges", "etag", "last-modified"] as const;
 const HLS_HEADER_TIMEOUT_MS = 60_000;
+/** The host's page length for embedded subtitles (SUBTITLE_PAGE_SEC in web-share-hls.ts). */
+const SUBTITLE_PAGE_SEC = 30;
+const SUBTITLE_PAGE_TIMEOUT_MS = 20_000;
+/** A host reads a whole track from its own disk with FFmpeg when the movie has no subtitle index. */
+const SUBTITLE_TRACK_TIMEOUT_MS = 120_000;
+const UNKNOWN_DURATION_SEC = 6 * 3600;
 const QUALITY_CHECK_MS = 15_000; // the gateway gives up on the host after the same time
 const LEASE_HEAD_CACHE_BYTES = 1024 * 1024; // 1 MiB in-memory head buffer per active lease
 const LEASE_TAIL_CACHE_BYTES = 512 * 1024;  // 512 KiB in-memory tail buffer for MKV Cues / MP4 moov
@@ -142,10 +150,23 @@ export interface RemotePlayerSubtitle {
   lang?: string;
 }
 
+/** A text track inside the movie, for a converted quality, which carries no subtitles. */
+export interface RemoteEmbeddedSubtitle {
+  url: string;
+  /** Unique among the movie's subtitles; identifies the track in mpv's track list. */
+  title: string;
+  lang?: string;
+  forced: boolean;
+  /** Position among the movie's subtitle tracks, and among those in the same language. */
+  ordinal: number;
+  languageOrdinal: number;
+}
+
 export interface RemotePlayerStreams {
   url: string;
   filename: string;
   subtitles: RemotePlayerSubtitle[];
+  embeddedSubtitles: RemoteEmbeddedSubtitle[];
   /** True when the remote host can transcode this movie over HLS (enables in-player quality menu). */
   canSelectQuality?: boolean;
   /** Resolve the loopback stream URL for a quality ("original" -> direct file; others -> proxied HLS). */
@@ -170,6 +191,8 @@ interface LoopbackStreamEntry {
   movieId: string;
   encodedName: string;
   trackId?: string;
+  /** Serves an embedded track page by page instead of passing on the host's file. */
+  paged?: PagedSubtitleTrack;
   session: ActivePlaybackLease;
   responses: Set<http.ServerResponse>;
 }
@@ -2032,7 +2055,7 @@ export class RemoteHostManager {
       }
     };
 
-    // Embedded MKV/MP4 subtitles play directly from the original stream; only register external sidecar subs (id "scN").
+    // The original stream has the movie's embedded subtitles, so only its sidecars (id "scN") are added to it.
     const subtitles: RemotePlayerSubtitle[] = [];
     for (const sub of info?.subtitleTracks || []) {
       if (!sub || !sub.available || !/^sc\d+$/.test(sub.id)) continue;
@@ -2045,6 +2068,8 @@ export class RemoteHostManager {
         ...(sub.language ? { lang: sub.language } : {}),
       });
     }
+
+    const embeddedSubtitles = canSelectQuality ? this.embeddedSubtitles(lease, info ?? null, subtitles.map((sub) => sub.title)) : [];
 
     const sendLeaseUpdate = (stop: boolean, includeProgress: boolean) => {
       const payload: Record<string, unknown> = { token: lease.remoteToken, stop };
@@ -2104,6 +2129,7 @@ export class RemoteHostManager {
         url: movieUrl,
         filename,
         subtitles,
+        embeddedSubtitles,
         canSelectQuality,
         urlForQuality,
         startQuality,
@@ -2115,11 +2141,73 @@ export class RemoteHostManager {
     };
   }
 
+  /** The movie's text tracks that the host can send on their own. Nothing is read until the player selects one. */
+  private embeddedSubtitles(lease: ActivePlaybackLease, info: BrowserMovieInfo | null, takenTitles: readonly string[]): RemoteEmbeddedSubtitle[] {
+    const titles = new Set(takenTitles.map((title) => title.toLowerCase()));
+    const embedded = (info?.subtitleTracks ?? []).filter((sub) => sub && /^s\d{1,3}$/.test(sub.id));
+    return embedded.flatMap((sub): RemoteEmbeddedSubtitle[] => {
+      if (!sub.available || sub.pgsOverlay) return [];
+      const label = (sub.label || sub.language || sub.id).slice(0, 120); // The player cuts titles at 160 characters.
+      let title = label;
+      for (let n = 2; titles.has(title.toLowerCase()); n += 1) title = `${label} (${n})`;
+      titles.add(title.toLowerCase());
+      const track = new PagedSubtitleTrack({
+        durationSec: lease.lastDurationSec && lease.lastDurationSec > 0 ? lease.lastDurationSec : UNKNOWN_DURATION_SEC,
+        pageSec: SUBTITLE_PAGE_SEC,
+        ...(sub.language ? { language: sub.language } : {}),
+        forced: Boolean(sub.forced),
+      }, this.subtitlePages(lease, sub.id, sub.pageSeconds === SUBTITLE_PAGE_SEC));
+      return [{
+        url: this.registerLoopbackTarget(lease, "subtitle", `${sub.id}.mks`, sub.id, track),
+        title,
+        ...(sub.language ? { lang: sub.language } : {}),
+        forced: Boolean(sub.forced),
+        ordinal: Number(sub.id.slice(1)),
+        languageOrdinal: embedded.filter((other) => sameLanguage(other.language, sub.language)).indexOf(sub),
+      }];
+    });
+  }
+
+  /** Reads one page from the host, or the whole track once when the host does not page it (a movie on its own disk). */
+  private subtitlePages(lease: ActivePlaybackLease, trackId: string, paged: boolean): (page: number) => Promise<SubtitleCue[]> {
+    const read = async (query: string, timeoutMs: number): Promise<SubtitleCue[]> => {
+      if (lease.released) throw new Error("Playback ended");
+      const up = await this.requestSubtitle(lease, `${trackId}.vtt${query}`, timeoutMs);
+      if (up?.status !== 200) throw new Error("The host did not send the subtitles");
+      return parseHostVtt(up.body.toString("utf8"));
+    };
+    if (paged) return (page) => read(`?page=${page}`, SUBTITLE_PAGE_TIMEOUT_MS);
+    let whole: Promise<SubtitleCue[]> | undefined;
+    return () => {
+      if (!whole) {
+        whole = read("", SUBTITLE_TRACK_TIMEOUT_MS);
+        whole.catch(() => { whole = undefined; });
+      }
+      return whole;
+    };
+  }
+
+  /** `file` is the track and format, such as "s2.vtt?page=4". Renews an expired sign-in or stream once. */
+  private async requestSubtitle(lease: ActivePlaybackLease, file: string, timeoutMs?: number, allowRetry = true): Promise<UpstreamResponse> {
+    const sent = this.sentCookies();
+    const up = await this.requestBuffered("GET", `/s/${lease.remoteToken}/subs/${lease.movieId}/${file}`, {
+      cookies: sent, maxBytes: 4 * 1024 * 1024, bulk: true,
+      // A slow or unreadable track says nothing about the host.
+      ...(timeoutMs !== undefined ? { timeoutMs, untracked: true } : {}),
+    });
+    if ((up.status === 401 || up.status === 403) && allowRetry) {
+      if (up.status === 401) await this.ensureSession(sent.session);
+      if (await this.renewRemoteStreamToken(lease)) return this.requestSubtitle(lease, file, timeoutMs, false);
+    }
+    return up;
+  }
+
   private registerLoopbackTarget(
     session: ActivePlaybackLease,
     kind: "movie" | "subtitle",
     filename: string,
     trackId?: string,
+    paged?: PagedSubtitleTrack,
   ): string {
     const token = crypto.randomBytes(18).toString("base64url");
     const encodedName = encodeRemotePath(filename);
@@ -2129,6 +2217,7 @@ export class RemoteHostManager {
       movieId: session.movieId,
       encodedName,
       ...(trackId ? { trackId } : {}),
+      ...(paged ? { paged } : {}),
       session,
       responses: new Set(),
     });
@@ -2324,6 +2413,12 @@ export class RemoteHostManager {
       res.writeHead(404, { "Content-Type": "text/plain" }).end("Not Found");
       return;
     }
+    if (entry.paged) {
+      entry.responses.add(res);
+      res.once("close", () => entry.responses.delete(res));
+      await entry.paged.serve(req, res);
+      return;
+    }
     if (entry.kind === "subtitle") {
       await this.proxySubtitle(entry, method === "HEAD", res);
       return;
@@ -2383,18 +2478,7 @@ export class RemoteHostManager {
       res.end(headOnly ? undefined : cached.body);
       return;
     }
-    const fetchSub = async (allowRetry: boolean): Promise<UpstreamResponse | null> => {
-      const upPath = `/s/${entry.session.remoteToken}/subs/${entry.movieId}/${trackId}.vtt`;
-      const sent = this.sentCookies();
-      const up = await this.requestBuffered("GET", upPath, { cookies: sent, maxBytes: 4 * 1024 * 1024, bulk: true });
-      if ((up.status === 401 || up.status === 403) && allowRetry) {
-        if (up.status === 401) await this.ensureSession(sent.session);
-        const renewed = await this.renewRemoteStreamToken(entry.session);
-        if (renewed) return fetchSub(false);
-      }
-      return up;
-    };
-    const up = await fetchSub(true).catch(() => null);
+    const up = await this.requestSubtitle(entry.session, `${trackId}.vtt`).catch(() => null);
     if (!up || up.status !== 200) {
       res.writeHead(404, { "Content-Type": "text/plain" }).end("Not Found");
       return;

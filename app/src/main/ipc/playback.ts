@@ -186,6 +186,7 @@ async function playMovieCore(
             startQuality: remoteStreams.startQuality,
             checkQuality: remoteStreams.checkQuality,
             onQualityPicked: setStreamQuality,
+            embeddedSubtitles: remoteStreams.embeddedSubtitles,
             connection: remoteStreams.connection,
             trackNames: hostTrackNames(await infoPromise),
           },
