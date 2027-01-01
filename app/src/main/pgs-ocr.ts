@@ -5,7 +5,7 @@
  */
 import path from "node:path";
 import { isLabEnabled } from "./labs";
-import { MediaAiError, type LanguageGuess, type MediaAiClient } from "./media-ai-client";
+import type { LanguageGuess, LlmProofreadRequest, MediaAiClient } from "./media-ai-client";
 import { MAX_SIDECAR_SUBTITLE_BYTES, type SidecarSubtitle } from "./sidecar-subtitles";
 import { reviewLines, srtLines } from "./track-detect";
 import { classifySubtitleTrack, filterTracksForRemux, normalizeLanguageCode, trackLanguage, type PolicyStreams, type RemuxTrack, type TrackPolicyOptions } from "./track-policy";
@@ -18,6 +18,8 @@ const TEXT_SAMPLE_LINES = 40;
 const LIKELY_GUESS = 0.5;
 const PROOFREAD_CHUNK_CUES = 40;
 const PROOFREAD_CHUNK_BYTES = 6_000;
+/** One bad answer costs its own lines; after this many in a row the rest is left as it was read. */
+export const PROOFREAD_MAX_FAILURES = 2;
 
 export interface SidecarTags { lang?: string; forced: boolean; sdh: boolean }
 
@@ -100,6 +102,25 @@ function parseSanitizedSrt(srt: string): ParsedSrtCue[] {
   return cues;
 }
 
+/** The requests that proofread these lines, in order. Adding lines at the end changes only the last one. */
+export function proofreadRequests(srt: string, language: string | undefined): LlmProofreadRequest[] {
+  const chunks: ParsedSrtCue[][] = [];
+  let current: ParsedSrtCue[] = [];
+  let bytes = 0;
+  for (const cue of parseSanitizedSrt(srt)) {
+    const cueBytes = Buffer.byteLength(cue.text) + 32;
+    if (current.length >= PROOFREAD_CHUNK_CUES || (current.length > 0 && bytes + cueBytes > PROOFREAD_CHUNK_BYTES)) {
+      chunks.push(current);
+      current = [];
+      bytes = 0;
+    }
+    current.push(cue);
+    bytes += cueBytes;
+  }
+  if (current.length) chunks.push(current);
+  return chunks.map((chunk) => ({ cues: chunk.map(({ index, text }) => ({ index, text })), ...(language ? { language } : {}) }));
+}
+
 /**
  * Runs the optional local text LLM over OCR'd SRT cues in bounded chunks to fix common OCR typos
  * (`l`/`I`, `rn`/`m`, Nordic diacritics) while preserving every timestamp verbatim.
@@ -115,29 +136,13 @@ export async function proofreadSrtWithLlm(
   const cues = parseSanitizedSrt(srt);
   if (!cues.length) return srt;
   const updated = new Map<number, string>();
-  const chunks: ParsedSrtCue[][] = [];
-  let current: ParsedSrtCue[] = [];
-  let bytes = 0;
-  for (const cue of cues) {
-    const cueBytes = Buffer.byteLength(cue.text) + 32;
-    if (current.length >= PROOFREAD_CHUNK_CUES || (current.length > 0 && bytes + cueBytes > PROOFREAD_CHUNK_BYTES)) {
-      chunks.push(current);
-      current = [];
-      bytes = 0;
-    }
-    current.push(cue);
-    bytes += cueBytes;
-  }
-  if (current.length) chunks.push(current);
-
   const origByIndex = new Map(cues.map((c) => [c.index, c.text]));
-  for (const chunk of chunks) {
+  let failures = 0;
+  for (const request of proofreadRequests(srt, language)) {
     signal?.throwIfAborted();
     try {
-      const result = await client.proofreadSrt(
-        { cues: chunk.map(({ index, text }) => ({ index, text })), ...(language ? { language } : {}) },
-        signal,
-      );
+      const result = await client.proofreadSrt(request, signal);
+      failures = 0;
       for (const corrected of result.cues) {
         const orig = origByIndex.get(corrected.index);
         if (!orig) continue;
@@ -147,8 +152,8 @@ export async function proofreadSrtWithLlm(
       }
     } catch (error) {
       if (signal?.aborted) throw error;
-      if (error instanceof MediaAiError) break;
-      break;
+      failures += 1;
+      if (failures >= PROOFREAD_MAX_FAILURES) break;
     }
   }
   if (!updated.size) return srt;

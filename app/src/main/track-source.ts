@@ -7,13 +7,17 @@ import { spawn } from "node:child_process";
 import { createReadStream } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 import { Readable } from "node:stream";
+import { setTimeout as delay } from "node:timers/promises";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
-import { createRcloneEnv } from "./config";
+import { AsyncSemaphore } from "./async-semaphore";
+import { createRcloneEnv, REMOTE_NAME } from "./config";
 import { assertVideoHeader } from "./media-safety";
-import { prioritizePlayback } from "./playback-bandwidth";
+import { isHoldingDownloadsForPlayback, prioritizePlayback } from "./playback-bandwidth";
 import { ensureStreamServer } from "./rclone";
+import { DirectDrive } from "./rclone/direct-drive";
 import { openRemuxProbeFile, PROBE_PREFIX_BYTES, probeRemuxStreams, type ValidatedRemuxStreams } from "./remux-input";
 import { isExactRange, openUrlRange } from "./url-pipe";
+import type { LibraryRawItem } from "../shared/types";
 import type { WebShareSource } from "./web-share-hls";
 import { readRange } from "./web-share-hls-workers";
 
@@ -53,6 +57,46 @@ export function cloudTrackSource(relPath: string, size: number): TrackSource {
         throw new Error(`Could not read part of the movie from cloud storage (HTTP ${response.status}).`);
       }
       return webBody(response.body, signal);
+    },
+  };
+}
+
+/** How many small reads scatteredTrackSource is worth running side by side. */
+export const SCATTERED_READS = 12;
+// Apart from the player's own, so its connections stay free and a refusal here never turns fast seeking off.
+const scatteredDrive = process.env.LUMEX_DIRECT_DRIVE === "0" ? undefined : new DirectDrive(REMOTE_NAME, SCATTERED_READS);
+/** rclone needs two Drive requests for each read, so fewer run through it. */
+const rcloneReads = new AsyncSemaphore(4);
+
+/**
+ * A cloud movie for thousands of small reads all over the file, such as one subtitle track. They go straight
+ * to Drive, in one request each; whatever that cannot deliver is read through rclone. Each read is held in memory.
+ */
+export function scatteredTrackSource(item: LibraryRawItem, drive: Pick<DirectDrive, "prepare" | "open"> | undefined = scatteredDrive): TrackSource {
+  const cloud = cloudTrackSource(item.Path, item.Size);
+  return {
+    ...cloud,
+    async createStream(start, end, signal = new AbortController().signal) {
+      while (isHoldingDownloadsForPlayback()) await delay(200, undefined, { signal });
+      if (drive) {
+        try {
+          // Its login comes from the running rclone.
+          await ensureStreamServer(item.Path);
+          await drive.prepare(item);
+          const body = drive.open(item, start, end + 1, signal);
+          if (body) {
+            const parts: Buffer[] = [];
+            for await (const part of body) parts.push(part);
+            return Readable.from(parts);
+          }
+        } catch {
+          signal.throwIfAborted();
+        }
+      }
+      return rcloneReads.run(async () => {
+        signal.throwIfAborted();
+        return Readable.from([await readRange(cloud, start, end, signal)]);
+      });
     },
   };
 }

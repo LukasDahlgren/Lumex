@@ -578,6 +578,7 @@ async function readTrackBlocks(
   maxBytes: number,
   signal?: AbortSignal,
   blockCache?: MatroskaSubtitleBlockCache,
+  options: { concurrency?: number; onProgress?: (fraction: number) => void; onBlocks?: (blocks: ReadTrackBlock[]) => void } = {},
 ): Promise<{ blocks: ReadTrackBlock[]; failed: number }> {
   const blocks: ReadTrackBlock[] = [];
   const uncached: MatroskaSubtitleCue[] = [];
@@ -615,16 +616,33 @@ async function readTrackBlocks(
   }
   let failed = 0;
   let next = 0;
+  let finished = 0;
+  // Groups finish in any order, and are passed on in the order of the file.
+  const waiting = new Map<number, ReadTrackBlock[]>();
+  let passedOn = 0;
+  const passOn = (at: number, groupBlocks: ReadTrackBlock[]) => {
+    if (!options.onBlocks) return;
+    waiting.set(at, groupBlocks);
+    for (let ready = waiting.get(passedOn); ready; ready = waiting.get(passedOn)) {
+      waiting.delete(passedOn);
+      passedOn += 1;
+      options.onBlocks(ready);
+    }
+  };
   const worker = async () => {
     while (next < groups.length) {
       signal?.throwIfAborted();
-      const group = groups[next++];
+      if (next) options.onProgress?.(finished / groups.length);
+      const at = next++;
+      const group = groups[at];
+      const groupBlocks: ReadTrackBlock[] = [];
       let buf: Buffer;
       try {
         buf = await read(group.start, group.end - 1, signal);
       } catch (err) {
         if ((err as Error).name === "AbortError") throw err;
         failed += group.cues.length;
+        finished += 1;
         continue;
       }
       for (const cue of group.cues) {
@@ -642,10 +660,13 @@ async function readTrackBlocks(
         const cached: CachedSubtitleBlock = { payload: block.payload, ...(block.duration !== undefined ? { duration: block.duration } : {}) };
         blockCache?.set(blockCacheKey(cue), cached);
         add(cue, cached);
+        groupBlocks.push(blocks[blocks.length - 1]);
       }
+      finished += 1;
+      passOn(at, groupBlocks);
     }
   };
-  await Promise.all(Array.from({ length: Math.min(READ_CONCURRENCY, groups.length) }, worker));
+  await Promise.all(Array.from({ length: Math.min(options.concurrency ?? READ_CONCURRENCY, groups.length) }, worker));
   return { blocks, failed };
 }
 
@@ -699,16 +720,28 @@ export async function readMatroskaPgsBlocks(
   ordinal: number,
   maxBytes: number,
   signal?: AbortSignal,
+  { onBlocks, ...options }: {
+    concurrency?: number;
+    onProgress?: (fraction: number) => void;
+    /** Blocks as they arrive, in the order of the file. Incomplete when some cannot be read. */
+    onBlocks?: (blocks: PgsRawBlock[]) => void;
+  } = {},
 ): Promise<PgsRawBlock[]> {
   const track = index.tracks.find((t) => t.ordinal === ordinal);
   if (!track || track.codecId !== "S_HDMV/PGS" || track.encrypted) throw new Error("PGS track cannot be read");
   const cues = distinctBlockCues(index.cues.get(track.number) ?? []);
   if (!cues.length) throw new Error("The subtitles are not in the movie's seek index. Clean the movie, then try again.");
-  const { blocks, failed } = await readTrackBlocks(read, cues, PGS_BLOCK_WINDOW_BYTES, maxBytes, signal);
-  const out: PgsRawBlock[] = [];
-  for (const { block, data } of decodeBlocks(blocks, track, maxBytes)) {
-    if (data) out.push({ timeSec: block.cue.time * index.timestampScale / 1e9, payload: data });
-  }
+  const decode = (encoded: ReadTrackBlock[]): PgsRawBlock[] => {
+    const decoded: PgsRawBlock[] = [];
+    for (const { block, data } of decodeBlocks(encoded, track, maxBytes)) {
+      if (data) decoded.push({ timeSec: block.cue.time * index.timestampScale / 1e9, payload: data });
+    }
+    return decoded;
+  };
+  const { blocks, failed } = await readTrackBlocks(read, cues, PGS_BLOCK_WINDOW_BYTES, maxBytes, signal, undefined, {
+    ...options, ...(onBlocks ? { onBlocks: (encoded) => onBlocks(decode(encoded)) } : {}),
+  });
+  const out = decode(blocks);
   signal?.throwIfAborted();
   if (failed || out.length !== cues.length) throw new Error("Some of the subtitle pictures could not be read.");
   return out.sort((a, b) => a.timeSec - b.timeSec);

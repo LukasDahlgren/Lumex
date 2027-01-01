@@ -104,14 +104,16 @@ function readLogin(config: Settings, cryptName: string): { password: string; pas
 }
 
 export class DirectDrive {
-  private readonly agent = new https.Agent({ keepAlive: true, maxSockets: 4 });
+  private readonly agent: https.Agent;
   private readonly files = new Map<string, DirectFile>();
   private login?: Login;
   private unsupported = false;
   private pausedUntil = 0;
   private bytesRead = 0;
 
-  constructor(private readonly cryptName: string) {}
+  constructor(private readonly cryptName: string, maxSockets = 4) {
+    this.agent = new https.Agent({ keepAlive: true, maxSockets });
+  }
 
   /** Learns what a jump in this movie will need, in the background. Safe to call on every read. */
   prepare(item: LibraryRawItem): Promise<void> {

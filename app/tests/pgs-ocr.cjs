@@ -239,3 +239,121 @@ test("the running service reads the pictures and the result is a valid sidecar",
   const [sidecar] = findSidecarSubtitles(item.path, [{ Path: sidecarPath(item.path, outcome.tags) }]);
   assert.equal(sidecar.lang, "en");
 });
+
+/** One line every two seconds, each cleared after one: two blocks per line, as on a disc. */
+function longTrack(lines, { epoch = 0x80 } = {}) {
+  const segment = (type, body) => { const head = Buffer.alloc(3); head[0] = type; head.writeUInt16BE(body.length, 1); return Buffer.concat([head, body]); };
+  const composition = (state, count) => segment(0x16, Buffer.from([7, 128, 4, 56, 16, 0, 0, state, 0, 0, count, ...(count ? [0, 0, 0, 0, 0, 0, 0, 0] : [])]));
+  return Array.from({ length: lines * 2 }, (_, i) => supSegments(Buffer.concat([composition(i % 2 ? 0 : epoch, i % 2 ? 0 : 1), segment(0x80, Buffer.alloc(0))]), 1000 * (i + 1)));
+}
+/** Reads a track of longTrack: every line's text is its time. */
+function fakeOcr(asked) {
+  const at = (sec) => new Date(sec * 1000).toISOString().slice(11, 23).replace(".", ",");
+  return {
+    async ocrPgs({ sup, totalCues, ...rest }) {
+      const shown = [];
+      for (let p = 0; p < sup.length; p += 13 + sup.readUInt16BE(p + 11)) {
+        if (sup[p + 10] === 0x16 && sup[p + 13 + 10]) shown.push(sup.readUInt32BE(p + 2) / 90_000);
+      }
+      asked.push([shown.length, rest.langHint]);
+      const lines = shown.map((sec) => `Line ${sec}`);
+      return { srt: shown.map((sec, i) => `${i + 1}\n${at(sec)} --> ${at(sec + 1)}\nLine ${sec}\n\n`).join(""), lines, cueCount: shown.length,
+        detected: { lang: "en", confident: true, confidence: 1, topCandidates: [], forced: !totalCues, sdh: false } };
+    },
+    async detectTextLanguage(lines, { totalCues }) {
+      asked.push(["detect", lines.length, totalCues]);
+      return { lang: "en", confident: true, confidence: 1, topCandidates: [], forced: false, sdh: true };
+    },
+    async proofreadSrt({ cues }) {
+      asked.push(["proofread", cues[0].index, cues.length]);
+      return { cues: cues.map(({ index, text }) => ({ index, text: text.replace("Line", "Row") })), changedCount: cues.length };
+    },
+  };
+}
+const ITEM = { format: "pgs", language: "en", guesses: [], durationSec: 6000 };
+
+test("a track read ahead in parts becomes the same text as in one go, and most of it is ready before the end", async (t) => {
+  t.mock.method(main("labs"), "isLabEnabled", () => true);
+  const { OcrAhead } = main("ocr-ahead");
+  const blocks = longTrack(130);
+  const sup = Buffer.concat(blocks);
+  const whole = await convertSubtitle(ITEM, sup, fakeOcr([]));
+  const asked = [];
+  const ahead = new OcrAhead(fakeOcr(asked), "en", 6000);
+  for (const block of blocks) ahead.push(block);
+  for (let i = 0; i < 50; i += 1) await new Promise(setImmediate);
+  assert.deepEqual(asked.filter(([kind]) => typeof kind === "number"), [[40, "en"], [40, "en"], [40, "en"]], "read before the track was complete");
+  assert.deepEqual(asked.filter(([kind]) => kind === "proofread"), [["proofread", 1, 40], ["proofread", 41, 40]]);
+  ahead.finish(sup);
+  const outcome = await convertSubtitle(ITEM, sup, ahead);
+  assert.equal(outcome.srt, whole.srt);
+  assert.match(outcome.srt, /^1\n00:00:01,000 --> 00:00:02,000\nRow 1\n/);
+  assert.deepEqual(outcome.tags, { lang: "en", forced: false, sdh: true }, "judged over the whole track");
+  assert.deepEqual(asked.filter(([kind]) => kind !== "proofread").slice(3), [[10, "en"], ["detect", 130, 130]]);
+  assert.deepEqual(asked.filter(([kind]) => kind === "proofread").map(([, first]) => first), [1, 41, 81, 121], "nothing is proofread twice");
+});
+
+test("what cannot be read ahead is read from the whole track", async (t) => {
+  t.mock.method(main("labs"), "isLabEnabled", () => true);
+  const { OcrAhead } = main("ocr-ahead");
+  const convert = async (blocks, sup, change = (client) => client) => {
+    const asked = [];
+    const ahead = new OcrAhead(change(fakeOcr(asked)), "en", 6000);
+    for (const block of blocks) ahead.push(block);
+    ahead.finish(sup);
+    const { srt } = await convertSubtitle(ITEM, sup, ahead);
+    return { asked: asked.filter(([kind]) => typeof kind === "number").map(([count]) => count), lines: srt.match(/Row/g).length };
+  };
+  const blocks = longTrack(90);
+  const sup = Buffer.concat(blocks);
+  const swapped = [...blocks.slice(2, 4), ...blocks.slice(0, 2), ...blocks.slice(4)];
+  assert.equal((await convert(swapped, sup)).asked.at(-1), 90, "blocks out of order");
+  const short = longTrack(20);
+  assert.deepEqual(await convert(short, Buffer.concat(short)), { asked: [20], lines: 20 });
+  const joined = longTrack(90, { epoch: 0 });
+  assert.deepEqual(await convert(joined, Buffer.concat(joined)), { asked: [90], lines: 90 }, "pictures that need earlier ones are never separated");
+  let calls = 0;
+  const flaky = (client) => ({ ...client, ocrPgs: (request) => { calls += 1; if (calls === 2) throw new Error("lost"); return client.ocrPgs(request); } });
+  assert.deepEqual(await convert(blocks, sup, flaky), { asked: [40, 90], lines: 90 }, "a part that failed");
+});
+
+test("one failed proofreading answer leaves only its own lines as they were", async (t) => {
+  t.mock.method(main("labs"), "isLabEnabled", () => true);
+  const sup = Buffer.concat(longTrack(200));
+  const client = fakeOcr([]);
+  const run = async (fails) => {
+    let call = 0;
+    const { srt } = await convertSubtitle(ITEM, sup, { ...client, proofreadSrt: async (request) => { call += 1; if (fails.includes(call)) throw new Error("HTTP 503"); return client.proofreadSrt(request); } });
+    return [srt.match(/Row/g)?.length ?? 0, call];
+  };
+  assert.deepEqual(await run([2]), [160, 5]);
+  assert.deepEqual(await run([1, 2, 3, 4, 5]), [0, 2], "a service that is down is not asked again and again");
+});
+
+test("PGS blocks are passed on in the order of the file while later ones are still being read", async () => {
+  const { buildMkv } = require("./helpers/mkv-subtitles.cjs");
+  const cues = Array.from({ length: 12 }, (_, i) => ({ track: 2, time: i * 1000, payload: Buffer.alloc(300_000, i + 1) }));
+  const bytes = buildMkv({ tracks: [{ number: 2, codec: "S_HDMV/PGS" }], lines: cues });
+  const index = await readMatroskaSubtitleIndex(async (start, end) => bytes.subarray(start, end + 1), bytes.length);
+  let reads = 0;
+  const slow = async (start, end) => { const turn = reads++; await new Promise((resolve) => setTimeout(resolve, turn % 3 === 0 ? 20 : 1)); return bytes.subarray(start, end + 1); };
+  const seen = [];
+  const all = await readMatroskaPgsBlocks(slow, index, 0, MAX_SUP_BYTES, undefined, { concurrency: 4, onBlocks: (ready) => seen.push(ready) });
+  assert.ok(seen.length > 1, "in several steps");
+  assert.deepEqual(seen.flat(), all);
+});
+
+test("stopping during proofreading does not wait for the answer", async (t) => {
+  t.mock.method(main("labs"), "isLabEnabled", () => true);
+  const { OcrAhead } = main("ocr-ahead");
+  const blocks = longTrack(130);
+  const sup = Buffer.concat(blocks);
+  const controller = new AbortController();
+  const hanging = { ...fakeOcr([]), proofreadSrt: (_request, signal) => new Promise((_resolve, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true })) };
+  const ahead = new OcrAhead(hanging, "en", 6000);
+  for (const block of blocks) ahead.push(block);
+  ahead.finish(sup);
+  const work = convertSubtitle(ITEM, sup, ahead, controller.signal);
+  setTimeout(() => controller.abort(), 50);
+  await assert.rejects(work, { name: "AbortError" });
+});

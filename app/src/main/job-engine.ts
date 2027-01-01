@@ -44,14 +44,15 @@ import { MAX_TRANSFER_WORKERS } from "./remux-resources";
 import { diagnosticLog } from "./diagnostic-log";
 import { MediaAiError } from "./media-ai-client";
 import { readMatroskaPgsBlocks, readMatroskaSubtitleIndex } from "./matroska-subtitles";
+import { OcrAhead } from "./ocr-ahead";
 import { convertSubtitle, needsTrackAi, pictureTracksToConvert, sidecarPath, type SidecarTags } from "./pgs-ocr";
 import { findSidecarSubtitles } from "./sidecar-subtitles";
 import { isPgs, MAX_SUP_BYTES, SubtitleCapture, supSegments, type CaptureFile } from "./subtitle-capture";
-import { classifySubtitleTrack, trackLanguage, type FilteredTracks, type RemuxTrack, type TrackPolicyOptions } from "./track-policy";
+import { classifySubtitleTrack, filterTracksForRemux, trackLanguage, type FilteredTracks, type RemuxTrack, type TrackPolicyOptions } from "./track-policy";
 import { getTrackLanguages } from "./track-languages";
 import type { CloudFile, SavedSubtitle } from "./track-review";
 import { connectOcr, detectBeforeTransfer, getTrackReviews, type TransferDetection } from "./track-service";
-import { cloudTrackSource, localTrackSource, probeTrackSource, remoteTrackSource, urlTrackSource, type TrackSource } from "./track-source";
+import { cloudTrackSource, localTrackSource, probeTrackSource, remoteTrackSource, SCATTERED_READS, scatteredTrackSource, urlTrackSource, type TrackSource } from "./track-source";
 import { readRange } from "./web-share-hls-workers";
 import { setFolderMembership } from "./folders";
 import { setTransferProcessPaused } from "./transfer-process";
@@ -970,10 +971,12 @@ async function runSavedSubtitles(): Promise<void> {
 }
 
 const readingPictures = new Set<string>();
+/** What was already read of a saved track while it downloaded, by file name. Lost on quitting: the file is then read again. */
+const ocrAhead = new Map<string, OcrAhead>();
 
 /**
  * Converts the picture subtitles of one cloud movie, because the user asked. Only their own blocks are read, and the
- * movie is not changed. Resolves with the job once it has started; the pictures then join the saved subtitles.
+ * movie is not changed. Resolves with the job once it has started; each track joins the saved subtitles once it is read.
  */
 export async function convertPictureSubtitles(relPath: string): Promise<string> {
   const info = engineHost.getDriveLibraryEntry(relPath);
@@ -985,8 +988,10 @@ export async function convertPictureSubtitles(relPath: string): Promise<string> 
   const { ffprobe: ffprobeBin } = getResolvedBins();
   if (!ffprobeBin) throw new Error("Install FFmpeg and ffprobe to convert subtitles.");
   readingPictures.add(relPath);
+  let client: Awaited<ReturnType<typeof connectOcr>>;
   try {
-    if (!await connectOcr()) throw new Error("Local AI is offline, so picture subtitles cannot be read.");
+    client = await connectOcr();
+    if (!client) throw new Error("Local AI is offline, so picture subtitles cannot be read.");
     if (shuttingDown) throw new Error("Lumex is closing.");
   } catch (error) {
     readingPictures.delete(relPath);
@@ -1002,7 +1007,7 @@ export async function convertPictureSubtitles(relPath: string): Promise<string> 
   jobs.set(jobId, job);
   jobAborts.set(jobId, () => controller.abort());
   notifyJobsChanged();
-  void savePictureSubtitles(relPath, info.Size, ffprobeBin, job, controller.signal)
+  void savePictureSubtitles(relPath, info, ffprobeBin, client, job, controller.signal)
     .then((done) => {
       if (controller.signal.aborted) return;
       // The conversion shows up as its own job.
@@ -1024,53 +1029,76 @@ export async function convertPictureSubtitles(relPath: string): Promise<string> 
 }
 
 /** Returns what to tell the user when there was nothing to convert. Rejects when a track could not be read. */
-async function savePictureSubtitles(relPath: string, size: number, ffprobeBin: string, job: TransferJob, signal: AbortSignal): Promise<string | undefined> {
-  const source = cloudTrackSource(relPath, size);
+async function savePictureSubtitles(relPath: string, item: LibraryRawItem, ffprobeBin: string,
+  client: NonNullable<Awaited<ReturnType<typeof connectOcr>>>, job: TransferJob, signal: AbortSignal): Promise<string | undefined> {
+  const source = scatteredTrackSource(item);
   const [streams, originalLanguage] = await Promise.all([probeTrackSource(ffprobeBin, source, signal), findOriginalLanguage(relPath)]);
-  const tracks = pictureTracksToConvert(streams, findSidecarSubtitles(relPath, getLibrarySnapshot().files),
-    { originalLanguage, keepLanguages: getTrackLanguages() });
+  const sidecars = findSidecarSubtitles(relPath, getLibrarySnapshot().files);
+  const policy = { originalLanguage, keepLanguages: getTrackLanguages() };
+  const tracks = pictureTracksToConvert(streams, sidecars, policy);
   if (!tracks.length) {
-    return streams.pgsSubtitles?.length ? "Nothing to convert: your languages already have text subtitles." : "This movie has no picture subtitles.";
+    const files = sidecars.length ? ` Text files next to it: ${sidecars.map(({ title }) => title).join(", ")}.` : "";
+    if (!streams.pgsSubtitles?.length) return `Nothing to convert: this movie has no picture subtitles.${files}`;
+    return filterTracksForRemux(streams, policy).pgsSubtitles?.length
+      ? `Nothing to convert: your languages already have text subtitles.${files}`
+      : "Nothing to convert: none of the picture subtitles are in your languages.";
   }
   const read = (start: number, end: number, readSignal?: AbortSignal) => readRange(source, start, end, readSignal ?? signal);
-  const index = await readMatroskaSubtitleIndex(read, size, signal);
+  const index = await readMatroskaSubtitleIndex(read, item.Size, signal);
   const reviews = getTrackReviews();
-  // Handed over together at the end, so a cancelled read never starts a conversion.
-  const files: CaptureFile[] = [];
-  const entries: ReturnType<typeof savedSubtitle>[] = [];
+  const handedOver: string[] = [];
   let failure: string | undefined;
   try {
     for (const [at, track] of tracks.entries()) {
       job.log = `Reading picture subtitles from the movie (${at + 1} of ${tracks.length})...`;
       notifyJobsChanged();
+      let file: CaptureFile | undefined;
+      const language = trackLanguage(track);
+      // Without a language, a short sample first decides whether the track is read at all.
+      const ahead = language ? new OcrAhead(client, language, streams.duration) : undefined;
       try {
-        const blocks = await readMatroskaPgsBlocks(read, index, track.ordinal, MAX_SUP_BYTES, signal);
+        const blocks = await readMatroskaPgsBlocks(read, index, track.ordinal, MAX_SUP_BYTES, signal, {
+          concurrency: SCATTERED_READS,
+          onProgress: (fraction) => { job.conversion = { fraction: (at + fraction) / tracks.length, eta: null, updatedAt: Date.now() }; },
+          onBlocks: (ready) => { for (const { payload, timeSec } of ready) ahead?.push(supSegments(payload, timeSec * 1000)); },
+        });
         const sup = Buffer.concat(blocks.map(({ payload, timeSec }) => supSegments(payload, timeSec * 1000)));
         if (sup.length > Math.min(MAX_SUP_BYTES, reviews.subtitleBudget())) throw new Error("There is not enough space to save the subtitles.");
         signal.throwIfAborted();
-        const file = reviews.createSubtitleFile("sup");
-        files.push(file);
+        file = reviews.createSubtitleFile("sup");
         file.write(sup);
         file.close();
-        entries.push(savedSubtitle(relPath, track, file.filename, originalLanguage, streams.duration));
+        if (ahead) {
+          ahead.finish(sup);
+          ocrAhead.set(file.filename, ahead);
+        }
+        handedOver.push(...reviews.addSubtitles([savedSubtitle(relPath, track, file.filename, originalLanguage, streams.duration)]));
+        file = undefined;
+        // Converted while the next track is read.
+        convertSavedSubtitles();
       } catch (error) {
+        ahead?.stop();
+        if (file) ocrAhead.delete(file.filename);
+        try { file?.close(); } catch { /* Removed below. */ }
+        try { file?.remove(); } catch { /* Swept on the next launch. */ }
         signal.throwIfAborted();
         failure ??= error instanceof Error ? error.message : String(error);
         diagnosticLog("app", `Picture subtitle ${track.ordinal + 1} of ${relPath} could not be read: ${String(error)}`);
       }
     }
     signal.throwIfAborted();
-    reviews.addSubtitles(entries);
   } catch (error) {
-    entries.length = 0;
-    throw error;
-  } finally {
-    const handedOver = new Set(entries.map(({ filename }) => filename));
-    for (const file of files) {
-      if (handedOver.has(file.filename)) continue;
-      try { file.close(); } catch { /* Removed below. */ }
-      try { file.remove(); } catch { /* Swept on the next launch. */ }
+    // Cancelling also stops the tracks already handed over. Quitting keeps them for the next launch.
+    if (signal.aborted && !shuttingDown) {
+      for (const { id, state, filename } of [...reviews.subtitles]) {
+        if (state !== "waiting" || !handedOver.includes(id)) continue;
+        reviews.removeSubtitle(id);
+        ocrAhead.get(filename)?.stop();
+        ocrAhead.delete(filename);
+      }
+      if (subtitleJobId !== undefined && jobs.get(subtitleJobId)?.url === relPath) await cancelJob(subtitleJobId);
     }
+    throw error;
   }
   if (failure) throw new Error(failure);
   return undefined;
@@ -1111,10 +1139,10 @@ async function convertMovieSubtitles(rcloneBin: string, items: readonly SavedSub
       // Deleted, or answered, while an earlier track was read.
       if (!reviews.subtitles.includes(item) || item.state !== "waiting") continue;
       const name = `Subtitle ${item.ordinal + 1} of ${item.path}`;
-      job.log = `${item.format === "pgs" ? "Reading Blu-ray" : "Converting styled"} subtitles (${index + 1} of ${items.length})...`;
+      job.log = `Converting ${item.format === "pgs" ? "picture" : "styled"} subtitles to text${items.length > 1 ? ` (${index + 1} of ${items.length})` : ""}...`;
       notifyJobsChanged();
       try {
-        const outcome = await convertSubtitle(item, reviews.readSubtitle(item.id), client, signal, getTrackLanguages());
+        const outcome = await convertSubtitle(item, reviews.readSubtitle(item.id), ocrAhead.get(item.filename) ?? client, signal, getTrackLanguages());
         signal.throwIfAborted();
         if (!reviews.subtitles.includes(item)) continue;
         if (outcome.action === "review") {
@@ -1152,6 +1180,10 @@ async function convertMovieSubtitles(rcloneBin: string, items: readonly SavedSub
     return online;
   } finally {
     controller.abort();
+    for (const { filename } of items) {
+      ocrAhead.get(filename)?.stop();
+      ocrAhead.delete(filename);
+    }
     jobAborts.delete(jobId);
     subtitleJobId = undefined;
     notifyJobsChanged();

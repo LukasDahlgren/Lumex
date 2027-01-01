@@ -270,3 +270,34 @@ test("closing the player's request ends both reads", async (t) => {
   for (let i = 0; i < 50 && !closed; i += 1) await wait(10);
   assert.equal(closed, 1);
 });
+
+test("scattered subtitle reads use Drive directly, and rclone for whatever it cannot deliver", async (t) => {
+  const { scatteredTrackSource } = require(path.join(dist, "track-source.js"));
+  const { readRange } = require(path.join(dist, "web-share-hls-workers.js"));
+  const bytes = Buffer.from("0123456789");
+  const item = { Path: "A.mkv", Size: 10, ModTime: "x" };
+  let mode = "ok", prepared = 0;
+  const drive = { prepare: async () => { prepared += 1; }, open: (_item, start, end) => mode === "none" ? null : (async function* () {
+    yield bytes.subarray(start, start + 1);
+    if (mode === "broken") throw new Error("Drive stopped answering");
+    yield bytes.subarray(start + 1, end);
+  })() };
+  const rclone = require(path.join(dist, "rclone.js"));
+  const server = http.createServer((req, res) => {
+    const [, from, to] = /bytes=(\d+)-(\d+)/.exec(req.headers.range).map(Number);
+    res.writeHead(206, { "Content-Range": `bytes ${from}-${to}/10` });
+    res.end(bytes.subarray(from, to + 1).toString().replace(/./g, "r"));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  t.mock.method(require(path.join(dist, "rclone/stream-server.js")), "ensureStreamServer", async () => ({ ok: true, url: `http://127.0.0.1:${server.address().port}/A.mkv` }));
+  assert.equal(typeof rclone.ensureStreamServer, "function");
+  const source = scatteredTrackSource(item, drive);
+  const read = async () => (await readRange(source, 2, 5)).toString();
+  assert.equal(await read(), "2345");
+  mode = "broken";
+  assert.equal(await read(), "rrrr", "nothing from the broken read is kept");
+  mode = "none";
+  assert.equal(await read(), "rrrr");
+  assert.equal(prepared, 3);
+});

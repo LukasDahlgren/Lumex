@@ -144,6 +144,17 @@ test("Transfer progress includes encoding after the network finishes and hides s
   assert.equal(display().right, "");
 });
 
+test("a finished subtitle job says what it did, or why there was nothing to do", () => {
+  const js = moduleSource("transfers.js");
+  const details = vm.runInNewContext(js.slice(js.indexOf("function lastLogLine("), js.indexOf("function buildSidebarJobs(")) +
+    js.slice(js.indexOf("function sidebarJobDetails("), js.indexOf("function sidebarJobActions(")) + "\nsidebarJobDetails",
+    { humanSize: String, getJobElapsed: () => 9, formatTimeShort: (s) => s + "s", transferMovie: () => ({ size: 60 }) });
+  const shown = (kind) => { const { left, note, size } = details({ job: { kind, log: "Nothing to convert: x." }, state: "done", type: { label: "" } }); return [left, note, size]; };
+  const running = (conversion) => { const { left, right, note, pct, indeterminate } = details({ job: { kind: "subtitles", log: "Reading (1 of 2)...", conversion }, state: "running", type: {} }); return [left, right, note, pct, indeterminate]; };
+  assert.deepEqual([running({ fraction: 0.25 }), running()], [["25%", "9s elapsed", "Reading (1 of 2)...", 25, false], ["Working…", "9s elapsed", "Reading (1 of 2)...", null, true]]);
+  assert.deepEqual([shown("subtitles"), shown("clean")], [["Done", "Nothing to convert: x.", ""], ["Done", "", "60"]]);
+});
+
 test("Download dialog updates size, synchronizes precise input and slider, and resets to original", () => {
   const controls = {};
   const $ = id => controls[id] ??= { classList: { remove() {}, toggle() {} }, setAttribute() {}, dataset: {}, contains: () => false,

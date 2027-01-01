@@ -346,6 +346,7 @@ let sidebarJobsSummary = "";
 function sidebarJobType(job) {
   if (job.external) return { label: "CLI transfer", icon: SIDEBAR_JOB_ICONS.cli };
   if (job.kind === "clean") return { label: "Clean", icon: SIDEBAR_JOB_ICONS.clean };
+  if (job.kind === "subtitles") return { label: "Subtitles", icon: SIDEBAR_JOB_ICONS.clean };
   if (job.kind === "upload" || job.kind === "copy" || job.kind === "move" || job.localPath) return { label: "Upload", icon: SIDEBAR_JOB_ICONS.upload };
   if (job.kind === "download") return { label: "Download", icon: SIDEBAR_JOB_ICONS.download };
   if (job.kind === "copyurl") return { label: "Import", icon: SIDEBAR_JOB_ICONS.download };
@@ -414,6 +415,11 @@ function sidebarJobDetails(entry) {
     d.size = size ? humanSize(size) : "";
     d.left = entry.type.label === "Upload" ? "Uploaded" : entry.type.label === "Download" ? "Downloaded" : "Done";
     d.tone = "done";
+    // Says which files were added, or why there was nothing to convert.
+    if (job.kind === "subtitles") {
+      d.size = "";
+      d.note = lastLogLine(job.log);
+    }
     return d;
   }
   if (state === "failed" || state === "stopped") {
@@ -426,6 +432,14 @@ function sidebarJobDetails(entry) {
   if (state === "queued") {
     d.size = sourceSize ? `Source ${humanSize(sourceSize)}` : "";
     d.left = entry.position ? `Queued · ${entry.position}` : "Queued";
+    return d;
+  }
+  if (job.kind === "subtitles") {
+    d.pct = job.conversion ? Math.min(99, job.conversion.fraction * 100) : null;
+    d.indeterminate = d.pct == null;
+    d.left = d.pct == null ? "Working…" : `${d.pct.toFixed(0)}%`;
+    d.right = `${formatTimeShort(getJobElapsed(job))} elapsed`;
+    d.note = lastLogLine(job.log);
     return d;
   }
   if (job.kind === "download" && (job.conversion || job.sourceStats) && sourceSize) return conversionDetails(d, job, sourceSize);
