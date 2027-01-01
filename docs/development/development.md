@@ -60,6 +60,20 @@ Run `node --test tests/mac-signature.cjs` from `app/` on a Mac to check that the
 
 These builds are not Apple-notarized. macOS can still block a fresh browser download and require a security override; ad-hoc signing does not guarantee approval carries over to future versions. A download that opens without a Gatekeeper override requires Developer ID signing and notarization. To enable that later, replace the ad-hoc identity and `notarize: false` settings with Developer ID signing and notarization credentials in the release workflow.
 
+### Media binary updates
+
+`.github/workflows/check-media-binaries.yml` runs weekly. It compares the pins below with upstream and opens or updates one issue, "[Security] Media binary updates available", that says what to change. The job fails if an upstream can't be reached. Bump the pins when the issue appears.
+
+| Pinned | Where |
+| --- | --- |
+| FFmpeg, for Windows and both macOS builds (the workers and the player) | `app/scripts/build-windows-ffmpeg.sh` |
+| Windows libmpv (`shinchiro/mpv-winbuild-cmake`) | `.github/workflows/release.yml` |
+| macOS mpv, libass, FreeType, HarfBuzz, FriBidi, libunibreak, uchardet | `app/scripts/build-mac-libmpv.sh` |
+| dav1d for macOS (the workers and the player) | `app/scripts/build-mac-ffmpeg.sh` |
+| `hls.js` in the Web Share player | `app/package.json` |
+
+The player's rendering libraries still come from Homebrew and are not checked ([security roadmap](../plans/security-roadmap.md#3-player-libraries-still-from-homebrew)). Their versions are part of the release cache key and are recorded in `MPV-PROVENANCE.txt`. Release notes list only the Windows binaries; the macOS `FFMPEG-PROVENANCE.txt` and `MPV-PROVENANCE.txt` ship inside the app.
+
 ## Test sync
 
 From the repository root, run `npm --prefix app run test:sync` for desktop sync tests. To run the backend integration suite, install `server/requirements.txt`, set `LUMEX_TEST_DATABASE_URL` to a test PostgreSQL database, and run `python -m unittest discover -s server -p test_sync.py -v`. The suite creates a disposable schema.

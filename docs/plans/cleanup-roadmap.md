@@ -12,7 +12,6 @@ Open cleanup and refactoring work. Finished work is in git history.
 ## Possible removals
 
 - **Older sync servers.** `sync-engine.ts` still accepts servers without the newer domains (`LEGACY_SYNC_DOMAINS`). Drop that once the current server is deployed on Railway.
-- **Leftovers of smaller copies and Deep Clean** in the native builds: the `mov_text` encoder in `build-windows-ffmpeg.sh` and `build-mac-ffmpeg.sh`, and a comment in `media-sandbox.cpp`. Remove them the next time those are rebuilt anyway.
 - **`retired-queue.ts`** deletes files that versions before 2027 left behind. Remove it a few releases later.
 
 ## Keep
@@ -24,15 +23,17 @@ Open cleanup and refactoring work. Finished work is in git history.
 
 ## Files to split when next touched
 
-| File | Lines (2026-12-23) | Where to cut |
+| File | Lines (2027-01-01) | Where to cut |
 | --- | --- | --- |
-| `app/src/renderer/styles.css` | 7,870 | Page and component files, like `discover-watchlist.css`. Keep the cascade order. `tests/window-controls.cjs` links the file directly. |
-| `app/src/web-share/assets/player.js` | 3,860 | Loaded by script tag, so the page changes too. |
-| `app/native/mac/main.m`, `app/native/windows/player-hud.h`, `lumex-player.cpp` | 2,500–2,930 each | One platform at a time, with a player check on it. |
-| `app/src/main/web-share-hls.ts` | 2,620 | Split once already (from 2,975 to 1,078) and has grown back. |
-| `server/app.py` | 2,030 | Routes, sync storage, auth and config. |
-| `app/src/main/web-share-host.ts`, `jobs.ts` | 1,870 each | `jobs.ts`: move the shared job state to `jobs-state.ts` first, then the runners. |
-| `app/src/main/playback-range-cache.ts`, `player.ts`, `dlna-proxy.ts` | 1,670–1,760 each | Mostly one class each. Cut along its internal parts. |
+| `app/src/renderer/styles.css` | 8,010 | Page and component files, like `discover-watchlist.css`. Keep the cascade order. `tests/window-controls.cjs` links the file directly. |
+| `app/src/web-share/assets/player.js` | 3,560 | Loaded by script tag, so the page changes too. |
+| `app/native/mac/main.m`, `app/native/windows/player-hud.h`, `lumex-player.cpp` | 2,400–2,920 each | One platform at a time, with a player check on it. |
+| `app/src/main/web-share-hls.ts` | 2,240 | Split once already (from 2,975 to 1,078) and has grown back. |
+| `app/src/main/remote-host.ts` | 3,120 | Mostly one class. Cut along its internal parts. |
+| `server/app.py` | 2,110 | Routes, sync storage, auth and config. |
+| `app/src/main/job-engine.ts` | 2,020 | Move the shared job state out first, then the clean, download and upload runners. |
+| `app/src/main/web-share-host.ts` | 1,410 | Lower priority; it has already shrunk from 1,870. |
+| `app/src/main/playback-range-cache.ts`, `player.ts`, `dlna-proxy.ts` | 1,750–1,820 each | Mostly one class each. Cut along its internal parts. |
 
 Leave `shared/types.ts`, `main/index.ts` and the large test files as they are.
 

@@ -13,8 +13,6 @@ Public Web Share has been live on Windows since 2026-12-20. How it works is docu
 
 - **Phone popups.** The Audio, Subtitles and Info popups are squeezed on small screens.
 - **Rotation.** Improve what happens when a phone rotates during playback.
-- **Motion.** Bring the desktop app's animations to the browser player.
-- **Performance pass.** Profile the browser player and library the way the desktop apps were.
 - **Cold starts.** Confirm that a cold Drive movie, and an HDR movie converted to H.264, start within the gateway's 15-second header deadline.
 - **Read-ahead metering.** Drive meters count the stream but not read-ahead. Add that before sharing beyond the owner.
 - **Stronger sign-in.** Consider passkeys or phone approval for shared screens. A compromised computer can capture the password.

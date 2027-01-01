@@ -12,6 +12,7 @@
 ## Reference
 
 - [Media safety and sandboxing](reference/media-safety.md)
+- [Local AI service (`media-ai`)](reference/media-ai.md)
 
 ## Development
 
@@ -27,5 +28,4 @@
 - [Web Share backlog](plans/web-share.md)
 - [Code cleanup backlog](plans/cleanup-roadmap.md)
 - [Security roadmap](plans/security-roadmap.md)
-- [macOS single-app player (window ownership in Lumex.app)](plans/mac-single-app-player.md)
 - [December 2026 audits: bugs, speed, cleanup, tests](audits/2026-12-25/README.md)

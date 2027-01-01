@@ -24,19 +24,11 @@ Drop new ideas here, one line each. Move them to a section below once decided.
   - A device is remembered per address, so it needs a new code when it switches between `lumex.local` and the IP address, or when the computer gets another IP address.
 - [ ] Offer the same thing away from home through Tailscale, without a domain. Built: an opt-in second address for the same code and devices. Works on a phone with a Windows host. Still to try: a Mac as the host.
 - [ ] Look through the Sharing page on a Mac. It is one list with a switch per way to watch, with explanations behind ⓘ, and has only been used on Windows.
-- **Idea, not decided:** an "Add custom domain" link in the Away from home row while no domain is set up, opening a small setup wizard: type the address, connect Cloudflare with a key that Lumex checks, choose a viewer password, let Lumex install Caddy and the login gateway with one permission prompt, then test each part in plain words. A first version could be Windows only, Cloudflare only and limited to Tailscale, which avoids router settings. Plain Tailscale stays the suggested choice. No link until the wizard exists.
-- [ ] Use one name per feature in the app, README and docs: "Browser streaming" and "TVs (DLNA)". The tray panel and some messages still say "Browser access".
 - [ ] Keep existing own-domain setups working.
 
 ### Different computers
 
 Limits were set for the developer's own machines. Each one should get a safe automatic default for the computer it runs on. Only the ones people understand become settings. Security limits stay fixed.
-
-**Settings, with "Automatic" as the default**
-
-- [ ] Add these four to Settings. The limits and the bridge calls (`getPerformanceSettings`, `setPerformanceSettings`) are done; only the screen is missing: browser streams at once, video conversions at once, upload bandwidth for sharing, and video conversion hardware.
-
-**Automatic only**
 
 - [ ] Memory for playback and preloading already follows installed RAM (`playback-memory.ts`). Check it on an 8 GB computer.
 - [ ] Media worker CPU and memory caps (50% and 2 GiB for conversions, in `mac-worker-limits.ts` and `media-sandbox.cpp`). The caps are part of the sandbox, but 50% CPU may make conversion on a computer without a supported GPU too slow.
@@ -59,35 +51,24 @@ Limits were set for the developer's own machines. Each one should get a safe aut
 
 ### First run
 
-- [ ] TMDB key. Today it can only be set as the `TMDB_API_KEY` environment variable, which new users won't find.
-  - Add an optional step to the setup assistant: why it helps, a link to TMDB's API settings page, a field to paste the key, a check that it works, and **Skip**.
-  - Add the same field to Settings. Saving, checking and encrypting the key is done (`saveTmdbKey`); only the screens are missing.
-  - Where something is missing because there is no key (Discover, cast, franchises), show a short reminder that links to that setting. No repeated popups.
 - [ ] Install and set up Lumex on a clean Windows PC and a clean Mac, following only the README. Local files and home sharing must work without opening a terminal.
 - [ ] Follow the rclone guide from start to finish on Windows and Mac with at least one provider.
-- [ ] Cloud storage name: add a picker to Settings. Listing and choosing an encrypted remote is done (`listCloudRemotes`, `chooseCloudRemote`); only the screen is missing.
-- [ ] Cross-device sync: add fields for the server address and token in Settings. Testing and saving them is done (`testSyncConnection`, `saveSyncConnection`); only the screen is missing. It stays in Labs.
-- [ ] Show why sync is paused when the cloud storage doesn't match the sync server's library, and let someone who really replaced or emptied their storage continue after a clear warning. The protection itself exists, but has no way past it in the app.
+- [ ] Try the new Settings tabs in the real app on Windows and a Mac: Performance, TMDB, Cloud storage and Cloud Sync. Save a real key, and change the remote and restart. Also try the TMDB step in the setup assistant, and the reminders on a movie page and in Discover without a key.
 - [ ] Decide how to handle the macOS warning for apps that are not notarized.
 
 ## Proposed, not decided
 
-- **Phone control:** start and stop sharing from a paired phone, without the sync server or Fleet. It must stay reachable while all sharing is off, so it needs its own switch.
 - **A built-in TMDB key for Lumex,** separate from anyone's personal key, so artwork works without setup. Jellyfin does this. Check TMDB's terms first. The field for a personal key stays.
 
 ## After the release
 
-- Create the encrypted cloud storage inside Lumex: choose a provider, sign in, save the recovery details, done. This replaces the rule that Lumex does not create remotes or handle encryption keys.
-  - Browser sign-in for Google Drive, OneDrive and Dropbox. Simple forms for SFTP and S3-compatible storage.
-  - Google Drive: register Lumex's own Google sign-in. [rclone's shared one](https://rclone.org/drive/) is being retired during 2026, and nobody should have to make a Google Cloud project to use Lumex.
-  - Ask only for the `drive.file` permission, which covers just the files Lumex creates. Full Drive access is a [restricted permission](https://developers.google.com/workspace/drive/api/guides/api-specific-auth) with a much heavier Google review. The limit: libraries uploaded with another tool stay invisible, so those need an imported rclone config.
-  - Sign-in happens on the provider's own page in the user's browser. Lumex never sees the account password.
-  - Keep new sign-ins and keys in a separate, encrypted config whose password sits in Windows' or macOS' protected storage.
-  - Say in plain words what Lumex can access, where the keys are kept, and how to disconnect.
-  - Generate the encryption passwords, show them once as recovery details, and require confirmation that they are saved. Losing them means losing the library.
-  - Never change or replace an existing remote, and never pass passwords on the command line.
-- Bundle rclone on Windows, as the Mac app already does. Pointless before in-app setup, since the terminal steps need a normal rclone install anyway.
-- Second computer: import an existing `rclone.conf` with a file picker, or enter the recovery details. Never overwrite a config that is already there.
-- Repair in the app: replace every rclone command that Lumex shows in setup and error messages with a button, such as **Sign in again** or **Create library folder**. Ask for the password of an encrypted rclone config in the app.
-- TV apps for the major TV systems.
-- Fast conversion on AMD and Intel GPUs on Windows. The bundled FFmpeg (`build-windows-ffmpeg.sh`) only includes NVIDIA support, so the app's existing AMF and Quick Sync code paths are never used there. Needs a new FFmpeg build, sandbox changes and real hardware to test on.
+- **Phone control:** start and stop sharing from a paired phone, without the sync server or Fleet. It must stay reachable while all sharing is off, so it needs its own switch.
+- **Cloud storage setup inside Lumex,** with browser sign-in or a form. This ends the rule that Lumex does not create remotes or handle keys. Never change an existing remote or pass passwords on the command line.
+- **Encryption keys for that setup:** keep them in the system's protected storage and make people save the recovery details, since losing them means losing the library.
+- **Lumex's own Google sign-in,** since [rclone's shared one](https://rclone.org/drive/) is being retired. Ask only for `drive.file`: full access is [restricted](https://developers.google.com/workspace/drive/api/guides/api-specific-auth) and needs a much heavier review. `drive.file` covers only files Lumex creates, so other libraries need an imported rclone config.
+- **Bundle rclone on Windows,** as the Mac app does. Pointless before in-app setup, since the terminal steps need rclone installed anyway.
+- **Second computer:** import an existing `rclone.conf` or enter the recovery details. Never overwrite a config that is already there.
+- **Repair in the app:** buttons instead of the rclone commands in setup and error messages, and a prompt for an encrypted config's password.
+- **TV apps** for the major TV systems.
+- **Fast conversion on AMD and Intel GPUs on Windows:** the bundled FFmpeg only supports NVIDIA. Needs a new build, sandbox changes and real hardware; the app already has AMF and Quick Sync code.
+- **Paused sync:** show why sync is paused when the cloud storage doesn't match the sync server's library, and let someone who really replaced or emptied their storage continue after a clear warning. The protection exists, but the app has no way past it.
